@@ -15,7 +15,7 @@ import {
 import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
-import { R2_CONCURRENCY } from '../../src/concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../../src/concurrency.ts';
 import {
   cancelDeployment,
   countUserDeploymentsToday,
@@ -74,6 +74,7 @@ import {
   createTestDeployment,
   createTestProject,
   createTestUser,
+  MemoryKVNamespace,
   mockCfApi,
   setupEnv,
   teardownEnv,
@@ -105,7 +106,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTables(env.db);
   await env.db.execute(sql`DELETE FROM __void_platform_installation`);
-  await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
+  // The API keeps its read of the disabled flag per routing binding for a few seconds.
+  env.ROUTING = new MemoryKVNamespace() as unknown as KVNamespace;
   send = vi.fn(async () => {});
   queuedEnv = { ...env, DEPLOYMENTS_QUEUE: { send } } as unknown as ApiEnv['Bindings'];
   user = await createTestUser(env.db);
@@ -512,6 +514,9 @@ describe('durable deployment admission and observation', () => {
       .where(eq(deploymentOperations.id, id));
     await checkpoint('installed', 'disabled');
     await env.ROUTING.put(PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE);
+    // The same store under another binding: the API keeps its read of the flag per binding for
+    // a few seconds, and the admission above read it while the platform was enabled.
+    const routing: KVNamespace = Object.create(env.ROUTING);
     const cleanupSpy = vi.spyOn(cleanup, 'reconcileProjectCleanupJobs');
     const provider = mockCfApi();
     await app.scheduled(
@@ -520,7 +525,7 @@ describe('durable deployment admission and observation', () => {
         scheduledTime: Date.now(),
         noRetry() {},
       },
-      queuedEnv,
+      { ...queuedEnv, ROUTING: routing },
       {} as ExecutionContext,
     );
     expect(send).toHaveBeenNthCalledWith(2, { deploymentId: id });
@@ -2331,7 +2336,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     let response: Response;
     try {
       const pending = requestStoreUrls(modules);
-      await vi.waitFor(() => expect(reads.started).toBe(R2_CONCURRENCY));
+      await vi.waitFor(() => expect(reads.started).toBe(R2_CALLS_AWAITING_HEADERS));
       await vi.advanceTimersByTimeAsync(deploy.STORED_MODULE_CHECK_MS);
       expired = true;
       await vi.advanceTimersByTimeAsync(1000);
@@ -2342,7 +2347,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     }
     expect(response.status).toBe(200);
     expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
-    expect(reads.started).toBe(R2_CONCURRENCY);
+    expect(reads.started).toBe(R2_CALLS_AWAITING_HEADERS);
     expect(afterDeadline).toBe(0);
   });
 

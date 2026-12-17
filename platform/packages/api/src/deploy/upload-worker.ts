@@ -14,6 +14,7 @@ import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { SYSTEM_ACTOR } from '../project-audit.ts';
 import {
@@ -53,7 +54,7 @@ import {
   WORKER_UPLOAD_READ_AHEAD,
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
-  durableSnapshotDeadline,
+  durableSnapshotBudget,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
@@ -61,7 +62,7 @@ import {
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
-  workerUploadDeadline,
+  workerUploadBudget,
 } from '../worker-upload.ts';
 import type {
   TrackedStream,
@@ -118,7 +119,7 @@ function uploadFields(
   upload: TrackedStream & Readonly<{ length: number }>,
   watchdog: UploadWatchdog,
   attemptStart: number,
-  budgetEndsAt: number,
+  budget: InvocationBudget,
 ) {
   const progress = upload.progress();
   const timeout = watchdog.fired() ?? null;
@@ -133,7 +134,7 @@ function uploadFields(
     modules: progress.sourcesTotal,
     sourceWaitMs: progress.sourceWaitMs,
     sendMs: progress.doneAt === undefined ? null : progress.doneAt - attemptStart,
-    budgetRemainingMs: budgetEndsAt - Date.now(),
+    budgetRemainingMs: budget.remainingMs(),
   };
 }
 
@@ -258,8 +259,8 @@ export async function uploadDeploymentWorker(input: {
   readonly owner: ApiEnv['Variables']['user'];
   workerUploadUrl: string | undefined;
   workerUploaded: boolean;
-  /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
-  readonly deadline: number | undefined;
+  /** What is left for the uploads of a queued deployment run; undefined outside one. */
+  readonly budget: InvocationBudget | undefined;
 }) {
   const {
     markPhase,
@@ -612,7 +613,7 @@ export async function uploadDeploymentWorker(input: {
     projectId,
     deployment.id,
     manifest.workflows ?? [],
-    input.deadline,
+    input.budget?.endsAt,
   );
   const customDurableBindings = managedDurableObjectBindings(manifest);
   const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
@@ -703,7 +704,7 @@ export async function uploadDeploymentWorker(input: {
     }
     // The snapshot copies every module before the upload starts. Without its
     // own limit, a bundle of many modules held the step for longer than the run.
-    const snapshotLimit = durableSnapshotDeadline(input.deadline);
+    const snapshotBudget = durableSnapshotBudget(input.budget);
     emit({ event: 'snapshot', modules: workerFiles.length });
     await storeDurableObjectSnapshot(
       context.env,
@@ -735,7 +736,7 @@ export async function uploadDeploymentWorker(input: {
       },
       workerFiles,
       assetsByHash,
-      snapshotLimit,
+      snapshotBudget,
     );
     emit({ event: 'snapshot_done' });
   }
@@ -768,11 +769,11 @@ export async function uploadDeploymentWorker(input: {
   // a network error; all attempts together share WORKER_UPLOAD_BUDGET_MS, cut
   // short by the end of a queued deployment run. Another attempt starts only
   // when at least WORKER_UPLOAD_MIN_ATTEMPT_MS is left after its backoff.
-  const budgetEndsAt = workerUploadDeadline(input.deadline);
-  const runLimited = budgetEndsAt === input.deadline;
-  // When an attempt that reads the live release pack must end, so that one
-  // attempt from the store still fits.
-  const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
+  const budget = workerUploadBudget(input.budget);
+  const runLimited = budget.endsAt === input.budget?.endsAt;
+  // How long an attempt that reads the live release pack may send its body,
+  // so that one attempt from the store still fits.
+  const baseCutoff = budget.share(budget.remainingMs() - WORKER_UPLOAD_MIN_ATTEMPT_MS);
   // A release with custom Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
   // until one stores it. The pack is only a cache: a write that fails or
@@ -791,7 +792,7 @@ export async function uploadDeploymentWorker(input: {
         project,
         deployment.id,
         workerFiles,
-        Math.min(WORKER_UPLOAD_IDLE_MS, baseCutoff - Date.now()),
+        Math.min(WORKER_UPLOAD_IDLE_MS, baseCutoff.remainingMs()),
         logger,
       )
     : undefined;
@@ -826,13 +827,14 @@ export async function uploadDeploymentWorker(input: {
     const watchdog = uploadWatchdog(upload.progress, {
       idleMs: WORKER_UPLOAD_IDLE_MS,
       responseMs: WORKER_UPLOAD_RESPONSE_MS,
-      deadline: usesBase ? () => (sendingBase() ? baseCutoff : budgetEndsAt) : budgetEndsAt,
+      deadline: budget.signal,
+      sendBy: usesBase ? baseCutoff.signal : undefined,
     });
     // No retry once the attempts so far leave too little budget for another.
     const isFinal = () =>
       attempt === CF_RETRY.maxRetries ||
       watchdog.fired() === 'deadline' ||
-      budgetEndsAt - Date.now() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
+      budget.remainingMs() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
     let cfResponse: Response | undefined;
     let cfBody: string;
     // The fields of a transport failure this attempt hands to a retry.
@@ -876,7 +878,7 @@ export async function uploadDeploymentWorker(input: {
           baseDeploymentId: base.deploymentId,
           corrupt: packFailure.corrupt,
           err: packFailure.message,
-          ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+          ...uploadFields(upload, watchdog, attemptStart, budget),
         });
         throw packFailure;
       }
@@ -897,7 +899,7 @@ export async function uploadDeploymentWorker(input: {
         code: timedOut ? 'timeout' : 'transport',
         status: cfResponse?.status,
         err: cause instanceof Error ? cause.message : String(cause),
-        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+        ...uploadFields(upload, watchdog, attemptStart, budget),
       };
       // A 4xx stays final even when its body drops, unless it replays an
       // upload that was saved. Any other failure is retried.
@@ -960,7 +962,7 @@ export async function uploadDeploymentWorker(input: {
         status: cfResponse.status,
         bodyPreview: cfBody.slice(0, 500),
         ...(writesPack && { packStored }),
-        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+        ...uploadFields(upload, watchdog, attemptStart, budget),
       };
       // Only 5xx is retried. A 429 stays final: the install shares one API
       // token, and Cloudflare blocks it for minutes once it hits the limit.
@@ -992,7 +994,7 @@ export async function uploadDeploymentWorker(input: {
         latencyMs: Date.now() - attemptStart,
         code: 'cf_plain_text',
         bodyPreview: cfBody.slice(0, 100),
-        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+        ...uploadFields(upload, watchdog, attemptStart, budget),
       });
       if (isFinal()) {
         throw new Error(UNEXPECTED_UPLOAD_RESPONSE);
@@ -1017,7 +1019,7 @@ export async function uploadDeploymentWorker(input: {
   await retryWithBackoff(
     async (attempt) => {
       // A base attempt needs time before its cutoff.
-      if (liveBase && Date.now() >= baseCutoff) {
+      if (liveBase && baseCutoff.signal.aborted) {
         liveBase = undefined;
       }
       if (liveBase) {
@@ -1045,7 +1047,7 @@ export async function uploadDeploymentWorker(input: {
   );
   input.workerUploaded = true;
   await verifyManagedDurableObjectApplicationBindings(context.env, workerName, manifest, {
-    deadline: input.deadline,
+    budget: input.budget,
   });
 
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);

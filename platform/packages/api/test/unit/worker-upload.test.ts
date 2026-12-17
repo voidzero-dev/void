@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { getEventListeners } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { InvocationBudget } from '../../src/invocation-budget.ts';
 import {
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
@@ -11,10 +12,10 @@ import {
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
-  workerUploadDeadline,
+  workerUploadBudget,
   WorkerModuleIntegrityError,
   DURABLE_SNAPSHOT_BUDGET_MS,
-  durableSnapshotDeadline,
+  durableSnapshotBudget,
 } from '../../src/worker-upload.ts';
 import type { UploadProgress, WorkerModule } from '../../src/worker-upload.ts';
 
@@ -497,12 +498,12 @@ function progressAt(lastProgressAt: number, doneAt?: number): UploadProgress {
 }
 
 describe('uploadWatchdog', () => {
-  const limits = { idleMs: 60_000, responseMs: 120_000 };
+  const limits = { idleMs: 60_000, responseMs: 120_000, deadline: new AbortController().signal };
 
   it('keeps a slow upload that keeps moving', async () => {
     vi.useFakeTimers({ now: 0 });
     let progress = progressAt(0);
-    const watchdog = uploadWatchdog(() => progress, { ...limits, deadline: 480_000 });
+    const watchdog = uploadWatchdog(() => progress, limits);
     for (let at = 50_000; at <= 400_000; at += 50_000) {
       await vi.advanceTimersByTimeAsync(50_000);
       progress = progressAt(Date.now());
@@ -517,7 +518,7 @@ describe('uploadWatchdog', () => {
     vi.useFakeTimers({ now: 0, toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const { r2, modules } = storedModules([6, 6, 6], { hold: (key) => key === 'in/1' });
     const upload = workerUploadBody({}, modules);
-    const watchdog = uploadWatchdog(upload.progress, { ...limits, deadline: 480_000 });
+    const watchdog = uploadWatchdog(upload.progress, limits);
     const reader = upload.stream.getReader();
     const drained = (async () => {
       for (;;) {
@@ -555,7 +556,7 @@ describe('uploadWatchdog', () => {
     vi.useFakeTimers({ now: 0 });
     const { modules } = storedModules([6, 6]);
     const upload = workerUploadBody({}, modules);
-    const watchdog = uploadWatchdog(upload.progress, { ...limits, deadline: 480_000 });
+    const watchdog = uploadWatchdog(upload.progress, limits);
     const reader = upload.stream.getReader();
     await reader.read();
     await vi.advanceTimersByTimeAsync(60_000);
@@ -570,7 +571,7 @@ describe('uploadWatchdog', () => {
     vi.useFakeTimers({ now: 0 });
     const { modules } = storedModules([6, 6]);
     const upload = workerUploadBody({}, modules);
-    const watchdog = uploadWatchdog(upload.progress, { ...limits, deadline: 480_000 });
+    const watchdog = uploadWatchdog(upload.progress, limits);
     await vi.advanceTimersByTimeAsync(10_000);
     await readAll(upload.stream);
     expect(upload.progress().doneAt).toBe(10_000);
@@ -584,7 +585,10 @@ describe('uploadWatchdog', () => {
   it('aborts at the deadline even while the upload moves', async () => {
     vi.useFakeTimers({ now: 0 });
     let progress = progressAt(0);
-    const watchdog = uploadWatchdog(() => progress, { ...limits, deadline: 30_000 });
+    const watchdog = uploadWatchdog(() => progress, {
+      ...limits,
+      deadline: new InvocationBudget(30_000).signal,
+    });
     for (let i = 0; i < 2; i++) {
       await vi.advanceTimersByTimeAsync(10_000);
       progress = progressAt(Date.now());
@@ -596,9 +600,31 @@ describe('uploadWatchdog', () => {
     watchdog.dispose();
   });
 
+  it('ends at `sendBy` only while the body is being sent', async () => {
+    vi.useFakeTimers({ now: 0 });
+    let progress = progressAt(0);
+    const sending = uploadWatchdog(() => progress, {
+      ...limits,
+      sendBy: new InvocationBudget(30_000).signal,
+    });
+    const sent = uploadWatchdog(() => progressAt(0, 0), {
+      ...limits,
+      sendBy: new InvocationBudget(30_000).signal,
+    });
+    await vi.advanceTimersByTimeAsync(20_000);
+    progress = progressAt(Date.now());
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(sending.fired()).toBe('deadline');
+    expect(sent.signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(sent.fired()).toBe('response');
+    sending.dispose();
+    sent.dispose();
+  });
+
   it('leaves no timer behind once disposed', () => {
     vi.useFakeTimers({ now: 0 });
-    const watchdog = uploadWatchdog(() => progressAt(0), { ...limits, deadline: 480_000 });
+    const watchdog = uploadWatchdog(() => progressAt(0), limits);
     expect(vi.getTimerCount()).toBe(1);
     watchdog.dispose();
     expect(vi.getTimerCount()).toBe(0);
@@ -624,52 +650,56 @@ describe('readR2Bytes', () => {
   });
 });
 
-describe('workerUploadDeadline', () => {
+describe('workerUploadBudget', () => {
   it('gives the full budget outside a deployment run', () => {
     vi.useFakeTimers({ now: 1000 });
-    expect(workerUploadDeadline(undefined)).toBe(1000 + WORKER_UPLOAD_BUDGET_MS);
+    expect(workerUploadBudget(undefined).endsAt).toBe(1000 + WORKER_UPLOAD_BUDGET_MS);
   });
 
-  it('ends at the run deadline when that comes first', () => {
+  it('ends with the run when that comes first', () => {
     vi.useFakeTimers({ now: 1000 });
-    expect(workerUploadDeadline(1000 + 90_000)).toBe(1000 + 90_000);
-    expect(workerUploadDeadline(1000 + WORKER_UPLOAD_BUDGET_MS + 1)).toBe(
+    expect(workerUploadBudget(new InvocationBudget(90_000)).endsAt).toBe(1000 + 90_000);
+    expect(workerUploadBudget(new InvocationBudget(WORKER_UPLOAD_BUDGET_MS + 1)).endsAt).toBe(
       1000 + WORKER_UPLOAD_BUDGET_MS,
     );
   });
 
   it('refuses to start with less than one attempt left in the run', () => {
     vi.useFakeTimers({ now: 1000 });
-    expect(() => workerUploadDeadline(1000 + WORKER_UPLOAD_MIN_ATTEMPT_MS - 1)).toThrow(
-      WORKER_UPLOAD_OUT_OF_TIME,
-    );
-    expect(workerUploadDeadline(1000 + WORKER_UPLOAD_MIN_ATTEMPT_MS)).toBe(
+    expect(() =>
+      workerUploadBudget(new InvocationBudget(WORKER_UPLOAD_MIN_ATTEMPT_MS - 1)),
+    ).toThrow(WORKER_UPLOAD_OUT_OF_TIME);
+    expect(workerUploadBudget(new InvocationBudget(WORKER_UPLOAD_MIN_ATTEMPT_MS)).endsAt).toBe(
       1000 + WORKER_UPLOAD_MIN_ATTEMPT_MS,
     );
   });
 });
 
-describe('durableSnapshotDeadline', () => {
-  it('gives its own budget outside a deployment run', () => {
+describe('durableSnapshotBudget', () => {
+  it('gives its own budget outside a deployment run', async () => {
     vi.useFakeTimers({ now: 1000 });
-    expect(durableSnapshotDeadline(undefined)).toEqual({
-      deadline: 1000 + DURABLE_SNAPSHOT_BUDGET_MS,
-      timeout: new Error(
+    const budget = durableSnapshotBudget(undefined);
+    expect(budget.endsAt).toBe(1000 + DURABLE_SNAPSHOT_BUDGET_MS);
+    await vi.advanceTimersByTimeAsync(DURABLE_SNAPSHOT_BUDGET_MS);
+    expect(budget.signal.reason).toEqual(
+      new Error(
         `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
       ),
-    });
+    );
   });
 
-  it('leaves the Worker upload one attempt before the run deadline', () => {
+  it('leaves the Worker upload one attempt before the run ends', async () => {
     vi.useFakeTimers({ now: 1000 });
-    const runDeadline = 1000 + 200_000;
-    const limit = durableSnapshotDeadline(runDeadline);
-    expect(limit.deadline).toBe(runDeadline - WORKER_UPLOAD_MIN_ATTEMPT_MS);
-    expect(limit.timeout.message).toBe(
-      'The deployment reached its time limit while saving the release snapshot. Deploy again.',
+    const run = new InvocationBudget(200_000);
+    const budget = durableSnapshotBudget(run);
+    expect(budget.endsAt).toBe(run.endsAt! - WORKER_UPLOAD_MIN_ATTEMPT_MS);
+    // A snapshot that ends at its budget still lets the upload start.
+    await vi.advanceTimersByTimeAsync(200_000 - WORKER_UPLOAD_MIN_ATTEMPT_MS);
+    expect(budget.signal.reason).toEqual(
+      new Error(
+        'The deployment reached its time limit while saving the release snapshot. Deploy again.',
+      ),
     );
-    // A snapshot that ends at its deadline still lets the upload start.
-    vi.setSystemTime(limit.deadline);
-    expect(workerUploadDeadline(runDeadline)).toBe(runDeadline);
+    expect(workerUploadBudget(run).endsAt).toBe(run.endsAt);
   });
 });

@@ -1,36 +1,47 @@
-import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
+import { build } from 'vite';
 import { expect, it } from 'vite-plus/test';
 
+/** Bundles `contents`, whose `./` imports name files in `src`, and runs it in workerd. */
 async function runSnapshotWorker(contents: string) {
   const root = resolve(import.meta.dirname, '../../src');
-  const runtime = new Miniflare(
-    convertV4MiniflareOptions({
-      compatibilityDate: '2026-02-12',
-      compatibilityFlags: ['nodejs_compat'],
-      r2Buckets: ['RELEASES'],
-      modulesRoot: root,
-      modules: [
-        {
-          type: 'ESModule',
-          path: resolve(root, 'test.mjs'),
-          contents,
-        },
-        ...['worker-upload.ts', 'provisioning/durable-snapshot.ts'].map((name) => ({
-          type: 'ESModule' as const,
-          path: resolve(root, name),
-          contents: stripTypeScriptTypes(readFileSync(resolve(root, name), 'utf8')),
-        })),
-      ],
-    }),
-  );
+  const temporary = mkdtempSync(join(tmpdir(), 'void-durable-snapshot-'));
+  let runtime: Miniflare | undefined;
   try {
+    writeFileSync(join(temporary, 'worker.ts'), contents.replaceAll("from './", `from '${root}/`));
+    await build({
+      configFile: false,
+      logLevel: 'silent',
+      ssr: { noExternal: true },
+      build: {
+        ssr: join(temporary, 'worker.ts'),
+        outDir: temporary,
+        emptyOutDir: false,
+        target: 'esnext',
+        rollupOptions: {
+          external: [/^cloudflare:/, /^node:/],
+          output: { entryFileNames: 'worker.mjs', codeSplitting: false },
+        },
+      },
+    });
+    runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        modules: true,
+        compatibilityDate: '2026-02-12',
+        compatibilityFlags: ['nodejs_compat'],
+        r2Buckets: ['RELEASES'],
+        modulesRoot: temporary,
+        scriptPath: join(temporary, 'worker.mjs'),
+      }),
+    );
     const response = await runtime.dispatchFetch('http://localhost/');
     return await response.json();
   } finally {
-    await runtime.dispose();
+    await runtime?.dispose();
+    rmSync(temporary, { recursive: true, force: true });
   }
 }
 
@@ -74,7 +85,7 @@ export default {
 
 it('cancels the upstream asset reader when a restore stalls after receiving bytes', async () => {
   const result = await runSnapshotWorker(`
-import { readSnapshotAsset } from './provisioning/durable-snapshot.ts';
+import { readR2Bytes } from './worker-upload.ts';
 export default {
   async fetch() {
     const stalled = Promise.withResolvers();
@@ -85,7 +96,7 @@ export default {
       cancel() { canceled.resolve(true); },
     }, { highWaterMark: 0 });
     const controller = new AbortController();
-    const reading = readSnapshotAsset({ body, size: 2 }, controller.signal).catch(e => e.message);
+    const reading = readR2Bytes({ get: async () => ({ body, size: 2 }) }, 'asset', controller.signal).catch(e => e.message);
     await stalled.promise;
     controller.abort(new Error('restore deadline'));
     return Response.json({

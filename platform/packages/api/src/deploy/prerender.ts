@@ -1,5 +1,5 @@
+import { mapPool, within } from '@void/deploy-core/async';
 import { resolvePageTtl } from '@void/isr/core';
-import { abortable, uploadPool } from '../concurrency.ts';
 import type { DeployEvent, DeployManifest } from '../types.ts';
 
 /** Pages prewarmed by one deploy. Each costs a dispatch fetch and an R2 write. */
@@ -52,12 +52,12 @@ export function prerenderLimitError(
 /**
  * Renders and stores each target. A page that fails or exceeds
  * PRERENDER_PAGE_TIMEOUT_MS is skipped, and the pages still waiting at
- * `deadline` are skipped, since every page also renders on its first request.
+ * the end of the run (`runSignal`) are skipped, since every page also renders on its first request.
  * Reports progress and one warning that names the skipped pages.
  */
 export async function prewarmPages(input: {
   readonly targets: ReadonlyArray<PrerenderTarget>;
-  readonly deadline: number | undefined;
+  readonly runSignal: AbortSignal | undefined;
   readonly emit: (event: DeployEvent) => void;
   readonly prewarm: (target: PrerenderTarget, signal: AbortSignal) => Promise<void>;
   readonly onSkip?: (
@@ -67,10 +67,8 @@ export async function prewarmPages(input: {
   ) => void;
   readonly pageTimeoutMs?: number;
 }): Promise<void> {
-  const { targets, deadline, emit, prewarm } = input;
+  const { targets, runSignal, emit, prewarm } = input;
   const pageTimeoutMs = input.pageTimeoutMs ?? PRERENDER_PAGE_TIMEOUT_MS;
-  const runSignal =
-    deadline === undefined ? undefined : AbortSignal.timeout(Math.max(0, deadline - Date.now()));
   const timedOut: Array<string> = [];
   // "path: reason" for each page that failed.
   const failed: Array<string> = [];
@@ -79,31 +77,35 @@ export async function prewarmPages(input: {
   let reportedAt = Date.now();
 
   emit({ event: 'prerender', pages: targets.length });
-  await uploadPool(targets, PRERENDER_CONCURRENCY, async (target) => {
-    if (runSignal?.aborted) {
-      unstarted.push(target.pathname);
-      input.onSkip?.(target.pathname, 'deadline');
-      return;
-    }
-    const pageSignal = AbortSignal.timeout(pageTimeoutMs);
-    const signal = runSignal ? AbortSignal.any([pageSignal, runSignal]) : pageSignal;
-    try {
-      await abortable(prewarm(target, signal), signal);
-    } catch (err) {
-      if (signal.aborted) {
-        (pageSignal.aborted ? timedOut : unstarted).push(target.pathname);
-        input.onSkip?.(target.pathname, pageSignal.aborted ? 'timeout' : 'deadline', err);
-      } else {
-        failed.push(`${target.pathname}: ${err instanceof Error ? err.message : String(err)}`);
-        input.onSkip?.(target.pathname, 'error', err);
+  await mapPool(
+    targets,
+    async (target) => {
+      if (runSignal?.aborted) {
+        unstarted.push(target.pathname);
+        input.onSkip?.(target.pathname, 'deadline');
+        return;
       }
-    }
-    completed++;
-    if (completed < targets.length && Date.now() - reportedAt >= PRERENDER_PROGRESS_INTERVAL_MS) {
-      reportedAt = Date.now();
-      emit({ event: 'prerender', pages: targets.length, completed });
-    }
-  });
+      const pageSignal = AbortSignal.timeout(pageTimeoutMs);
+      const signal = runSignal ? AbortSignal.any([pageSignal, runSignal]) : pageSignal;
+      try {
+        await within(signal, () => prewarm(target, signal));
+      } catch (err) {
+        if (signal.aborted) {
+          (pageSignal.aborted ? timedOut : unstarted).push(target.pathname);
+          input.onSkip?.(target.pathname, pageSignal.aborted ? 'timeout' : 'deadline', err);
+        } else {
+          failed.push(`${target.pathname}: ${err instanceof Error ? err.message : String(err)}`);
+          input.onSkip?.(target.pathname, 'error', err);
+        }
+      }
+      completed++;
+      if (completed < targets.length && Date.now() - reportedAt >= PRERENDER_PROGRESS_INTERVAL_MS) {
+        reportedAt = Date.now();
+        emit({ event: 'prerender', pages: targets.length, completed });
+      }
+    },
+    { concurrency: PRERENDER_CONCURRENCY },
+  );
 
   const warning = skippedWarning(timedOut, failed, unstarted, pageTimeoutMs);
   if (warning) {

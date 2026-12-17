@@ -23,7 +23,7 @@ import {
   getProjectResources,
 } from '../db.ts';
 import type { Db } from '../db.ts';
-import { DEPLOYMENT_CUTOVER_MS } from '../deployment-execution.ts';
+import type { DeploymentRunBudget } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
@@ -77,7 +77,7 @@ import {
   commitCutoverLive,
   cutoverIntentKey,
   cutoverReadyKey,
-  hostRestoreDeadline,
+  hostRestoreBudget,
   parseCutoverMarker,
 } from './recovery.ts';
 import type { CutoverMarker, requireActiveDeployAccess } from './recovery.ts';
@@ -137,8 +137,8 @@ export async function publishWorkerDeployment(input: {
   readonly originalSources?: WorkerModule;
   readonly migrationsApplied: number;
   readonly finishOrphanSweep: () => Promise<void>;
-  /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
-  readonly deadline: number | undefined;
+  /** What a queued deployment run has left; undefined outside one. */
+  readonly budget: DeploymentRunBudget | undefined;
 }) {
   const {
     projectId,
@@ -339,7 +339,7 @@ export async function publishWorkerDeployment(input: {
 
     await prewarmPages({
       targets: prerenderPages,
-      deadline: input.deadline,
+      runSignal: input.budget?.uploads.signal,
       emit,
       onSkip: (pathname, reason, err) => {
         input.logger.warn('prerender', 'page_skipped', {
@@ -455,7 +455,7 @@ export async function publishWorkerDeployment(input: {
               ? await getDeployment(tx, lockedProject.active_deployment_id)
               : null,
           {
-            deadline: hostRestoreDeadline(Date.now(), input.deadline),
+            budget: hostRestoreBudget(input.budget?.cutover),
             owns: async () => {},
             onlyFrom: deployment.id,
           },
@@ -484,10 +484,9 @@ export async function publishWorkerDeployment(input: {
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   };
   // Host moves may run past the run's deadline, into time the application
-  // upload cannot spend. A large upload otherwise left the hosts too little
-  // time to start.
-  const cutoverDeadline =
-    input.deadline === undefined ? undefined : input.deadline + DEPLOYMENT_CUTOVER_MS;
+  // upload cannot spend (`cutover`). A large upload otherwise left the hosts
+  // too little time to start.
+  const cutover = input.budget?.cutover;
   input.currentStep = 'durable_objects';
   markPhase('durable_objects');
   const hostsStartedAt = Date.now();
@@ -505,7 +504,7 @@ export async function publishWorkerDeployment(input: {
       deployment.id,
       manifest,
       {
-        deadline: cutoverDeadline,
+        budget: cutover,
         resources: projectResources.filter((resource) => activeClasses.has(resource.binding_name)),
         beforeHost: assertOwnsCutover,
       },
@@ -516,8 +515,7 @@ export async function publishWorkerDeployment(input: {
   }
   // The routing switch's provider writes must leave compensation as long as
   // the host moves took, to move them back before the invocation ends.
-  const routingDeadline =
-    cutoverDeadline === undefined ? undefined : cutoverDeadline - (Date.now() - hostsStartedAt);
+  const routing = cutover?.share(cutover.remainingMs() - (Date.now() - hostsStartedAt));
   input.currentStep = 'routing_switch';
   markPhase('routing_switch');
   await withProjectCutoverFence(deployment.id, async (txDb, currentOwner) => {
@@ -558,7 +556,7 @@ export async function publishWorkerDeployment(input: {
       deployment.id,
       manifest,
       undefined,
-      routingDeadline,
+      routing?.endsAt,
     );
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;
