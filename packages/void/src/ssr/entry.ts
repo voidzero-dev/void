@@ -1,8 +1,9 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { join, relative } from 'pathslash';
 import { parseSync } from 'vite';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
+import { isSourceFile } from '../project/source-tree.ts';
 import { bindingNames, bindingResolver } from '../shared/ast-bindings.ts';
 import { asAstProgram, isIdentifier, moduleExportName } from '../shared/ast.ts';
 import type {
@@ -48,7 +49,7 @@ function resolveSingleEntry(
       relativePath: relative(root, join(paths.ssrDir, entryName)),
       absolutePath: join(paths.ssrDir, entryName),
     };
-    return existsSync(entry.absolutePath) ? [entry] : [];
+    return isSourceFile(entry.absolutePath) ? [entry] : [];
   });
 
   if (matches.length === 0) {

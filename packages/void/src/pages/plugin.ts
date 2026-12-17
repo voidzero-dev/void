@@ -1,9 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, Rolldown, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
 import type { RoutingConfig } from '../config.ts';
+import { onProjectChange } from '../project/index.ts';
+import { readProjectPages } from '../project/pages.ts';
+import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
@@ -19,7 +22,7 @@ import { hotPageModuleCode } from './page-hot.ts';
 import { assertLinkPrefetchValue, DEFAULT_CACHE_FOR } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
 import type { ClientRoutingRule } from './routing-rules.ts';
-import { componentExports, scanPages } from './scan.ts';
+import { componentExports } from './scan.ts';
 import { resolveStaticPageDataBuildOptions } from './static-data.ts';
 import type { StaticPageDataBuildOptions } from './static-data.ts';
 import type { PageDefinition, PageScanResult } from './types.ts';
@@ -290,7 +293,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       return false;
     }
     try {
-      const saved = componentExports(readFileSync(normalizedPath, 'utf8'), page.componentPath);
+      // The same analysis the next page scan reads, so the save is parsed once.
+      const saved = deriveFromSource(normalizedPath, 'page-exports', (source) =>
+        componentExports(source, page.componentPath),
+      );
       // A half-typed save keeps the last scan, and Vite's error overlay.
       return !saved.parseErrors && saved.clientProps !== Boolean(page.clientProps);
     } catch {
@@ -319,7 +325,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
   }
   async function rescanPages(): Promise<void> {
     pageScan = existsSync(pagesDir)
-      ? await scanPages(root, { pagesDir, environment: isDev ? 'dev' : 'prod' })
+      ? await readProjectPages(root, { pagesDir, environment: isDev ? 'dev' : 'prod' })
       : null;
   }
 
@@ -464,11 +470,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     },
 
     configureServer(server) {
-      async function handlePagesChange(
-        path: string,
-        event: 'add' | 'change' | 'unlink',
-      ): Promise<void> {
-        const normalizedPath = normalizePath(path);
+      onProjectChange(server, async ({ event, path: normalizedPath }) => {
         if (
           normalizedPath !== normalizedPagesDir &&
           !normalizedPath.startsWith(normalizedPagesDir + '/')
@@ -502,11 +504,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         if (reload) {
           server.environments.client?.hot.send({ type: 'full-reload' });
         }
-      }
-
-      server.watcher.on('add', (path) => handlePagesChange(path, 'add'));
-      server.watcher.on('change', (path) => handlePagesChange(path, 'change'));
-      server.watcher.on('unlink', (path) => handlePagesChange(path, 'unlink'));
+      });
     },
 
     configResolved(config) {

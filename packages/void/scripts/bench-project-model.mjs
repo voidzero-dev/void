@@ -28,10 +28,18 @@ const configLog = join(repo, 'playground-local', '.bench', `${framework}-${pageC
 // Count directory reads and Void's parses. A caller in Void's or an adapter's dist is Void's.
 const ownCode = /[\\/]packages[\\/](void|react|vue|svelte|solid)[\\/]dist[\\/]/;
 const counts = { readdir: 0, voidReaddir: 0, parse: 0, voidParse: 0 };
+// VOID_BENCH_TRACE=1 prints where each of Void's calls during a save comes from.
+const trace = process.env.VOID_BENCH_TRACE === '1';
+let tracing = false;
 function countCall(kind) {
   counts[kind] += 1;
-  if (ownCode.test(new Error().stack ?? '')) {
+  const stack = new Error().stack ?? '';
+  if (ownCode.test(stack)) {
     counts[kind === 'parse' ? 'voidParse' : 'voidReaddir'] += 1;
+    if (trace && tracing) {
+      const frames = stack.split('\n').filter((line) => ownCode.test(line));
+      console.error(`[${kind}]`, frames.slice(0, 4).join(' <- '));
+    }
   }
 }
 for (const name of ['readdirSync', 'readdir', 'opendirSync', 'opendir']) {
@@ -189,8 +197,10 @@ async function measureDev() {
     Object.assign(counts, { readdir: 0, voidReaddir: 0, parse: 0, voidParse: 0 });
     const evaluations = fs.existsSync(configLog) ? fs.readFileSync(configLog, 'utf8').length : 0;
     cpu = process.cpuUsage();
+    tracing = true;
     fs.writeFileSync(page, original.replace('Page 5', text));
     await settle(WINDOW_MS);
+    tracing = false;
     const used = process.cpuUsage(cpu);
     const measured = { ...counts };
     const configEvaluations =

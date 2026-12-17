@@ -1,5 +1,7 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
+import { listDirectoryFiles } from '../project/source-tree.ts';
+import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 
 export function assertFlatMigrationLayout(migrationsDir: string): void {
   if (!existsSync(migrationsDir)) {
@@ -24,16 +26,11 @@ export function assertFlatMigrationLayout(migrationsDir: string): void {
  * sorted by filename (lexicographic order).
  */
 export function collectMigrations(migrationsDir: string): Array<{ name: string; sql: string }> {
-  if (!existsSync(migrationsDir)) {
-    return [];
-  }
-
-  return readdirSync(migrationsDir)
+  return listDirectoryFiles(migrationsDir)
     .filter((f) => f.endsWith('.sql') && f !== 'seed.sql')
-    .sort()
     .map((name) => ({
       name,
-      sql: readFileSync(join(migrationsDir, name), 'utf8'),
+      sql: deriveFromSource(join(migrationsDir, name), 'migration-sql', (sql) => sql),
     }));
 }
 

@@ -1,8 +1,8 @@
 import { join } from 'pathslash';
-import { globSync } from 'tinyglobby';
+import { hasDotSegment, listSourceFiles } from '../project/source-tree.ts';
 import {
   COMMONJS_EXTENSIONS,
-  DECLARATION_GLOB,
+  isDeclarationFile,
   ROUTE_EXTENSIONS,
 } from '../shared/file-extensions.ts';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
@@ -23,7 +23,6 @@ export type WorkflowModule = {
 
 const WORKFLOW_EXTENSIONS = [...ROUTE_EXTENSIONS, ...COMMONJS_EXTENSIONS];
 const MODULE_PATTERN = new RegExp(`\\.(?:${WORKFLOW_EXTENSIONS.join('|')})$`);
-const MODULE_GLOB = `**/*.{${WORKFLOW_EXTENSIONS.join(',')}}`;
 
 const WORKFLOW_HELPERS = ['defineWorkflow', 'defineWorkflowEntrypoint'] as const;
 
@@ -57,10 +56,15 @@ export function cloudflareWorkflowName(resourceName: string, workerName?: string
 
 export function scanWorkflowModules(root: string): Array<WorkflowModule> {
   const directory = join(root, 'workflows');
-  const files = globSync(MODULE_GLOB, {
-    cwd: directory,
-    ignore: ['**/_*', '**/_*/**', '**/node_modules/**', DECLARATION_GLOB],
-  }).sort((a, b) => a.localeCompare(b));
+  const files = listSourceFiles(directory)
+    .filter(
+      (file) =>
+        MODULE_PATTERN.test(file) &&
+        !isDeclarationFile(file) &&
+        !hasDotSegment(file) &&
+        !file.split('/').some((segment) => segment.startsWith('_')),
+    )
+    .sort((a, b) => a.localeCompare(b));
   const modules: Array<WorkflowModule> = [];
   const seen = new Set<string>();
   for (const relativePath of files) {

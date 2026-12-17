@@ -1,11 +1,15 @@
-import { existsSync } from 'node:fs';
 import { join, dirname, basename, extname, toSlash } from 'pathslash';
-import { glob, globSync } from 'tinyglobby';
 import { parseSync } from 'vite';
 import { readConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
+import {
+  hasDotSegment,
+  isSourceDirectory,
+  isSourceFile,
+  listSourceFiles,
+} from '../project/source-tree.ts';
 import { isRouteEnabledForEnvironment, parseRouteFilename } from '../router/parse-filename.ts';
 import type { RouteEnvironment } from '../router/parse-filename.ts';
 import { compareRouteSpecificity } from '../router/route-order.ts';
@@ -368,23 +372,29 @@ export function pageFileEnvironment(relativePath: string): RouteEnvironment | nu
 }
 
 export function scanMisplacedPageMiddleware(pagesDir: string): Array<string> {
-  return globSync('**/_middleware.*', {
-    cwd: pagesDir,
-    ignore: ['**/_*/**/*'],
-  })
-    .filter((file) => DIRECTORY_MIDDLEWARE_FILES.has(basename(file)))
-    .sort();
+  return listSourceFiles(pagesDir).filter(
+    (file) =>
+      DIRECTORY_MIDDLEWARE_FILES.has(basename(file)) &&
+      !hasDotSegment(file) &&
+      !file
+        .split('/')
+        .slice(0, -1)
+        .some((segment) => segment.startsWith('_')),
+  );
 }
 
 export async function scanPages(root: string, options?: PageScanOptions): Promise<PageScanResult> {
   const trailingSlash = options?.trailingSlash ?? readConfig(root).routing?.trailingSlash;
   const pagesDir = options?.pagesDir ?? options?.paths?.pagesDir ?? readProjectPaths(root).pagesDir;
-  if (!existsSync(pagesDir)) {
+  if (!isSourceDirectory(pagesDir)) {
     return { pages: [], layouts: [], namedLayouts: [] };
   }
 
-  const pattern = `**/*.{${COMPONENT_EXTENSIONS.join(',')}}`;
-  const files = await glob(pattern, { cwd: pagesDir, absolute: false });
+  const files = listSourceFiles(pagesDir).filter(
+    (file) =>
+      !hasDotSegment(file) &&
+      COMPONENT_EXTENSIONS.some((extension) => file.endsWith(`.${extension}`)),
+  );
 
   const pages: Array<PageDefinition> = [];
   const layouts: Array<LayoutDefinition> = [];
@@ -406,7 +416,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
       }
       const componentId = file.slice(0, -ext.length);
       const serverPath = ROUTE_EXTENSIONS.map((ext) => `${componentId}.server.${ext}`).find(
-        (candidate) => existsSync(join(pagesDir, candidate)),
+        (candidate) => isSourceFile(join(pagesDir, candidate)),
       );
       if (
         boundary[3] ||
@@ -525,7 +535,7 @@ export async function scanPages(root: string, options?: PageScanOptions): Promis
     const serverBase = hasIslandSuffix ? file.replace(`.island${ext}`, '') : file.replace(ext, '');
     for (const serverExt of ROUTE_EXTENSIONS) {
       const candidate = `${serverBase}.server.${serverExt}`;
-      if (existsSync(join(pagesDir, candidate))) {
+      if (isSourceFile(join(pagesDir, candidate))) {
         serverPath = candidate;
 
         const metadata = deriveFromSource(join(pagesDir, candidate), 'page-server', (source) =>
