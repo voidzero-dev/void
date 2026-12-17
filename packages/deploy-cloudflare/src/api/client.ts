@@ -234,7 +234,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
         body = options.rawBody.body;
       }
       const fetcher = init.fetch ?? globalThis.fetch;
-      const response = await fetcher(target, { method, headers, body, signal });
+      const response = await fetcher(target.href, { method, headers, body, signal });
       const checked = (await init.inspectResponse?.(response, request)) ?? response;
       const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
