@@ -21,7 +21,7 @@ Each deployment first got its own controller Worker, Durable Object namespace an
   - an interrupted deploy, when recovery cleans up the candidate;
   - an interrupted cutover or rollback, when recovery replays the committed deployment, since `replayDeploymentCutover` makes the controller match it like every other external surface;
   - rollback itself, which points the controller at the target's image before it takes the project lock and back if it fails.
-- An ownership transfer leaves the controller bound to the previous owner until the next deploy. That deploy waits until the previous owner's runs have stopped, since their stops release slots in the previous owner's concurrency counter.
+- An ownership transfer rebinds the controller to the new owner, which restarts running containers. A run's stop releases its slot in the counter of the account the controller was bound to when it started, so before the upload the previous owner's slots for the controller are released; otherwise they'd be held forever, and project deletion would find a controller bound to an owner the project no longer has.
 - `SandboxControl` authorizes a controller when the live deployment, or a fresh prerender or cutover candidate, uses it. The identity props name the controller by the deployment that created it.
 - Retention, failed deploys and the cleanup sweep never delete the project's controller. Project deletion removes it, its container application and its snapshots.
 - Private previews still reject Sandbox apps, so the shared namespace never reaches one.

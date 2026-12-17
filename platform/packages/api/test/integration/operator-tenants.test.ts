@@ -24,6 +24,10 @@ import * as dbModule from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
 import { getProjectQueueName } from '../../src/naming.ts';
+import {
+  provisionSandboxController,
+  sandboxControllerWorkerName,
+} from '../../src/provisioning/sandbox-controller.ts';
 import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '../../src/proxy-token.ts';
 import {
   builds,
@@ -915,6 +919,85 @@ describe('operator tenant mutations', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({ blockers: [] });
+  });
+
+  test("moves the project's Sandbox controller to the new owner, so the project can still be deleted", async () => {
+    skipOrphanSweepDelay();
+    const owner = await createTestUser(env.db, 'sandbox-rebind-owner');
+    const target = await createTestUser(env.db, 'sandbox-rebind-target');
+    const project = await createTestProject(env.db, owner.id, 'sandbox-rebind');
+    const origin = await createTestDeployment(env.db, project.id, 'live');
+    const sandbox = {
+      bindingName: 'SANDBOX',
+      className: 'Sandbox',
+      containerName: 'void-sandbox',
+      image: 'registry.cloudflare.com/account/sandbox@sha256:' + 'a'.repeat(64),
+    };
+    await env.db
+      .update(deployments)
+      .set({
+        manifest: JSON.stringify({
+          type: 'worker',
+          sandbox: { ...sandbox, runtime: { protocol: 2, controller: origin.id } },
+        }),
+      })
+      .where(eq(deployments.id, origin.id));
+    await env.db
+      .update(projects)
+      .set({ sandbox_controller_deployment_id: origin.id, active_deployment_id: origin.id })
+      .where(eq(projects.id, project.id));
+    const cf = mockCfApi();
+    const controller = sandboxControllerWorkerName(project.id, origin.id);
+    await provisionSandboxController({
+      accountId: env.CF_ACCOUNT_ID,
+      apiToken: env.CF_API_TOKEN,
+      apiService: 'void-api',
+      counters: env.SANDBOX_CONCURRENCY_COUNTER,
+      identity: {
+        projectId: project.id,
+        deploymentId: origin.id,
+        userId: owner.id,
+        slug: project.slug,
+      },
+      sandbox,
+    });
+    const revoked: Array<[string, string, string]> = [];
+    const SANDBOX_CONCURRENCY_COUNTER = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        revokeDeployment: async (projectId: string, deploymentId: string) => {
+          revoked.push([name, projectId, deploymentId]);
+        },
+      }),
+    } as never;
+
+    const response = await req(
+      `/projects/${project.id}/owner`,
+      { userId: target.id },
+      { USAGE_COUNTER: captureUsageCounter([]), SANDBOX_CONCURRENCY_COUNTER },
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      convergence: { sandboxControllerComplete: true },
+    });
+    expect(
+      cf.state.hostScripts
+        .get(controller)
+        ?.bindings.find((binding) => binding.name === '__VOID_USER_ID')?.text,
+    ).toBe(target.id);
+    expect(revoked).toEqual([[`account:${owner.id}`, project.id, origin.id]]);
+
+    // Deleting the project before any other deploy removes the controller.
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${target.jwt}` },
+      }),
+      env,
+    );
+    expect(deleted.status).toBe(200);
+    expect(cf.state.hostScripts.has(controller)).toBe(false);
   });
 
   test('blocks transfer until a managed Sandbox controller finishes cleanup', async () => {

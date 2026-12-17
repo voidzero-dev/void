@@ -358,20 +358,9 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
   }
 
   /**
-   * Runs of a controller that haven't stopped. Their stop reaches the counter
-   * of the account the controller's binding names, so the API checks this
-   * before it binds the controller to another account.
+   * Called only after the API confirms every container for a deployment is
+   * gone, or before it rebinds the deployment's controller to another owner.
    */
-  async liveDeploymentRuns(projectId: string, deploymentId: string): Promise<number> {
-    return this.serialize(async () => {
-      const entries = await this.getEntries();
-      return deploymentEntryIds(entries, projectId, deploymentId).filter(
-        (id) => entries[id].stoppedAt === undefined,
-      ).length;
-    });
-  }
-
-  /** Called only after the API confirms every container for a deployment is gone. */
   async revokeDeployment(projectId: string, deploymentId: string): Promise<void> {
     const stoppedAt = Date.now();
     return this.serialize(async () => {

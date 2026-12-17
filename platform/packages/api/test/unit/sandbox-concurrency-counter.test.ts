@@ -280,19 +280,6 @@ describe('trusted Sandbox capacity and metering', () => {
     expect(await reserve('replacement', 'run', 3)).toEqual({ ok: true });
   });
 
-  it("counts one controller's runs that haven't stopped", async () => {
-    const { counter, reserve } = makeCounter();
-    const first = JSON.stringify(['p', 'deployment-a', 'instance-a']);
-    const second = JSON.stringify(['p', 'deployment-a', 'instance-b']);
-    await reserve(first, 'run-a', 3);
-    await reserve(second, 'run-b', 3);
-    await reserve(JSON.stringify(['p', 'deployment-b', 'instance']), 'run-c', 3);
-    expect(await counter.liveDeploymentRuns('p', 'deployment-a')).toBe(2);
-    await counter.stopped(first, 'run-a');
-    expect(await counter.liveDeploymentRuns('p', 'deployment-a')).toBe(1);
-    expect(await counter.liveDeploymentRuns('q', 'deployment-a')).toBe(0);
-  });
-
   it('does not adopt legacy tenant-controlled leases', async () => {
     const { data, reserve } = makeCounter();
     data.set('entries', { untrusted: { acquiredAt: START } });
