@@ -4,6 +4,7 @@ import {
   CloudflareApiError,
   CloudflareApiTimeoutError,
   apiPath,
+  cloudflareApiKeyAuth,
   cloudflareBearerAuth,
   createCloudflareApi,
   isDefinitiveCloudflareRefusal,
@@ -308,6 +309,41 @@ describe('streamed bodies', () => {
       expect(server.received).toEqual(['bucket bytes']);
     } finally {
       server.close();
+    }
+  });
+});
+
+describe('redirects', () => {
+  it('never follows one, so credentials stay with Cloudflare', async () => {
+    const elsewhere: Array<string | undefined> = [];
+    const other = createServer((request, response) => {
+      elsewhere.push(request.headers['x-auth-key']?.toString());
+      response.end('{}');
+    });
+    await new Promise<void>((resolve) => {
+      other.listen(0, '127.0.0.1', resolve);
+    });
+    const otherAddress = other.address();
+    const otherPort = typeof otherAddress === 'object' && otherAddress ? otherAddress.port : 0;
+    const redirecting = createServer((_request, response) => {
+      response.writeHead(302, { Location: `http://localhost:${otherPort}/steal` });
+      response.end();
+    });
+    await new Promise<void>((resolve) => {
+      redirecting.listen(0, '127.0.0.1', resolve);
+    });
+    const address = redirecting.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    try {
+      const api = createCloudflareApi({
+        auth: cloudflareApiKeyAuth({ email: 'user@example.com', key: 'global-key' }),
+        baseUrl: `http://127.0.0.1:${port}`,
+      });
+      await expect(api.request('GET', '/user')).rejects.toMatchObject({ status: 302 });
+      expect(elsewhere).toEqual([]);
+    } finally {
+      redirecting.close();
+      other.close();
     }
   });
 });

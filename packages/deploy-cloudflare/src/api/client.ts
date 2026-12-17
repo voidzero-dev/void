@@ -244,7 +244,16 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       const fetcher = init.fetch ?? globalThis.fetch;
       // Node's fetch refuses a stream body unless the request is marked half-duplex.
       const streamed = body instanceof ReadableStream ? { duplex: 'half' } : {};
-      const response = await fetcher(target.href, { method, headers, body, signal, ...streamed });
+      // Cloudflare's API never redirects, and fetch re-sends X-Auth-Key on a cross-origin
+      // redirect, so a redirect surfaces as a failed response instead of being followed.
+      const response = await fetcher(target.href, {
+        method,
+        headers,
+        body,
+        signal,
+        redirect: 'manual',
+        ...streamed,
+      });
       const checked = (await init.inspectResponse?.(response, request)) ?? response;
       const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
