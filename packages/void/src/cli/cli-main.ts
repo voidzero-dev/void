@@ -4,7 +4,7 @@
 import { takeColorFlags } from './color-flags.ts';
 
 const args = takeColorFlags(process.argv.slice(2));
-const LEGACY = new Set(['platform', 'project', 'db', 'email', 'gen', 'github']);
+const LEGACY = new Set(['platform', 'db', 'email', 'gen', 'github']);
 
 if (args[0] === '-v' || args[0] === '--version') {
   const { getOwnVersion } = await import('./agents.ts');

@@ -19,8 +19,6 @@ import type { RequestSecurity } from './project-security.ts';
 import { OPEN_PUBLIC_REQUEST_STATES } from './security-api-types.ts';
 import type { SecurityPublicRequest } from './security-api-types.ts';
 
-type ZeroTrustArgs = Exclude<ProjectZeroTrustArgs, { action: '' }>;
-
 export type ProjectZeroTrustDeps = {
   interactive?: boolean;
   confirm?: (message: string) => Promise<boolean>;
@@ -236,7 +234,7 @@ async function requestSecurity(
 }
 
 async function runBypass(
-  args: Extract<ZeroTrustArgs, { action: 'bypass' }>,
+  args: Extract<ProjectZeroTrustArgs, { action: 'bypass' }>,
   target: { client: PlatformClient; projectId: string; slug: string },
   deps: ProjectZeroTrustDeps,
 ): Promise<void> {
@@ -292,7 +290,7 @@ async function runBypass(
 
 export async function runProjectZeroTrustCommand(
   root: string,
-  args: ZeroTrustArgs,
+  args: ProjectZeroTrustArgs,
   deps: ProjectZeroTrustDeps = {},
 ): Promise<void> {
   if (!args.json) {
