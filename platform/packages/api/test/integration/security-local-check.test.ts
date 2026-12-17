@@ -30,6 +30,7 @@ import {
   securityBindings,
   securityOff,
   setProjectRule,
+  setProjectType,
 } from './security-fixtures.ts';
 
 const CF = '@cf/deepseek-ai/deepseek-v4.1-flash-1214';
@@ -144,6 +145,20 @@ describe('local checks (I12)', () => {
     await setProjectRule(env, project.id, 'always');
     const accepted = await call(path, owner.jwt, { body: tree().request });
     expect(accepted.status).toBe(201);
+  });
+
+  it('refuses a check of a static or SPA site, even with the Always rule', async () => {
+    await saveSecurityPolicy(env);
+    const { owner, project } = await setup();
+    await setProjectType(env, project.id, 'static');
+    await setProjectRule(env, project.id, 'always');
+    const res = await call(`/projects/${project.id}/security/checks`, owner.jwt, {
+      body: tree().request,
+    });
+    expect(res.status).toBe(409);
+    expect((await json(res)).message).toBe(
+      `${project.slug} is not scanned: a static or SPA site has no source code to scan.`,
+    );
   });
 
   it('a check is stored apart: it opens no finding, event or email and is no project scan', async () => {

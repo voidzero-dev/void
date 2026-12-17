@@ -14,6 +14,7 @@ import {
   deployments,
   platformSettings,
   projectMembers,
+  projects,
   projectSecuritySettings,
   projectZeroTrust,
   securityFindings,
@@ -91,6 +92,15 @@ export async function setProjectRule(
       target: projectSecuritySettings.project_id,
       set: { policy_override: override },
     });
+}
+
+/** Marks the project as a static or SPA site, as a static deploy going live does. */
+export async function setProjectType(
+  env: Db,
+  projectId: string,
+  type: 'void' | 'spa' | 'static' | 'framework',
+): Promise<void> {
+  await env.db.update(projects).set({ type }).where(eq(projects.id, projectId));
 }
 
 /** The stored policy row as it is, or undefined when none is saved. */

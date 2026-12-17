@@ -24,6 +24,14 @@
     "./visit-analytics": {
       "types": "./dist/visit-analytics.d.mts",
       "import": "./dist/visit-analytics.mjs"
+    },
+    "./platform-headers": {
+      "types": "./dist/platform-headers.d.mts",
+      "import": "./dist/platform-headers.mjs"
+    },
+    "./void-header-strip": {
+      "types": "./dist/void-header-strip.d.mts",
+      "import": "./dist/void-header-strip.mjs"
     }
   },
   "publishConfig": {

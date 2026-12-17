@@ -356,3 +356,72 @@ describe('private SandboxControl authority', () => {
     expect(mocks.authority).not.toHaveBeenCalled();
   });
 });
+
+describe('SandboxControl with the outbound network policy', () => {
+  const actions = ['reserve', 'started', 'heartbeat'] as const;
+  // How a controller reports internet access on each admission call.
+  const admit = (control: SandboxControl, action: (typeof actions)[number], internet?: boolean) =>
+    action === 'started'
+      ? control.started('instance', 'run', false, internet)
+      : control[action]('instance', 'run', internet);
+
+  it.each(actions)(
+    'refuses a %s from a controller that does not report internet access',
+    async (action) => {
+      const { control, counter, env } = setup();
+      Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+      expect(await admit(control, action)).toEqual({ ok: false, reason: 'redeploy' });
+      expect(counter[action]).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(actions)('refuses a %s for a Sandbox with internet access', async (action) => {
+    const { control, counter, env } = setup();
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await admit(control, action, true)).toEqual({
+      ok: false,
+      reason: 'internet_disabled',
+    });
+    expect(counter[action]).not.toHaveBeenCalled();
+  });
+
+  it.each(actions)('admits a %s for a Sandbox without internet access', async (action) => {
+    const { control, counter, env } = setup();
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await admit(control, action, false)).toEqual({ ok: true });
+    expect(counter[action]).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(actions)('admits every %s as before while the policy is off', async (action) => {
+    const { control, counter } = setup();
+    for (const internet of [undefined, true, false]) {
+      expect(await admit(control, action, internet)).toEqual({ ok: true });
+    }
+    expect(counter[action]).toHaveBeenCalledTimes(3);
+  });
+
+  it('checks internet access on a start that reuses its reservation', async () => {
+    const { control, counter, env } = setup();
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await control.started('instance', 'run', true)).toEqual({
+      ok: false,
+      reason: 'redeploy',
+    });
+    expect(await control.started('instance', 'run', true, true)).toEqual({
+      ok: false,
+      reason: 'internet_disabled',
+    });
+    expect(counter.started).not.toHaveBeenCalled();
+    expect(await control.started('instance', 'run', true, false)).toEqual({ ok: true });
+    expect(counter.started).toHaveBeenCalledOnce();
+  });
+
+  it('still refuses an unauthorized controller first', async () => {
+    const { control, env } = setup({});
+    Object.assign(env, { PLATFORM_OUTBOUND_POLICY: 'on' });
+    expect(await control.reserve('instance', 'run', false)).toEqual({
+      ok: false,
+      reason: 'unavailable',
+    });
+  });
+});

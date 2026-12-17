@@ -120,6 +120,8 @@ describe('outbound network policy Worker configs', () => {
       ]);
     }
     expect(tailVars(configs)).not.toHaveProperty('PLATFORM_OUTBOUND_DENY');
+    // Sandbox admission stays as before.
+    expect(configs.api.vars).not.toHaveProperty('PLATFORM_OUTBOUND_POLICY');
   });
 
   it('keeps the existing call shape, without a workers.dev subdomain, while the policy is off', () => {
@@ -187,5 +189,7 @@ describe('outbound network policy Worker configs', () => {
       'void-example-email-gateway.account.workers.dev',
       'intranet.example.com',
     ]);
+    // The API refuses Sandbox internet access only while this is set.
+    expect((configs.api.vars as Record<string, string>).PLATFORM_OUTBOUND_POLICY).toBe('on');
   });
 });

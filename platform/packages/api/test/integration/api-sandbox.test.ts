@@ -455,6 +455,8 @@ describe('per-deploy sandbox integration', () => {
       .update(deployments)
       .set({ retained: false, status: 'failed' })
       .where(eq(deployments.id, deploymentId));
+    // Eviction deletes the deployment's Worker before its controller.
+    cf.state.hostScripts.delete(`user-${project.slug}-${deploymentId}`);
 
     // The project's controller outlives the deployment that created it.
     await retrySandboxControllerCleanup(env.db, env);
@@ -860,6 +862,12 @@ describe('per-deploy sandbox integration', () => {
     expect(Array.from(cf.state.containerApps.values()).map((a) => a.name)).toEqual([
       v1ContainerName,
     ]);
+    // The tenant Worker still binds the controller when teardown deletes it.
+    expect(
+      cf.state.hostScripts
+        .get(`user-${project.slug}-${done2!.deployment}`)
+        ?.bindings.find((binding) => binding.name === '__VOID_SANDBOX')?.service,
+    ).toBe(sandboxControllerWorkerName(project.id, v1Id));
 
     // Tear down the project.
     const delRes = await app.fetch(
@@ -923,6 +931,39 @@ describe('per-deploy sandbox integration', () => {
     expect(deleted.status).toBe(200);
     expect(cf.state.hostScripts.has(controller)).toBe(false);
     expect(cf.state.containerApps.size).toBe(0);
+  });
+
+  it('logs the message of a teardown error it returns as a 500', async () => {
+    skipOrphanSweepDelay();
+    const user = await createTestUser(env.db, 'sb-td-error-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-td-error');
+    mockCfApi({
+      deleteWorker: (url) =>
+        url.includes('/workers/scripts/void-sb-')
+          ? Response.json(
+              { success: false, errors: [{ code: 10_013, message: 'upstream unavailable' }] },
+              { status: 503 },
+            )
+          : new Response('ok'),
+    });
+    expect(getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt)))).toBeDefined();
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const deleted = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+
+    expect(deleted.status).toBe(500);
+    expect(logged).toHaveBeenCalledWith(
+      '[api] unhandled error:',
+      'Error',
+      'Sandbox controller deletion failed (HTTP 503). upstream unavailable',
+      expect.any(Error),
+    );
   });
 
   // ----------------------------------------------------------------------
@@ -1676,4 +1717,53 @@ describe('project Sandbox controller', () => {
     expect(cf.state.hostScripts.has(candidate)).toBe(false);
     expect(controllerImage(cf, controller)).toBe(IMAGE_B);
   }, 30_000);
+
+  it('records that deployments served by a reinstalled project controller report internet access', async () => {
+    const user = await createTestUser(env.db, 'sb-protocol-user', 'github', undefined, 'solo');
+    const project = await createTestProject(env.db, user.id, 'sb-protocol');
+    mockCfApi();
+    const deployed = async () => {
+      const done = getDoneEvent(await readAllEvents(await deploy(project.id, user.jwt)));
+      expect(done).toBeDefined();
+      return done!.deployment;
+    };
+    const setProtocol = (deploymentId: string, protocol: number) =>
+      env.db
+        .update(deployments)
+        .set({ admission_protocol: protocol })
+        .where(eq(deployments.id, deploymentId));
+    const protocols = async () =>
+      Object.fromEntries(
+        (
+          await env.db
+            .select({ id: deployments.id, protocol: deployments.admission_protocol })
+            .from(deployments)
+            .where(eq(deployments.project_id, project.id))
+        ).map((row) => [row.id, row.protocol]),
+      );
+    const warnings = async () => {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deployments`, {
+          headers: { Authorization: `Bearer ${user.jwt}` },
+        }),
+        { ...env, PLATFORM_OUTBOUND_POLICY: 'on' },
+      );
+      return (await response.json<{ warnings?: Array<string> }>()).warnings;
+    };
+
+    // A deployment from before controllers reported internet access.
+    const first = await deployed();
+    await setProtocol(first, 3);
+    expect(await warnings()).toHaveLength(1);
+    // The next deploy reinstalls the project's controller with current code.
+    const second = await deployed();
+    expect(await protocols()).toEqual({ [first]: 4, [second]: 4 });
+
+    // So does a rollback. A deployment refused before protocol 3 stays refused.
+    await setProtocol(first, 3);
+    await setProtocol(second, 2);
+    expect((await rollback(project.id, user.jwt, first)).status).toBe(200);
+    expect(await protocols()).toEqual({ [first]: 4, [second]: 2 });
+    expect(await warnings()).toBeUndefined();
+  });
 });

@@ -14,6 +14,8 @@ import { OperatorError } from './common.ts';
 import { PLATFORM_WORKERS, getScriptName, getWorkerByName } from './platform-workers.ts';
 import type { PlatformEnv } from './platform-workers.ts';
 
+const RELEASE_TAG = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+
 function requireHostedPlatform(env: ApiEnv['Bindings']) {
   if (env.PLATFORM_INSTALLATION_ID) {
     throw new OperatorError(
@@ -132,8 +134,19 @@ export async function prepareWorkerRollback(
   }
   const scriptName = getScriptName(worker, environment);
   const { items } = await listWorkerVersions(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, scriptName);
-  if (!items.some((version) => version.id === versionId)) {
+  const version = items.find((item) => item.id === versionId);
+  if (!version) {
     throw new OperatorError(404, `Version ${versionId} was not found for ${scriptName}.`);
+  }
+  // Record 0103's rollback floor. Projects deployed since the header strip trust dispatch to delete
+  // forged asserted headers. Deploys tag dispatch versions with the release from then on, so an
+  // untagged one predates the strip. One a secret change created may be untagged too, which this
+  // refuses to be safe.
+  if (worker.name === 'dispatch' && !RELEASE_TAG.test(version.annotations?.['workers/tag'] ?? '')) {
+    throw new OperatorError(
+      409,
+      `Dispatch version ${versionId} has no platform release tag, so it may predate stripping forged Void- headers, which deployed projects now rely on. Choose a tagged version, or roll forward.`,
+    );
   }
   return { worker, scriptName, versionId };
 }

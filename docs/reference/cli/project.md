@@ -137,7 +137,7 @@ Your severity override persists across scans. Lowering a high or critical findin
 
 ### Check local changes or scan a deployment
 
-Run `check` from the app directory to review code before deploying. Run `scan` to review the live deployment. While a large app is still reviewed in parts, `scan` without `--client-assets` reviews its next part, up to 25 files.
+Run `check` from the app directory to review code before deploying. Run `scan` to review the live deployment. While a large app is still reviewed in parts, `scan` without `--client-assets` reviews its next part, up to 25 files. A static or SPA site has no source code, so both commands refuse it.
 
 ```sh
 void project security check

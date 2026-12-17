@@ -1,6 +1,6 @@
 {
-  "id": "3f570639-84fe-407c-8725-91154b8c4f51",
-  "prevId": "e9f2927d-3127-4d28-8e6b-46826c535905",
+  "id": "028d6267-9553-4e09-99d4-f3a05f25b3fb",
+  "prevId": "3f570639-84fe-407c-8725-91154b8c4f51",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -4093,6 +4093,23 @@
           "primaryKey": false,
           "notNull": true,
           "default": "now()"
+        },
+        "seq": {
+          "name": "seq",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true,
+          "identity": {
+            "type": "always",
+            "name": "project_audit_events_seq",
+            "schema": "public",
+            "increment": "1",
+            "startWith": "1",
+            "minValue": "1",
+            "maxValue": "9223372036854775807",
+            "cache": "1",
+            "cycle": false
+          }
         }
       },
       "indexes": {
@@ -4112,7 +4129,7 @@
               "nulls": "last"
             },
             {
-              "expression": "id",
+              "expression": "seq",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

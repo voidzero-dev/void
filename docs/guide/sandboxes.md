@@ -9,7 +9,7 @@ Use a Cloudflare Sandbox to run commands, work with files, and connect to server
 
 ## Requirements
 
-Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Run Docker for local development and direct deployments that build an image. A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
+Cloudflare deployments require [Workers Paid](https://dash.cloudflare.com/?to=/:account/workers/plans) and Containers access. Direct deployments that build an image need Docker. Locally, `void dev` runs without Docker, but sandboxes need it; see [Local development](#local-development). A team platform's runtime token needs Account / Containers: Edit and Account / Cloudchamber: Edit.
 
 ## Run a command
 
@@ -28,6 +28,24 @@ export const POST = defineHandler(async (c) => {
 ```
 
 Importing from `void/sandbox` enables the required resources. Local development, direct Cloudflare deployments, and team platforms share the same runtime API.
+
+## Local development
+
+Sandboxes run in a container that `void dev` builds with Docker. Start Docker before the dev server to use them.
+
+Without Docker, `void dev` still starts, and the rest of the app works as usual, so you can work on other routes and run its tests. The dev server prints this at startup:
+
+```txt
+[void] Docker isn't running, so sandboxes are unavailable. Start Docker and restart the dev server to use them.
+```
+
+Each `getSandbox()` call then rejects with `SandboxUnavailableError`:
+
+```txt
+SandboxUnavailableError: Docker isn't running, so sandboxes are unavailable in the dev server. Start Docker and restart the dev server.
+```
+
+Start Docker and restart the dev server to use sandboxes again.
 
 ## Runtime API
 
@@ -72,6 +90,8 @@ export const GET = defineHandler(async (c) => {
 Managed WebSockets need an upgraded platform and a fresh deployment. Upgrade the platform with `void platform upgrade`, then redeploy the app. Until then, a platform that hasn't been upgraded answers WebSocket upgrades with a plain `404 Not found` response, and deployments made before the upgrade reject them with `SandboxUnavailableError`.
 
 `getSandbox()` options include `inactivityTimeoutMs` (default ten minutes, maximum six hours), `enableInternet` (default `false`), string `labels`, and [`snapshot`](#snapshots). Internet access, labels and snapshots take effect on the next container start. `binding` selects a custom native binding; managed platforms use the configured binding.
+
+A Void platform can turn off Sandbox internet access with its [outbound network policy](./platform/administration/operations.md#outbound-sandboxes). On such a platform, calls to a Sandbox started with `enableInternet: true` reject with `SandboxUnavailableError`. Start it without `enableInternet`. If the platform turned the policy on after your last deploy, your Sandboxes are refused until you redeploy, and `void project status` says so.
 
 For code that runs on both deployment targets, use `getSandbox()`. Direct access through `c.env.SANDBOX` is available only on local and native Cloudflare deployments.
 

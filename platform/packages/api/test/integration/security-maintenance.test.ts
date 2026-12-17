@@ -17,6 +17,7 @@ import {
   saveSecurityPolicy,
   securityBindings,
   setProjectRule,
+  setProjectType,
   storedLiveProject,
 } from './security-fixtures.ts';
 
@@ -98,6 +99,46 @@ it('sweeps, backfills and catches up only projects with the Always rule under Se
     .from(securityScans)
     .where(ne(securityScans.status, 'skipped'));
   expect(rows).toEqual([{ project: chosen.project.id, trigger: 'sweep' }]);
+});
+
+// A static or SPA site has no source code: no sweep, backfill or exposure scan reaches it.
+it('leaves static and SPA sites out of sweeps, backfill and exposure catch-up', async () => {
+  await saveSecurityPolicy(env, {
+    mode: 'public',
+    entitlement: freshEntitlement(),
+    sweeps: { on: true, everyDays: 30 },
+  });
+  const worker = await storedLiveProject(env, 'worker-app');
+  const site = await storedLiveProject(env, 'static-site');
+  await setProjectType(env, site.project.id, 'static');
+  await setProjectRule(env, site.project.id, 'always');
+  // Skipped while protected and now public: a Worker app would get an exposure scan.
+  const exposed = await storedLiveProject(env, 'exposed-spa');
+  await setProjectType(env, exposed.project.id, 'spa');
+  await insertSecurityScan(env, exposed.project.id, exposed.deployment.id, {
+    status: 'skipped',
+    status_reason: 'protected',
+  });
+  expect(await previewSecurityBackfill(env.db)).toMatchObject({
+    projects: 1,
+    slugs: ['worker-app'],
+  });
+
+  cloudflare();
+  const report = await runSecurityMaintenance(onEnv(), env.db, Date.now(), {
+    controller: { start: async () => ({ ok: true }), cancel: async () => {} },
+    forget: async () => 0,
+    poke: async () => {},
+    probe: async () => {},
+    reapCopies: async () => 0,
+    gatewayCosts: async () => 0,
+  });
+  expect(report).toMatchObject({ sweepsQueued: 1 });
+  const rows = await env.db
+    .select({ project: securityScans.project_id, trigger: securityScans.trigger })
+    .from(securityScans)
+    .where(ne(securityScans.status, 'skipped'));
+  expect(rows).toEqual([{ project: worker.project.id, trigger: 'sweep' }]);
 });
 
 // The reaper stops the container sooner than its hard cap; a refused stop is logged, not dropped.

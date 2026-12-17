@@ -595,6 +595,10 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
   protected get entrypoint(): Array<string> | undefined {
     return undefined;
   }
+  /** Whether the next container start has internet access. */
+  protected get enableInternet(): boolean {
+    return this.#options.enableInternet ?? false;
+  }
   protected get image(): string {
     return this.container.images.default;
   }
@@ -628,7 +632,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       this.container.start({
         ...(snapshot ? { containerSnapshot: { id: snapshot } } : { image: this.image }),
         instance: this.instanceType,
-        enableInternet: this.#options.enableInternet ?? false,
+        enableInternet: this.enableInternet,
         labels: this.#options.labels,
         ...(this.entrypoint ? { entrypoint: this.entrypoint } : {}),
       });

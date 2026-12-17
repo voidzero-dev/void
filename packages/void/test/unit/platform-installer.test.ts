@@ -3139,6 +3139,30 @@ describe('platform installer', () => {
     expect(connection.queries).not.toContain('ROLLBACK');
   });
 
+  it('applies each migration in one round trip and records them together', async () => {
+    const database = readPlatformRuntimeManifest().database;
+    const connection = migrationConnection();
+
+    await preparePlatformDatabaseConnection(
+      connection,
+      getPlatformRuntimeDirectory(),
+      database,
+      null,
+      false,
+    );
+
+    const transaction = connection.queries.slice(
+      connection.queries.indexOf('BEGIN'),
+      connection.queries.indexOf('COMMIT') + 1,
+    );
+    // BEGIN, the history schema, its table, the recheck, one query per
+    // migration, the history insert and COMMIT.
+    expect(transaction).toHaveLength(database.migrations.length + 7);
+    expect(connection.rows.map((row) => row.hash)).toEqual(
+      database.migrations.map((migration) => migration.sha256),
+    );
+  });
+
   it.each([
     {
       sourceVersion: '0.22.0',
@@ -4448,8 +4472,9 @@ describe('platform installer', () => {
           deployedTrafficStates.push(
             (config.vars as Record<string, unknown>).PLATFORM_TRAFFIC_STATE,
           );
+          // The create carries the secrets; later versions keep them.
           if (String(config.name).endsWith('-api')) {
-            captured.apiSecrets = secrets;
+            captured.apiSecrets ??= secrets;
           }
         },
         prepareDatabase,
@@ -5693,6 +5718,40 @@ describe('platform installer', () => {
     });
   });
 
+  // Record 0103: the new API deploys projects trusting dispatch to strip asserted headers, so
+  // nothing may deploy or serve while the old dispatch still runs.
+  it('pauses traffic for an upgrade that crosses the Void header strip', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    expect(upgraded.manifest.safetyProtocols.headerStrip).toBe(1);
+    const beforeStrip = {
+      ...upgraded.manifest,
+      safetyProtocols: { ...upgraded.manifest.safetyProtocols, headerStrip: 0 as const },
+    };
+    const events: Array<string> = [];
+    const result = await installPlatform(upgradedPlan, secrets, beforeStrip, {
+      acquireDatabaseLifecycleLock,
+      claimDatabase,
+      client: {
+        ...upgradeClient,
+        putKvValue: async (_account, _namespace, key) => {
+          events.push(`put:${key}`);
+        },
+      },
+      deployWorker: async (config) => {
+        events.push(`deploy:${String(config.name)}`);
+      },
+      prepareDatabase,
+      revalidateBeforeWorkerDeploy: async () => {},
+      runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+      verifyHealth: async () => {},
+    });
+
+    const pause = events.indexOf(`put:${PLATFORM_DISABLED_KEY}`);
+    expect(pause).toBeGreaterThan(-1);
+    expect(pause).toBeLessThan(events.findIndex((event) => event.startsWith('deploy:')));
+    expect(result.manifest.safetyProtocols.headerStrip).toBe(1);
+  });
+
   it('resumes an interrupted Worker secret rotation and commits the next one', async () => {
     const {
       directory,
@@ -5814,7 +5873,7 @@ describe('platform installer', () => {
       resumedWorkerSecrets,
       {
         ...sourceManifest,
-        safetyProtocols: { sandboxDrain: 0 },
+        safetyProtocols: { sandboxDrain: 0, headerStrip: 0 },
         steps: interruptedManifest.steps,
       },
       {
@@ -5844,7 +5903,7 @@ describe('platform installer', () => {
       },
     );
     expect(emptyCoreUpgrade.waitingForSandboxDrain).toBe(false);
-    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3 });
+    expect(emptyCoreUpgrade.manifest.safetyProtocols).toEqual({ sandboxDrain: 3, headerStrip: 1 });
     expect(emptyCoreUpgrade.manifest.deployment).toMatchObject({
       schemaVersion: 3,
       authentication: { configurable: true, providers: ['google', 'oidc'] },
@@ -5921,7 +5980,7 @@ describe('platform installer', () => {
     const waitingForSandboxDrain = await installPlatform(
       upgradedPlan,
       secrets,
-      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0 } },
+      { ...sourceManifest, safetyProtocols: { sandboxDrain: 0, headerStrip: 0 } },
       {
         acquireDatabaseLifecycleLock,
         claimDatabase,
@@ -6172,7 +6231,7 @@ describe('platform installer', () => {
                     : database,
                 safetyProtocols:
                   reason === 'unsupported Sandbox protocol'
-                    ? { sandboxDrain: 0 }
+                    ? { sandboxDrain: 0, headerStrip: 1 }
                     : runtime.manifest.safetyProtocols,
               },
             },
@@ -6742,7 +6801,7 @@ describe('platform installer', () => {
     const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
     const legacyDisabled = {
       ...setInstallationDesiredState(upgraded.manifest, 'disabled', '2026-09-14T00:00:03.500Z'),
-      safetyProtocols: { sandboxDrain: 0 as const },
+      safetyProtocols: { sandboxDrain: 0 as const, headerStrip: 0 as const },
       status: 'disabled' as const,
     };
     const disabledLegacyUpgrade = await installPlatform(upgradedPlan, secrets, legacyDisabled, {
@@ -7267,8 +7326,10 @@ describe('platform installer', () => {
             action.key === 'api-worker' ? { ...action, action: 'reuse', id: action.name } : action,
           );
       },
-      revalidateBeforeWorkerDeploy: async (_manifest, action) => {
-        replannedActions.push(`${action.key}:${action.action}`);
+      revalidateBeforeWorkerDeploy: async (_manifest, actions) => {
+        for (const action of actions) {
+          replannedActions.push(`${action.key}:${action.action}`);
+        }
       },
       verifyHealth: async () => {},
     });
@@ -7331,7 +7392,13 @@ function migrationConnection(
       } else if (sql.includes('CREATE TABLE IF NOT EXISTS "drizzle"."__drizzle_migrations"')) {
         relationExists = true;
       } else if (sql.includes('INSERT INTO "drizzle"."__drizzle_migrations"')) {
-        rows.push({ created_at: values?.[1], hash: values?.[0], id: rows.length + 1 });
+        for (let index = 0; index < (values?.length ?? 0); index += 2) {
+          rows.push({
+            created_at: values?.[index + 1],
+            hash: values?.[index],
+            id: rows.length + 1,
+          });
+        }
       } else if (failSql && sql.includes(failSql)) {
         throw new Error('migration failed');
       }
