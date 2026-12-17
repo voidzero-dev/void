@@ -1,14 +1,24 @@
 import type { ParsedBuildOutputWorkerConfig } from '@cloudflare/config';
+import type {
+  CloudflareUnsafeWorkerBinding,
+  CloudflareWorkerBinding,
+} from '@void/deploy-cloudflare/api';
 
 /** A binding in cf's Build Output, already validated by `@cloudflare/config`. */
 type BuildOutputBinding = NonNullable<ParsedBuildOutputWorkerConfig['env']>[string];
 type UnsafeBuildOutputBinding = Extract<BuildOutputBinding, { type: `unsafe:${string}` }>;
 type KnownBuildOutputBinding = Exclude<BuildOutputBinding, UnsafeBuildOutputBinding>;
 
-/** A binding in the Workers upload metadata. */
-export type CloudflareUploadBinding = { name: string; type: string } & Record<string, unknown>;
+/**
+ * A binding in the Workers upload metadata: one of the shared binding model, or a cf
+ * `unsafe:` binding passed through as written.
+ */
+export type CloudflareUploadBinding = CloudflareWorkerBinding | CloudflareUnsafeWorkerBinding;
 
-function isUnsafeBinding(binding: BuildOutputBinding): binding is UnsafeBuildOutputBinding {
+/** Whether a Build Output binding is cf's `unsafe:` escape hatch, sent as written. */
+function isUnsafeBuildOutputBinding(
+  binding: BuildOutputBinding,
+): binding is UnsafeBuildOutputBinding {
   return binding.type.startsWith('unsafe:');
 }
 
@@ -25,7 +35,7 @@ function snakeCase(key: string): string {
 }
 
 /**
- * The upload metadata cf sends for a Build Output binding. cf does not export this conversion,
+ * The upload binding cf sends for a Build Output binding. cf does not export this conversion,
  * so this mirrors its `createWorkerUploadForm` after `@cloudflare/config`'s
  * `convertToWranglerConfig`. The switch is exhaustive over `@cloudflare/config`'s binding union,
  * so a new binding type fails type checking when the pinned dependency is updated instead of
@@ -36,7 +46,7 @@ export function cloudflareUploadBinding(
   binding: BuildOutputBinding,
   workerName: string,
 ): CloudflareUploadBinding {
-  if (isUnsafeBinding(binding)) {
+  if (isUnsafeBuildOutputBinding(binding)) {
     // `dev` configures only local development.
     const { type, dev: _dev, ...fields } = binding;
     return { ...fields, name, type: type.slice('unsafe:'.length) };
@@ -48,7 +58,7 @@ function knownUploadBinding(
   name: string,
   binding: KnownBuildOutputBinding,
   workerName: string,
-): CloudflareUploadBinding {
+): CloudflareWorkerBinding {
   switch (binding.type) {
     case 'agent-memory':
       return { name, type: 'agent_memory', namespace: binding.namespace };
@@ -103,10 +113,11 @@ function knownUploadBinding(
       };
     case 'federated-credential': {
       // Every provider field is a camelCase rename of the snake_case metadata field.
-      const { type: _type, ...fields } = binding;
+      const { type: _type, provider, ...fields } = binding;
       return {
         name,
         type: 'federated_credential',
+        provider,
         ...Object.fromEntries(
           Object.entries(fields).map(([key, value]) => [snakeCase(key), value]),
         ),

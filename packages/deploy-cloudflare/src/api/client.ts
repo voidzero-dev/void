@@ -67,7 +67,14 @@ export type CloudflareApiRequestInit = Readonly<{
   /** A JSON body. Mutually exclusive with `form` and `rawBody`. */
   json?: unknown;
   form?: FormData;
-  rawBody?: { body: string | Uint8Array<ArrayBuffer> | Blob; contentType: string };
+  /**
+   * A body sent as is. A stream is read once, so a request with one is never repeated; a
+   * caller that retries builds a new stream per attempt.
+   */
+  rawBody?: {
+    body: string | Uint8Array<ArrayBuffer> | Blob | ReadableStream<Uint8Array>;
+    contentType: string;
+  };
   headers?: Record<string, string>;
   /** Replaces the client's auth for this request, such as an assets upload JWT. */
   auth?: CloudflareApiAuth;
@@ -216,13 +223,14 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       ? AbortSignal.any([options.signal, deadline.signal])
       : deadline.signal;
     try {
-      signal.throwIfAborted();
       const headers = new Headers({
         ...init.headers,
         ...(init.userAgent ? { 'User-Agent': init.userAgent } : {}),
         ...(await (options.auth ?? init.auth)()),
         ...options.headers,
       });
+      // After auth, which may await a token refresh, so an abort during it sends nothing.
+      signal.throwIfAborted();
       let body: BodyInit | undefined;
       if (options.json !== undefined) {
         headers.set('Content-Type', 'application/json');
@@ -234,7 +242,9 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
         body = options.rawBody.body;
       }
       const fetcher = init.fetch ?? globalThis.fetch;
-      const response = await fetcher(target.href, { method, headers, body, signal });
+      // Node's fetch refuses a stream body unless the request is marked half-duplex.
+      const streamed = body instanceof ReadableStream ? { duplex: 'half' } : {};
+      const response = await fetcher(target.href, { method, headers, body, signal, ...streamed });
       const checked = (await init.inspectResponse?.(response, request)) ?? response;
       const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
@@ -264,7 +274,11 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
           read(response, request),
         );
       } catch (error) {
-        if (index >= policy.attempts || !retryable(error, idempotent)) {
+        if (
+          index >= policy.attempts ||
+          options.rawBody?.body instanceof ReadableStream ||
+          !retryable(error, idempotent)
+        ) {
           throw error;
         }
         const asked = error instanceof CloudflareApiError ? error.retryAfterMs : undefined;

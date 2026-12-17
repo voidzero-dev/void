@@ -1,3 +1,4 @@
+import { createServer } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   CloudflareApiError,
@@ -121,6 +122,20 @@ describe('createCloudflareApi', () => {
     expect(missing.message).toBe('Cloudflare API error: workers.api.error.script_not_found');
   });
 
+  it('keeps the codes of errors that carry no message', async () => {
+    const cloudflare = fakeCloudflare([
+      Response.json(
+        { success: false, errors: [{ code: 10_000 }, { code: 7003, message: 'no route' }] },
+        { status: 400 },
+      ),
+    ]);
+    const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
+    await expect(api.request('GET', '/x')).rejects.toMatchObject({
+      codes: [10_000, 7003],
+      message: 'Cloudflare API error: no route',
+    });
+  });
+
   it('treats a 2xx body that is not a successful envelope as a failure', async () => {
     const cloudflare = fakeCloudflare([new Response('ok', { status: 200 })]);
     const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
@@ -220,6 +235,80 @@ describe('createCloudflareApi', () => {
       'Bearer t1',
       'Bearer t2',
     ]);
+  });
+});
+
+describe('streamed bodies', () => {
+  function streamOf(text: string): ReadableStream<Uint8Array> {
+    return new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(text));
+        controller.close();
+      },
+    });
+  }
+
+  async function serve(statuses: Array<number>) {
+    const received: Array<string> = [];
+    const server = createServer((request, response) => {
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk: string) => {
+        body += chunk;
+      });
+      request.on('end', () => {
+        received.push(body);
+        const status = statuses.shift() ?? 200;
+        response.writeHead(status, { 'Content-Type': 'application/json', 'Retry-After': '0' });
+        response.end(
+          JSON.stringify(
+            status === 200
+              ? { success: true, errors: [], messages: [], result: { ok: true } }
+              : { success: false, errors: [{ code: 971, message: 'slow down' }], messages: [] },
+          ),
+        );
+      });
+    });
+    await new Promise<void>((resolve) => {
+      server.listen(0, '127.0.0.1', resolve);
+    });
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    return { received, baseUrl: `http://127.0.0.1:${port}`, close: () => server.close() };
+  }
+
+  it('sends a stream through Node fetch', async () => {
+    const server = await serve([200]);
+    try {
+      const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), baseUrl: server.baseUrl });
+      await expect(
+        api.request('POST', '/bucket', {
+          rawBody: { body: streamOf('bucket bytes'), contentType: 'application/octet-stream' },
+        }),
+      ).resolves.toEqual({ ok: true });
+      expect(server.received).toEqual(['bucket bytes']);
+    } finally {
+      server.close();
+    }
+  });
+
+  it('never repeats a request whose stream was already read', async () => {
+    const server = await serve([429, 200]);
+    try {
+      const api = createCloudflareApi({
+        auth: cloudflareBearerAuth('t'),
+        baseUrl: server.baseUrl,
+        retry: fastRetry,
+      });
+      await expect(
+        api.request('POST', '/bucket', {
+          rawBody: { body: streamOf('bucket bytes'), contentType: 'application/octet-stream' },
+        }),
+      ).rejects.toMatchObject({ status: 429 });
+      expect(server.received).toEqual(['bucket bytes']);
+    } finally {
+      server.close();
+    }
   });
 });
 

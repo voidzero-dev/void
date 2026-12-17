@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
-  cloudflareAuthEnvironment,
+  cloudflareCredentialOverrides,
   ensureCloudflareAuthentication,
   parseCloudflareAuthSession,
 } from '../../src/cli/cloudflare-auth.ts';
@@ -119,23 +119,14 @@ describe('Cloudflare authentication', () => {
     expect(parseCloudflareAuthSession('not json')).toBeNull();
   });
 
-  it('removes unrelated sensitive values from auth commands', () => {
+  it('names environment credentials in the order Void uses them, ignoring blank values', () => {
     expect(
-      cloudflareAuthEnvironment({
-        CF_ACCESS_CLIENT_SECRET: 'access',
-        DATABASE_URL: 'postgres://secret',
-        PATH: '/bin',
-        VOID_PLATFORM_RECOVERY_KEY: 'recovery',
+      cloudflareCredentialOverrides({
+        CF_API_TOKEN: 'token',
+        CLOUDFLARE_API_KEY: 'key',
+        CF_EMAIL: 'user@example.test',
+        CLOUDFLARE_API_TOKEN: '  ',
       }),
-    ).toEqual({ PATH: '/bin', CLOUDFLARE_AUTH_USE_KEYRING: 'true' });
-  });
-
-  it('pins the encrypted cf store over any keyring override spelling', () => {
-    expect(
-      cloudflareAuthEnvironment({
-        PATH: '/bin',
-        cloudflare_auth_use_keyring: 'false',
-      }),
-    ).toEqual({ PATH: '/bin', CLOUDFLARE_AUTH_USE_KEYRING: 'true' });
+    ).toEqual(['CLOUDFLARE_API_KEY', 'CF_EMAIL', 'CF_API_TOKEN']);
   });
 });

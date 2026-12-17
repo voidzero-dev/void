@@ -1,3 +1,5 @@
+import { cloudflareWorkerMetadata } from '@void/deploy-cloudflare/api';
+import type { CloudflareWorkerBinding, CloudflareWorkerScript } from '@void/deploy-cloudflare/api';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { revokedAssetsPrefix } from '../asset-inventory.ts';
@@ -7,7 +9,6 @@ import {
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
-  buildAssetMetadata,
   resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
@@ -30,6 +31,7 @@ import {
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
+import type { WorkerBinding } from '../provisioning/provision.ts';
 import {
   ReleasePackError,
   basePackModules,
@@ -189,6 +191,48 @@ async function liveReleasePack(
     return undefined;
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * A provisioned binding in the upload model. Provisioning also records fields
+ * Cloudflare does not take, such as a queue's ID for its consumer.
+ */
+function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
+  const { name } = binding;
+  const field = (value: string | undefined) => {
+    if (value === undefined) {
+      throw new Error(`Provisioned binding ${name} has no resource identifier.`);
+    }
+    return value;
+  };
+  switch (binding.type) {
+    case 'd1':
+      return { type: 'd1', name, id: field(binding.id) };
+    case 'hyperdrive':
+      return { type: 'hyperdrive', name, id: field(binding.id) };
+    case 'kv_namespace':
+      return { type: 'kv_namespace', name, namespace_id: field(binding.namespace_id) };
+    case 'r2_bucket':
+      return { type: 'r2_bucket', name, bucket_name: field(binding.bucket_name) };
+    case 'queue':
+      return { type: 'queue', name, queue_name: field(binding.queue_name) };
+    case 'flagship':
+      return { type: 'flagship', name, app_id: field(binding.app_id) };
+    case 'artifacts':
+      return { type: 'artifacts', name, namespace: field(binding.namespace) };
+    case 'plain_text':
+      return { type: 'plain_text', name, text: field(binding.text) };
+    case 'service':
+      return {
+        type: 'service',
+        name,
+        service: field(binding.service),
+        ...(binding.entrypoint ? { entrypoint: binding.entrypoint } : {}),
+        ...(binding.props ? { props: binding.props } : {}),
+      };
+    default:
+      return binding.type satisfies never;
   }
 }
 
@@ -658,18 +702,22 @@ export async function uploadDeploymentWorker(input: {
   // the proxy holds the account-level send_email binding and enforces
   // the per-project verified-destination policy through SQL admission. See
   // `meta/design-docs/0078-email-cf-native.md` and `packages/proxy/src/email.ts`.
-  const allBindings = [
+  const allBindings: Array<CloudflareWorkerBinding> = [
     ...plainTextBindings,
     ...secretBindings,
-    ...workerBindings,
+    ...workerBindings.map(uploadBinding),
     ...workflowBindings,
     ...websocketBindings,
-    ...customDurableBindings,
+    ...customDurableBindings.map((binding) => ({
+      type: 'durable_object_namespace' as const,
+      name: binding.name,
+      namespace_id: String(binding.namespace_id),
+    })),
     ...sandboxBindings,
     ...liveBindings,
-    ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' }] : []),
+    ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' as const }] : []),
     ...(manifest.bindings.versionMetadata
-      ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' }]
+      ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
   ];
 
@@ -682,17 +730,18 @@ export async function uploadDeploymentWorker(input: {
     manifest.live?.migrations,
   );
   const tailServiceName = context.env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME;
-  const metadata = {
-    main_module: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
-    compatibility_date: manifest.compatibilityDate ?? '2026-02-12',
-    compatibility_flags: manifest.compatibilityFlags ?? ['nodejs_compat'],
+  const script: CloudflareWorkerScript = {
+    mainModule: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
+    compatibilityDate: manifest.compatibilityDate ?? '2026-02-12',
+    compatibilityFlags: manifest.compatibilityFlags ?? ['nodejs_compat'],
     bindings: allBindings,
     ...(durableObjectMigrations ? { migrations: durableObjectMigrations } : {}),
-    ...(completionJwt ? { assets: buildAssetMetadata(completionJwt, assetConfig) } : {}),
+    ...(completionJwt ? { assets: { jwt: completionJwt, config: assetConfig } } : {}),
     observability: projectObservability(context.env),
-    tail_consumers: [{ service: tailServiceName }],
+    tailConsumers: [{ service: tailServiceName }],
     ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
+  const metadata = cloudflareWorkerMetadata(script);
   if (manifest.durableObjects?.bindings.length) {
     const tenantSandboxNames = new Set(sandboxBindings.map((binding) => binding.name));
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));

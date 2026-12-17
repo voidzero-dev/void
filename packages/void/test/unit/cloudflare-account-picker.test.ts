@@ -19,7 +19,7 @@ vi.mock('../../src/cli/interactive-prompts.ts', async (importOriginal) => ({
 }));
 vi.mock('../../src/cli/cloudflare-auth.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/cloudflare-auth.ts')>()),
-  createBundledCloudflareAuthRunner: () => mocks.whoami,
+  createCloudflareAuthRunner: () => mocks.whoami,
 }));
 
 const TWO_ACCOUNTS = [

@@ -1,20 +1,33 @@
-import { getCloudflareAuthUseKeyringFromEnv } from '@cloudflare/workers-auth';
+import { createCfAuth } from '@cloudflare/workers-auth/cf';
 import {
-  createCfAuth,
-  createCfProfileStore,
-  readUserPreferences,
-  setKeyringPreference,
-} from '@cloudflare/workers-auth/cf';
+  logoutCloudflare,
+  persistCfKeyringPreference,
+  resolveCfProfile,
+} from './cloudflare-session.ts';
 
-const logger = {
-  debug() {},
-  info() {},
-  log() {},
-  warn() {},
-  error() {},
-};
+/*
+ * Transitional: the `cf` child process (cloudflare-operation-process.ts) and its runner still
+ * import these. Void's own auth runs in-process through cloudflare-session.ts; delete this file
+ * once the operation runner does too.
+ */
 
-function session(root: string) {
+export { persistCfKeyringPreference, resolveCfProfile };
+
+const logger = { debug() {}, info() {}, log() {}, warn() {}, error() {} };
+
+/** Revoke and delete the project's cf profile token, keeping its directory bindings. */
+export async function logoutCfProfile(root: string, _profile: string): Promise<void> {
+  await logoutCloudflare(root);
+}
+
+/** Borrow only the profile just verified by cf, including its encrypted store. */
+export function readCfSessionCredential(
+  root: string,
+  identity: Record<string, unknown>,
+): string | null {
+  if (identity.authenticated !== true || identity.tokenValid !== true) {
+    return null;
+  }
   const auth = createCfAuth({
     logger,
     userAgent: 'void',
@@ -26,35 +39,7 @@ function session(root: string) {
     },
     isNoDefaultValueProvidedError: () => false,
   });
-  auth.setProfile(createCfProfileStore({ logger }).resolve({ cwd: root }));
-  return auth;
-}
-
-/**
- * The cf profile that holds Void's session for this project: CLOUDFLARE_AUTH_PROFILE when set,
- * otherwise whatever cf binds to the project root, otherwise the default profile.
- */
-export function resolveCfProfile(root: string): string {
-  return createCfProfileStore({ logger }).resolve({ cwd: root });
-}
-
-/**
- * Revoke and delete a named profile's stored token, as `cf auth logout` does for the default one.
- * The profile and its directory bindings stay, so the next login signs the same profile in again.
- */
-export async function logoutCfProfile(root: string, profile: string): Promise<void> {
-  await session(root).logout(profile);
-}
-
-/** Borrow only the profile just verified by cf, including its encrypted store. */
-export function readCfSessionCredential(
-  root: string,
-  identity: Record<string, unknown>,
-): string | null {
-  if (identity.authenticated !== true || identity.tokenValid !== true) {
-    return null;
-  }
-  const auth = session(root);
+  auth.setProfile(resolveCfProfile(root));
   if (identity.authSource !== `OAuth token from ${auth.getCredentialStore().path()}`) {
     return null;
   }
@@ -64,20 +49,4 @@ export function readCfSessionCredential(
   }
   persistCfKeyringPreference(root);
   return token;
-}
-
-/** Keep subsequent cf logins on the encrypted profile adopted by Void. */
-export function persistCfKeyringPreference(root: string): void {
-  if (
-    getCloudflareAuthUseKeyringFromEnv() === false ||
-    readUserPreferences().keyring_enabled === true
-  ) {
-    return;
-  }
-  const auth = session(root);
-  if (
-    !setKeyringPreference(true, { logger, getCredentialStore: auth.getCredentialStore }).enabled
-  ) {
-    throw new Error('Cloudflare encrypted credential storage is unavailable.');
-  }
 }

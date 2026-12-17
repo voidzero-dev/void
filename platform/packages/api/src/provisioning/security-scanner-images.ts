@@ -19,18 +19,22 @@
  * longer than its budget. Nothing here holds the token beyond the
  * request that uses it; registry credentials last 15 minutes.
  */
+import {
+  CLOUDFLARE_REGISTRY,
+  CloudflareApiError,
+  CloudflareImagePreparationError,
+  OCI_INDEX_MEDIA_TYPES as INDEX_TYPES,
+  OCI_MANIFEST_MEDIA_TYPES as MANIFEST_TYPES,
+  OciRegistryError,
+  cloudflareRegistryCredentials,
+  ociManifestExists,
+  prepareContainerImage,
+  pushOciImage,
+} from '@void/deploy-cloudflare/api';
+import type { OciBlob, OciRepository } from '@void/deploy-cloudflare/api';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { SecurityScannerImagePin } from '../security/scanner-images.ts';
-import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
 
-const CLOUDFLARE_REGISTRY = 'registry.cloudflare.com';
-const MANIFEST_TYPES = [
-  'application/vnd.oci.image.manifest.v1+json',
-  'application/vnd.docker.distribution.manifest.v2+json',
-];
-const INDEX_TYPES = [
-  'application/vnd.oci.image.index.v1+json',
-  'application/vnd.docker.distribution.manifest.list.v2+json',
-];
 const ACCEPT = [...MANIFEST_TYPES, ...INDEX_TYPES].join(', ');
 /** The manifest and the config blob are JSON; a few MiB at most. */
 const JSON_LIMIT = 4 * 1024 * 1024;
@@ -38,7 +42,6 @@ const NOT_FINISHED =
   'The scanner image copy is not finished yet. The parts already copied are kept.';
 const REQUEST_TIMEOUT_MS = 30_000;
 const BLOB_TIMEOUT_MS = 10 * 60_000;
-const PREPARE_POLL_MS = 2000;
 /** The shortest time a request gets, so a call made right at the deadline can still answer. */
 const MIN_REQUEST_MS = 1000;
 
@@ -76,33 +79,25 @@ export function scannerImageRef(accountId: string, repository: string, digest: s
   return `${CLOUDFLARE_REGISTRY}/${accountId}/${repository}@${digest}`;
 }
 
-function registryBase(accountId: string, repository: string): string {
-  return `https://${CLOUDFLARE_REGISTRY}/v2/${accountId}/${repository}`;
-}
-
 async function registryAuth(target: ScannerImageTarget, clock: Clock): Promise<string> {
-  let credentials: { username?: unknown; password?: unknown };
   try {
-    credentials = await cfFetch<{ username?: unknown; password?: unknown }>(
-      `${CF_API_BASE}/${target.accountId}/containers/registries/${CLOUDFLARE_REGISTRY}/credentials`,
-      target.apiToken,
-      {
-        method: 'POST',
-        body: JSON.stringify({ expiration_minutes: 15, permissions: ['push', 'pull'] }),
-        signal: within(clock, REQUEST_TIMEOUT_MS),
-      },
+    return await cloudflareRegistryCredentials(
+      platformCloudflareApi(target.apiToken),
+      target.accountId,
+      { signal: within(clock, REQUEST_TIMEOUT_MS) },
     );
   } catch (error) {
-    const status = error instanceof CloudflareApiError ? ` (HTTP ${error.status})` : '';
+    if (!(error instanceof CloudflareApiError)) {
+      throw new ImageStepError(
+        'credentials',
+        error instanceof Error ? error.message : 'The registry credentials request failed.',
+      );
+    }
     throw new ImageStepError(
       'credentials',
-      `The runtime token could not get registry credentials${status}. It needs Account → Containers → Edit.`,
+      `The runtime token could not get registry credentials (HTTP ${error.status}). It needs Account → Containers → Edit.`,
     );
   }
-  if (typeof credentials.username !== 'string' || typeof credentials.password !== 'string') {
-    throw new ImageStepError('credentials', 'The registry credentials answer had no password.');
-  }
-  return `Basic ${btoa(`${credentials.username}:${credentials.password}`)}`;
 }
 
 /** The manifest or config bytes, size-capped and checked against their digest, and as JSON. */
@@ -217,74 +212,6 @@ async function fetchBlob(source: Source, blob: BlobRef, signal: AbortSignal): Pr
   return response;
 }
 
-/** Whether the account registry already holds this blob or manifest. */
-async function has(url: string, auth: string, clock: Clock, manifest = false): Promise<boolean> {
-  const response = await fetch(url, {
-    method: 'HEAD',
-    headers: manifest ? { Authorization: auth, Accept: ACCEPT } : { Authorization: auth },
-    signal: within(clock, REQUEST_TIMEOUT_MS),
-  });
-  await response.body?.cancel();
-  return response.ok;
-}
-
-/** Node's fetch needs `duplex` for a stream body; the DOM `RequestInit` type lacks it. */
-type StreamingRequestInit = RequestInit & { duplex: 'half' };
-
-type FixedLengthStreamConstructor = new (length: number) => TransformStream<Uint8Array, Uint8Array>;
-
-/** Workers needs a known length to send a streamed body with Content-Length. */
-function sizedBody(body: ReadableStream<Uint8Array>, size: number): ReadableStream<Uint8Array> {
-  const Fixed = (globalThis as { FixedLengthStream?: FixedLengthStreamConstructor })
-    .FixedLengthStream;
-  if (!Fixed) {
-    return body;
-  }
-  return body.pipeThrough(new Fixed(size));
-}
-
-async function pushBlob(
-  base: string,
-  auth: string,
-  blob: BlobRef,
-  body: ReadableStream<Uint8Array> | Uint8Array<ArrayBuffer>,
-  clock: Clock,
-  signal: AbortSignal,
-): Promise<void> {
-  const start = await fetch(`${base}/blobs/uploads/`, {
-    method: 'POST',
-    headers: { Authorization: auth },
-    signal: within(clock, REQUEST_TIMEOUT_MS),
-  });
-  await start.body?.cancel();
-  const location = start.headers.get('location');
-  if (start.status !== 202 || !location) {
-    throw new ImageStepError(
-      'copy',
-      `The account registry refused an upload (HTTP ${start.status}).`,
-    );
-  }
-  const url = new URL(location, `https://${CLOUDFLARE_REGISTRY}`);
-  url.searchParams.set('digest', blob.digest);
-  const init: StreamingRequestInit = {
-    method: 'PUT',
-    headers: {
-      Authorization: auth,
-      'Content-Type': 'application/octet-stream',
-      'Content-Length': String(blob.size),
-    },
-    body: body instanceof Uint8Array ? body : sizedBody(body, blob.size),
-    signal,
-    // Node's fetch needs this for a stream body; Workers ignores it.
-    duplex: 'half',
-  };
-  const put = await fetch(url, init);
-  await put.body?.cancel();
-  if (put.status !== 201) {
-    throw new ImageStepError('copy', `The account registry refused a layer (HTTP ${put.status}).`);
-  }
-}
-
 /** Copies the pinned image unless the account registry already holds that digest. */
 async function copyImage(
   target: ScannerImageTarget,
@@ -292,9 +219,12 @@ async function copyImage(
   repository: string,
   clock: Clock,
 ): Promise<boolean> {
-  const auth = await registryAuth(target, clock);
-  const base = registryBase(target.accountId, repository);
-  if (await has(`${base}/manifests/${pin.digest}`, auth, clock, true)) {
+  const registry: OciRepository = {
+    repository: `${target.accountId}/${repository}`,
+    authorization: await registryAuth(target, clock),
+    requestSignal: () => within(clock, REQUEST_TIMEOUT_MS),
+  };
+  if (await ociManifestExists(registry, pin.digest)) {
     return false;
   }
   const source = await openSource(pin, clock);
@@ -313,82 +243,60 @@ async function copyImage(
   if (platform.os !== 'linux' || platform.architecture !== 'amd64') {
     throw new ImageStepError('source', 'The pinned scanner image is not linux/amd64.');
   }
-  if (!(await has(`${base}/blobs/${config.digest}`, auth, clock))) {
-    await pushBlob(base, auth, config, configBytes, clock, within(clock, REQUEST_TIMEOUT_MS));
-  }
-  for (const layer of layers) {
-    if (clock.deadline - clock.now() <= 0) {
-      throw new ImageStepError('pending', NOT_FINISHED);
-    }
-    if (await has(`${base}/blobs/${layer.digest}`, auth, clock)) {
-      continue;
-    }
-    // One signal for the read and the write: a layer still in flight at the deadline is
-    // cut off and copied again by the next probe.
-    const signal = within(clock, BLOB_TIMEOUT_MS);
-    const { body } = await fetchBlob(source, layer, signal);
-    await pushBlob(base, auth, layer, body as ReadableStream<Uint8Array>, clock, signal);
-  }
-  // The destination registry checked every blob digest; the manifest is the pinned bytes.
-  // A tag that names the digest, so the copy is listed and can be found to delete it.
-  const put = await fetch(`${base}/manifests/${pin.digest.replace(':', '-')}`, {
-    method: 'PUT',
-    headers: { Authorization: auth, 'Content-Type': mediaType },
-    body: bytes,
-    signal: within(clock, REQUEST_TIMEOUT_MS),
-  });
-  await put.body?.cancel();
-  if (put.status !== 201) {
-    throw new ImageStepError(
-      'copy',
-      `The account registry refused the manifest (HTTP ${put.status}).`,
-    );
-  }
-  const pushed = put.headers.get('docker-content-digest');
-  if (pushed !== null && pushed !== pin.digest) {
-    throw new ImageStepError('copy', 'The account registry stored another manifest digest.');
+  const blobs: Array<OciBlob> = [
+    { ...config, open: async () => configBytes },
+    ...layers.map((layer): OciBlob => ({
+      ...layer,
+      open: async (signal) =>
+        (await fetchBlob(source, layer, signal ?? within(clock, BLOB_TIMEOUT_MS)))
+          .body as ReadableStream<Uint8Array>,
+    })),
+  ];
+  try {
+    await pushOciImage({
+      target: registry,
+      // A tag that names the digest, so the copy is listed and can be found to delete it.
+      reference: pin.digest.replace(':', '-'),
+      manifest: { bytes, mediaType, digest: pin.digest },
+      blobs,
+      startBlob: (blob) => {
+        if (blob.digest === config.digest) {
+          return within(clock, REQUEST_TIMEOUT_MS);
+        }
+        if (clock.deadline - clock.now() <= 0) {
+          throw new ImageStepError('pending', NOT_FINISHED);
+        }
+        // One signal for the read and the write: a layer still in flight at the deadline is
+        // cut off and copied again by the next probe.
+        return within(clock, BLOB_TIMEOUT_MS);
+      },
+    });
+  } catch (error) {
+    throw error instanceof OciRegistryError ? new ImageStepError('copy', error.message) : error;
   }
   return true;
 }
 
 async function prepare(target: ScannerImageTarget, ref: string, clock: Clock): Promise<void> {
-  for (;;) {
-    let result: { image?: string; status?: string };
-    try {
-      result = await cfFetch<{ image?: string; status?: string }>(
-        `${CF_API_BASE}/${target.accountId}/containers/image-preparations`,
-        target.apiToken,
-        {
-          method: 'POST',
-          body: JSON.stringify({ image: ref }),
-          signal: within(clock, REQUEST_TIMEOUT_MS),
-        },
-      );
-    } catch (error) {
-      if (clock.deadline - clock.now() <= 0) {
-        throw new ImageStepError('pending', 'Cloudflare is still preparing the scanner image.');
-      }
-      throw new ImageStepError(
-        'prepare',
-        `Cloudflare could not prepare the scanner image (${error instanceof Error ? error.message : 'error'}).`,
-      );
+  try {
+    await prepareContainerImage(platformCloudflareApi(target.apiToken), target.accountId, ref, {
+      deadline: clock.deadline,
+      now: clock.now,
+      requestSignal: () => within(clock, REQUEST_TIMEOUT_MS),
+    });
+  } catch (error) {
+    if (error instanceof CloudflareImagePreparationError) {
+      throw error.reason === 'pending'
+        ? new ImageStepError('pending', 'Cloudflare is still preparing the scanner image.')
+        : new ImageStepError('prepare', error.message);
     }
-    if (result.image !== ref) {
-      throw new ImageStepError('prepare', 'Cloudflare prepared another image than the one asked.');
-    }
-    if (result.status === 'ready') {
-      return;
-    }
-    if (result.status !== 'pending') {
-      throw new ImageStepError('prepare', `Cloudflare image preparation ended "${result.status}".`);
-    }
-    const left = clock.deadline - clock.now();
-    if (left <= PREPARE_POLL_MS) {
+    if (clock.deadline - clock.now() <= 0) {
       throw new ImageStepError('pending', 'Cloudflare is still preparing the scanner image.');
     }
-    await new Promise((resolve) => {
-      setTimeout(resolve, PREPARE_POLL_MS);
-    });
+    throw new ImageStepError(
+      'prepare',
+      `Cloudflare could not prepare the scanner image (${error instanceof Error ? error.message : 'error'}).`,
+    );
   }
 }
 
