@@ -301,6 +301,15 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
     );
   });
 
+  it('refuses a Durable Object strategy that only direct deployments can apply', async () => {
+    const refusal = await deployToManagedPlatform({
+      cloudflare: {
+        durable_objects: { bindings: [], code_update_strategy: { mode: 'immediate' } },
+      },
+    });
+    expect(refusal).toContain('cloudflare.durable_objects.code_update_strategy');
+  });
+
   it('still refuses unused bindings under names Void does not write', async () => {
     const refusal = await deployToManagedPlatform({
       cloudflare: {

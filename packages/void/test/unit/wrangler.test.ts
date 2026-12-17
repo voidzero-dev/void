@@ -717,6 +717,7 @@ describe('syncWranglerBindings', () => {
   // app
   "name": "existing",
   "main": "src/index.ts",
+  "durable_objects": { "bindings": [], "code_update_strategy": { "mode": "deferred" } },
   "routes": [{ "pattern": "example.com", "custom_domain": true }]
 }`,
     );
@@ -735,7 +736,10 @@ describe('syncWranglerBindings', () => {
       name: 'existing',
       main: 'src/index.ts',
       routes: [{ pattern: 'example.com', custom_domain: true }],
-      durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }] },
+      durable_objects: {
+        code_update_strategy: { mode: 'deferred' },
+        bindings: [{ name: 'COUNTER', class_name: 'CounterDurableObject' }],
+      },
       migrations: [
         { tag: 'void-durable-counter-v1', new_sqlite_classes: ['CounterDurableObject'] },
       ],
@@ -898,6 +902,21 @@ describe('writeProvisionedWranglerConfig', () => {
       { tag: 'void-ws-v1-2', new_sqlite_classes: ['NotificationsWs'] },
     ]);
     expect(await readRaw('wrangler.jsonc')).toContain('// Keep unrelated bindings untouched.');
+  });
+
+  it('adds the first WebSocket binding to a strategy-only configuration', async () => {
+    const strategy = { mode: 'deferred' };
+    await setup(
+      'wrangler.jsonc',
+      JSON.stringify({ durable_objects: { code_update_strategy: strategy } }),
+    );
+    writeProvisionedWranglerConfig(tmpDir, {
+      webSockets: [{ bindingName: 'CHAT', className: 'ChatWs', filePath: 'chat.ws.ts' }],
+    });
+    expect((await parseRaw('wrangler.jsonc')).durable_objects).toEqual({
+      bindings: [{ name: 'CHAT', class_name: 'ChatWs' }],
+      code_update_strategy: strategy,
+    });
   });
 
   it('keeps an existing legacy WebSocket namespace authoritative', async () => {

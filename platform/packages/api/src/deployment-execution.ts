@@ -642,7 +642,7 @@ export async function processDeploymentBatch(
     try {
       if (operation.status === 'recovering' || operation.status === 'cleaning') {
         const { settleExpiredDeployment } = await import('./deployment-recovery.ts');
-        const result = await settleExpiredDeployment(env, db, id);
+        const result = await settleExpiredDeployment(env, db, id, uploadDeadline);
         if (!result.terminal || !result.event) {
           await db
             .update(deploymentOperations)

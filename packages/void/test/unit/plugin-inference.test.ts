@@ -31,6 +31,15 @@ async function writeCompatConfig(root: string): Promise<void> {
 }
 
 describe('inferProjectBindings', () => {
+  it('infers bindings used only in named Worker exports', async () => {
+    const root = await createTempRoot();
+    await writeFile(
+      join(root, 'worker.exports.ts'),
+      "import { kv } from 'void/kv'; export class Greeting { hello() { return kv.get('message'); } }",
+    );
+    expect(inferProjectBindings(root).needsKV).toBe(true);
+  });
+
   it('infers namespace auth use across the project without mistaking fetch aliases for auth', async () => {
     const root = await createTempRoot();
     const file = join(root, 'src/client.ts');

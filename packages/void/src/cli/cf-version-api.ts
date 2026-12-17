@@ -1163,6 +1163,7 @@ export async function uploadPinnedCloudflareVersion(options: {
     'POST',
     {
       main_module: config.manifest.mainModule,
+      code_update_strategy: options.atomic ? options.output.codeUpdateStrategy : undefined,
       modules,
       compatibility_date: config.compatibilityDate,
       compatibility_flags: config.compatibilityFlags,

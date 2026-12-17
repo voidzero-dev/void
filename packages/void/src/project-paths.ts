@@ -17,10 +17,13 @@ const SOURCE_CONVENTION_DIRECTORIES = [
 const AUTH_CONFIG_FILES = MODULE_EXTENSIONS.map((ext) => `auth.${ext}`);
 const ENV_CONFIG_FILES = SCRIPT_EXTENSIONS.map((ext) => `env.${ext}`);
 
+const WORKER_EXPORT_FILES = SCRIPT_EXTENSIONS.map((ext) => `worker.exports.${ext}`);
+
 const SOURCE_CONVENTIONS = new Set<string>([
   ...SOURCE_CONVENTION_DIRECTORIES,
   ...AUTH_CONFIG_FILES,
   ...ENV_CONFIG_FILES,
+  ...WORKER_EXPORT_FILES,
 ]);
 
 export type ProjectPaths = {
@@ -41,6 +44,8 @@ export type ProjectPaths = {
   sourceRelative: (path: string) => string;
   authConfigCandidates: ReadonlyArray<string>;
   envFileCandidates: ReadonlyArray<string>;
+  workerExportCandidates: ReadonlyArray<string>;
+  workerExports: string | undefined;
 };
 
 export function validateSourceDir(value: string, configFile: string = TYPED_CONFIG_FILE): string {
@@ -89,6 +94,14 @@ export function resolveProjectPaths(root: string, config?: VoidConfig): ProjectP
     sourceDir,
     sourceRoot,
     routesDir: join(sourceRoot, 'routes'),
+    workerExportCandidates: WORKER_EXPORT_FILES.map((file) => join(sourceRoot, file)),
+    get workerExports() {
+      const files = this.workerExportCandidates.filter(existsSync);
+      if (files.length > 1) {
+        throw new Error('Use one worker.exports file. Found ' + files.join(', '));
+      }
+      return files[0];
+    },
     middlewareDir: join(sourceRoot, 'middleware'),
     cronsDir: join(sourceRoot, 'crons'),
     queuesDir: join(sourceRoot, 'queues'),

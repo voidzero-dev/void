@@ -204,12 +204,17 @@ it(
   'validates and dry-runs the native Worker with its original mode, assets and module types',
   async () => {
     const root = await nativeBuild();
-    const metadata = nativeDeployConfig;
+    const strategy = { mode: 'deferred', max_delay: 3600 };
+    const metadata = {
+      ...nativeDeployConfig,
+      durable_objects: { code_update_strategy: strategy },
+    };
     const path = join(root, 'wrangler.json');
     await writeFile(path, JSON.stringify(metadata));
     const staged = await prepareNativeWorkerDeploy(root, path, 'account-id');
     try {
       const built = await readBuildOutput(staged.output.directory);
+      expect(staged.output.codeUpdateStrategy).toEqual(strategy);
       expect(built.rootConfig.buildContext.mode).toBe('staging');
       expect(built.workers.default.config.manifest?.modules['assets/runtime.wasm']).toEqual({
         type: 'wasm',
