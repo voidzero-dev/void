@@ -842,6 +842,12 @@ describe('per-deploy sandbox integration', () => {
     expect(Array.from(cf.state.containerApps.values()).map((a) => a.name)).toEqual([
       v1ContainerName,
     ]);
+    // The tenant Worker still binds the controller when teardown deletes it.
+    expect(
+      cf.state.hostScripts
+        .get(`user-${project.slug}-${done2!.deployment}`)
+        ?.bindings.find((binding) => binding.name === '__VOID_SANDBOX')?.service,
+    ).toBe(sandboxControllerWorkerName(project.id, v1Id));
 
     // Tear down the project.
     const delRes = await app.fetch(
