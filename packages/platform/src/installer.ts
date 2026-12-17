@@ -63,8 +63,11 @@ export type PlatformRuntimeManifest = Readonly<{
   cloudflareArtifacts?: 1;
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
   deploymentExecution?: 1;
-  /** Version 2 also invalidates administrator credentials when the account's role changes. */
-  authenticationProtocolVersion?: 1 | 2;
+  /**
+   * Version 2 also invalidates administrator credentials when the account's role changes. Version 3
+   * issues opaque session and project credential bearers, which earlier runtimes can't read.
+   */
+  authenticationProtocolVersion?: 1 | 2 | 3;
   applicationRoutingVersion?: 1;
   privatePreviews?: 1;
   artifacts: Readonly<
@@ -164,7 +167,8 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   if (
     root.authenticationProtocolVersion !== undefined &&
     root.authenticationProtocolVersion !== 1 &&
-    root.authenticationProtocolVersion !== 2
+    root.authenticationProtocolVersion !== 2 &&
+    root.authenticationProtocolVersion !== 3
   ) {
     throw new Error('Unsupported authentication protocol version.');
   }

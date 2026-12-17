@@ -1,7 +1,12 @@
-import { recordInstallationStep, transitionInstallation } from '@void/platform';
-import type { PlatformLifecycleOperation } from '@void/platform';
+import {
+  parsePlatformSignupAllowlistEntry,
+  recordInstallationStep,
+  transitionInstallation,
+} from '@void/platform';
+import type { PlatformLifecycleOperation, PlatformSignupAllowlistEntry } from '@void/platform';
 import type { PlatformRuntimeManifest } from '@void/platform/installer';
 import { join } from 'pathslash';
+import { log } from './output.ts';
 import { publishInstallationAiLogging } from './platform-ai-logging-projection.ts';
 import { verifyPlatformAuthenticationDatabase } from './platform-auth-database.ts';
 import { fitPlatformHyperdriveToDatabase } from './platform-hyperdrive-connections.ts';
@@ -16,8 +21,10 @@ import {
   reconcilePlatformInstallationResources,
   hash,
 } from './platform-installer-resources.ts';
+import { resolveBootstrapGitHubId } from './platform-installer-secrets.ts';
 import type {
   InstallationCheckpointWriter,
+  InstallerClient,
   PlatformDatabaseLifecycleLock,
   PlatformInstallerDependencies,
   PlatformInstallationResult,
@@ -277,6 +284,29 @@ export async function provisionInstallationServices(input: {
     );
     writeInstallationManifest(state.manifest);
   }
+  if (!state.manifest.steps.some((step) => step.key === SIGNUP_ALLOWLIST_IDENTITIES_STEP)) {
+    dependencies.onProgress?.('Converting GitHub username signup grants to accounts');
+    const conversion = await convertSignupAllowlistUsernames(
+      dependencies.client,
+      plan.account.id,
+      requireId(ids, 'routing-kv'),
+    );
+    if (conversion.unresolved.length > 0) {
+      // Left unrecorded, so the next upgrade tries the remaining usernames again.
+      log.warn(signupAllowlistUsernameWarning(conversion.unresolved));
+    } else {
+      state.manifest = recordInstallationStep(
+        state.manifest,
+        {
+          completedAt: now(),
+          key: SIGNUP_ALLOWLIST_IDENTITIES_STEP,
+          resultHash: hash(SIGNUP_ALLOWLIST_IDENTITIES_STEP),
+        },
+        now(),
+      );
+      writeInstallationManifest(state.manifest);
+    }
+  }
   const entrypoints = Object.fromEntries(
     Object.entries(runtime.artifacts).map(([key, artifact]) => [
       key,
@@ -293,4 +323,94 @@ export async function provisionInstallationServices(input: {
     ids,
     entrypoints,
   };
+}
+
+const SIGNUP_ALLOWLIST_KEY = 'signup:allowlist';
+const SIGNUP_ALLOWLIST_IDENTITIES_STEP = 'signup-allowlist-identities:v1';
+// The GitHub login connection's ID is its kind, and its subject is the numeric account id.
+const GITHUB_CONNECTION_ID = 'github';
+
+/** The signup allowlist the API reads from ROUTING KV. */
+export async function readSignupAllowlist(
+  client: Pick<InstallerClient, 'getKvValue'>,
+  accountId: string,
+  routingKvId: string,
+): Promise<Array<PlatformSignupAllowlistEntry>> {
+  const raw = await client.getKvValue(accountId, routingKvId, SIGNUP_ALLOWLIST_KEY);
+  if (!raw) {
+    return [];
+  }
+  const entries: unknown = JSON.parse(raw);
+  if (!Array.isArray(entries)) {
+    throw new Error('platform: The signup allowlist in ROUTING KV must be an array.');
+  }
+  return entries.map(parsePlatformSignupAllowlistEntry);
+}
+
+/** The GitHub usernames an allowlist still grants by name. */
+export function signupAllowlistUsernames(
+  entries: ReadonlyArray<PlatformSignupAllowlistEntry>,
+): Array<string> {
+  return entries.flatMap((entry) => (entry.type === 'github' ? [entry.pattern] : []));
+}
+
+export function signupAllowlistUsernameWarning(logins: ReadonlyArray<string>): string {
+  return `The signup allowlist still grants GitHub usernames: ${logins.join(', ')}. A GitHub username can be renamed and then claimed by someone else, so grant the account instead. Run \`void platform upgrade\` to convert them, or for each one find the account id with \`gh api users/<login> --jq .id\`, then run \`void platform signup allow identity github <id>\` and \`void platform signup disallow github <login>\`.`;
+}
+
+/**
+ * Replaces each GitHub username grant with a grant of the account that holds the username now, so a
+ * later owner of a renamed username can't join. A username GitHub can't resolve (deleted, renamed,
+ * rate limited) keeps its grant rather than locking out the person it named.
+ */
+export async function convertSignupAllowlistUsernames(
+  client: Pick<InstallerClient, 'getKvValue' | 'putKvValue'>,
+  accountId: string,
+  routingKvId: string,
+): Promise<{ converted: number; unresolved: Array<string> }> {
+  const entries = await readSignupAllowlist(client, accountId, routingKvId);
+  const granted = new Set(
+    entries.flatMap((entry) =>
+      entry.type === 'identity' ? [`${entry.connectionId}\n${entry.subject}`] : [],
+    ),
+  );
+  const nextEntries: Array<PlatformSignupAllowlistEntry> = [];
+  const unresolved: Array<string> = [];
+  let resolved = 0;
+  for (const entry of entries) {
+    if (entry.type !== 'github') {
+      nextEntries.push(entry);
+      continue;
+    }
+    let subject: string;
+    try {
+      subject = await resolveBootstrapGitHubId(entry.pattern);
+    } catch {
+      unresolved.push(entry.pattern);
+      nextEntries.push(entry);
+      continue;
+    }
+    resolved++;
+    const key = `${GITHUB_CONNECTION_ID}\n${subject}`;
+    if (granted.has(key)) {
+      continue;
+    }
+    granted.add(key);
+    nextEntries.push({
+      type: 'identity',
+      connectionId: GITHUB_CONNECTION_ID,
+      subject,
+      // The account id alone doesn't tell an administrator who this is.
+      note: entry.note ?? `GitHub @${entry.pattern}`,
+    });
+  }
+  if (resolved > 0) {
+    await client.putKvValue(
+      accountId,
+      routingKvId,
+      SIGNUP_ALLOWLIST_KEY,
+      JSON.stringify(nextEntries),
+    );
+  }
+  return { converted: resolved, unresolved };
 }

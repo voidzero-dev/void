@@ -125,6 +125,7 @@ type DefaultedClientMethods =
   | 'deleteKvValue'
   | 'disableHyperdriveCaching'
   | 'getHyperdriveConfig'
+  | 'getKvValue'
   | 'hasWorkerDurableObjectBinding'
   | 'getWorkerPlainTextBindings'
   | 'listKvKeys'
@@ -162,6 +163,7 @@ function installPlatform(
       apiBaseUrl: resolvePinnedApiBaseUrl(),
       deleteKvBulk: unexpectedCloudflareCall('deleteKvBulk'),
       deleteKvValue: async () => {},
+      getKvValue: async () => null,
       hasWorkerDurableObjectBinding: async () => true,
       getWorkerPlainTextBindings: unexpectedCloudflareCall('getWorkerPlainTextBindings'),
       listKvKeys: unexpectedCloudflareCall('listKvKeys'),
@@ -4451,6 +4453,7 @@ describe('platform installer', () => {
             lifecycleEvents.push(`delete:${key}`);
             routingValues.delete(key);
           },
+          getKvValue: async (_account, _namespace, key) => routingValues.get(key) ?? null,
           putKvValue: async (_account, _namespace, key, value) => {
             routingValues.set(key, value);
             if (key === PLATFORM_DISABLED_KEY) {
@@ -4578,6 +4581,10 @@ describe('platform installer', () => {
       });
       expect(routingValues.get('signup:enabled')).toBe('true');
       expect(JSON.parse(routingValues.get('signup:allowlist')!)).toEqual([]);
+      // A fresh allowlist names no usernames, so the upgrade conversion completes at once.
+      expect(
+        result.manifest.steps.some((step) => step.key === 'signup-allowlist-identities:v1'),
+      ).toBe(true);
       expect(routingValues.has(PLATFORM_DISABLED_KEY)).toBe(false);
       expect(lifecycleEvents[0]).toBe(`put:${PLATFORM_DISABLED_KEY}`);
       expect(lifecycleEvents.filter((event) => event === 'verify')).toHaveLength(2);

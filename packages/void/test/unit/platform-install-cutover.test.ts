@@ -438,6 +438,8 @@ async function createFakeCloudflare() {
 
   const client = {
     apiBaseUrl,
+    getKvValue: async (_account: string, namespace: string, key: string) =>
+      kv.get(`${namespace}/${key}`) ?? null,
     createAiGateway: create('ai-gateway'),
     createDispatchNamespace: create('dispatch'),
     createDnsRecord: async (): Promise<never> => {
