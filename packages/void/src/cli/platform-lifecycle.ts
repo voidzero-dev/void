@@ -59,7 +59,7 @@ import {
 import {
   createPlatformInstallPlan,
   formatPlatformInstallPlan,
-  revalidatePlatformInstallAction,
+  revalidatePlatformInstallActions,
 } from './platform-plan.ts';
 import type { PlatformExternalHyperdrive } from './platform-plan.ts';
 import { createPlatformProgress, withPlatformProgress } from './platform-progress.ts';
@@ -1464,8 +1464,8 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
             deploymentExecution: runtime.manifest.deploymentExecution === 1,
           })
         ).actions.filter((action) => action.kind === 'worker'),
-      revalidateBeforeWorkerDeploy: (manifest, action) =>
-        revalidatePlatformInstallAction(client, plan, manifest, action),
+      revalidateBeforeWorkerDeploy: (manifest, actions) =>
+        revalidatePlatformInstallActions(client, plan, manifest, actions),
       verifyExistingOwnership: async (manifest, databaseCheckpointExists) => {
         const { verifyPlatformInstallationOwnership } = await import('./platform-management.ts');
         const retainedReplacementKeys = new Set(

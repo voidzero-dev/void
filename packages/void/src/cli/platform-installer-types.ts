@@ -345,9 +345,10 @@ export type PlatformInstallerDependencies = Readonly<{
    * traffic.
    */
   uploadOutsideChanges?: (configs: ReadonlyArray<Record<string, unknown>>) => Promise<void>;
+  /** Recheck the plan for a batch of Workers right before they deploy. */
   revalidateBeforeWorkerDeploy: (
     manifest: PlatformInstallationManifest,
-    action: PlatformInstallPlanAction,
+    actions: ReadonlyArray<PlatformInstallPlanAction>,
   ) => Promise<void>;
   runtime?: PlatformRuntime;
   verifyExistingOwnership?: (
@@ -407,6 +408,11 @@ export type PlatformWorkerDeploymentOptions = Readonly<{
   ) => Promise<void>;
   onTrafficPublished: () => Promise<void>;
   onUnsafeTraffic: () => Promise<void>;
+  /**
+   * A version uploaded earlier without being deployed. It is promoted instead
+   * of a new upload when it was built on the active version from this config.
+   */
+  liveVersion?: PlatformWorkerLiveVersion | null;
   managedRoutes: ReadonlyArray<string>;
   previousConfig: Record<string, unknown>;
   previousPublicEndpoints: boolean;
@@ -428,6 +434,12 @@ export type PlatformWorkerDeploymentOptions = Readonly<{
   replaceOutsideChanges?: boolean;
   runner: typeof runPlatformWrangler;
   workerExisted: boolean;
+}>;
+
+/** A live version uploaded without deploying it, and the active version it was built on. */
+export type PlatformWorkerLiveVersion = Readonly<{
+  baseVersionId: string;
+  versionId: string;
 }>;
 
 export type ConditionalWorkerCreateState = {

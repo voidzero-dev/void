@@ -75,7 +75,7 @@ import {
   platformAdoptionIntentHash,
   r2BucketConfigHash,
   resourceMarkerProblem,
-  revalidatePlatformInstallAction,
+  revalidatePlatformInstallActions,
 } from './platform-plan.ts';
 import { createPlatformProgress, withPlatformProgress } from './platform-progress.ts';
 import { verifyPlatformR2Credentials } from './platform-r2-credentials.ts';
@@ -892,8 +892,8 @@ export async function runInstalledPlatformCommand(
             repairMissing: true,
           })
         ).actions.filter((action) => action.kind === 'worker'),
-      revalidateBeforeWorkerDeploy: (manifest, action) =>
-        revalidatePlatformInstallAction(client, plan, manifest, action, {
+      revalidateBeforeWorkerDeploy: (manifest, actions) =>
+        revalidatePlatformInstallActions(client, plan, manifest, actions, {
           repairMissing: args.subcommand === 'repair',
           stableWorkerUpdate: args.subcommand === 'upgrade',
         }),
