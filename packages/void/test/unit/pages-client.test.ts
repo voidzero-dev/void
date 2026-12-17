@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { Mock } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -622,6 +623,8 @@ describe('Pages serialization compatibility', () => {
     expect(action).toHaveBeenCalledOnce();
   });
 });
+
+type ApplyUpdate = VoidRouterConfig['adapter']['applyUpdate'];
 
 describe('createVoidRouter', () => {
   it.each(['navigation', 'prefetch', 'static', 'action'] as const)(
@@ -1460,47 +1463,49 @@ describe('createVoidRouter', () => {
     await expect(createTestRouter()).rejects.toThrow('pages: Missing initial page payload.');
   });
 
+  /** A router on `/posts/1` whose visits answer with `posts/[id]` or `about`. */
+  function setupPostsRouter(applyUpdate: Mock<ApplyUpdate> = vi.fn<ApplyUpdate>()) {
+    const documentStub = stubClientGlobals();
+    window.location.pathname = '/posts/1';
+    documentStub.getElementById.mockImplementation((id: string) => {
+      if (id === '__VOID_PAGE_DATA__') {
+        return {
+          textContent: JSON.stringify({
+            component: 'posts/[id]',
+            props: {},
+            params: { id: '1' },
+            url: '/posts/1',
+          }),
+        };
+      }
+      return id === 'app' ? { getAttribute: vi.fn((): string | null => null) } : null;
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        const path = url.split('?')[0];
+        const post = /^\/posts\/(\w+)$/.exec(path);
+        return pageJson(
+          post
+            ? { component: 'posts/[id]', props: {}, params: { id: post[1] }, url }
+            : { component: 'about', props: {}, params: {}, url },
+        );
+      }),
+    );
+    return createTestRouter({
+      adapter: { applyUpdate },
+      components: { 'posts/[id]': loadComponent, about: loadComponent },
+      matchRoute: (path) => (path.startsWith('/posts/') ? 'posts/[id]' : 'about'),
+    }).then(({ router, initialPageKey }) => ({
+      router,
+      initialPageKey,
+      lastKey: () => (applyUpdate.mock.calls.at(-1)![3] as { pageKey: string }).pageKey,
+    }));
+  }
+
   describe('page identity', () => {
     // A page's identity is its component plus its route params; query and hash don't count.
-    function setup() {
-      const documentStub = stubClientGlobals();
-      window.location.pathname = '/posts/1';
-      documentStub.getElementById.mockImplementation((id: string) => {
-        if (id === '__VOID_PAGE_DATA__') {
-          return {
-            textContent: JSON.stringify({
-              component: 'posts/[id]',
-              props: {},
-              params: { id: '1' },
-              url: '/posts/1',
-            }),
-          };
-        }
-        return id === 'app' ? { getAttribute: vi.fn((): string | null => null) } : null;
-      });
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (url: string) => {
-          const path = url.split('?')[0];
-          const post = /^\/posts\/(\w+)$/.exec(path);
-          return pageJson(
-            post
-              ? { component: 'posts/[id]', props: {}, params: { id: post[1] }, url }
-              : { component: 'about', props: {}, params: {}, url },
-          );
-        }),
-      );
-      const applyUpdate = vi.fn();
-      return createTestRouter({
-        adapter: { applyUpdate },
-        components: { 'posts/[id]': loadComponent, about: loadComponent },
-        matchRoute: (path) => (path.startsWith('/posts/') ? 'posts/[id]' : 'about'),
-      }).then(({ router, initialPageKey }) => ({
-        router,
-        initialPageKey,
-        lastKey: () => (applyUpdate.mock.calls.at(-1)![3] as { pageKey: string }).pageKey,
-      }));
-    }
+    const setup = () => setupPostsRouter();
 
     it.each([
       ['a link to other params', '/posts/2', {}, false],
@@ -1533,6 +1538,31 @@ describe('createVoidRouter', () => {
       expect(lastKey()).toBe(kept);
       await router.visit('/posts/1');
       expect(lastKey()).not.toBe(kept);
+    });
+  });
+
+  describe('visit completion', () => {
+    // An adapter whose render of the next page never finishes, such as a React transition
+    // that waits on the very visit being awaited.
+    const neverRenders = () => vi.fn<ApplyUpdate>(() => new Promise<void>(() => {}));
+    const settledWithin = (promise: Promise<unknown>) =>
+      Promise.race([
+        promise.then(() => 'settled'),
+        new Promise((resolve) => {
+          setTimeout(resolve, 50, 'pending');
+        }),
+      ]);
+
+    it("resolves at the page data with resolveOn: 'data', before the page renders", async () => {
+      const { router } = await setupPostsRouter(neverRenders());
+      await expect(settledWithin(router.visit('/posts/2', { resolveOn: 'data' }))).resolves.toBe(
+        'settled',
+      );
+    });
+
+    it('waits for the page to render by default', async () => {
+      const { router } = await setupPostsRouter(neverRenders());
+      await expect(settledWithin(router.visit('/posts/2'))).resolves.toBe('pending');
     });
   });
 
