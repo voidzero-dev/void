@@ -11,6 +11,7 @@ import {
   usersPageRequest,
   UserSuggestionsView,
 } from '../../src/admin/fate/views.ts';
+import { prefetchAdminData } from '../../src/admin/react/prefetch.ts';
 import { SystemStatusCard } from '../../src/admin/react/views/SystemStatusCard.tsx';
 
 function write(client: AdminFateClient, type: string, data: Record<string, unknown>) {
@@ -39,6 +40,7 @@ it('reuses fresh directory reads per URL and session and refreshes stale data', 
   const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
   try {
     await read('/admin/users');
+    await prefetchAdminData(client, new URL('https://example.com/admin/users?page=2#users'));
     await read('/admin/users?page=2');
     await read('/admin/users', create());
     clock.mockReturnValue(now + 29_000);
@@ -50,6 +52,24 @@ it('reuses fresh directory reads per URL and session and refreshes stale data', 
   } finally {
     clock.mockRestore();
   }
+});
+
+it('skips admin actions and settings during prefetch', () => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const client = createAdminFateClient({ url: 'http://localhost/admin/fate', fetch });
+  for (const path of [
+    'logout',
+    'login',
+    'config/auth',
+    'zero-trust?check=1',
+    'config/plans/apply',
+    'projects/a/owner/preview',
+  ]) {
+    expect(
+      prefetchAdminData(client, new URL('/admin/' + path, 'http://localhost')),
+    ).toBeUndefined();
+  }
+  expect(fetch).not.toHaveBeenCalled();
 });
 
 it('renders cached health on the first render without a loading flash or another request', async () => {

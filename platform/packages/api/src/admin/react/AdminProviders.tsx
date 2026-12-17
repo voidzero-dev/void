@@ -10,6 +10,7 @@ import type { ReactNode } from 'react';
 import { FateClient } from 'react-fate';
 import { createAdminFateClient } from '../fate/client.ts';
 import { AdminFateErrorBoundary } from './AdminFateErrorBoundary.tsx';
+import { useAdminPrefetch } from './prefetch.ts';
 
 type AdminShared = {
   platformName?: string;
@@ -19,10 +20,16 @@ type AdminShared = {
 };
 
 /** Appearance and navigation work in both a page and its Suspense fallback. */
-export function AdminUiProviders({ children }: { children: ReactNode }) {
+export function AdminUiProviders({
+  children,
+  prefetch,
+}: {
+  children: ReactNode;
+  prefetch?: ReturnType<typeof useAdminPrefetch>;
+}) {
   return (
     <Theme theme={neutralTheme}>
-      <div className="void-admin-toast-provider">
+      <div className="void-admin-toast-provider" {...prefetch}>
         <LayerProvider toast={{ position: 'topEnd', maxVisible: 3 }}>
           <LinkProvider component={Link}>{children}</LinkProvider>
         </LayerProvider>
@@ -57,7 +64,7 @@ export function AdminProviders({ children }: { children: ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
   return (
-    <AdminUiProviders>
+    <AdminUiProviders prefetch={useAdminPrefetch(fate)}>
       <FateClient client={fate} key={session}>
         <AdminFateErrorBoundary
           key={shared.adminPageUrl}
