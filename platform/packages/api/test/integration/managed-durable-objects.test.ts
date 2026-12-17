@@ -2998,9 +2998,11 @@ describe('managed native Durable Objects', () => {
     // only half of what is left once 100 seconds to move the first back are
     // kept: 50 seconds, less than one attempt.
     const now = Date.now.bind(Date);
-    vi.spyOn(Date, 'now').mockImplementation(
-      () => now() + (workers.some((worker) => currentRelease(worker) === first.id) ? 100_000 : 0),
-    );
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      // A slower host may still be reading its snapshot when the first upload finishes.
+      const moved = workers.filter((worker) => currentRelease(worker) === first.id).length;
+      return now() + (moved >= HOST_MOVES_AT_ONCE ? 100_000 : 0);
+    });
 
     await expect(
       reconcileManagedDurableObjects(
