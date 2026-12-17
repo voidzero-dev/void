@@ -994,7 +994,15 @@ async function cleanupRaceWindowResourceOrphans(
 }
 
 /** Retry bounded remote cleanup work after a teardown attempt. */
-export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings']): Promise<void> {
+/**
+ * Retries due cleanup jobs and runs one step of a stepped job. Returns whether that step made
+ * progress and left more to do, so the caller keeps the two-minute tier running for it. Waits
+ * and failures keep their own delays.
+ */
+export async function reconcileProjectCleanupJobs(
+  db: Db,
+  env: ApiEnv['Bindings'],
+): Promise<boolean> {
   const due = await db
     .select()
     .from(projectCleanupJobs)
@@ -1020,6 +1028,7 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
     .orderBy(asc(projectCleanupJobs.next_attempt_at), asc(projectCleanupJobs.target))
     .limit(1);
   due.push(...steps);
+  let continues = false;
   let next = 0;
   await Promise.all(
     Array.from({ length: Math.min(5, due.length) }, async () => {
@@ -1051,11 +1060,11 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
               .set({
                 payload: unfinished.payload,
                 last_error: null,
-                next_attempt_at: new Date(
-                  Date.now() + unfinished.retryInSeconds * 1000,
-                ).toISOString(),
+                // The database clock, as the due query compares against.
+                next_attempt_at: drizzleSql`now() + make_interval(secs => ${unfinished.retryInSeconds})`,
               })
               .where(eq(projectCleanupJobs.target, job.target));
+            continues ||= unfinished.retryInSeconds === 0;
             continue;
           }
           await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
@@ -1072,6 +1081,7 @@ export async function reconcileProjectCleanupJobs(db: Db, env: ApiEnv['Bindings'
       }
     }),
   );
+  return continues;
 }
 
 /**

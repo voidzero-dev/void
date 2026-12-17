@@ -9,6 +9,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { resources } from '../../src/schema.ts';
 import {
@@ -42,6 +43,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 function withArtifacts(artifacts: boolean): TestEnv {
@@ -556,6 +558,42 @@ describe('Artifacts tokens when a project changes owner', () => {
     await runArtifactsJobs(artifacts, project.id);
 
     expect(tokenStates(artifacts, namespace)).toEqual({ revoked: 121 });
+  });
+
+  it('keeps the two-minute tier running until a large revocation finishes', async () => {
+    // Fake only the clock, so the two-minute marker ages as runs go by.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+    const admin = await createTestUser(env.db, 'scale-admin', 'github', undefined, 'free', 'admin');
+    const operatorToken = await createOperatorToken(env.db, admin);
+    const owner = await createTestUser(env.db, 'scale-owner');
+    const target = await createTestUser(env.db, 'scale-target');
+    const project = await createTestProject(env.db, owner.id, 'repos-scale');
+    const namespace = await addNamespace(project.id, 'ARTIFACTS');
+    const artifacts = fakeArtifactsApi();
+    for (let index = 0; index < 1000; index++) {
+      artifacts.seed(namespace, `notebook-${index}`, [`tok_${index}`]);
+    }
+    artifacts.install();
+    // The transfer request arms the two-minute tier.
+    await transfer(project.id, target.id, operatorToken);
+
+    let ticks = 0;
+    while ((await pendingJobs(project.id)).length > 0 && ticks < 60) {
+      // Routing KV drops the marker 30 minutes after it was last written.
+      const armedAt = await env.ROUTING.get(FAST_MAINTENANCE_KEY);
+      if (armedAt !== null && Date.now() - Date.parse(armedAt) >= 30 * 60_000) {
+        await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+      }
+      await runScheduledCleanup();
+      ticks++;
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+    }
+
+    expect(tokenStates(artifacts, namespace)).toEqual({ revoked: 1000 });
+    // Well past the marker's 30 minutes, without waiting for the hourly cron.
+    expect(ticks).toBeGreaterThan(15);
+    expect(ticks).toBeLessThan(60);
   });
 
   it('queues nothing for a project without Artifacts', async () => {
