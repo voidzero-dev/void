@@ -4621,7 +4621,8 @@ describe('managed native Durable Objects', () => {
         expect((await getDeployment(env.db, abandoned.abandonedId))?.status).toBe('failed');
         expect(currentRelease(abandoned.worker)).toBe(retried.id);
         await abandoned.finish();
-      });
+        // Four deploys, one more than the tests around it.
+      }, 20_000);
 
       it('lets an immediate retry take over a cutover once its suspended owner is reinstated', async () => {
         // The owner is suspended while the takeover moves hosts back.
@@ -4642,7 +4643,8 @@ describe('managed native Durable Objects', () => {
         expect((await getDeployment(env.db, abandoned.abandonedId))?.status).toBe('failed');
         expect(currentRelease(abandoned.worker)).toBe(retried.id);
         await abandoned.finish();
-      });
+        // Four deploys, one more than the tests around it.
+      }, 20_000);
 
       it('compensates an abandoned cutover whose hosts never reach it after the last attempt', async () => {
         const first = await deploy('one', [binding, counter]);
