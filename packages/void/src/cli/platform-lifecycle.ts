@@ -258,6 +258,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           !args.customDomains &&
           !args.securityAudits &&
           !args.images &&
+          !args.artifacts &&
           args.runtimeLogs === undefined &&
           args.storageLocation === undefined
             ? listSavedPlatformInstallPlans().filter(
@@ -809,6 +810,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       ...(args.customDomains ? { customDomains: true } : {}),
       ...(args.securityAudits ? { securityAudits: true } : {}),
       ...(args.images ? { images: true } : {}),
+      ...(args.artifacts ? { artifacts: true } : {}),
       dedicatedZone,
       displayName,
       ...(externalHyperdrive ? { externalHyperdrive } : {}),
@@ -850,6 +852,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       ...(args.customDomains ? { customDomains: true } : {}),
       ...(args.securityAudits ? { securityAudits: true } : {}),
       ...(args.images ? { images: true } : {}),
+      ...(args.artifacts ? { artifacts: true } : {}),
       dedicatedZone,
       workersDev,
       authConfig: args.authConfig,
@@ -1112,6 +1115,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
             accountId,
             applicationDomain,
             credential,
+            artifacts: plan.deployment.capabilities.artifacts === true,
             customDomains: plan.deployment.capabilities.customDomains,
             ...(plan.deployment.capabilities.email && plan.deployment.emailSharedZoneId
               ? { emailZoneId: plan.deployment.emailSharedZoneId }

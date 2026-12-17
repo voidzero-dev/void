@@ -196,6 +196,7 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
     securityAudits: readCapability('securityAudits'),
     flagship: readCapability('flagship'),
     images: readCapability('images'),
+    artifacts: readCapability('artifacts'),
   };
   const providers = document.authenticationProviders;
   if (

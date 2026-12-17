@@ -24,6 +24,7 @@ const base = {
     securityAudits: false,
     flagship: false,
     images: false,
+    artifacts: false,
   },
 };
 const modern = {
@@ -166,4 +167,11 @@ it('reads a discovery document from before security audits as off', () => {
   const parsed = parsePlatformDiscoveryDocument({ ...discovery, capabilities: olderCapabilities });
   expect(parsed).toEqual(discovery);
   expect(parsed.capabilities.securityAudits).toBe(false);
+});
+
+it('reads a discovery document that advertises a capability it does not know', () => {
+  // A CLI released before Artifacts reads a newer platform's document the same way.
+  const discovery = createPlatformDiscoveryDocument(base);
+  const newer = { ...discovery, capabilities: { ...discovery.capabilities, laterFeature: true } };
+  expect(parsePlatformDiscoveryDocument(newer)).toEqual(discovery);
 });

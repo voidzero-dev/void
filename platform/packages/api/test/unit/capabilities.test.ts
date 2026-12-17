@@ -15,6 +15,7 @@ describe('platform capabilities', () => {
       securityAudits: true,
       flagship: false,
       images: false,
+      artifacts: false,
     });
   });
 
