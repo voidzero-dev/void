@@ -12,6 +12,7 @@ import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
 import { authenticateBearer } from '../auth/bearer.ts';
 import { readAuthSettings, readEnabledLoginConnections } from '../auth/configuration.ts';
+import { readSessionCookie, writeSessionCookie } from '../auth/cookies.ts';
 import type { OAuthRequestData, OAuthSession, OAuthScope } from '../auth/oauth-types.ts';
 import {
   activeOAuthClient,
@@ -40,7 +41,6 @@ const app = new Hono<ApiEnv>();
 const FLOW_SECONDS = 300;
 const TOKEN_SECONDS = 3600;
 const browserCookie = 'void_oauth_browser';
-const userCookie = 'void_oauth_user';
 const until = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
 const h = escapeBrowserHtml;
 export function oauthMetadata(context: Context<ApiEnv>) {
@@ -75,7 +75,7 @@ function cookieOptions(context: Context<ApiEnv>, maxAge: number) {
   };
 }
 async function userSession(context: Context<ApiEnv>): Promise<OAuthSession | null> {
-  const token = getCookie(context, userCookie);
+  const token = readSessionCookie(context, 'void_oauth_user');
   const authentication = token
     ? await authenticateBearer(context.get('db'), token, {
         root: context.env.JWT_SECRET,
@@ -416,12 +416,7 @@ app.get('/login/callback', async (context) => {
   const sessionSeconds = Math.floor(
     (Date.parse(authentication.principal.session.expires_at) - Date.now()) / 1000,
   );
-  setCookie(
-    context,
-    userCookie,
-    token,
-    cookieOptions(context, Math.min(TOKEN_SECONDS, sessionSeconds)),
-  );
+  writeSessionCookie(context, 'void_oauth_user', token, Math.min(TOKEN_SECONDS, sessionSeconds));
   const { loginVerifier: _verifier, ...data } = request.data;
   await context
     .get('db')

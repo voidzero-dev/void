@@ -26,6 +26,7 @@ import {
   readLoginRevision,
   readLoginSecret,
 } from './configuration.ts';
+import { writeSessionCookie } from './cookies.ts';
 import { exchangeCodeForToken, getGitHubAuthorizeUrl, getGitHubUser } from './github.ts';
 import { resolvePlatformLogin } from './identities.ts';
 import { LoginFailure, loginFailureHint, loginRestrictionFailure } from './login-failure.ts';
@@ -827,13 +828,12 @@ export async function completePlatformLogin(context: Context<ApiEnv>): Promise<R
       if (!token) {
         throw new Error('The new administrator session already has a bearer.');
       }
-      setCookie(context, 'admin_token', token, {
-        httpOnly: true,
-        secure: true,
-        sameSite: 'Lax',
-        path: '/',
-        maxAge: Math.max(0, Math.floor((Date.parse(session.expires_at) - Date.now()) / 1000)),
-      });
+      writeSessionCookie(
+        context,
+        'admin_token',
+        token,
+        Math.max(0, Math.floor((Date.parse(session.expires_at) - Date.now()) / 1000)),
+      );
       return context.redirect('/admin/');
     }
     // Bind ordinary account-link launches to the browser that just proved the existing

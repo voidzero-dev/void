@@ -8,7 +8,7 @@ const app = new Hono()
 
 function signOut({
   origin = 'https://dashboard.example.com',
-  cookie = 'void_token=void_s_session',
+  cookie = '__Host-void_token=void_s_session',
 }: { origin?: string; cookie?: string } = {}) {
   return app.request(
     'https://dashboard.example.com/logout',
@@ -31,7 +31,10 @@ describe('dashboard logout', () => {
 
     expect(response.status).toBe(303);
     expect(response.headers.get('Location')).toBe('/login');
-    expect(response.headers.get('Set-Cookie')).toMatch(/^void_token=;.*Max-Age=0/);
+    expect(response.headers.getSetCookie()).toEqual([
+      expect.stringMatching(/^__Host-void_token=;.*Max-Age=0/),
+      expect.stringMatching(/^void_token=;.*Max-Age=0/),
+    ]);
     expect(fetch).toHaveBeenCalledOnce();
     const [url, init] = fetch.mock.calls[0] as unknown as [string, RequestInit];
     expect(url).toBe('https://api.example.com/auth/logout');
@@ -46,7 +49,20 @@ describe('dashboard logout', () => {
     const response = await signOut();
 
     expect(response.status).toBe(303);
-    expect(response.headers.get('Set-Cookie')).toMatch(/^void_token=;.*Max-Age=0/);
+    expect(response.headers.getSetCookie()).toEqual([
+      expect.stringMatching(/^__Host-void_token=;.*Max-Age=0/),
+      expect.stringMatching(/^void_token=;.*Max-Age=0/),
+    ]);
+  });
+
+  it('ignores an unprefixed session cookie another subdomain could plant', async () => {
+    const fetch = vi.fn(async () => Response.json({ ok: true }));
+    vi.stubGlobal('fetch', fetch);
+
+    const response = await signOut({ cookie: 'void_token=void_s_planted' });
+
+    expect(response.status).toBe(303);
+    expect(fetch).not.toHaveBeenCalled();
   });
 
   it('refuses a sign-out posted from another site', async () => {
@@ -66,7 +82,7 @@ describe('dashboard logout', () => {
 
     const response = await app.request(
       'https://dashboard.example.com/logout',
-      { headers: { Cookie: 'void_token=void_s_session' } },
+      { headers: { Cookie: '__Host-void_token=void_s_session' } },
       { API_URL: 'https://api.example.com' },
     );
 

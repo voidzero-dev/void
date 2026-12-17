@@ -1,8 +1,8 @@
 import { Hono } from 'hono';
-import { getCookie, deleteCookie } from 'hono/cookie';
 import { authenticateBearer } from '../../auth/bearer.ts';
 import { pendingAuthenticationSetup } from '../../auth/bootstrap.ts';
 import { readEnabledLoginConnections } from '../../auth/configuration.ts';
+import { clearSessionCookie, readSessionCookie } from '../../auth/cookies.ts';
 import { ensureLoginSettings, startPlatformLogin } from '../../auth/login.ts';
 import { revokeHumanSession } from '../../auth/sessions.ts';
 import type { ApiEnv } from '../../env.ts';
@@ -45,7 +45,7 @@ app.post('/logout', async (context) => {
       403,
     );
   }
-  const token = getCookie(context, 'admin_token');
+  const token = readSessionCookie(context, 'admin_token');
   const authentication = token
     ? await authenticateBearer(context.get('db'), token, {
         root: context.env.JWT_SECRET,
@@ -62,7 +62,7 @@ app.post('/logout', async (context) => {
       (error: unknown) => console.error('Failed to revoke admin session', error),
     );
   }
-  deleteCookie(context, 'admin_token', { path: '/' });
+  clearSessionCookie(context, 'admin_token');
   return context.redirect('/admin/login', 303);
 });
 
