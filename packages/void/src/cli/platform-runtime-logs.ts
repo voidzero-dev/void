@@ -28,17 +28,6 @@ export function projectWorkerObservability(minimal: boolean): Record<string, unk
     : { enabled: true, logs: { invocation_logs: true, head_sampling_rate: 1 } };
 }
 
-export function assertPlatformRuntimeLogsSupported(
-  deployment: PlatformDeploymentManifest,
-  runtime: Readonly<{ runtimeLogs?: 1 }>,
-): void {
-  if (deployment.runtimeLogs && runtime.runtimeLogs !== 1) {
-    throw new Error(
-      'platform: This platform runtime cannot keep runtime logs minimal. Upgrade Void or use a current platform runtime.',
-    );
-  }
-}
-
 /**
  * Project Workers keep the settings they were uploaded with, so a changed
  * mode is pushed to them. While minimal, every operation pushes it again, so

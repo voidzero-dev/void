@@ -4,12 +4,14 @@ import {
   createApplicationRoutes,
   createPlatformResourceOwnershipMarker,
   createPlatformResourceNames,
+  isPlatformLoginCapability,
   normalizeApplicationDomain,
   normalizePlatformDashboardUrl,
   normalizeInstallationSlug,
   platformDashboardUrl,
   parsePlatformInstallationManifest,
   parsePlatformResourceOwnershipMarker,
+  PLATFORM_FEATURES,
   PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
 } from '@void/platform';
@@ -41,6 +43,8 @@ import {
   formatPlatformCredentialDenials,
 } from './platform-credential-label.ts';
 import type { PlatformCredentialLabel } from './platform-credential-label.ts';
+import { enabledPlatformCapabilities } from './platform-features.ts';
+import type { PlatformFeatureRequests } from './platform-features.ts';
 import type { PlatformStorageLocation } from './platform-storage.ts';
 
 export type PlatformInstallPlanAction = Readonly<{
@@ -80,13 +84,8 @@ type PlatformInstallPlanInput = Readonly<{
   applicationDomain: string;
   controlPlaneDomain: string;
   dashboardUrl?: string;
-  customDomains?: boolean;
-  /** Turns the security audits capability on; omitted keeps the recorded value. */
-  securityAudits?: boolean;
-  /** Turns Cloudflare Images on; omitted keeps the recorded value. */
-  images?: boolean;
-  /** Turns Cloudflare Artifacts on; omitted keeps the recorded value. */
-  artifacts?: boolean;
+  /** Capabilities whose CLI flag was passed; omitted ones keep the recorded value. */
+  features?: PlatformFeatureRequests;
   dedicatedZone: boolean;
   displayName: string;
   externalHyperdrive?: PlatformExternalHyperdrive;
@@ -259,10 +258,7 @@ export async function createPlatformInstallPlan(
         }
       : {}),
     ...(enableEmail ? { email: true } : {}),
-    ...(input.customDomains ? { customDomains: true } : {}),
-    ...(input.securityAudits ? { securityAudits: true } : {}),
-    ...(input.images ? { images: true } : {}),
-    ...(input.artifacts ? { artifacts: true } : {}),
+    ...input.features,
   };
   // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
   if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
@@ -347,24 +343,17 @@ export async function createPlatformInstallPlan(
     emailSenderDomain: recordedSenderDomain,
     ...existingWithoutEmailZone
   } = existing?.deployment ?? deployment;
-  const existingWithSandbox =
-    existing && options?.enableSandbox
-      ? {
-          ...existingWithoutEmailZone,
-          capabilities: { ...existingWithoutEmailZone.capabilities, sandbox: true },
-        }
-      : existingWithoutEmailZone;
   const addingApiHostname =
     options?.allowFirstApiHostname &&
     existing &&
     !existing.deployment.controlPlane.apiHostname &&
     !!deployment.controlPlane.apiHostname;
   const existingWithDashboard = {
-    ...existingWithSandbox,
+    ...existingWithoutEmailZone,
     // The dashboard is separately deployed. Only the explicit option or the
     // normalized recorded origin can update this configuration during maintenance.
     controlPlane: {
-      ...existingWithSandbox.controlPlane,
+      ...existingWithoutEmailZone.controlPlane,
       ...(addingApiHostname ? { apiHostname: deployment.controlPlane.apiHostname } : {}),
       dashboardHostname: deployment.controlPlane.dashboardHostname,
       ...(deployment.controlPlane.dashboardUrl
@@ -372,52 +361,28 @@ export async function createPlatformInstallPlan(
         : {}),
     },
   };
-  const existingWithCustomDomains =
-    existing &&
-    deployment.capabilities.customDomains &&
-    !existing.deployment.capabilities.customDomains
-      ? {
+  // A resumed or maintenance plan may turn capabilities on: a feature flag, email or Sandbox.
+  // Login capabilities follow authentication and, like every other setting, must match.
+  const turnedOn = existing
+    ? enabledPlatformCapabilities(existing.deployment.capabilities, deployment.capabilities).filter(
+        (name) => !isPlatformLoginCapability(name),
+      )
+    : [];
+  const existingWithTurnedOn =
+    turnedOn.length === 0
+      ? existingWithDashboard
+      : {
           ...existingWithDashboard,
-          capabilities: { ...existingWithDashboard.capabilities, customDomains: true },
-        }
-      : existingWithDashboard;
-  const existingWithEmail =
-    existing && deployment.capabilities.email && !existing.deployment.capabilities.email
-      ? {
-          ...existingWithCustomDomains,
-          capabilities: { ...existingWithCustomDomains.capabilities, email: true },
-        }
-      : existingWithCustomDomains;
-  // Turning security audits on is the one change here that also moves the schema
-  // version (7), so an older CLI refuses the document instead of dropping the flag.
-  const existingWithSecurityAudits =
-    existing &&
-    deployment.capabilities.securityAudits &&
-    !existing.deployment.capabilities.securityAudits
-      ? {
-          ...existingWithEmail,
-          capabilities: { ...existingWithEmail.capabilities, securityAudits: true },
-          schemaVersion: deployment.schemaVersion,
-        }
-      : existingWithEmail;
-  // Images moves the schema version to 9 the same way.
-  const existingWithImages =
-    existing && deployment.capabilities.images && !existing.deployment.capabilities.images
-      ? {
-          ...existingWithSecurityAudits,
-          capabilities: { ...existingWithSecurityAudits.capabilities, images: true },
-          schemaVersion: deployment.schemaVersion,
-        }
-      : existingWithSecurityAudits;
-  // Artifacts moves the schema version to 11 the same way.
-  const existingWithArtifacts =
-    existing && deployment.capabilities.artifacts && !existing.deployment.capabilities.artifacts
-      ? {
-          ...existingWithImages,
-          capabilities: { ...existingWithImages.capabilities, artifacts: true },
-          schemaVersion: deployment.schemaVersion,
-        }
-      : existingWithImages;
+          capabilities: {
+            ...existingWithDashboard.capabilities,
+            ...Object.fromEntries(turnedOn.map((name) => [name, true])),
+          },
+          // A feature with its own schema version moves it, so an older CLI refuses the
+          // document instead of dropping the feature.
+          ...(turnedOn.some((name) => PLATFORM_FEATURES[name].schemaVersion > 1)
+            ? { schemaVersion: deployment.schemaVersion }
+            : {}),
+        };
   // Upgrade may change runtime logs. The setting also moves the schema version,
   // so leave both out of the comparison.
   const comparable = (
@@ -445,7 +410,7 @@ export async function createPlatformInstallPlan(
   };
   if (
     existing &&
-    (comparable(existingWithArtifacts) !== comparable(deploymentWithoutEmailZone) ||
+    (comparable(existingWithTurnedOn) !== comparable(deploymentWithoutEmailZone) ||
       (recordedEmailZone !== undefined && recordedEmailZone !== configuredEmailZone) ||
       (recordedSenderDomain !== undefined && recordedSenderDomain !== configuredSenderDomain))
   ) {

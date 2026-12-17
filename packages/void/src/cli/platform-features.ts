@@ -1,0 +1,61 @@
+import {
+  PLATFORM_CAPABILITY_NAMES,
+  PLATFORM_FLAG_FEATURES,
+  unsupportedPlatformRuntimeRequirement,
+} from '@void/platform';
+import type {
+  PlatformCapabilities,
+  PlatformCapabilityName,
+  PlatformDeploymentManifest,
+  PlatformFeatureCommand,
+} from '@void/platform';
+import type { PlatformRuntimeProtocol } from '@void/platform/installer';
+
+/** Capabilities the operator asked to turn on with their CLI flags. Omitted keeps the saved value. */
+export type PlatformFeatureRequests = Readonly<Partial<Record<PlatformCapabilityName, true>>>;
+
+/** The feature flags set on parsed arguments, read through `PLATFORM_FEATURES`. */
+export function requestedPlatformFeatures(
+  args: Readonly<Partial<Record<PlatformCapabilityName, unknown>>>,
+): PlatformFeatureRequests {
+  const requests: Partial<Record<PlatformCapabilityName, true>> = {};
+  for (const { capability } of PLATFORM_FLAG_FEATURES) {
+    if (args[capability]) {
+      requests[capability] = true;
+    }
+  }
+  return requests;
+}
+
+/** The flags that repeat `requests` for `command`, in table order, for a printed resume command. */
+export function platformFeatureFlagArguments(
+  requests: PlatformFeatureRequests | undefined,
+  command: PlatformFeatureCommand,
+): Array<string> {
+  const flags: Array<string> = [];
+  for (const { capability, flag } of PLATFORM_FLAG_FEATURES) {
+    if (requests?.[capability] && flag.commands.includes(command)) {
+      flags.push(flag.name);
+    }
+  }
+  return flags;
+}
+
+/** Capabilities `next` turns on that `previous` had off, in table order. */
+export function enabledPlatformCapabilities(
+  previous: PlatformCapabilities,
+  next: PlatformCapabilities,
+): Array<PlatformCapabilityName> {
+  return PLATFORM_CAPABILITY_NAMES.filter((name) => next[name] === true && previous[name] !== true);
+}
+
+/** Refuses a runtime that lacks a protocol an enabled feature or setting of `deployment` needs. */
+export function assertPlatformRuntimeSupportsDeployment(
+  deployment: PlatformDeploymentManifest,
+  runtime: Readonly<Partial<Record<PlatformRuntimeProtocol, 1>>>,
+): void {
+  const unsupported = unsupportedPlatformRuntimeRequirement(deployment, runtime);
+  if (unsupported) {
+    throw new Error(`platform: ${unsupported.unsupported}`);
+  }
+}

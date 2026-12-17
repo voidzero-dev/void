@@ -411,7 +411,7 @@ describe('platform post-success rollback', () => {
       deployment: { ...installation.deployment, runtimeLogs: 'minimal' as const },
     };
     expect(() => assertPlatformRollbackCompatibility(minimal, target, source)).toThrow(
-      'Run `void platform upgrade --runtime-logs full` first',
+      'run `void platform upgrade --runtime-logs full` first',
     );
     expect(() =>
       assertPlatformRollbackCompatibility(

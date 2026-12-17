@@ -57,6 +57,11 @@ export type PlatformFeature = PlatformDeploymentEntry &
     flag?: PlatformFeatureFlag;
     /** Permission groups the runtime token needs while the feature is on. */
     runtimeTokenPermissions?: ReadonlyArray<PlatformTokenPermission>;
+    /**
+     * The permission, as Cloudflare's dashboard names it, that the CLI checks on the saved runtime
+     * token before turning the feature on in an existing installation.
+     */
+    runtimeTokenCheck?: string;
     /** The field of the API's deploy `/capabilities` response that reports the capability. */
     deployCapability?: PlatformDeployCapability;
   }>;
@@ -98,6 +103,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
       maintenanceDescription: 'Turn on project custom domains; omission keeps the saved setting',
     },
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
+    runtimeTokenCheck: 'Zone → SSL and Certificates → Edit on the application zone',
   },
   email: {
     label: 'email',
@@ -207,6 +213,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     // Account → Artifacts → Write has no short key. Project deletion and transfer delete
     // repositories and revoke tokens with the runtime token.
     runtimeTokenPermissions: [{ key: 'f9e1ba803b8d4d52b4d4184825b07a28', type: 'edit' }],
+    runtimeTokenCheck: 'Account → Artifacts → Write',
     deployCapability: 'artifacts',
   },
 };

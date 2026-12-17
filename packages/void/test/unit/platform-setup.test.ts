@@ -244,7 +244,7 @@ describe('platform credential setup links', () => {
       zoneName: 'example.com',
       controlPlaneDomain: 'api.example.com',
       dedicatedZone: true,
-      customDomains: true,
+      features: { customDomains: true },
       workersDev: false,
       authConfig: './auth config.json',
       dashboardUrl: 'https://dash.example.com:8443',
@@ -254,7 +254,7 @@ describe('platform credential setup links', () => {
     const quotedName =
       process.platform === 'win32' ? "'Team''s Platform'" : String.raw`'Team'\''s Platform'`;
     expect(command).toBe(
-      `void-dev platform install --name team --account account --display-name ${quotedName} --application-domain apps.example.com --zone example.com --dedicated-zone --custom-domains --control-plane-domain api.example.com --auth-config './auth config.json' --dashboard-url https://dash.example.com:8443 --runtime './build output' --yes`,
+      `void-dev platform install --name team --account account --display-name ${quotedName} --application-domain apps.example.com --zone example.com --dedicated-zone --control-plane-domain api.example.com --auth-config './auth config.json' --dashboard-url https://dash.example.com:8443 --custom-domains --runtime './build output' --yes`,
     );
   });
 

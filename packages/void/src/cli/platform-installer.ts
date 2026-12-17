@@ -25,6 +25,7 @@ import {
 } from './platform-auth-bootstrap.ts';
 import { verifyExternalPlatformHyperdrive } from './platform-auth-database.ts';
 import { parsePostgresConnectionString } from './platform-cloudflare.ts';
+import { assertPlatformRuntimeSupportsDeployment } from './platform-features.ts';
 import { enableInstallationServices } from './platform-install-activation.ts';
 import {
   preflightInstallationAuthentication,
@@ -49,10 +50,7 @@ import {
   hash,
   saveInstalledPlatformConnection,
 } from './platform-installer-resources.ts';
-import {
-  assertPlatformFlagsSupported,
-  verifyRuntimeArtifacts,
-} from './platform-installer-runtime.ts';
+import { verifyRuntimeArtifacts } from './platform-installer-runtime.ts';
 import {
   sanitizeWorkerSecretUpdates,
   assertRequiredPlatformSecrets,
@@ -95,10 +93,7 @@ import {
   writeInstallationManifest,
   writePendingInstallationSecrets,
 } from './platform-registry.ts';
-import { assertPlatformRuntimeLogsSupported } from './platform-runtime-logs.ts';
 import { assertPlatformWorkerSecretUpdateAuthority } from './platform-secret-update-authority.ts';
-import { assertPlatformSecurityAuditsSupported } from './platform-security-audits.ts';
-import { assertPlatformStorageSupported } from './platform-storage.ts';
 import { platformManagedWorkerTraffic } from './platform-traffic.ts';
 
 export { PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY as REMOTE_INSTALLATION_MANIFEST_KEY } from '@void/platform';
@@ -248,13 +243,7 @@ export async function installPlatform(
   const resolvedRuntime = dependencies.runtime ?? resolvePlatformRuntime();
   const runtimeDirectory = resolvedRuntime.directory;
   const runtime = resolvedRuntime.manifest;
-  if (plan.deployment.appAccess && runtime.appAccessSetup !== 1) {
-    throw new Error('platform: This runtime does not support the installation’s app access setup.');
-  }
-  assertPlatformRuntimeLogsSupported(plan.deployment, runtime);
-  assertPlatformFlagsSupported(plan.deployment, runtime);
-  assertPlatformSecurityAuditsSupported(plan.deployment, runtime);
-  assertPlatformStorageSupported(plan.deployment, runtime);
+  assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime);
   const hasEmailGatewayArtifact = runtime.artifacts.emailGateway !== undefined;
   if (
     existing?.steps.some((step) => step.key === 'private-previews-initialized:v1') &&
@@ -290,11 +279,6 @@ export async function installPlatform(
   if (plan.deployment.authentication.configurable && !runtime.authenticationProtocolVersion) {
     throw new Error(
       'platform: This runtime does not support configurable authentication. Upgrade Void or use a compatible runtime.',
-    );
-  }
-  if (plan.deployment.application.workersDev && runtime.applicationRoutingVersion !== 1) {
-    throw new Error(
-      'platform: This runtime does not support workers.dev application routing. Use a current platform runtime.',
     );
   }
   verifyRuntimeArtifacts(runtimeDirectory, runtime);

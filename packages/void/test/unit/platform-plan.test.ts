@@ -612,7 +612,11 @@ describe('platform installation planning', () => {
     );
     expect(existing.deployment.capabilities.images).toBe(false);
 
-    const enabled = await createPlatformInstallPlan(client(), { ...input, images: true }, existing);
+    const enabled = await createPlatformInstallPlan(
+      client(),
+      { ...input, features: { images: true } },
+      existing,
+    );
     expect(enabled.deployment.capabilities.images).toBe(true);
     expect(enabled.deployment.schemaVersion).toBe(9);
 
@@ -634,7 +638,7 @@ describe('platform installation planning', () => {
 
     const enabled = await createPlatformInstallPlan(
       client(),
-      { ...input, artifacts: true },
+      { ...input, features: { artifacts: true } },
       existing,
     );
     expect(enabled.deployment.capabilities.artifacts).toBe(true);

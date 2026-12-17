@@ -1584,7 +1584,7 @@ describe('installed platform upgrade', () => {
             ...plan.deployment,
             capabilities: {
               ...plan.deployment.capabilities,
-              ...(args[1].customDomains ? { customDomains: true } : {}),
+              ...(args[1].features?.customDomains ? { customDomains: true } : {}),
             },
           }),
           zone: { id: 'zone', name: 'example.com', nameServers: [], status: 'active' },
