@@ -64,12 +64,20 @@ import {
 import type { ApiEnv } from '../env.ts';
 import { projects } from '../schema.ts';
 import { dryRun, OperatorError, pagination, preview, readBody, stringField } from './common.ts';
+import type { OperatorErrorCode } from './common.ts';
 
 /**
  * Installation-wide email administration (design doc 0078, "Recipient
  * policy" and "Administrator-managed domains"). The browser admin UI calls
  * the same service functions below so both surfaces write one contract.
  */
+const EMAIL_ADMISSION_OPERATOR_CODES = {
+  CONFLICT: 'conflict',
+  INVALID_REQUEST: 'invalid_request',
+  NOT_FOUND: 'not_found',
+  INVALID_STATE: 'invalid_state',
+} as const satisfies Record<EmailAdmissionError['code'], OperatorErrorCode>;
+
 export const emailOperatorRoutes = new Hono<ApiEnv>().use(
   '/email/*',
   capabilityMiddleware('email'),
@@ -392,7 +400,7 @@ emailOperatorRoutes.post('/email/attempts/:id/resolve', async (context) => {
       throw new OperatorError(
         error.code === 'NOT_FOUND' ? 404 : error.code === 'INVALID_STATE' ? 409 : 400,
         error.message,
-        error.code.toLowerCase(),
+        EMAIL_ADMISSION_OPERATOR_CODES[error.code],
       );
     }
     throw error;

@@ -137,22 +137,22 @@ export const SECURITY_ENTITLEMENT_MAX_AGE_MS: number = 24 * 60 * 60 * 1000;
  * status. The CLI matches on these strings.
  */
 export const SECURITY_ERRORS = {
-  modelNotAllowed: { code: 'security model not allowed', status: 422 },
-  providerNoticeNotAccepted: { code: 'provider notice not accepted', status: 422 },
-  entitlementMissing: { code: 'security entitlement missing', status: 409 },
-  findingChanged: { code: 'finding changed', status: 409 },
-  budgetAbovePlatformLimit: { code: 'security budget above platform limit', status: 422 },
-  publicGateNeedsZeroTrust: { code: 'security public gate needs zero trust', status: 409 },
-  publicGateNeedsPolicy: { code: 'security public gate needs policy', status: 409 },
-  publicGateOn: { code: 'security public gate on', status: 409 },
-  noPublicRequest: { code: 'no public request', status: 409 },
-  publicRequestClosed: { code: 'public request closed', status: 409 },
+  modelNotAllowed: { code: 'security_model_not_allowed', status: 422 },
+  providerNoticeNotAccepted: { code: 'provider_notice_not_accepted', status: 422 },
+  entitlementMissing: { code: 'security_entitlement_missing', status: 409 },
+  findingChanged: { code: 'finding_changed', status: 409 },
+  budgetAbovePlatformLimit: { code: 'security_budget_above_platform_limit', status: 422 },
+  publicGateNeedsZeroTrust: { code: 'security_public_gate_needs_zero_trust', status: 409 },
+  publicGateNeedsPolicy: { code: 'security_public_gate_needs_policy', status: 409 },
+  publicGateOn: { code: 'security_public_gate_on', status: 409 },
+  noPublicRequest: { code: 'no_public_request', status: 409 },
+  publicRequestClosed: { code: 'public_request_closed', status: 409 },
   publicRequestHasUrgentFindings: {
-    code: 'security public request has urgent findings',
+    code: 'security_public_request_has_urgent_findings',
     status: 409,
   },
-  scanBypassReasonRequired: { code: 'scan bypass reason required', status: 422 },
-  policyUnreadable: { code: 'security policy unreadable', status: 503 },
+  scanBypassReasonRequired: { code: 'scan_bypass_reason_required', status: 422 },
+  policyUnreadable: { code: 'security_policy_unreadable', status: 503 },
 } as const;
 
 export type SecurityErrorName = keyof typeof SECURITY_ERRORS;
