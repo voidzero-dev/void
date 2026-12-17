@@ -41,7 +41,7 @@ import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
-  PLAN_LIMIT_RUNTIME_FLAGS,
+  PLATFORM_ROLLBACK_GUARDED_PROTOCOLS,
 } from './platform-installer-database.ts';
 import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
 import {
@@ -413,42 +413,22 @@ export async function installPlatform(
   const authenticationInput = { state, runtime, authenticationProtocolTransition, dependencies };
   let checkedAuthentication: PlatformLiveAuthenticationState | null | undefined;
   const checkResourceCompatibility = async (
-    lock: Pick<
-      PlatformDatabaseLifecycleLock,
-      'assertWorkflowRollbackSafe' | 'assertFlagsRollbackSafe' | 'assertProjectLimitsRollbackSafe'
-    >,
+    lock: Pick<PlatformDatabaseLifecycleLock, 'assertRollbackSafe'>,
   ) => {
-    if (
-      runtime.flagship !== 1 &&
-      (state.manifest.flagship === 1 ||
-        dependencies.databaseRollbackSource?.manifest.flagship === 1)
-    ) {
-      if (!lock.assertFlagsRollbackSafe) {
-        throw new Error('platform: Cannot check feature flag resources in the platform database.');
-      }
-      await lock.assertFlagsRollbackSafe();
-    }
-    if (
-      runtime.managedWorkflows !== 1 &&
-      (state.manifest.managedWorkflows === 1 ||
-        dependencies.databaseRollbackSource?.manifest.managedWorkflows === 1)
-    ) {
-      if (!lock.assertWorkflowRollbackSafe) {
-        throw new Error('platform: Cannot check Workflow state on the platform database.');
-      }
-      await lock.assertWorkflowRollbackSafe();
-    }
-    const removedPlanLimitFlags = PLAN_LIMIT_RUNTIME_FLAGS.filter(
-      (flag) =>
-        runtime[flag] !== 1 &&
-        (state.manifest[flag] === 1 || dependencies.databaseRollbackSource?.manifest[flag] === 1),
+    // Protocols the installed runtime or the rollback source had and the new runtime lacks.
+    const removed = PLATFORM_ROLLBACK_GUARDED_PROTOCOLS.filter(
+      (protocol) =>
+        runtime[protocol] !== 1 &&
+        (state.manifest[protocol] === 1 ||
+          dependencies.databaseRollbackSource?.manifest[protocol] === 1),
     );
-    if (removedPlanLimitFlags.length > 0) {
-      if (!lock.assertProjectLimitsRollbackSafe) {
-        throw new Error('platform: Cannot check saved plan limits in the platform database.');
-      }
-      await lock.assertProjectLimitsRollbackSafe(removedPlanLimitFlags);
+    if (removed.length === 0) {
+      return;
     }
+    if (!lock.assertRollbackSafe) {
+      throw new Error('platform: Cannot check the platform database before this rollback.');
+    }
+    await lock.assertRollbackSafe(removed);
   };
   if (upgradePreflightLock) {
     await checkResourceCompatibility(upgradePreflightLock);

@@ -8,6 +8,7 @@ import type { PlatformInstallationManifest, PlatformLoginKind } from '@void/plat
 import type {
   PlatformRuntimeDatabaseManifest,
   PlatformRuntimeManifest,
+  PlatformRuntimeProtocol,
 } from '@void/platform/installer';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
 import { missingPlanLimitDefaults } from '@void/platform/plans';
@@ -811,10 +812,7 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     );
   release.prepareSandboxDrain = (requiredAdmissionProtocol) =>
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
-  release.assertFlagsRollbackSafe = () => assertFlagsRollbackSafe(client);
-  release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
-  release.assertProjectLimitsRollbackSafe = (flags) =>
-    assertProjectLimitsRollbackSafe(client, flags);
+  release.assertRollbackSafe = (protocols) => assertRollbackSafe(client, protocols);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1170,47 +1168,86 @@ async function claimPlatformDatabaseConnection(
   }
 }
 
-export async function assertFlagsRollbackSafe(client: QueryConnection): Promise<void> {
-  const result = await client.query<{ in_use: boolean }>(`SELECT
+/** Runtime protocols whose removal the platform database must allow before a rollback. */
+export type PlatformRollbackGuardedProtocol = Extract<
+  PlatformRuntimeProtocol,
+  'flagship' | 'managedWorkflows' | 'projectLimits' | 'sandboxSnapshotLimits'
+>;
+
+/**
+ * What a runtime without the protocol cannot handle: rows an `inUse` query finds, or plan
+ * limits a saved catalog sets. Older runtimes require exactly their own plan limit keys.
+ */
+type PlatformRollbackGuard =
+  | Readonly<{ inUse: string; refusal: string }>
+  | Readonly<{ planLimits: ReadonlyArray<keyof PlanLimits> }>;
+
+const PLATFORM_ROLLBACK_GUARDS: Readonly<
+  Record<PlatformRollbackGuardedProtocol, PlatformRollbackGuard>
+> = {
+  flagship: {
+    inUse: `SELECT
     EXISTS (SELECT 1 FROM resources WHERE type='flagship')
     OR EXISTS (SELECT 1 FROM project_cleanup_jobs WHERE kind='cf-resource' AND payload->>'type'='flagship')
-    AS in_use`);
-  if (result.rows[0]?.in_use !== false) {
-    throw new Error(
+    AS in_use`,
+    refusal:
       'platform: This installation has feature flag resources or pending cleanup jobs. Choose a runtime that supports feature flags.',
-    );
+  },
+  // Older runtimes cannot run an existing Workflow, clean up its owner, or parse a catalog
+  // saved with Workflow limits.
+  managedWorkflows: {
+    inUse: `SELECT
+    EXISTS (SELECT 1 FROM resources WHERE type='workflow')
+    OR EXISTS (SELECT 1 FROM project_cleanup_jobs WHERE kind='cf-resource' AND payload->>'type'='workflow')
+    OR EXISTS (SELECT 1 FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
+      WHERE key='plans:catalog' AND (plan->'limits') ?| ARRAY['workflowsPerProject','workflowSchedulesPerProject','workflowMaxConcurrentInstances'])
+    AS in_use`,
+    refusal:
+      'platform: This installation has Workflow resources or saved Workflow plan limits. Choose a rollback runtime that supports managed Workflows.',
+  },
+  projectLimits: { planLimits: ['maxProjects', 'resourcesPerProject'] },
+  sandboxSnapshotLimits: { planLimits: ['sandboxMaxSnapshots', 'sandboxMaxSnapshotBytes'] },
+};
+
+export const PLATFORM_ROLLBACK_GUARDED_PROTOCOLS: ReadonlyArray<PlatformRollbackGuardedProtocol> =
+  Object.keys(PLATFORM_ROLLBACK_GUARDS).filter((name): name is PlatformRollbackGuardedProtocol =>
+    Object.hasOwn(PLATFORM_ROLLBACK_GUARDS, name),
+  );
+
+/**
+ * Refuses a rollback to a runtime without `protocols` while the platform database still
+ * needs them. Plan limits are checked together, so one error names every blocking limit.
+ */
+export async function assertRollbackSafe(
+  client: QueryConnection,
+  protocols: ReadonlyArray<PlatformRollbackGuardedProtocol>,
+): Promise<void> {
+  const planLimits: Array<keyof PlanLimits> = [];
+  for (const protocol of protocols) {
+    const guard = PLATFORM_ROLLBACK_GUARDS[protocol];
+    if ('planLimits' in guard) {
+      planLimits.push(...guard.planLimits);
+      continue;
+    }
+    const result = await client.query<{ in_use: boolean }>(guard.inUse);
+    if (result.rows[0]?.in_use !== false) {
+      throw new Error(guard.refusal);
+    }
+  }
+  if (planLimits.length > 0) {
+    await assertPlanLimitsRollbackSafe(client, planLimits);
   }
 }
 
-/** Runtime manifest flags whose plan limits block a rollback to a runtime without them. */
-export type PlanLimitRuntimeFlag = 'projectLimits' | 'sandboxSnapshotLimits';
-export const PLAN_LIMIT_RUNTIME_FLAGS: ReadonlyArray<PlanLimitRuntimeFlag> = [
-  'projectLimits',
-  'sandboxSnapshotLimits',
-];
-
 /**
- * The plan limits each runtime manifest flag adds. A runtime without the flag rejects
- * a saved catalog that contains one of its limits.
+ * A catalog that saves one of `blocking` makes every plan read fail on an older runtime.
+ * The catalog omits a limit at its plan's default, so only limits an operator changed
+ * block the rollback, and the error names each one with the default that clears it.
  */
-const ROLLBACK_BLOCKING_LIMITS: Readonly<
-  Record<PlanLimitRuntimeFlag, ReadonlyArray<keyof PlanLimits>>
-> = {
-  projectLimits: ['maxProjects', 'resourcesPerProject'],
-  sandboxSnapshotLimits: ['sandboxMaxSnapshots', 'sandboxMaxSnapshotBytes'],
-};
-
-/**
- * Older runtimes require exactly their own plan limit keys, so a catalog that saves a
- * limit added under one of `flags` makes every plan read fail there. The catalog omits
- * a limit at its plan's default, so only limits an operator changed block the
- * rollback, and the error names each one with the default that clears it.
- */
-export async function assertProjectLimitsRollbackSafe(
+async function assertPlanLimitsRollbackSafe(
   client: QueryConnection,
-  flags: ReadonlyArray<PlanLimitRuntimeFlag>,
+  blocking: ReadonlyArray<keyof PlanLimits>,
 ): Promise<void> {
-  const blocking = flags.flatMap((flag) => ROLLBACK_BLOCKING_LIMITS[flag]);
   const result = await client.query<{
     id: string;
     builtin: boolean;
@@ -1241,19 +1278,4 @@ export async function assertProjectLimitsRollbackSafe(
   throw new Error(
     `platform: The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
   );
-}
-
-/** Older runtimes cannot run an existing Workflow, clean up its owner, or parse a catalog saved with Workflow limits. */
-export async function assertWorkflowRollbackSafe(client: QueryConnection): Promise<void> {
-  const result = await client.query<{ in_use: boolean }>(`SELECT
-    EXISTS (SELECT 1 FROM resources WHERE type='workflow')
-    OR EXISTS (SELECT 1 FROM project_cleanup_jobs WHERE kind='cf-resource' AND payload->>'type'='workflow')
-    OR EXISTS (SELECT 1 FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
-      WHERE key='plans:catalog' AND (plan->'limits') ?| ARRAY['workflowsPerProject','workflowSchedulesPerProject','workflowMaxConcurrentInstances'])
-    AS in_use`);
-  if (result.rows[0]?.in_use !== false) {
-    throw new Error(
-      'platform: This installation has Workflow resources or saved Workflow plan limits. Choose a rollback runtime that supports managed Workflows.',
-    );
-  }
 }

@@ -46,7 +46,7 @@ const state = vi.hoisted(() => ({
   events: [] as Array<string>,
   manifest: undefined as PlatformInstallationManifest | undefined,
   prepareDatabase: vi.fn(),
-  assertWorkflowRollbackSafe: vi.fn(),
+  assertRollbackSafe: vi.fn(),
   preflightDatabaseUpgrade: vi.fn(),
   publishAiLogging: vi.fn(),
   readAdministratorSetup: vi.fn(),
@@ -195,7 +195,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
           authoritativeManifest: state.manifest,
           checkpoint: vi.fn(),
           prepareDatabase: state.prepareDatabase,
-          assertWorkflowRollbackSafe: state.assertWorkflowRollbackSafe,
+          assertRollbackSafe: state.assertRollbackSafe,
           preflightDatabaseUpgrade: state.preflightDatabaseUpgrade,
           publishAiLogging: state.publishAiLogging,
           readAdministratorSetup: state.readAdministratorSetup,
@@ -217,7 +217,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
         existing!.ownershipNonce,
       );
       expect(borrowed.prepareDatabase).toBe(state.prepareDatabase);
-      expect(borrowed.assertWorkflowRollbackSafe).toBe(state.assertWorkflowRollbackSafe);
+      expect(borrowed.assertRollbackSafe).toBe(state.assertRollbackSafe);
       // Every upgrade and repair republishes AI logging settings on the held connection.
       expect(borrowed.publishAiLogging).toBe(state.publishAiLogging);
       expect(borrowed.readAuthenticationState).toBe(state.readAuthenticationState);
