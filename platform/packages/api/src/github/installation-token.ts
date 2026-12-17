@@ -1,27 +1,23 @@
+import { isolateCache } from '@void/deploy-core/async';
 import type { ApiEnv } from '../env.ts';
 import { createAppJwt } from './app-jwt.ts';
 import type { GithubAppEnv } from './app-jwt.ts';
+import {
+  GITHUB_API_BASE,
+  GITHUB_API_VERSION,
+  githubFailureLog,
+  logGitHubRejection,
+  requestGitHub,
+} from './request.ts';
 
-export const GITHUB_API_BASE = 'https://api.github.com';
-export const GITHUB_API_VERSION = '2026-03-10';
+export { GITHUB_API_BASE, GITHUB_API_VERSION } from './request.ts';
 
-type AccessTokenResponse = Readonly<{
-  token: string;
-  expires_at: string;
-}>;
+type AccessTokenResponse = Readonly<{ token: string }>;
 
-type CachedToken = {
-  token: string;
-  // Epoch ms after which the cached token should be considered stale.
-  expiresAtMs: number;
-};
-
-// Refresh installation tokens ~5 minutes before GitHub expires them so an
-// in-flight build never races the expiry.
-const EXPIRY_SKEW_MS = 5 * 60 * 1000;
-
-// Cache installation tokens per installation id for the life of the isolate.
-const tokenCache = new Map<string, CachedToken>();
+// Installation tokens are cached per installation id. GitHub expires them an
+// hour after minting; refreshing 5 minutes early means an in-flight build never
+// races the expiry.
+const installationTokens = isolateCache<string, string>({ max: 1000, ttlMs: 55 * 60 * 1000 });
 
 /**
  * Optional scoping for a minted installation token. When provided, the token is
@@ -60,12 +56,16 @@ export async function getInstallationToken(
   // Only the unscoped (installation-wide) token may be served from / written to
   // the installation-id-keyed cache. A scoped request always mints fresh.
   if (!opts) {
-    const cached = tokenCache.get(installationId);
-    if (cached && cached.expiresAtMs - EXPIRY_SKEW_MS > Date.now()) {
-      return cached.token;
-    }
+    return installationTokens.get(installationId, () => mintInstallationToken(env, installationId));
   }
+  return mintInstallationToken(env, installationId, opts);
+}
 
+async function mintInstallationToken(
+  env: GithubAppEnv,
+  installationId: string,
+  opts?: InstallationTokenScope,
+): Promise<string> {
   const appJwt = await createAppJwt(env);
   const body =
     opts && (opts.repositoryIds || opts.permissions)
@@ -97,14 +97,6 @@ export async function getInstallationToken(
   }
 
   const data = await res.json<AccessTokenResponse>();
-  // Cache only the installation-wide token — see the doc comment above.
-  if (!opts) {
-    tokenCache.set(installationId, {
-      token: data.token,
-      expiresAtMs: Date.parse(data.expires_at),
-    });
-  }
-
   return data.token;
 }
 
@@ -232,37 +224,6 @@ export async function compareCommits(
 
 type CompareResponse = Readonly<{ status?: string }>;
 
-const COMPARE_RETRY_ATTEMPTS = 2;
-const COMPARE_RETRY_DELAY_MS = 250;
-
-function errInfo(err: unknown) {
-  if (err instanceof Error) {
-    return { name: err.name, message: err.message };
-  }
-  return { message: String(err) };
-}
-
-// area:'github' distinguishes from the deploy-pipeline logger (area:'deploy').
-function logCompareFailure(
-  reason: 'token-mint-failed' | 'network-error' | 'http-4xx' | 'http-5xx' | 'exhausted',
-  fields: Record<string, unknown>,
-): void {
-  try {
-    console.warn(
-      JSON.stringify({
-        ts: Date.now(),
-        lvl: 'warn',
-        area: 'github',
-        phase: 'branch-head-compare',
-        msg: `branch-head compare failed: ${reason}`,
-        ...fields,
-      }),
-    );
-  } catch {
-    console.warn(`branch-head compare failed: ${reason}`);
-  }
-}
-
 /**
  * Compare a commit against a branch head via the GitHub compare API, using an
  * installation token. Returns the comparison `status` of the BRANCH HEAD
@@ -292,97 +253,27 @@ export async function getBranchHeadComparisonStatus(
   baseSha: string,
   branch: string,
 ): Promise<string | null> {
-  for (let attempt = 0; attempt <= COMPARE_RETRY_ATTEMPTS; attempt++) {
-    let token: string;
-    try {
-      token = await getInstallationToken(env, installationId);
-    } catch (err) {
-      // Minting the installation token failed (e.g. broken App key, GitHub
-      // 401/5xx on the access-token POST). Treat as transient — log the cause
-      // (this would otherwise be a silent unhandled rejection), then retry.
-      logCompareFailure('token-mint-failed', {
-        installationId,
-        repoFullName,
-        baseSha,
-        branch,
-        attempt,
-        err: errInfo(err),
-      });
-      if (attempt < COMPARE_RETRY_ATTEMPTS) {
-        await new Promise((r) => {
-          setTimeout(r, COMPARE_RETRY_DELAY_MS);
-        });
+  const log = githubFailureLog(
+    'branch-head-compare',
+    { installationId, repoFullName, baseSha, branch },
+    'branch-head compare',
+  );
+  return requestGitHub(
+    {
+      url: `${GITHUB_API_BASE}/repos/${repoFullName}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(branch)}`,
+      // A failed mint (broken App key, GitHub 401/5xx on the access-token POST)
+      // is logged and retried like a transient failure.
+      token: () => getInstallationToken(env, installationId),
+      log,
+    },
+    async (res, attempt) => {
+      if (!res.ok) {
+        return logGitHubRejection(log, res, attempt);
       }
-      continue;
-    }
-    try {
-      const res = await fetch(
-        `${GITHUB_API_BASE}/repos/${repoFullName}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(branch)}`,
-        {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Bearer ${token}`,
-            'User-Agent': 'void-api',
-            'X-GitHub-Api-Version': GITHUB_API_VERSION,
-          },
-        },
-      );
-      if (res.ok) {
-        const data = await res.json<CompareResponse>();
-        return data.status ?? null;
-      }
-      // A 5xx is transient (GitHub-side hiccup) and worth retrying; a 404 or
-      // other 4xx is definitive (no such repo/ref, App lacks access) — return
-      // null without burning retries.
-      if (res.status < 500) {
-        const body = (await res.text().catch(() => '<unreadable>')).slice(0, 500);
-        logCompareFailure('http-4xx', {
-          installationId,
-          repoFullName,
-          baseSha,
-          branch,
-          attempt,
-          status: res.status,
-          statusText: res.statusText,
-          body,
-        });
-        return null;
-      }
-      const body = (await res.text().catch(() => '<unreadable>')).slice(0, 500);
-      logCompareFailure('http-5xx', {
-        installationId,
-        repoFullName,
-        baseSha,
-        branch,
-        attempt,
-        status: res.status,
-        body,
-      });
-    } catch (err) {
-      // Network/transport failure — transient, fall through to retry.
-      logCompareFailure('network-error', {
-        installationId,
-        repoFullName,
-        baseSha,
-        branch,
-        attempt,
-        err: errInfo(err),
-      });
-    }
-    if (attempt < COMPARE_RETRY_ATTEMPTS) {
-      await new Promise((r) => {
-        setTimeout(r, COMPARE_RETRY_DELAY_MS);
-      });
-    }
-  }
-  logCompareFailure('exhausted', {
-    installationId,
-    repoFullName,
-    baseSha,
-    branch,
-    attempts: COMPARE_RETRY_ATTEMPTS + 1,
-  });
-  return null;
+      const data = await res.json<CompareResponse>();
+      return data.status ?? null;
+    },
+  );
 }
 
 /**
@@ -416,42 +307,16 @@ export async function getBranchExistence(
   branch: string,
 ): Promise<'present' | 'absent' | 'unknown'> {
   const encodedRef = branch.split('/').map(encodeURIComponent).join('/');
-  for (let attempt = 0; attempt <= COMPARE_RETRY_ATTEMPTS; attempt++) {
-    try {
-      const token = await getInstallationToken(env, installationId);
-      const res = await fetch(
-        `${GITHUB_API_BASE}/repos/${repoFullName}/git/ref/heads/${encodedRef}`,
-        {
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Bearer ${token}`,
-            'User-Agent': 'void-api',
-            'X-GitHub-Api-Version': GITHUB_API_VERSION,
-          },
-        },
-      );
-      if (res.status === 200) {
-        return 'present';
-      }
-      if (res.status === 404) {
-        return 'absent';
-      }
-      // Any other status < 500 (e.g. 403 no-access) is definitive but
-      // inconclusive — return 'unknown' without burning retries. A 5xx is a
-      // transient GitHub hiccup worth retrying.
-      if (res.status < 500) {
-        return 'unknown';
-      }
-    } catch {
-      // Network/transport failure — transient, fall through to retry.
-    }
-    if (attempt < COMPARE_RETRY_ATTEMPTS) {
-      await new Promise((r) => {
-        setTimeout(r, COMPARE_RETRY_DELAY_MS);
-      });
-    }
-  }
-  return 'unknown';
+  const existence = await requestGitHub(
+    {
+      url: `${GITHUB_API_BASE}/repos/${repoFullName}/git/ref/heads/${encodedRef}`,
+      token: () => getInstallationToken(env, installationId),
+    },
+    // Any other status < 500 (e.g. 403 no-access) is definitive but
+    // inconclusive: 'unknown' without burning retries.
+    (res) => (res.status === 200 ? 'present' : res.status === 404 ? 'absent' : 'unknown'),
+  );
+  return existence ?? 'unknown';
 }
 
 type RepoInstallationResponse = Readonly<{

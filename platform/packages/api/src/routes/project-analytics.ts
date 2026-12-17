@@ -1,3 +1,4 @@
+import { deadline, mapPool, retry, within } from '@void/deploy-core/async';
 import { VISIT_RANGES, isVisitRangeId } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
@@ -169,65 +170,41 @@ async function runVisitQueries(
   env: ApiEnv['Bindings'],
   queries: ReadonlyArray<VisitQuery>,
 ): Promise<Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>> {
-  const results = new Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>();
-  const controller = new AbortController();
-  let next = 0;
-  let failed = false;
-  let firstError: unknown;
-  let stopError: unknown;
-  let stopWith!: (error: unknown) => void;
-  const stopped = new Promise<never>((_, reject) => {
-    stopWith = reject;
-  });
-  // Ends the set now: no new query starts and the running ones are aborted.
-  const stop = (error: unknown) => {
-    if (stopError === undefined) {
-      stopError = error;
-    }
-    failed = true;
-    stopWith(error);
-    controller.abort();
-  };
-  async function worker(): Promise<void> {
-    while (!failed && next < queries.length) {
-      const query = queries[next++];
-      try {
-        results.set(query.name, await runVisitQuery(env, query.sql, controller.signal));
-      } catch (error) {
-        if (error instanceof AnalyticsRateLimitedError) {
-          stop(error);
-          return;
-        }
-        if (!failed) {
-          firstError = error;
-        }
-        failed = true;
-      }
-    }
-  }
-  const deadline = AbortSignal.timeout(VISIT_QUERIES_TIMEOUT_MS);
-  const onDeadline = () => {
-    stop(
+  const rateLimited = new AbortController();
+  const stop = deadline(VISIT_QUERIES_TIMEOUT_MS, {
+    parent: rateLimited.signal,
+    reason: () =>
       new AnalyticsUnavailableError(
         `Analytics Engine queries did not finish within ${VISIT_QUERIES_TIMEOUT_MS / 1000} s`,
       ),
-    );
-  };
-  deadline.addEventListener('abort', onDeadline, { once: true });
-  try {
-    await Promise.race([
-      Promise.all(
-        Array.from({ length: Math.min(QUERY_CONCURRENCY, queries.length) }, async () => worker()),
-      ),
-      stopped,
-    ]);
-  } finally {
-    deadline.removeEventListener('abort', onDeadline);
+  });
+  let failure: { error: unknown } | undefined;
+  const rows = await within(stop, (signal) =>
+    mapPool(
+      queries,
+      async (query) => {
+        // After any error no new query starts; its rows are never read.
+        if (failure) {
+          return [];
+        }
+        try {
+          return await runVisitQuery(env, query.sql, signal);
+        } catch (error) {
+          if (error instanceof AnalyticsRateLimitedError) {
+            rateLimited.abort(error);
+            throw error;
+          }
+          failure ??= { error };
+          return [];
+        }
+      },
+      { concurrency: QUERY_CONCURRENCY, signal },
+    ),
+  );
+  if (failure) {
+    throw failure.error;
   }
-  if (failed) {
-    throw stopError ?? firstError;
-  }
-  return results;
+  return new Map(queries.map((query, index) => [query.name, rows[index]]));
 }
 
 /** One key per project, dataset, filter and host list. Hosts change the referrer list. */
@@ -383,21 +360,13 @@ async function writeAnalyticsMarker(
   enabled: boolean,
 ): Promise<void> {
   const key = projectAnalyticsOffKey(projectId);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await (enabled ? routing.delete(key) : routing.put(key, '1'));
-      return;
-    } catch (error) {
-      const delay = KV_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined) {
-        throw new AnalyticsSettingUnavailableError('analytics marker write failed', {
-          cause: error,
-        });
-      }
-      await new Promise((resolve) => {
-        setTimeout(resolve, delay);
-      });
-    }
+  try {
+    await retry(() => (enabled ? routing.delete(key) : routing.put(key, '1')), {
+      delays: KV_RETRY_DELAYS_MS,
+      retryOn: () => true,
+    });
+  } catch (error) {
+    throw new AnalyticsSettingUnavailableError('analytics marker write failed', { cause: error });
   }
 }
 
