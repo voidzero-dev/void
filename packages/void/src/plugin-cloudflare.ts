@@ -270,6 +270,13 @@ export function cloudflare(options: {
         base = convertToWranglerConfig(toNativeCloudflareConfig(base, root, environment.command));
         base.main = selected.main ?? original.main;
         base.migrations = selected.migrations ?? original.migrations;
+        if (selected.durable_objects?.code_update_strategy) {
+          base.durable_objects = {
+            bindings: [],
+            ...base.durable_objects,
+            code_update_strategy: selected.durable_objects.code_update_strategy,
+          };
+        }
         base.assets = {
           ...base.assets,
           directory: selected.assets?.directory ?? original.assets?.directory,

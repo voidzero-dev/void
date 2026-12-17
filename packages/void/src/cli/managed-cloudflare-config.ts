@@ -238,6 +238,9 @@ export function checkManagedCloudflareBindings(
       }
     }
     if (key === 'durable_objects' && isRecord(value)) {
+      if (value.code_update_strategy !== undefined) {
+        unprovided.push('cloudflare.durable_objects.code_update_strategy');
+      }
       const classes = new Map<string, string>();
       for (const entry of [
         ...(manifest.durableObjects?.bindings ?? []),
