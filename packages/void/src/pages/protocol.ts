@@ -146,10 +146,11 @@ type AssetTags = {
   importedCss?: ClientAssetTags['importedCss'];
   /**
    * Stylesheet tags for the lazy components the render has loaded so far, once they finish
-   * loading, leaving out what `css` and earlier calls include. A renderer adds them to the head
-   * after it renders.
+   * loading and rendering, leaving out what `css` and earlier calls include. A renderer adds them
+   * to the head after it renders. One whose render can fail partway passes `stopped`, which
+   * resolves on failure and ends the wait.
    */
-  renderedCss?: () => Promise<string>;
+  renderedCss?: (stopped?: Promise<unknown>) => Promise<string>;
 };
 type RenderPage = (
   pageObj: PageObject,
@@ -322,7 +323,7 @@ function adjustDevCssCsp(c: CloudContext, headers: Headers, nonce: string | unde
 function prepareAssetTags(
   assetTags: AssetTags,
   nonce: string | undefined,
-  readRenderModules: () => Promise<Array<string>>,
+  readRenderModules: (stopped?: Promise<unknown>) => Promise<Array<string>>,
 ): AssetTags {
   const prepared: AssetTags = { ...assetTags, nonce };
   const styleNonce = assetTags.devCss ? (nonce ?? crypto.randomUUID().replaceAll('-', '')) : '';
@@ -338,8 +339,8 @@ function prepareAssetTags(
   prepared.css = withDevCss(assetTags.css, assetTags.devCss);
   const { importedCss } = assetTags;
   if (importedCss) {
-    prepared.renderedCss = async () => {
-      const modules = await readRenderModules();
+    prepared.renderedCss = async (stopped) => {
+      const modules = await readRenderModules(stopped);
       if (modules.length === 0) {
         return '';
       }

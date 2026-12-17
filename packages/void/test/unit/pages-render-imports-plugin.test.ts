@@ -104,7 +104,7 @@ const Chart = load(() => import('../src/Chart.tsx').then(({ Chart }) => ({ defau
       `import { recordLazy as __voidRecordLazy } from "@void/react/pages-render";`,
     );
     expect(code).toContain(
-      `__voidRecordLazy(load(() => import('../src/Chart.tsx').then(({ Chart }) => ({ default: Chart }))), ["src/Chart.tsx"])`,
+      `__voidRecordLazy(load, () => import('../src/Chart.tsx').then(({ Chart }) => ({ default: Chart })), ["src/Chart.tsx"])`,
     );
   });
 
@@ -118,9 +118,9 @@ const B = R.lazy(() => import('./B.tsx'));
 `,
     );
     expect(code).toContain(
-      `__voidRecordLazy(React.lazy(() => import('./A.tsx')), ["pages/A.tsx"])`,
+      `__voidRecordLazy(React.lazy, () => import('./A.tsx'), ["pages/A.tsx"])`,
     );
-    expect(code).toContain(`__voidRecordLazy(R.lazy(() => import('./B.tsx')), ["pages/B.tsx"])`);
+    expect(code).toContain(`__voidRecordLazy(R.lazy, () => import('./B.tsx'), ["pages/B.tsx"])`);
   });
 
   it('leaves lazy() from another module alone', async () => {
@@ -175,7 +175,7 @@ const Chart = lazy(() => import('./Chart.tsx'));
       `import { recordLazy as __voidRecordLazy } from "${root}/node_modules/@void/react/pages-render/index.js";`,
     );
     expect(code).toContain(
-      `__voidRecordLazy(lazy(() => import('./Chart.tsx')), ["../ui/src/Chart.tsx"])`,
+      `__voidRecordLazy(lazy, () => import('./Chart.tsx'), ["../ui/src/Chart.tsx"])`,
     );
   });
 

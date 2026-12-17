@@ -1,6 +1,36 @@
 import { expect } from 'vite-plus/test';
 import { definePagesLazyCssContract } from '../../../../test/pages-lazy-css-contract.ts';
 
+/**
+ * A lazy component mapped from a named export, which renders a lazy `Nested` mapped the same way.
+ * The mapping settles a tick after the module loads, so the page has to wait for React to render
+ * `Lazy` and start loading `Nested`, not just for the import.
+ */
+function namedLazyFiles(directory: string, imports: string, body: string) {
+  return {
+    [`${directory}/Lazy.tsx`]: `import { lazy } from 'react';
+${imports}
+const Nested = lazy(() => import('./Nested.tsx').then(({ Nested }) => ({ default: Nested })));
+
+export function Lazy() {
+  return (
+    <section className="lazy-marker">
+      <p>lazy content</p>
+${body}      <Nested />
+    </section>
+  );
+}
+`,
+    [`${directory}/Nested.tsx`]: `import { memo } from 'react';
+import '${directory === 'src' ? '.' : '..'}/nested.css';
+
+export const Nested = memo(function Nested() {
+  return <p className="nested-marker">nested content</p>;
+});
+`,
+  };
+}
+
 definePagesLazyCssContract({
   playground: 'playground/react-pages',
   plugin: { name: 'voidReact', module: '@void/react/plugin' },
@@ -24,7 +54,7 @@ import { IdProbe } from '../src/IdProbe.tsx';
 import { Panel } from '__WORKSPACE__/Panel.tsx';
 
 const components = {
-  lazy: lazy(() => import('../src/Lazy.tsx')),
+  lazy: lazy(() => import('../src/Lazy.tsx').then(({ Lazy }) => ({ default: Lazy }))),
   unused: lazy(() => import('../src/Unused.tsx')),
 };
 
@@ -39,27 +69,33 @@ export default function LazyPage() {
   );
 }
 `,
-    // The lazy \`Nested\` is a memo component mapped from a named export. \`Lazy\` imports a class
-    // with private static state both statically and with \`import()\`, and calls it as it renders.
-    'src/Lazy.tsx': `import { lazy } from 'react';
-import { IdProbe } from './IdProbe.tsx';
+    // \`Lazy\` imports a class with private static state both statically and with \`import()\`, and
+    // calls it as it renders.
+    ...namedLazyFiles(
+      'src',
+      `import { IdProbe } from './IdProbe.tsx';
 import { Formatter as StaticFormatter } from './formatter.ts';
 import './lazy.css';
 
-const Nested = lazy(() => import('./Nested.tsx').then(({ Nested }) => ({ default: Nested })));
-const { Formatter } = await import('./formatter.ts');
-
-export default function Lazy() {
-  return (
-    <section className="lazy-marker">
-      <p>lazy content</p>
-      <p>{\`formatter=\${Formatter.format('lazy')} identical=\${Formatter === StaticFormatter}\`}</p>
+const { Formatter } = await import('./formatter.ts');`,
+      `      <p>{\`formatter=\${Formatter.format('lazy')} identical=\${Formatter === StaticFormatter}\`}</p>
       <IdProbe />
-      <Nested />
-    </section>
+`,
+    ),
+    // The same without a deferred value, with components no other page has loaded.
+    'pages/eager.tsx': `import { lazy } from 'react';
+
+const Lazy = lazy(() => import('../src/eager/Lazy.tsx').then(({ Lazy }) => ({ default: Lazy })));
+
+export default function EagerPage() {
+  return (
+    <main>
+      <Lazy />
+    </main>
   );
 }
 `,
+    ...namedLazyFiles('src/eager', `import '../lazy.css';`, ''),
     'src/IdProbe.tsx': `import { useEffect, useId, useState } from 'react';
 
 export function IdProbe() {
@@ -82,13 +118,6 @@ export function IdProbe() {
   }
 }
 `,
-    'src/Nested.tsx': `import { memo } from 'react';
-import './nested.css';
-
-export const Nested = memo(function Nested() {
-  return <p className="nested-marker">nested content</p>;
-});
-`,
     'src/Unused.tsx': `import './unused.css';
 
 export default function Unused() {
@@ -98,8 +127,14 @@ export default function Unused() {
   },
   rendersLazy: true,
   nested: true,
-  html: ['formatter=LAZY identical=true', 'workspace content'],
-  css: ['.workspace-marker'],
+  routes: [
+    {
+      path: '/lazy',
+      html: ['formatter=LAZY identical=true', 'workspace content'],
+      css: ['.workspace-marker'],
+    },
+    { path: '/eager' },
+  ],
   // A linked workspace package that doesn't depend on Void declares its own lazy component.
   workspace: {
     'package.json': JSON.stringify({ name: 'lazy-css-workspace', private: true }),

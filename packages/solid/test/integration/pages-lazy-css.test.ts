@@ -13,7 +13,7 @@ definePagesLazyCssContract({
     'pages/lazy.tsx': `import { lazy, Suspense } from 'solid-js';
 
 const components = {
-  lazy: lazy(() => import('../src/Lazy.tsx')),
+  lazy: lazy(() => import('../src/Lazy.tsx').then(({ Lazy }) => ({ default: Lazy }))),
   unused: lazy(() => import('../src/Unused.tsx')),
 };
 
@@ -33,7 +33,7 @@ import './lazy.css';
 
 const Nested = lazy(() => import('./Nested.tsx'));
 
-export default function Lazy() {
+export function Lazy() {
   const [hydrated, setHydrated] = createSignal(false);
   onMount(() => setHydrated(true));
   return (

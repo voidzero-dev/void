@@ -283,14 +283,18 @@ export type LazyRenderPluginOptions = Readonly<{
   pagesDir: string;
   /** The framework module whose `lazy` the app imports, such as `react`. */
   source: string;
-  /** The module that exports the adapter's `recordLazy(component, modules)` for the server. */
+  /**
+   * The module that exports the adapter's server `recordLazy(lazy, factory, modules)`, which
+   * returns the component `lazy(factory)` would.
+   */
   recordFrom: string;
 }>;
 
 /**
  * @internal For adapters whose framework keeps a lazy component after its first load, so later
- * renders never call `import()` again. Wraps each `lazy(() => import('./Chart'))` in the server
- * environment so that every render of the component notes `src/Chart.tsx`. Client builds and
+ * renders never call `import()` again. Turns each `lazy(() => import('./Chart'))` in the server
+ * environment into `recordLazy(lazy, () => import('./Chart'), ['src/Chart.tsx'])`, so that every
+ * render of the component notes `src/Chart.tsx`. Client builds and
  * `lazy` from any other module stay as they are.
  */
 export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin {
@@ -345,8 +349,13 @@ export function createLazyRenderPlugin(options: LazyRenderPluginOptions): Plugin
           }
           const module = await importedAppModule(this, code, imports[0], id, root);
           if (module !== undefined) {
-            output.prependLeft(call.start, `${RECORD_LAZY}(`);
-            output.appendRight(call.end as number, `, ${JSON.stringify([module])})`);
+            const callee = call.callee as AstNode;
+            output.overwrite(
+              call.start,
+              factoryStart,
+              `${RECORD_LAZY}(${code.slice(callee.start, callee.end)}, `,
+            );
+            output.overwrite(factoryEnd, call.end as number, `, ${JSON.stringify([module])})`);
           }
         }
         if (!output.hasChanged()) {

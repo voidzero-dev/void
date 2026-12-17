@@ -45,10 +45,8 @@ export type PagesLazyCssFixture = {
   /** Whether the server renders the lazy components' markup, not just starts loading them. */
   rendersLazy: boolean;
   nested: boolean;
-  /** More markup `/lazy` renders on the server. */
-  html?: ReadonlyArray<string>;
-  /** More selectors whose CSS `/lazy` links. */
-  css?: ReadonlyArray<string>;
+  /** The pages that render the lazy components, each with its own. Defaults to `/lazy` alone. */
+  routes?: ReadonlyArray<PagesLazyCssRoute>;
   /**
    * Files of a workspace package beside the app root, outside it and outside `node_modules`.
    * Pages import them through `__WORKSPACE__`, such as `__WORKSPACE__/Panel.tsx`.
@@ -56,6 +54,14 @@ export type PagesLazyCssFixture = {
   workspace?: Record<string, string>;
   /** Checks `/lazy` once it hydrates in `vp dev`. Any console error fails the test. */
   hydrated?: (page: Page) => Promise<void>;
+};
+
+export type PagesLazyCssRoute = {
+  path: string;
+  /** More markup the page renders on the server. */
+  html?: ReadonlyArray<string>;
+  /** More selectors whose CSS the page links. */
+  css?: ReadonlyArray<string>;
 };
 
 /** Markers of the server-only recording, which the client build must not carry. */
@@ -72,7 +78,12 @@ function compact(css: string): string {
   return css.replaceAll(/\s+/g, '');
 }
 
-function expectLazyCss(html: string, css: string, fixture: PagesLazyCssFixture): void {
+function expectLazyCss(
+  html: string,
+  css: string,
+  fixture: PagesLazyCssFixture,
+  route: PagesLazyCssRoute,
+): void {
   const styles = compact(css);
   expect(styles).toContain('.lazy-marker{');
   if (fixture.nested) {
@@ -86,26 +97,30 @@ function expectLazyCss(html: string, css: string, fixture: PagesLazyCssFixture):
       expect(html).toContain('nested content');
     }
   }
-  for (const markup of fixture.html ?? []) {
+  for (const markup of route.html ?? []) {
     expect(html).toContain(markup);
   }
-  for (const selector of fixture.css ?? []) {
+  for (const selector of route.css ?? []) {
     expect(styles).toContain(`${selector}{`);
   }
 }
 
 /**
- * Two requests that arrive together load the lazy components once between them, and both must
- * link their CSS. A later request renders the components the framework has kept.
+ * Two requests that arrive together load a page's lazy components once between them, and both
+ * must render them and link their CSS. A later request renders the components the framework kept.
  */
 async function eachLazyRequest(
-  fetchLazy: () => Promise<string>,
-  check: (html: string) => Promise<void>,
+  fixture: PagesLazyCssFixture,
+  fetchPage: (path: string) => Promise<string>,
+  check: (html: string, route: PagesLazyCssRoute) => Promise<void>,
 ) {
-  for (const html of await Promise.all([fetchLazy(), fetchLazy()])) {
-    await check(html);
+  for (const route of fixture.routes ?? [{ path: '/lazy' }]) {
+    const concurrent = await Promise.all([fetchPage(route.path), fetchPage(route.path)]);
+    for (const html of concurrent) {
+      await check(html, route);
+    }
+    await check(await fetchPage(route.path), route);
   }
-  await check(await fetchLazy());
 }
 
 function headOf(html: string): string {
@@ -174,13 +189,14 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
     it('links their stylesheets in a production build', async () => {
       await using app = await createTestApp({ root });
       await eachLazyRequest(
-        async () => (await app.fetch('/lazy')).text(),
-        async (html) => {
+        fixture,
+        async (path) => (await app.fetch(path)).text(),
+        async (html, route) => {
           const hrefs = [...headOf(html).matchAll(/<link rel="stylesheet" href="([^"]+)"/g)].map(
             (match) => match[1],
           );
           const css = await Promise.all(hrefs.map(async (href) => (await app.fetch(href)).text()));
-          expectLazyCss(html, css.join('\n'), fixture);
+          expectLazyCss(html, css.join('\n'), fixture, route);
         },
       );
     });
@@ -203,12 +219,13 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
           60_000,
         );
         await eachLazyRequest(
-          async () => (await fetch(`${server.base}/lazy`)).text(),
-          async (html) => {
+          fixture,
+          async (path) => (await fetch(`${server.base}${path}`)).text(),
+          async (html, route) => {
             const css = [...headOf(html).matchAll(/<style[^>]*>([^<]*)<\/style>/g)].map(
               (match) => match[1],
             );
-            expectLazyCss(html, css.join('\n'), fixture);
+            expectLazyCss(html, css.join('\n'), fixture, route);
           },
         );
         const { hydrated } = fixture;

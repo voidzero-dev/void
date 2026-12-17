@@ -1,4 +1,4 @@
-import type { Component } from 'solid-js';
+import type { Component, lazy } from 'solid-js';
 import { recordLazyRender } from 'void/_pages-render';
 
 type LazyComponent<P extends object> = Component<P> & {
@@ -6,15 +6,18 @@ type LazyComponent<P extends object> = Component<P> & {
 };
 
 /**
- * @internal What Void's server build wraps each `lazy(() => import('./Chart'))` in. Solid keeps a
- * lazy component once it loads, so later renders never call `import()` again; this notes the
- * component's modules on every render, so each page that renders it links its CSS. It calls the
- * component directly, so hydration keys match the client, which renders `lazy` unwrapped.
+ * @internal What Void's server build calls in place of `lazy(() => import('./Chart'))`. Solid keeps
+ * a lazy component once it loads, so later renders never call `import()` again; this notes the
+ * component's modules on every render, so each page that renders it links its CSS. Solid finishes
+ * rendering before the head is sent, so nothing needs to wait for the component to render. It
+ * calls the component directly, so hydration keys match the client, which renders `lazy` unwrapped.
  */
 export function recordLazy<P extends object>(
-  component: LazyComponent<P>,
+  createLazy: typeof lazy,
+  factory: () => Promise<{ default: Component<P> }>,
   modules: ReadonlyArray<string>,
 ): LazyComponent<P> {
+  const component = createLazy(factory);
   const render = (props: P) => {
     recordLazyRender(modules);
     return component(props);
