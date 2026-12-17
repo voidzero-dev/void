@@ -1,0 +1,145 @@
+---
+title: Asset segments
+status: implemented
+created: 2026-12-17
+supersedes: 0099-deployment-asset-packs.md
+---
+
+# Asset segments
+
+Managed deployments kept every asset as its own R2 object, `assets/{projectId}/{hash}`. Each
+managed Worker deployment uploads a new Cloudflare script, and Cloudflare dedupes uploaded assets
+only within one script, so every deploy read every asset back from R2 with its own GET, six in
+flight. About 11,000 assets reached the 10-minute deployment deadline. The same model also made
+preflight and admission list the whole project prefix, kept three copies of the path-to-hash map
+(the `asset_hashes` column, KV `manifest:{id}` and Durable Object snapshots), made dispatch parse
+the whole map on every static cache miss, and left garbage collection able to see only the first
+200 objects of a project per deploy.
+
+This design stores assets in bounded, immutable bundles called segments, indexes them in
+PostgreSQL, and gives each deployment one immutable index. It replaces asset packs
+([0099](./0099-deployment-asset-packs.md)), which only helped from a project's second deploy.
+
+## Storage
+
+| What                | Where                                                          | Written by                             |
+| ------------------- | -------------------------------------------------------------- | -------------------------------------- |
+| Segment bytes       | R2 `asset-segments/{projectId}/{sha256}`                       | The CLI, one presigned conditional PUT |
+| Legacy asset bytes  | R2 `assets/{projectId}/{hash}`                                 | Older CLIs; registered as segments     |
+| Segment rows        | `asset_segments`                                               | Presign (pending), admission (stored)  |
+| Where an asset is   | `asset_locations`                                              | Presign                                |
+| What a deploy reads | `deployment_segments`                                          | Admission, under the project lock      |
+| Deployment index    | R2 `asset-indexes/{projectId}/{deploymentId}.json`             | The executor, before go-live           |
+| Dispatch index      | KV `manifest:{deploymentId}` and `manifest:{deploymentId}:{n}` | The executor                           |
+
+A segment is the plain concatenation of its assets' bytes, with no header. The CLI fills a segment
+up to `ASSET_SEGMENT_TARGET_BYTES` (8 MiB); a larger asset is a segment on its own. The key is the
+SHA-256 of the bytes, so the same files packed the same way produce the same key, and the PUT
+carries `If-None-Match: *` and the segment's MD5, so a stored segment never changes. A 412 answer
+means the segment is already stored.
+
+`asset_segments` has one row per R2 object: its key, size, state and, while pending, when the
+presign expires. Presigning a segment creates the row as `pending` with an expiry of twice the
+URL lifetime and inserts its `asset_locations`: (segment, hash) → offset and size, indexed by
+(project, hash). Admission checks pending segments the deployment reads with one HEAD each, marks
+them `stored`, and binds them to the deployment in `deployment_segments`. A hash can live in more
+than one segment; every reader picks the most recently stored one.
+
+Each deployment row keeps `asset_count`, `asset_bytes` and `asset_index`, the SHA-256 of its index
+object. History queries read those columns, never `asset_hashes` or `manifest`.
+
+## Preflight and admission
+
+Preflight is one query: the newest stored location of each declared hash whose size matches.
+Hashes with none are needed. CLIs that send `assetSegments: true` also get the segment rule: if the
+locations would make the deployment read more than `DEPLOYMENT_SEGMENT_LIMIT` (256) segments,
+preflight also asks for the hashes of the segments that hold the fewest of this deployment's bytes,
+until the rest plus the new segments fit. This keeps the Worker upload's read count bounded, packs
+old single-asset objects into segments on the next deploy, and needs no background compaction. An
+older CLI never gets the rule, since it would upload to the same per-asset keys again.
+
+Admission is one query for the same locations. A hash whose only location is pending is checked
+with a HEAD of its segment. When an older CLI uploaded more than six per-asset objects, admission
+lists `assets/{projectId}/` instead, as before, so a large upload stays within the subrequest
+budget. That is the slow path older CLIs keep.
+
+OAuth-approved deploys still re-hash every asset against the approved artifact, through the
+segment reader.
+
+## The segment reader
+
+One reader serves the Worker upload, the Durable Object host restore, approved-asset checks, the
+security scan input and dispatch. It takes the hashes to read and their locations, groups them by
+segment, merges ranges with gaps of at most 256 KiB, and reads each merged range with one ranged
+GET, six at a time.
+
+The Worker upload reads per Cloudflare bucket: the first part a bucket needs reads every part of
+that bucket at once. So a bucket costs one GET per segment it touches, whatever order Cloudflare
+picks. Cloudflare's session may group hashes differently from segments; a deploy that sent hashes
+in segment order and had Cloudflare keep that order would read each segment once. That needs a
+measurement against a real account, which this change did not make.
+
+Every part is still checked against its BLAKE3 asset hash as the upload body encodes it. On a
+mismatch the deploy fails, the segment's R2 object is deleted, its locations are removed and its
+row goes back to an expired `pending`, so preflight asks for those assets again and a re-upload of
+the same bytes can reuse the key.
+
+## Deployment index
+
+The executor writes the index before the routing switch. Its JSON is
+`{"v":1,"segments":[key,...],"files":[[path,hash,size,segment,offset],...]}`, sorted by path.
+`segment` is `-1` for the deploy-local cache buster, whose bytes live with the deployment. The
+digest is the SHA-256 of those bytes.
+
+Dispatch never reads the R2 object. The executor also writes KV shards `manifest:{d}:{n}` of about
+512 files each, `{"v":1,"segments":[...],"files":{path:[segment,offset,size,hash]}}`, placed by
+FNV-1a of the path modulo the shard count, and a header `manifest:{d}` = `{"v":2,"shards":N}`. The
+routing record carries `assetShards: N`, so the hot path skips the header. Dispatch keeps parsed
+shards in a per-isolate LRU, since shard keys never change, and serves an asset with one ranged
+GET. Legacy `manifest:{id}` maps are still read as before, without the isolate cache.
+
+A Durable Object snapshot stores the index digest instead of the full manifest. Its restore reads
+the index, checks the digest, and reads the bytes through the segment reader.
+
+## Garbage collection
+
+GC is one statement under the project lock: delete the project's segments that are stored, or
+pending past their expiry, and that no protected deployment reads. Protected deployments are the
+same as before: retained, holding a stored bundle, active, or not yet terminal. It returns the keys,
+which are deleted from R2 in batches of 1,000. There is no budget, no listing and no JSON. Evicted
+deployments' index objects and KV keys are deleted with their bundle.
+
+An object R2 holds that no row names is never deleted, except by project teardown.
+
+## Migration
+
+The first preflight or admission of a project after the upgrade registers, under the project lock,
+every `assets/{projectId}/{hash}` object its protected deployments list in `asset_hashes` as a
+single-asset segment, without copying, binds it to those deployments, skips hashes with a
+`revoked-assets/` marker from 0099, and records `asset_locations_backfilled_at`. GC stays off for a
+project until then. Objects uploaded before the upgrade that no deployment lists are never
+collected.
+
+Projects with more than 256 assets then re-upload them once, as segments, on their first deploy
+with a new CLI. Old deployments keep their single `manifest:{id}` key and `asset_hashes`.
+`asset_hashes` is read-only from this release and can be dropped once no protected deployment of
+any installation still needs it: the first release after every project with a protected deployment
+from before this one has deployed again, or one release later with a migration that backfills the
+index for the rest.
+
+## Rollback
+
+The schema change only adds tables and columns, so the previous release runs on it. Deployments
+made after the upgrade have no `asset_hashes`, no full `manifest:{id}` and, when uploaded as
+segments, no per-asset objects, so the previous release cannot serve, roll back to or restore them.
+Do not roll the platform back past this release once a deploy has run on it; deploy again after
+upgrading if it happened.
+
+## Not chosen
+
+- A larger pack cap, or packs the platform builds: neither helps a first deploy.
+- Giving Cloudflare's upload token to the CLI: every deploy would upload the whole site, and the
+  platform would lose its BLAKE3 check.
+- One row per asset per deployment: 100,000 rows per deploy for data that never changes.
+- `jsonb` set operations on `asset_hashes`: still loads and compares whole manifests.
+- A background compaction job: the segment rule repacks on the next deploy without one.
