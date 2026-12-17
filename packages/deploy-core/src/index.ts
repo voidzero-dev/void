@@ -446,6 +446,8 @@ export type {
 } from './artifact.ts';
 export {
   DEPLOY_ARTIFACT_VERSION,
+  DEPLOY_ASSET_LIMIT,
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   createDeployArtifact,
   createDeployUploadPayload,
 } from './artifact.ts';

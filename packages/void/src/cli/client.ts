@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import { canonicalJson, isFlagValue } from '@void/deploy-core';
+import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT, canonicalJson, isFlagValue } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
@@ -1720,7 +1720,24 @@ export class PlatformClient {
     }
   }
 
+  /**
+   * Requests one presigned R2 PUT per asset, keyed by BLAKE3. The platform
+   * presigns at most `DEPLOY_UPLOAD_URLS_BATCH_LIMIT` assets per request, so a
+   * larger upload is sent as several requests.
+   */
   async requestUploadUrls(
+    projectId: string,
+    assets: Array<DeployAssetUploadRequest>,
+  ): Promise<Record<string, { url: string; headers: Record<string, string> }>> {
+    const urls: Record<string, { url: string; headers: Record<string, string> }> = {};
+    for (let start = 0; start < assets.length; start += DEPLOY_UPLOAD_URLS_BATCH_LIMIT) {
+      const batch = assets.slice(start, start + DEPLOY_UPLOAD_URLS_BATCH_LIMIT);
+      Object.assign(urls, await this.requestUploadUrlBatch(projectId, batch));
+    }
+    return urls;
+  }
+
+  private async requestUploadUrlBatch(
     projectId: string,
     assets: Array<DeployAssetUploadRequest>,
   ): Promise<Record<string, { url: string; headers: Record<string, string> }>> {
