@@ -404,14 +404,13 @@ function staticAssetHedgeDelayMs(timeoutMs: number): number {
 // asset migration that keeps the original files, so a cached manifest stays
 // correct; a day, the KV edge cache TTL of the same key, still bounds how long
 // an isolate keeps one. A parsed manifest takes about 1.7 bytes of heap per
-// character of JSON (around 100 bytes per asset), so one over
-// ASSET_MANIFEST_CACHE_MAX_LENGTH (about 30,000 assets) is parsed per request
-// and not kept: the cache holds at most 8 × 3.5 MB.
-const ASSET_MANIFEST_CACHE_MAX_LENGTH = 2 * 1024 * 1024;
-const assetManifestCaches = new WeakMap<
-  KVNamespace,
-  IsolateCache<string, Record<string, string> | null>
->();
+// character of JSON (around 100 bytes per asset), so the cache keeps at most
+// ASSET_MANIFEST_CACHE_CHARACTERS of JSON, about 28 MB of a 128 MB isolate:
+// a 50,000-asset manifest is 3.4M characters. A missing manifest may be a
+// write that has not reached this location yet, so it is never kept.
+const ASSET_MANIFEST_CACHE_CHARACTERS = 16 * 1024 * 1024;
+type CachedAssetManifest = Readonly<{ manifest: Record<string, string>; length: number }> | null;
+const assetManifestCaches = new WeakMap<KVNamespace, IsolateCache<string, CachedAssetManifest>>();
 
 async function fetchAssetManifest(
   env: Env,
@@ -422,20 +421,20 @@ async function fetchAssetManifest(
 ): Promise<Record<string, string> | null> {
   let assetManifests = assetManifestCaches.get(env.ROUTING);
   if (!assetManifests) {
-    assetManifests = isolateCache({ max: 8, ttlMs: 86_400_000 });
+    assetManifests = isolateCache({
+      max: 64,
+      ttlMs: 86_400_000,
+      weight: {
+        of: (read) => read?.length ?? Number.POSITIVE_INFINITY,
+        max: ASSET_MANIFEST_CACHE_CHARACTERS,
+      },
+    });
     assetManifestCaches.set(env.ROUTING, assetManifests);
   }
-  let cacheable = true;
-  const manifest = await assetManifests.get(deploymentId, async () => {
-    const read = await readAssetManifest(env, deploymentId, projectId, timeoutMs, cacheTtl);
-    // A missing manifest may be a write that has not reached this location yet.
-    cacheable = read !== null && read.length <= ASSET_MANIFEST_CACHE_MAX_LENGTH;
-    return read?.manifest ?? null;
-  });
-  if (!cacheable) {
-    assetManifests.delete(deploymentId);
-  }
-  return manifest;
+  const read = await assetManifests.get(deploymentId, () =>
+    readAssetManifest(env, deploymentId, projectId, timeoutMs, cacheTtl),
+  );
+  return read?.manifest ?? null;
 }
 
 async function readAssetManifest(

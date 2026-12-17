@@ -416,6 +416,31 @@ describe('isolateCache', () => {
   });
 });
 
+describe('isolateCache weight', () => {
+  it('keeps total weight within its budget and never keeps a value heavier than it', async () => {
+    const cache = isolateCache<string, number>({
+      max: 10,
+      weight: { of: (size) => size, max: 10 },
+    });
+    const load = vi.fn(async (size: number) => size);
+    await cache.get('a', () => load(6));
+    await cache.get('b', () => load(3));
+    // c pushes the total to 13, so a, the least recently used, goes.
+    await cache.get('c', () => load(4));
+    await cache.get('b', () => load(3));
+    await cache.get('c', () => load(4));
+    expect(load).toHaveBeenCalledTimes(3);
+    await cache.get('a', () => load(6));
+    expect(load).toHaveBeenCalledTimes(4);
+
+    expect(await cache.get('huge', () => load(11))).toBe(11);
+    expect(await cache.get('huge', () => load(11))).toBe(11);
+    expect(load).toHaveBeenCalledTimes(6);
+    await cache.get('missing', async () => Number.POSITIVE_INFINITY);
+    expect(await cache.get('missing', async () => 1)).toBe(1);
+  });
+});
+
 describe('keys and digests', () => {
   it('imports one HMAC key per secret and usage', async () => {
     const importKey = vi.spyOn(crypto.subtle, 'importKey');

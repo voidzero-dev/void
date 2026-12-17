@@ -7215,7 +7215,7 @@ describe('static deployment caching (KV/R2)', () => {
       expect(manifestReads).toHaveLength(2);
     });
 
-    it('does not keep a manifest too large for the per-isolate bound', async () => {
+    it('keeps a 40,000-asset manifest within the per-isolate budget', async () => {
       const manifest: Record<string, string> = { '/a.txt': 'hash_a', '/b.txt': 'hash_b' };
       for (let i = 0; i < 40_000; i++) {
         manifest[`/assets/chunk-${i}.js`] = 'f'.repeat(32);
@@ -7224,7 +7224,7 @@ describe('static deployment caching (KV/R2)', () => {
 
       expect(await (await fetchPath(env, '/a.txt')).text()).toBe('a');
       expect(await (await fetchPath(env, '/b.txt')).text()).toBe('b');
-      expect(manifestReads).toHaveLength(2);
+      expect(manifestReads).toHaveLength(1);
     });
   });
 });
