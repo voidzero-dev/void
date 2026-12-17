@@ -23,7 +23,11 @@ const SNAPSHOT_TTL = sql`interval '30 days'`;
 const PENDING_TTL = sql`interval '1 hour'`;
 const SWEEP_BATCH = 25;
 
-/** Checks a snapshot a controller reports, as Cloudflare returned it to the controller. */
+/**
+ * Bounds a snapshot a controller reports. The controller already checked the
+ * id with the SDK's `isSandboxSnapshotId`, the one rule for snapshot ids, before
+ * it commits; this API Worker doesn't load the SDK.
+ */
 export function isSandboxSnapshot(value: unknown): value is SandboxSnapshot {
   const handle = value as Partial<SandboxSnapshot> | null;
   return (
