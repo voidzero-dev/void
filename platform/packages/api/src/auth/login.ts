@@ -96,14 +96,24 @@ function authenticationError(
     ...(attempt.purpose ? { purpose: attempt.purpose } : {}),
     ...(attempt.connectionId ? { connectionId: attempt.connectionId } : {}),
   });
-  if (error instanceof AdministratorLoginRequiredError && acceptsBrowserHtml(context)) {
+  // The admin dashboard starts its logins from a browser page, so they always end on one.
+  const browser = attempt.purpose === 'admin' || acceptsBrowserHtml(context);
+  const adminRejection =
+    error instanceof AdministratorLoginRequiredError
+      ? 'required'
+      : attempt.purpose === 'admin' &&
+          error instanceof AuthenticationConfigurationError &&
+          error.code === 'account_suspended'
+        ? 'suspended'
+        : null;
+  if (adminRejection && browser) {
     context.header('Cache-Control', 'no-store');
     context.header('Referrer-Policy', 'no-referrer');
-    return adminAccessRejected(context, 'required');
+    return adminAccessRejected(context, adminRejection);
   }
   if (error instanceof LoginFailure) {
     const hint = loginFailureHint(error.code);
-    if (!acceptsBrowserHtml(context)) {
+    if (!browser) {
       return context.json({ error: 'login_failed', code: error.code, message: hint.message }, 400);
     }
     const bootstrap = attempt.purpose === 'bootstrap';
@@ -133,7 +143,7 @@ function authenticationError(
     });
   }
   if (error instanceof AuthenticationConfigurationError) {
-    if (acceptsBrowserHtml(context)) {
+    if (browser) {
       // An email that matches an existing account is the one refusal a person can fix alone, by
       // signing in the way they did before, so it gets its own page.
       const [title, message] =
@@ -150,7 +160,7 @@ function authenticationError(
       error.status as ContentfulStatusCode,
     );
   }
-  if (acceptsBrowserHtml(context)) {
+  if (browser) {
     return platformBrowserError(
       context,
       'Login failed',

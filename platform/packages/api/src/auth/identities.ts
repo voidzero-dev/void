@@ -9,8 +9,14 @@ import type {
   PlatformAdmissionPolicy,
   PlatformLoginConfiguration,
 } from '@void/platform';
-import { and, eq, isNull, ne } from 'drizzle-orm';
-import { createOAuthAccount, createUser, getUserByEmail } from '../db.ts';
+import { and, eq, isNull, ne, sql } from 'drizzle-orm';
+import {
+  backfillSeededUserProviderId,
+  createOAuthAccount,
+  createUser,
+  getOAuthAccountIdForUser,
+  getUserByEmail,
+} from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { getDefaultPlan, initialPlanDefaultFor, lockPlanCatalog } from '../plans.ts';
@@ -265,9 +271,70 @@ async function revokeRefusedAccount(db: Db, userId: string): Promise<void> {
  * admission, then starts the session in the same transaction, so a concurrent refusal cannot be
  * outlived by a session it did not see.
  */
+/**
+ * An administrator account seeded by email that has never signed in, which the first sign-in
+ * with a verified matching email claims. Logins before configurable authentication did
+ * the same, so seeded administrators keep working after the import.
+ */
+async function seededAccount(
+  db: Db,
+  kind: PlatformLoginConfiguration['kind'],
+  identity: PlatformOidcIdentity,
+): Promise<User | null> {
+  if (!identity.emailVerified || !identity.email || (kind !== 'github' && kind !== 'google')) {
+    return null;
+  }
+  const account = await getUserByEmail(db, identity.email);
+  if (
+    !account ||
+    account.role !== 'admin' ||
+    account.provider !== kind ||
+    account.admin_session_generation !== null ||
+    (await getOAuthAccountIdForUser(db, account.id, kind)) !== null
+  ) {
+    return null;
+  }
+  const [linked] = await db
+    .select({ id: platformLoginIdentities.id })
+    .from(platformLoginIdentities)
+    .where(eq(platformLoginIdentities.user_id, account.id))
+    .limit(1);
+  if (linked) {
+    return null;
+  }
+  return backfillSeededUserProviderId(db, account.id, identity.subject);
+}
+
+/**
+ * The installer names the owner's GitHub account, which becomes the first administrator without
+ * opening signup. Only while the installation has no accounts at all.
+ */
+async function isBootstrapOwner(
+  db: Db,
+  env: Pick<ApiEnv['Bindings'], 'PLATFORM_INSTALLATION_ID' | 'PLATFORM_BOOTSTRAP_GITHUB_ID'>,
+  kind: PlatformLoginConfiguration['kind'],
+  identity: PlatformOidcIdentity,
+): Promise<boolean> {
+  if (
+    !env.PLATFORM_INSTALLATION_ID ||
+    kind !== 'github' ||
+    !env.PLATFORM_BOOTSTRAP_GITHUB_ID ||
+    identity.subject !== env.PLATFORM_BOOTSTRAP_GITHUB_ID
+  ) {
+    return false;
+  }
+  // Concurrent first logins see one winner; the loser finds the owner already exists.
+  await db.execute(sql`LOCK TABLE ${users} IN SHARE ROW EXCLUSIVE MODE`);
+  const [any] = await db.select({ id: users.id }).from(users).limit(1);
+  return !any;
+}
+
 export async function resolvePlatformLogin(
   db: Db,
-  env: Pick<ApiEnv['Bindings'], 'PLATFORM_INSTALLATION_ID' | 'ROUTING'>,
+  env: Pick<
+    ApiEnv['Bindings'],
+    'PLATFORM_INSTALLATION_ID' | 'PLATFORM_BOOTSTRAP_GITHUB_ID' | 'ROUTING'
+  >,
   attempt: {
     connectionId: string;
     revision: number;
@@ -329,7 +396,7 @@ export async function resolvePlatformLogin(
         ),
       );
     let user = existing?.user;
-    if (attempt.audience === 'admin' && user?.role !== 'admin') {
+    if (user && attempt.audience === 'admin' && user.role !== 'admin') {
       throw new AdministratorLoginRequiredError();
     }
     let created = false;
@@ -408,6 +475,26 @@ export async function resolvePlatformLogin(
       if (restriction) {
         throw restriction;
       }
+      const seeded = await seededAccount(transaction, connection.kind, identity);
+      if (seeded) {
+        user = seeded;
+      } else if (await isBootstrapOwner(transaction, env, connection.kind, identity)) {
+        user = await createUser(
+          transaction,
+          primaryProvider,
+          identity.subject,
+          identity.login,
+          identity.emailVerified ? identity.email : null,
+          'admin',
+          (await getDefaultPlan(transaction, initialPlanDefaultFor(env))).id,
+        );
+        created = true;
+      } else if (attempt.audience === 'admin') {
+        // The admin dashboard never creates an ordinary account.
+        throw new AdministratorLoginRequiredError();
+      }
+    }
+    if (!user) {
       // Matching email is not proof of control of an existing platform account.
       if (
         identity.emailVerified &&
@@ -437,6 +524,9 @@ export async function resolvePlatformLogin(
         'user',
         (await getDefaultPlan(transaction, initialPlanDefaultFor(env))).id,
       );
+      created = true;
+    }
+    if (!existing) {
       await transaction.insert(platformLoginIdentities).values({
         id: crypto.randomUUID(),
         user_id: user.id,
@@ -448,7 +538,9 @@ export async function resolvePlatformLogin(
       if (connection.kind === 'github' || connection.kind === 'google') {
         await createOAuthAccount(transaction, user.id, connection.kind, identity.subject);
       }
-      created = true;
+    }
+    if (attempt.audience === 'admin' && user.role !== 'admin') {
+      throw new AdministratorLoginRequiredError();
     }
     if (isAdminSuspended(user.suspended_reason)) {
       throw new AuthenticationConfigurationError(
