@@ -186,6 +186,15 @@ describe('routingPlugin', () => {
     expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(message);
   });
 
+  it('names both files if the Worker exports convention is ambiguous', () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'worker.exports.ts'), 'export class A {}');
+    writeFileSync(join(root, 'worker.exports.mjs'), 'export class B {}');
+    expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(
+      /worker.exports.ts.*worker.exports.mjs/,
+    );
+  });
+
   it('rejects a Worker export that a generated class would shadow', async () => {
     const root = createTempRoot();
     writeFileSync(join(root, 'routes/chat.ws.ts'), 'export default {};');

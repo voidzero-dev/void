@@ -758,7 +758,7 @@ export function routingPlugin(
           resolvedConfig?.command === 'build' &&
           !compileOptions.managedDispatch,
         hasQueues: queues.length > 0,
-        workerExports: paths.workerExportCandidates.find(existsSync),
+        workerExports: paths.workerExports,
         remote,
         assetsDir: resolvedConfig?.build.assetsDir,
         webSocketClasses: [
@@ -802,7 +802,7 @@ export function routingPlugin(
       versionMetadataBinding: options.getVersionMetadataBinding?.(),
       remote,
       webSocketClasses: options.websocketTombstones,
-      workerExports: paths.workerExportCandidates.find(existsSync),
+      workerExports: paths.workerExports,
       runtimeEnvPath: compileOptions.runtimeEnvPath,
       runtimeEmailPath,
       envSchemaModule: getEnvSchemaModule(),

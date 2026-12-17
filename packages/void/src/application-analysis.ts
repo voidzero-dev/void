@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { join } from 'pathslash';
 import { needsApplicationDatabase } from './application-features.ts';
 import { findVoidAuthConfig } from './auth/config.ts';
@@ -94,7 +93,7 @@ export async function getNativeWorkerSourceFiles(
     ...analysis.durableObjects.map(({ filePath }) => filePath),
     ...analysis.workflows.map(({ filePath }) => filePath),
     ...(envFile !== null ? [envFile] : []),
-    ...paths.workerExportCandidates.filter(existsSync),
+    ...(paths.workerExports ? [paths.workerExports] : []),
   ];
 }
 

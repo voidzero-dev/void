@@ -45,6 +45,7 @@ export type ProjectPaths = {
   authConfigCandidates: ReadonlyArray<string>;
   envFileCandidates: ReadonlyArray<string>;
   workerExportCandidates: ReadonlyArray<string>;
+  workerExports: string | undefined;
 };
 
 export function validateSourceDir(value: string, configFile: string = TYPED_CONFIG_FILE): string {
@@ -94,6 +95,13 @@ export function resolveProjectPaths(root: string, config?: VoidConfig): ProjectP
     sourceRoot,
     routesDir: join(sourceRoot, 'routes'),
     workerExportCandidates: WORKER_EXPORT_FILES.map((file) => join(sourceRoot, file)),
+    get workerExports() {
+      const files = this.workerExportCandidates.filter(existsSync);
+      if (files.length > 1) {
+        throw new Error('Use one worker.exports file. Found ' + files.join(', '));
+      }
+      return files[0];
+    },
     middlewareDir: join(sourceRoot, 'middleware'),
     cronsDir: join(sourceRoot, 'crons'),
     queuesDir: join(sourceRoot, 'queues'),
