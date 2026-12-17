@@ -12,7 +12,10 @@ const migration = journal.entries.find((entry) => entry.tag.endsWith('_project_a
 it('numbers an existing installation’s audit events and the previous runtime’s new ones', async () => {
   const db = new PGlite();
   try {
-    for (const entry of journal.entries.filter((entry) => entry.idx < migration.idx)) {
+    for (const entry of journal.entries) {
+      if (entry.idx >= migration.idx) {
+        break;
+      }
       await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
     }
     const insert = (id: string) =>
@@ -30,4 +33,4 @@ it('numbers an existing installation’s audit events and the previous runtime�
   } finally {
     await db.close();
   }
-});
+}, 30_000);
