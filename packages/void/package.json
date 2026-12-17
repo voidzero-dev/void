@@ -366,6 +366,11 @@
       "import": "./dist/runtime/env/runtime.mjs",
       "require": "./dist/runtime/env/runtime.mjs"
     },
+    "./_pages-render": {
+      "types": "./dist/pages/render-imports.d.mts",
+      "import": "./dist/pages/render-imports.mjs",
+      "require": "./dist/pages/render-imports.mjs"
+    },
     "./_db": {
       "types": "./dist/runtime/db/index.d.mts",
       "import": "./dist/runtime/db/index.mjs",

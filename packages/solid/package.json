@@ -29,6 +29,10 @@
     "./pages-boundary": {
       "types": "./dist/runtime/PageErrorBoundary.d.mts",
       "import": "./dist/runtime/PageErrorBoundary.mjs"
+    },
+    "./pages-render": {
+      "types": "./dist/runtime/lazy-render.d.mts",
+      "import": "./dist/runtime/lazy-render.mjs"
     }
   },
   "publishConfig": {

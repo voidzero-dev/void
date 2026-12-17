@@ -215,6 +215,9 @@ describe('pages dev CSS assets', () => {
   });
 
   it('normalizes filesystem ids under the project root to Vite root URLs', () => {
+    expect(normalizeDevCssUrl('../shared/Chart.tsx', '/Users/me/app')).toBe(
+      '/@fs/Users/me/shared/Chart.tsx',
+    );
     expect(normalizeDevCssUrl('/Users/me/app/src/page.css', '/Users/me/app')).toBe('/src/page.css');
     expect(normalizeDevCssUrl('/Users/me/shared/page.css', '/Users/me/app')).toBe(
       '/@fs/Users/me/shared/page.css',
