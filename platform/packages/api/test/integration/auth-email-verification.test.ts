@@ -993,7 +993,10 @@ describe('email verification gating on account linking', () => {
       );
       expect(rotatedDuringAdd).toBe(true);
       expect(res.status).toBe(409);
-      expect(await res.json()).toEqual({ error: 'destination concurrently modified, try again' });
+      expect(await res.json()).toEqual({
+        error: 'email_destination_conflict',
+        message: 'The destination changed during the request. Try again.',
+      });
 
       const [rotatedOwner] = await env.db
         .select({ email: users.email })

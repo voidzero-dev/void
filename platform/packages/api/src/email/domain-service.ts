@@ -4,7 +4,7 @@
 import { and, eq, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { apiError } from '../api-error.ts';
+import { apiError, apiErrorSentence } from '../api-error.ts';
 import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -98,12 +98,6 @@ async function getOperationById(db: Db, operationId: string) {
     .limit(1);
   return operation;
 }
-/** Email services throw lowercase fragments; answer with a sentence. */
-export function emailErrorSentence(text: string): string {
-  const capitalized = text.charAt(0).toUpperCase() + text.slice(1);
-  return /[.!?]$/.test(capitalized) ? capitalized : `${capitalized}.`;
-}
-
 /** The operation an `EmailOperationError` failed, as the response's code. */
 type EmailOperationFailure =
   | 'email_domain_add_failed'
@@ -127,7 +121,7 @@ export function emailOperationErrorResponse(
       context,
       error.status as ContentfulStatusCode,
       code,
-      error.userMessage ?? emailErrorSentence(error.message),
+      error.userMessage ?? apiErrorSentence(error.message),
     );
   }
   throw error;

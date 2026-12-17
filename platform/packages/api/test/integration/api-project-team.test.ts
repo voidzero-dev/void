@@ -195,7 +195,7 @@ describe('project team API', () => {
     );
     expect(unknown.status).toBe(404);
     expect(await unknown.json()).toEqual({
-      error: 'registered user not found',
+      error: 'registered_user_not_found',
       message: expect.stringMatching(/Check the address.*sign in to this platform/),
     });
 
@@ -288,7 +288,7 @@ describe('project team API', () => {
     );
     expect(createResponse.status).toBe(409);
     expect(await createResponse.json()).toEqual({
-      error: 'project is being deleted',
+      error: 'project_deleting',
       message: expect.stringMatching(/Wait for deletion to finish/),
     });
 
@@ -298,7 +298,7 @@ describe('project team API', () => {
     );
     expect(acceptResponse.status).toBe(409);
     expect(await acceptResponse.json()).toEqual({
-      error: 'project is being deleted',
+      error: 'project_deleting',
       message: expect.stringMatching(/Wait for deletion to finish/),
     });
 
@@ -418,7 +418,7 @@ describe('project team API', () => {
     );
     expect(inviteOwner.status).toBe(409);
     expect(await inviteOwner.json()).toEqual({
-      error: 'the project owner cannot be invited or changed as a member',
+      error: 'project_owner_not_member',
       message: expect.stringMatching(/owner already has full access.*Manage other members/),
     });
 
@@ -431,7 +431,7 @@ describe('project team API', () => {
     );
     expect(inviteMember.status).toBe(409);
     expect(await inviteMember.json()).toEqual({
-      error: 'user is already a project member',
+      error: 'project_member_exists',
       message: expect.stringMatching(/already a project member.*Refresh the member list/),
     });
 
@@ -444,7 +444,7 @@ describe('project team API', () => {
     );
     expect(ambiguous.status).toBe(404);
     expect(await ambiguous.json()).toEqual({
-      error: 'registered user not found',
+      error: 'registered_user_not_found',
       message: expect.stringMatching(/Check the address.*sign in to this platform/),
     });
     expect(await env.db.select().from(projectInvitations)).toEqual([]);
@@ -516,7 +516,7 @@ describe('project team API', () => {
     );
     expect(replay.status).toBe(409);
     expect(await replay.json()).toEqual({
-      error: 'project invitation is no longer pending',
+      error: 'project_invitation_not_pending',
       message: expect.stringMatching(/no longer pending.*send a new invitation/),
     });
     expect(
@@ -574,7 +574,7 @@ describe('project team API', () => {
     );
     expect(crossProjectResend.status).toBe(404);
     expect(await crossProjectResend.json()).toEqual({
-      error: 'project invitation not found',
+      error: 'project_invitation_not_found',
       message: expect.stringMatching(/Check your pending invitations.*send a new one/),
     });
     const crossProjectRevoke = await app.fetch(
@@ -585,7 +585,7 @@ describe('project team API', () => {
     );
     expect(crossProjectRevoke.status).toBe(404);
     expect(await crossProjectRevoke.json()).toEqual({
-      error: 'project invitation not found',
+      error: 'project_invitation_not_found',
       message: expect.stringMatching(/Check your pending invitations.*send a new one/),
     });
     expect(await env.db.select().from(projectInvitations)).toEqual(beforeInvitations);
@@ -643,7 +643,7 @@ describe('project team API', () => {
     );
     expect(acceptRevoked.status).toBe(409);
     expect(await acceptRevoked.json()).toEqual({
-      error: 'project invitation is no longer pending',
+      error: 'project_invitation_not_pending',
       message: expect.stringMatching(/no longer pending.*send a new invitation/),
     });
     expect(await env.db.select().from(projectInvitations)).toEqual(beforeInvitations);
@@ -858,7 +858,7 @@ describe('project team API', () => {
     );
     expect(ownerLeave.status).toBe(409);
     expect(await ownerLeave.json()).toEqual({
-      error: 'the project owner cannot leave the project',
+      error: 'project_owner_cannot_leave',
       message: expect.stringMatching(/Ask a platform administrator to transfer ownership/),
     });
 
@@ -905,7 +905,7 @@ describe('project team API', () => {
     );
     expect(acceptExpired.status).toBe(409);
     expect(await acceptExpired.json()).toEqual({
-      error: 'project invitation has expired',
+      error: 'project_invitation_expired',
       message: expect.stringMatching(/expired.*resend.*renewed invitation/),
     });
     expect(
@@ -1024,7 +1024,7 @@ describe('project team API', () => {
 
         expect(response.status).toBe(409);
         expect(await response.json()).toEqual({
-          error: 'project has too many pending invitations',
+          error: 'too_many_pending_invitations',
           message: expect.stringMatching(/pending invitation limit.*Revoke unused invitations/),
         });
         expect(await env.db.select().from(projectInvitations)).toEqual(before);
@@ -1181,7 +1181,7 @@ describe('project team API', () => {
     );
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'the project owner cannot be invited or changed as a member',
+      error: 'project_owner_not_member',
       message: expect.stringMatching(/owner already has full access.*Manage other members/),
     });
     expect(await env.db.select().from(projectMembers)).toEqual([]);

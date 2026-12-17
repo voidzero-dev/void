@@ -551,8 +551,8 @@ describe('GET /projects/:id/migrations', () => {
 
     const res = await app.fetch(authedReq(`/projects/${project.id}/migrations`, user.jwt), env);
     expect(res.status).toBe(500);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('Authentication error');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('Authentication error');
   });
 
   it('reads legacy _migrations before _void_migrations (torn-read safety)', async () => {
@@ -620,8 +620,8 @@ describe('GET /projects/:id/migrations', () => {
 
     const res = await app.fetch(authedReq(`/projects/${project.id}/migrations`, user.jwt), env);
     expect(res.status).toBe(500);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('network timeout');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('network timeout');
   });
 
   describe('shared Cloudflare read budget', () => {
@@ -682,7 +682,7 @@ describe('GET /projects/:id/migrations', () => {
 
       expect(res.status).toBe(503);
       expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
-      expect(await res.json()).toMatchObject({ error: 'platform busy' });
+      expect(await res.json()).toMatchObject({ error: 'platform_busy' });
       expect(state.queries).toEqual([]);
     });
 
@@ -697,7 +697,7 @@ describe('GET /projects/:id/migrations', () => {
       );
 
       expect(res.status).toBe(503);
-      expect(await res.json()).toMatchObject({ error: 'platform busy' });
+      expect(await res.json()).toMatchObject({ error: 'platform_busy' });
       expect(state.queries).toHaveLength(1);
     });
 
@@ -723,7 +723,7 @@ describe('GET /projects/:id/migrations', () => {
       expect(res.status).toBe(503);
       expect(res.headers.get('Retry-After')).toBe('120');
       expect(await res.json()).toEqual({
-        error: 'platform busy',
+        error: 'platform_busy',
         message: 'The platform is busy right now. Try again in about 2 minutes.',
         retryAfterSeconds: 120,
       });
@@ -756,7 +756,7 @@ describe('GET /projects/:id/migrations', () => {
 
         expect(res.status).toBe(503);
         expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
-        expect(await res.json()).toMatchObject({ error: 'platform busy' });
+        expect(await res.json()).toMatchObject({ error: 'platform_busy' });
         expect(state.queries).toEqual([]);
         expect(budget.calls.begin).toBe(1);
       },
@@ -880,7 +880,10 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'no D1 database found for this project' });
+    expect(await res.json()).toEqual({
+      error: 'd1_database_not_found',
+      message: 'This project has no D1 database.',
+    });
   });
 
   it('returns 400 for invalid payload (missing migrations array)', async () => {
@@ -896,7 +899,10 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'migrations array required' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_request',
+      message: 'Send a `migrations` array.',
+    });
   });
 
   it('returns 400 for invalid payload (non-array migrations)', async () => {
@@ -928,7 +934,8 @@ describe('POST /projects/:id/migrations/apply', () => {
     );
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
-      error: 'each migration must have a non-empty string "name" and string "sql"',
+      error: 'invalid_request',
+      message: 'Each migration needs a non-empty string "name" and a string "sql".',
     });
   });
 
@@ -984,7 +991,10 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'duplicate migration name: 001.sql' });
+    expect(await res.json()).toEqual({
+      error: 'duplicate_migration_name',
+      message: 'The migration name 001.sql appears more than once.',
+    });
   });
 
   it('accepts protocol v2 execution plans only after server classification matches', async () => {
@@ -1053,7 +1063,7 @@ describe('POST /projects/:id/migrations/apply', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain(
+    expect((await res.json<{ error: string; message: string }>()).message).toContain(
       'kind does not match server classification',
     );
   });
@@ -1323,10 +1333,10 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('001_drop.sql');
-    expect(body.error).toContain('void:allow-destructive');
+    expect(body.message).toContain('001_drop.sql');
+    expect(body.message).toContain('void:allow-destructive');
     // Destructive was blocked before any DDL was issued to D1
     const appSql = state.queries.find((q) => /DROP\s+TABLE\s+users/i.test(q.sql));
     expect(appSql).toBeUndefined();
@@ -1360,9 +1370,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('001_drop.sql');
+    expect(body.message).toContain('001_drop.sql');
     // Nothing reached D1 — the destructive guard short-circuited before
     // any application SQL was submitted.
     const droppedReached = state.queries.find((q) => /DROP\s+TABLE\s+users/i.test(q.sql));
@@ -1399,10 +1409,10 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('001_sneaky.sql');
-    expect(body.error).toContain('void:allow-destructive');
+    expect(body.message).toContain('001_sneaky.sql');
+    expect(body.message).toContain('void:allow-destructive');
     // Nothing reached D1 — the destructive guard short-circuited
     const droppedReached = state.queries.find((q) => /DROP\s+TABLE\s+users/i.test(q.sql));
     expect(droppedReached).toBeUndefined();
@@ -1518,9 +1528,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       { name: '002_drop.sql', sql: 'DROP TRIGGER posts_audit;' },
     ]);
     expect(dropped.status).toBe(400);
-    const body = await dropped.json<{ ok: boolean; error: string }>();
-    expect(body.error).toContain('002_drop.sql');
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await dropped.json<{ ok: boolean; error: string; message: string }>();
+    expect(body.message).toContain('002_drop.sql');
+    expect(body.message).toContain('void:allow-destructive');
   });
 
   it('blocks a destructive migration with an upper-case pragma variant', async () => {
@@ -1682,8 +1692,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     // The DDL must not have been dispatched — the guard short-circuits.
     expect(state.queries.find((q) => /DROP\s+VIEW/i.test(q.sql))).toBeUndefined();
   });
@@ -1714,8 +1724,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /RENAME/i.test(q.sql))).toBeUndefined();
   });
 
@@ -1748,8 +1758,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /DROP\s+TABLE\s+users/i.test(q.sql))).toBeUndefined();
   });
 
@@ -1780,8 +1790,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /DROP\s+TABLE\s+users/i.test(q.sql))).toBeUndefined();
   });
 
@@ -1807,8 +1817,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     // The DDL must not have been dispatched — the guard short-circuits before
     // any application SQL hits the mock.
     expect(state.queries.find((q) => /DROP[\s\S]*TABLE/i.test(q.sql))).toBeUndefined();
@@ -1840,8 +1850,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /RENAME/i.test(q.sql))).toBeUndefined();
   });
 
@@ -1874,8 +1884,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /DROP\s+TABLE\s+users/i.test(q.sql))).toBeUndefined();
   });
 
@@ -1968,8 +1978,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /RENAME\s+COLUMN/i.test(q.sql))).toBeUndefined();
   });
 
@@ -1999,7 +2009,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('void:allow-destructive');
+    expect((await res.json<{ error: string; message: string }>()).message).toContain(
+      'void:allow-destructive',
+    );
     expect(state.queries.find((q) => /RENAME/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2055,7 +2067,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('void:allow-destructive');
+    expect((await res.json<{ error: string; message: string }>()).message).toContain(
+      'void:allow-destructive',
+    );
   });
 
   it('blocks legacy ALTER TABLE RENAME with bracketed identifiers', async () => {
@@ -2080,7 +2094,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('void:allow-destructive');
+    expect((await res.json<{ error: string; message: string }>()).message).toContain(
+      'void:allow-destructive',
+    );
   });
 
   it('does NOT block ALTER TABLE ADD COLUMN rename TEXT under the widened regex', async () => {
@@ -2162,8 +2178,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /RENAME\s+TO/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2193,8 +2209,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /RENAME\s+COLUMN/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2224,8 +2240,8 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /RENAME\s+TO/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2317,9 +2333,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('001_delete.sql');
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('001_delete.sql');
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /DELETE\s+FROM\s+users/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2343,9 +2359,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('001_update.sql');
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('001_update.sql');
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /UPDATE\s+users\s+SET/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2372,7 +2388,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('void:allow-destructive');
+    expect((await res.json<{ error: string; message: string }>()).message).toContain(
+      'void:allow-destructive',
+    );
     expect(state.queries.find((q) => /DELETE\s+FROM\s+users/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2399,7 +2417,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('void:allow-destructive');
+    expect((await res.json<{ error: string; message: string }>()).message).toContain(
+      'void:allow-destructive',
+    );
     expect(state.queries.find((q) => /UPDATE\s+users\s+SET/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2429,9 +2449,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('001_replace.sql');
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('001_replace.sql');
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /INSERT\s+OR\s+REPLACE\s+INTO/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2496,9 +2516,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('001_trigger_drop.sql');
-    expect(body.error).toContain('void:allow-destructive');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('001_trigger_drop.sql');
+    expect(body.message).toContain('void:allow-destructive');
     expect(state.queries.find((q) => /DROP\s+TABLE\s+legacy/i.test(q.sql))).toBeUndefined();
   });
 
@@ -2772,9 +2792,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(500);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('already exists');
+    expect(body.message).toContain('already exists');
     // No tracking row was written — the error propagated before the INSERT
     expect(state.trackingRows.has('001_init.sql')).toBe(false);
   });
@@ -2929,9 +2949,9 @@ describe('POST /projects/:id/migrations/apply', () => {
       env,
     );
     expect(res.status).toBe(500);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('syntax error');
+    expect(body.message).toContain('syntax error');
     expect(state.trackingRows.has('001_init.sql')).toBe(false);
   });
 
@@ -3158,6 +3178,7 @@ describe('POST /projects/:id/migrations/apply', () => {
     const body = await res.json<{
       ok: boolean;
       error: string;
+      message: string;
       applied: Array<string>;
       skipped: Array<string>;
       failed?: { name: string; error: string };
@@ -3265,7 +3286,10 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'no D1 database found for this project' });
+    expect(await res.json()).toEqual({
+      error: 'd1_database_not_found',
+      message: 'This project has no D1 database.',
+    });
   });
 
   it('returns 400 for an empty renames array', async () => {
@@ -3280,7 +3304,10 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'renames array required' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_request',
+      message: 'Send a non-empty `renames` array.',
+    });
   });
 
   it('returns 400 for a missing renames field', async () => {
@@ -3311,7 +3338,8 @@ describe('POST /projects/:id/migrations/rename', () => {
     );
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
-      error: 'each rename must have non-empty string "from" and "to"',
+      error: 'invalid_request',
+      message: 'Each rename needs non-empty string "from" and "to" names.',
     });
   });
 
@@ -3417,9 +3445,9 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(500);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('database is locked');
+    expect(body.message).toContain('database is locked');
   });
 
   it('rejects a rename whose "from" is unknown and whose "to" is also unknown', async () => {
@@ -3444,8 +3472,8 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('does_not_exist.sql');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.message).toContain('does_not_exist.sql');
     // No UPDATEs fired — only the ensure/select queries.
     expect(state.queries.find((q) => /UPDATE\s+_void_migrations/i.test(q.sql))).toBeUndefined();
     expect(state.trackingRows.size).toBe(0);
@@ -3539,7 +3567,7 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('duplicate "from"');
+    expect(await res.json()).toMatchObject({ error: 'duplicate_migration_rename' });
     // Short-circuited before any D1 calls.
     expect(state.queries.length).toBe(0);
   });
@@ -3564,7 +3592,7 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('duplicate "to"');
+    expect(await res.json()).toMatchObject({ error: 'duplicate_migration_rename' });
     expect(state.queries.length).toBe(0);
   });
 
@@ -3596,7 +3624,7 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('chains not supported');
+    expect(await res.json()).toMatchObject({ error: 'chained_migration_rename' });
     // Batch validation happens before any D1 calls.
     expect(state.queries.length).toBe(0);
     // D1 tracking rows untouched.
@@ -3628,7 +3656,7 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toContain('already exist');
+    expect(await res.json()).toMatchObject({ error: 'migration_already_exists' });
     // D1 tracking rows untouched — no UPDATE fired.
     expect(state.queries.find((q) => /UPDATE\s+_void_migrations/i.test(q.sql))).toBeUndefined();
     expect(state.trackingRows.has('001_init.sql')).toBe(true);
@@ -3842,10 +3870,10 @@ describe('POST /projects/:id/migrations/rename', () => {
     );
 
     expect(res.status).toBe(409);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('rename conflict');
-    expect(body.error).toContain('old.sql');
+    expect(body.error).toBe('migration_rename_conflict');
+    expect(body.message).toContain('old.sql');
 
     // D1 state: winner's rename is the surviving one — `to_a` present,
     // `to_b` never written. (old.sql was removed by the stubbed UPDATE path.)
@@ -3934,11 +3962,12 @@ describe('POST /projects/:id/migrations/rename', () => {
     const body = await res.json<{
       ok: boolean;
       error: string;
+      message: string;
       committed: Array<{ from: string; to: string }>;
     }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('rename conflict');
-    expect(body.error).toContain('b.sql');
+    expect(body.error).toBe('migration_rename_conflict');
+    expect(body.message).toContain('b.sql');
     // The response exposes the committed prefix for operator visibility.
     expect(body.committed).toEqual([{ from: 'a.sql', to: 'a1.sql' }]);
 
@@ -4040,6 +4069,7 @@ describe('POST /projects/:id/migrations/rename', () => {
     const firstBody = await firstRes.json<{
       ok: boolean;
       error: string;
+      message: string;
       committed: Array<{ from: string; to: string }>;
     }>();
     expect(firstBody.ok).toBe(false);
@@ -4188,11 +4218,11 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(step4.status).toBe(400);
-    const body = await step4.json<{ ok: boolean; error: string }>();
+    const body = await step4.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('ambiguous');
-    expect(body.error).toContain('a.sql');
-    expect(body.error).toContain('a1.sql');
+    expect(body.message).toContain('ambiguous');
+    expect(body.message).toContain('a.sql');
+    expect(body.message).toContain('a1.sql');
 
     // D1 state unchanged by the rejected retry — still holds b.sql and
     // a1.sql (x's lineage), no a.sql.
@@ -4327,11 +4357,11 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('ambiguous');
-    expect(body.error).toContain('001_init.sql');
-    expect(body.error).toContain('002_add_email.sql');
+    expect(body.message).toContain('ambiguous');
+    expect(body.message).toContain('001_init.sql');
+    expect(body.message).toContain('002_add_email.sql');
 
     // D1 untouched.
     expect(state.trackingRows.has('002_add_email.sql')).toBe(true);
@@ -4426,11 +4456,11 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('ambiguous');
-    expect(body.error).toContain('001_init.sql');
-    expect(body.error).toContain('001_create_users.sql');
+    expect(body.message).toContain('ambiguous');
+    expect(body.message).toContain('001_init.sql');
+    expect(body.message).toContain('001_create_users.sql');
 
     // D1 untouched.
     expect(state.queries.find((q) => /UPDATE\s+_void_migrations/i.test(q.sql))).toBeUndefined();
@@ -4498,11 +4528,11 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ ok: boolean; error: string }>();
+    const body = await res.json<{ ok: boolean; error: string; message: string }>();
     expect(body.ok).toBe(false);
-    expect(body.error).toContain('ambiguous');
-    expect(body.error).toContain('001_init.sql');
-    expect(body.error).toContain('002_add_email.sql');
+    expect(body.message).toContain('ambiguous');
+    expect(body.message).toContain('001_init.sql');
+    expect(body.message).toContain('002_add_email.sql');
 
     // D1 untouched — still contains the original two migrations, no UPDATE.
     expect(state.queries.find((q) => /UPDATE\s+_void_migrations/i.test(q.sql))).toBeUndefined();
@@ -5331,7 +5361,10 @@ describe('POST /projects/:id/migrations/rename', () => {
       env,
     );
     expect(blocked.status).toBe(409);
-    expect(await blocked.json()).toMatchObject({ error: `deploy in progress: ${lease.id}` });
+    expect(await blocked.json()).toMatchObject({
+      error: 'deployment_in_progress',
+      deployment: lease.id,
+    });
 
     // The abandoned request's `finally` is owner-scoped and cannot delete the
     // fence after this retry atomically adopted it.
@@ -6175,13 +6208,14 @@ describe('POST /projects/:id/migrations/rename', () => {
     expect(rollbackRes.status).toBe(400);
     const body = await rollbackRes.json<{
       error?: string;
+      message?: string;
       destructiveMigrations?: Array<string>;
     }>();
     // 2. Error message names the destructive migration(s) and tells the
     //    caller how to override.
-    expect(body.error).toBeTruthy();
-    expect(body.error).toMatch(/m2\.sql/);
-    expect(body.error).toMatch(/allowDestructive/);
+    expect(body.message).toBeTruthy();
+    expect(body.message).toMatch(/m2\.sql/);
+    expect(body.message).toMatch(/allowDestructive/);
     // 3. Structured `destructiveMigrations` echoes the server-computed
     //    diff verbatim so programmatic callers (CLI retry, dashboard)
     //    don't have to parse the human message.
@@ -6323,14 +6357,15 @@ describe('POST /projects/:id/migrations/rename', () => {
     expect(rollbackRes.status).toBe(400);
     const body = await rollbackRes.json<{
       error?: string;
+      message?: string;
       destructiveMigrations?: Array<string>;
     }>();
     // 2. Error message names the full server-computed diff (both m2 and
     //    m3) and tells the caller how to override.
-    expect(body.error).toBeTruthy();
-    expect(body.error).toMatch(/m2\.sql/);
-    expect(body.error).toMatch(/m3\.sql/);
-    expect(body.error).toMatch(/allowDestructive/);
+    expect(body.message).toBeTruthy();
+    expect(body.message).toMatch(/m2\.sql/);
+    expect(body.message).toMatch(/m3\.sql/);
+    expect(body.message).toMatch(/allowDestructive/);
     // 3. Structured `destructiveMigrations` is the authoritative diff
     //    the caller must echo on retry.
     expect(body.destructiveMigrations).toEqual(['m2.sql', 'm3.sql']);
@@ -6403,6 +6438,7 @@ describe('POST /projects/:id/migrations/rename', () => {
     expect(rollbackRes.status).toBe(400);
     const body = await rollbackRes.json<{
       error?: string;
+      message?: string;
       destructiveMigrations?: Array<string>;
     }>();
 
@@ -6416,8 +6452,8 @@ describe('POST /projects/:id/migrations/rename', () => {
     // a refactor to manual concatenation would break this assertion.
     // Extract the suggested `allowDestructive: [...]` literal and parse
     // it; the parsed array must equal the structured diff.
-    expect(body.error).toBeTruthy();
-    const match = body.error!.match(/allowDestructive:\s*(\[[^\]]*\])/);
+    expect(body.message).toBeTruthy();
+    const match = body.message!.match(/allowDestructive:\s*(\[[^\]]*\])/);
     expect(match).not.toBeNull();
     const parsed = JSON.parse(match![1]) as Array<string>;
     expect(parsed).toEqual([exoticName]);

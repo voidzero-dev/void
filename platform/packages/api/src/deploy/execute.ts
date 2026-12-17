@@ -8,6 +8,9 @@ import {
 } from '@void/deploy-core';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { apiError, apiErrorSentence } from '../api-error.ts';
+import type { ApiErrorCode } from '../api-error.ts';
 import { paginatedR2Delete } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { verifyOAuthDeployment, OAuthError } from '../auth/oauth.ts';
@@ -63,7 +66,6 @@ import {
 } from '../provisioning/durable-objects.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
-import { requireProjectRouteCapability } from '../routes/project-access.ts';
 import { deploymentOperations } from '../schema.ts';
 import { enqueueSecurityScanInTx, finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
@@ -119,6 +121,64 @@ import type { WorkerInput } from './shared.ts';
 const WORKER_UPLOAD_CLAIMED_MESSAGE =
   'this Worker upload belongs to another deployment; run the deploy again';
 
+/** Admission failures thrown out of the claim transaction, with the code each answers. */
+const ADMISSION_CONFLICTS = {
+  'deployment admission closed for platform maintenance': {
+    code: 'deployment_admission_closed',
+    message: 'Deployments are paused for platform maintenance. Retry the deploy later.',
+  },
+  'deployment idempotency key was reused for different input': {
+    code: 'idempotency_key_reused',
+    message:
+      'This deployment idempotency key was already used for a different deploy. Run the deploy again.',
+  },
+  [WORKER_UPLOAD_CLAIMED_MESSAGE]: {
+    code: 'worker_upload_claimed',
+    message: 'This Worker upload belongs to another deployment. Run the deploy again.',
+  },
+} as const;
+
+export const WRONG_PROJECT_CREDENTIAL_MESSAGE =
+  'This deploy credential belongs to a different project. Use a credential issued for the project you want to deploy.';
+
+/** The 410 for a project that is being torn down. */
+export function projectDeleting(context: Context) {
+  return apiError(
+    context,
+    410,
+    'project_deleting',
+    'This project is being deleted. Wait for deletion to finish before creating a replacement.',
+  );
+}
+
+/** Prose from validators shared with other callers, as a sentence for an error message. */
+/**
+ * A refused deploy request. Its body keeps `event: 'error'`, which deploy
+ * responses carried before they had codes.
+ */
+function deployRejected<
+  const Code extends string,
+  Status extends ContentfulStatusCode,
+  const Extra extends Record<string, unknown> = Record<never, never>,
+>(
+  context: Context,
+  status: Status,
+  code: Code & ApiErrorCode<Code>,
+  message: string,
+  extra?: Extra,
+) {
+  return apiError<Context, Code, Status, Extra & { event: 'error' }>(
+    context,
+    status,
+    code,
+    message,
+    {
+      ...(extra as Extra),
+      event: 'error',
+    },
+  );
+}
+
 /**
  * An abandoned cutover this admission claimed to take over: its hosts move to
  * `target` outside the lock before the next admission transaction promotes
@@ -161,32 +221,17 @@ type AdmissionTakeover = Readonly<{
  * direct-to-R2 flow.
  */
 export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promise<Response> {
-  // Hono's `context.req.param('id')` types as `string | undefined` when called
-  // from a non-route-typed context (we receive `Context<ApiEnv>` rather
-  // than the route-typed callback Hono synthesises for `app.post`). The
-  // route literal is `/:id/deploy`, so this is always a string at
-  // runtime — narrow by hand. The ApiEnv route registry guarantees the
-  // path matched.
-  const projectId = context.req.param('id') as string;
+  // `projectAccess('deploy')` runs before this handler on every route that mounts it.
+  const access = context.get('projectAccess');
+  const projectId = access.project.id;
   const startedAt = Date.now();
-  const access = await requireProjectRouteCapability(context, projectId, 'deploy');
-  if (access instanceof Response) {
-    return access;
-  }
   let project = access.project;
   // Scoped deploy tokens (aud:'deploy') are pinned to a single project. Reject
   // any attempt to use one against a different project. Full api tokens leave
   // deployScope unset and skip this guard.
   const deployScope = context.get('deployScope');
   if (deployScope && deployScope !== projectId) {
-    return context.json(
-      {
-        error: 'forbidden',
-        message:
-          'This deploy credential belongs to a different project. Use a credential issued for the project you want to deploy.',
-      },
-      403,
-    );
+    return apiError(context, 403, 'forbidden', WRONG_PROJECT_CREDENTIAL_MESSAGE);
   }
   // A scoped deploy token may carry the build it was minted for. Reject it once
   // that build is no longer active (e.g. superseded/cancelled by a newer push or
@@ -196,18 +241,16 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   if (deployBuild) {
     const build = await getBuild(context.get('db'), deployBuild);
     if (!build || !ACTIVE_BUILD_STATUSES.includes(build.status)) {
-      return context.json(
-        {
-          error: 'forbidden',
-          message:
-            'This build is no longer active. Start a new build to deploy the current version.',
-        },
+      return apiError(
+        context,
         403,
+        'forbidden',
+        'This build is no longer active. Start a new build to deploy the current version.',
       );
     }
   }
   if (project.status === 'deleting') {
-    return context.json({ error: 'project is being deleted' }, 410);
+    return projectDeleting(context);
   }
   // CLI version gate runs AFTER project authz so a stale CLI hitting a
   // missing/foreign/deleting project still gets the more specific
@@ -222,7 +265,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     await requireNormalizedProject(context.get('db'), project);
   } catch (error) {
     if (error instanceof ProjectRequiresNormalizationError) {
-      return context.json({ error: error.code, message: error.message }, 409);
+      return apiError(context, 409, error.code, error.message);
     }
     throw error;
   }
@@ -247,7 +290,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // JSON.parse-ing a body that can reach 64 MiB would hold several copies of
   // it at once; native parsing retains only the parsed object.
   if (!context.req.raw.body) {
-    return context.json({ error: 'request body is required' }, 400);
+    return apiError(context, 400, 'invalid_request', 'Send a JSON request body.');
   }
   let totalBytes = 0;
   let overflowed = false;
@@ -271,16 +314,18 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }).json();
   } catch (err) {
     if (overflowed) {
-      return context.json(
-        {
-          error: `request body exceeds ${MAX_JSON_DEPLOY_BODY_BYTES} bytes: the Worker modules, including source maps, are too large to send inside the deploy request. Upgrade the void CLI; current versions upload Worker modules to storage directly.`,
-        },
+      return apiError(
+        context,
         413,
+        'request_body_too_large',
+        `The request body is larger than ${MAX_JSON_DEPLOY_BODY_BYTES} bytes: the Worker modules, including source maps, are too large to send inside the deploy request. Upgrade the void CLI; current versions upload Worker modules to storage directly.`,
       );
     }
-    return context.json(
-      { error: `invalid JSON body: ${err instanceof Error ? err.message : String(err)}` },
+    return apiError(
+      context,
       400,
+      'invalid_json',
+      `The request body is not valid JSON (${err instanceof Error ? err.message : String(err)}).`,
     );
   }
   if (
@@ -289,7 +334,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     typeof parsedBody !== 'object' ||
     Array.isArray(parsedBody)
   ) {
-    return context.json({ error: 'request body must be a JSON object' }, 400);
+    return apiError(context, 400, 'invalid_request', 'The request body must be a JSON object.');
   }
   const body = parsedBody as Record<string, unknown>;
 
@@ -303,19 +348,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     typeof body.manifest !== 'object' ||
     Array.isArray(body.manifest)
   ) {
-    return context.json(
-      { event: 'error', message: 'manifest is required and must be an object' },
+    return deployRejected(
+      context,
       400,
+      'invalid_manifest',
+      'The manifest is required and must be an object.',
     );
   }
   const shapeError = validateManifestShape(body.manifest);
   if (shapeError) {
-    return context.json({ event: 'error', message: shapeError }, 400);
+    return deployRejected(context, 400, 'invalid_manifest', apiErrorSentence(shapeError));
   }
   const incomingManifest = body.manifest as DeployManifest;
   const prerenderError = prerenderLimitError(incomingManifest);
   if (prerenderError) {
-    return context.json({ event: 'error', message: prerenderError }, 400);
+    return deployRejected(context, 400, 'prerender_limit_exceeded', prerenderError);
   }
   if (incomingManifest.workflows?.length) {
     const scheduleError = workflowScheduleLimitError(
@@ -323,7 +370,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       await resolvePlanLimits(context.get('db'), access.owner.plan),
     );
     if (scheduleError) {
-      return context.json({ event: 'error', message: scheduleError }, 400);
+      return deployRejected(context, 400, 'workflow_schedule_limit_exceeded', scheduleError);
     }
   }
   if (
@@ -331,12 +378,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     !context.env.DEPLOYMENTS_QUEUE &&
     !context.get('deploymentExecution')
   ) {
-    return context.json(
-      {
-        event: 'error',
-        message: 'Connected app publishing requires the platform deployment Queue.',
-      },
+    return deployRejected(
+      context,
       503,
+      'deployment_queue_unavailable',
+      'Connected app publishing requires the platform deployment Queue.',
     );
   }
   const oauthApproval = context.get('oauthApproval');
@@ -344,12 +390,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     // The approved artifact digest commits to inline `workerFiles` bytes, so
     // an uploaded `workerInput` could not be checked against it.
     if (body.workerInput !== undefined) {
-      return context.json(
-        {
-          event: 'error',
-          message: 'Connected app publishes must send Worker modules in workerFiles.',
-        },
+      return deployRejected(
+        context,
         403,
+        'inline_worker_files_required',
+        'Connected app publishes must send Worker modules in workerFiles.',
       );
     }
     try {
@@ -362,12 +407,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
         context.get('companyIdentity'),
       );
     } catch (error) {
-      return context.json(
-        {
-          event: 'error',
-          message: error instanceof Error ? error.message : 'Publish approval is invalid.',
-        },
+      return deployRejected(
+        context,
         error instanceof OAuthError ? error.status : 403,
+        'publish_approval_invalid',
+        apiErrorSentence(error instanceof Error ? error.message : 'Publish approval is invalid.'),
       );
     }
   }
@@ -383,13 +427,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       !/^sha256:[a-f0-9]{64}$/.test(migrations.migrationListHash ?? '') ||
       (migrations.stability !== 'stable' && migrations.stability !== 'legacy'))
   ) {
-    return context.json(
-      {
-        event: 'error',
-        message:
-          'SQLite migrations require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
-      },
+    return deployRejected(
+      context,
       400,
+      'void_runtime_outdated',
+      'SQLite migrations require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
     );
   }
   if (
@@ -413,32 +455,32 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       project.slug,
     );
     if (readiness?.status !== 'ready') {
-      return context.json(
-        {
-          event: 'error',
-          message:
-            readiness?.reason ??
-            'Shared email recipient routing is not ready; ask a platform administrator to reconcile shared email',
-        },
+      return deployRejected(
+        context,
         409,
+        'shared_email_recipient_not_ready',
+        apiErrorSentence(
+          readiness?.reason ??
+            'Shared email recipient routing is not ready; ask a platform administrator to reconcile shared email',
+        ),
       );
     }
   }
   if (incomingManifest.durableObjects?.runtime !== undefined) {
-    return context.json(
-      { event: 'error', message: 'durableObjects.runtime is reserved for the platform.' },
+    return deployRejected(
+      context,
       400,
+      'reserved_manifest_field',
+      'The durableObjects.runtime field is reserved for the platform.',
     );
   }
 
   if (incomingManifest.sandbox && incomingManifest.sandbox.controllerProtocol !== 2) {
-    return context.json(
-      {
-        event: 'error',
-        message:
-          'Managed Sandboxes require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
-      },
+    return deployRejected(
+      context,
       400,
+      'void_runtime_outdated',
+      'Managed Sandboxes require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
     );
   }
   if (
@@ -450,29 +492,23 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
           incomingManifest.sandbox.instanceType,
         )))
   ) {
-    return context.json(
-      {
-        event: 'error',
-        message:
-          'Sandbox requires a digest-pinned Cloudflare registry image and a supported instance type.',
-      },
+    return deployRejected(
+      context,
       400,
+      'invalid_sandbox_configuration',
+      'Sandbox requires a digest-pinned Cloudflare registry image and a supported instance type.',
     );
   }
   if (incomingManifest.sandbox && 'runtime' in incomingManifest.sandbox) {
-    return context.json(
-      { event: 'error', message: 'sandbox.runtime is reserved for the platform.' },
+    return deployRejected(
+      context,
       400,
+      'reserved_manifest_field',
+      'The sandbox.runtime field is reserved for the platform.',
     );
   }
   if (incomingManifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-    return context.json(
-      {
-        event: 'error',
-        message: 'This Void platform does not enable sandbox deployments.',
-      },
-      501,
-    );
+    return capabilityUnavailable(context, 'sandbox');
   }
   // Reject before any paid or slow work (Sandbox controllers, uploads,
   // migrations) when routing could not carry this project's protection yet.
@@ -484,31 +520,28 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     if (!message) {
       throw error;
     }
-    return context.json({ event: 'error', error: 'zero trust not ready', message }, 409);
+    return deployRejected(context, 409, 'zero_trust_not_ready', message);
   }
   if (incomingManifest.sandbox) {
     try {
       await assertManagedSandboxEntitlement(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN);
     } catch (error) {
-      return context.json(
-        {
-          event: 'error',
-          message:
-            error instanceof Error
-              ? error.message
-              : 'Cloudflare Containers access could not be verified.',
-        },
+      return deployRejected(
+        context,
         403,
+        'containers_access_unverified',
+        error instanceof Error
+          ? error.message
+          : 'Cloudflare Containers access could not be verified.',
       );
     }
   }
   if (incomingManifest.assetManifestVersion !== 2) {
-    return context.json(
-      {
-        event: 'error',
-        message: 'deploy requires assetManifestVersion: 2; please upgrade your void CLI',
-      },
+    return deployRejected(
+      context,
       400,
+      'asset_manifest_version_unsupported',
+      'Deploys require assetManifestVersion 2. Upgrade the void CLI.',
     );
   }
 
@@ -526,56 +559,56 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     typeof body.assetManifest !== 'object' ||
     Array.isArray(body.assetManifest)
   ) {
-    return context.json(
-      { event: 'error', message: 'assetManifest is required and must be an object' },
+    return deployRejected(
+      context,
       400,
+      'invalid_asset_manifest',
+      'The assetManifest is required and must be an object.',
     );
   }
   const rawAssetManifest = body.assetManifest as Record<string, unknown>;
   const assetEntries = Object.entries(rawAssetManifest);
   if (assetEntries.length > DEPLOY_ASSET_LIMIT) {
-    return context.json(
-      {
-        event: 'error',
-        message: `assetManifest has ${assetEntries.length} entries, exceeds the ${DEPLOY_ASSET_LIMIT} per-deploy limit`,
-      },
+    return deployRejected(
+      context,
       400,
+      'too_many_assets',
+      `The assetManifest has ${assetEntries.length} entries, over the limit of ${DEPLOY_ASSET_LIMIT} per deploy.`,
     );
   }
   const incomingAssetManifest: Record<string, AssetManifestEntry> = {};
   for (const [path, raw] of assetEntries) {
     if (raw === null || raw === undefined || typeof raw !== 'object' || Array.isArray(raw)) {
-      return context.json(
-        { event: 'error', message: `invalid assetManifest entry for ${path}: must be an object` },
+      return deployRejected(
+        context,
         400,
+        'invalid_asset_manifest',
+        `Invalid assetManifest entry for ${path}: it must be an object.`,
       );
     }
     const entry = raw as Record<string, unknown>;
     if (typeof entry.blake3 !== 'string' || !HEX_32_REGEX.test(entry.blake3)) {
-      return context.json(
-        {
-          event: 'error',
-          message: `invalid assetManifest entry for ${path}: blake3 must be 32 lowercase hex characters`,
-        },
+      return deployRejected(
+        context,
         400,
+        'invalid_asset_manifest',
+        `Invalid assetManifest entry for ${path}: blake3 must be 32 lowercase hex characters.`,
       );
     }
     if (typeof entry.md5 !== 'string' || !HEX_32_REGEX.test(entry.md5)) {
-      return context.json(
-        {
-          event: 'error',
-          message: `invalid assetManifest entry for ${path}: md5 must be 32 lowercase hex characters`,
-        },
+      return deployRejected(
+        context,
         400,
+        'invalid_asset_manifest',
+        `Invalid assetManifest entry for ${path}: md5 must be 32 lowercase hex characters.`,
       );
     }
     if (typeof entry.size !== 'number' || !Number.isInteger(entry.size) || entry.size < 0) {
-      return context.json(
-        {
-          event: 'error',
-          message: `invalid assetManifest entry for ${path}: size must be a non-negative integer`,
-        },
+      return deployRejected(
+        context,
         400,
+        'invalid_asset_manifest',
+        `Invalid assetManifest entry for ${path}: size must be a non-negative integer.`,
       );
     }
     incomingAssetManifest[path] = { hash: entry.blake3, size: entry.size };
@@ -599,21 +632,21 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   const inlineFiles: Array<{ name: string; content: Blob }> = [];
   let workerInput: WorkerInput | null = null;
   if (!execution && body.workerFiles !== undefined && body.workerInput !== undefined) {
-    return context.json(
-      { event: 'error', message: 'Send Worker modules in workerInput or workerFiles, not both.' },
+    return deployRejected(
+      context,
       400,
+      'invalid_worker_input',
+      'Send Worker modules in workerInput or workerFiles, not both.',
     );
   }
   if (!execution && body.workerInput !== undefined) {
     const problem = workerInputProblem(body.workerInput);
     if (problem) {
-      return context.json(
-        {
-          event: 'error',
-          ...(problem.error ? { error: problem.error } : {}),
-          message: problem.message,
-        },
+      return deployRejected(
+        context,
         problem.status,
+        problem.error ?? 'invalid_worker_input',
+        problem.error ? problem.message : `Invalid Worker input: ${problem.message}.`,
       );
     }
     workerInput = body.workerInput as WorkerInput;
@@ -641,9 +674,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       typeof body.workerFiles !== 'object' ||
       Array.isArray(body.workerFiles)
     ) {
-      return context.json(
-        { event: 'error', message: 'workerFiles must be an object mapping relative path → base64' },
+      return deployRejected(
+        context,
         400,
+        'invalid_worker_files',
+        'The workerFiles field must be an object that maps relative paths to base64.',
       );
     }
     // Decode each base64 module and `delete` its source string from the
@@ -656,36 +691,33 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     for (const filePath of Object.keys(workerFilesMap)) {
       const raw = workerFilesMap[filePath];
       if (typeof raw !== 'string') {
-        return context.json(
-          {
-            event: 'error',
-            message: `workerFiles entry for ${filePath} must be a base64-encoded string`,
-          },
+        return deployRejected(
+          context,
           400,
+          'invalid_worker_files',
+          `The workerFiles entry for ${filePath} must be a base64-encoded string.`,
         );
       }
       let decoded: Uint8Array;
       try {
         decoded = decodeBase64ToBytes(raw);
       } catch (err) {
-        return context.json(
-          {
-            event: 'error',
-            message: `workerFiles entry for ${filePath} is not valid base64: ${err instanceof Error ? err.message : String(err)}`,
-          },
+        return deployRejected(
+          context,
           400,
+          'invalid_worker_files',
+          `The workerFiles entry for ${filePath} is not valid base64 (${err instanceof Error ? err.message : String(err)}).`,
         );
       }
       // Release the source string back to GC now that the bytes are
       // materialized — see the block comment above.
       delete workerFilesMap[filePath];
       if (decoded.byteLength > MAX_WORKER_FILE_BYTES) {
-        return context.json(
-          {
-            event: 'error',
-            message: `workerFiles entry for ${filePath} exceeds ${MAX_WORKER_FILE_BYTES} bytes`,
-          },
+        return deployRejected(
+          context,
           413,
+          'worker_file_too_large',
+          `The workerFiles entry for ${filePath} is larger than ${MAX_WORKER_FILE_BYTES} bytes.`,
         );
       }
       // Hand the bytes directly to a `Blob` so we never name the
@@ -702,9 +734,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   const usesFlags = isWorkerManifestWithFlags(incomingManifest);
   if (usesFlags) {
     if (!hasWorkerFiles) {
-      return context.json(
-        { event: 'error', message: 'Feature flags require a Worker deployment.' },
+      return deployRejected(
+        context,
         400,
+        'worker_required',
+        'Feature flags require a Worker deployment.',
       );
     }
     if (!getPlatformCapabilities(context.env).flagship) {
@@ -736,21 +770,22 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   // invariants. Done BEFORE placeholder insert so a rejected request
   // doesn't leave a phantom row to reap.
   if (hasWorkerFiles && (incomingManifest.type === 'spa' || incomingManifest.type === 'static')) {
-    return context.json(
-      {
-        event: 'error',
-        message: 'worker parts are not allowed when manifest.type is spa or static',
-      },
+    return deployRejected(
+      context,
       400,
+      'worker_not_allowed',
+      'Worker modules are not allowed when manifest.type is spa or static.',
     );
   }
 
   // Module names become multipart part names in the Cloudflare upload. This
   // also covers modules restored from a staged deployment input.
   if (incomingManifest.durableObjects?.bindings.length && workerFiles.length === 0) {
-    return context.json(
-      { event: 'error', message: 'Custom Durable Objects require a Worker deployment.' },
+    return deployRejected(
+      context,
       400,
+      'worker_required',
+      'Custom Durable Objects require a Worker deployment.',
     );
   }
   const workerFilesProblem = workerFilesError(
@@ -758,12 +793,22 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     incomingManifest.workerMain,
   );
   if (workerFilesProblem) {
-    return context.json({ event: 'error', message: workerFilesProblem }, 400);
+    return deployRejected(
+      context,
+      400,
+      'invalid_worker_files',
+      `Invalid Worker modules: ${workerFilesProblem}.`,
+    );
   }
   const durable = !execution && context.env.DEPLOYMENTS_QUEUE !== undefined;
   const idempotencyKey = context.req.header('x-void-deploy-idempotency-key') ?? crypto.randomUUID();
   if (durable && !/^[A-Za-z0-9_-]{1,128}$/.test(idempotencyKey)) {
-    return context.json({ error: 'invalid deployment idempotency key' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_idempotency_key',
+      'The deployment idempotency key must be 1 to 128 letters, digits, hyphens or underscores.',
+    );
   }
   const inputOptions = {
     appType: incomingManifest.type,
@@ -812,7 +857,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       workerInput.modules,
     );
     if (uploadProblem) {
-      return context.json({ event: 'error', message: uploadProblem }, 400);
+      return deployRejected(context, 400, 'worker_input_upload_incomplete', uploadProblem);
     }
   }
 
@@ -1459,21 +1504,23 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return projectAccessErrorResponse(context, err);
     }
     if (err instanceof ProjectRequiresNormalizationError) {
-      return context.json({ error: err.code, message: err.message }, 409);
+      return apiError(context, 409, err.code, err.message);
     }
     if (err instanceof ConcurrentDeployError) {
-      return context.json({ error: 'deploy in progress', deployment: err.deploymentId }, 409);
+      return apiError(
+        context,
+        409,
+        'deployment_in_progress',
+        'A deployment or rollback of this project is in progress. Retry when it completes.',
+        { deployment: err.deploymentId },
+      );
     }
-    if (
-      err instanceof Error &&
-      (err.message === 'deployment admission closed for platform maintenance' ||
-        err.message === 'deployment idempotency key was reused for different input' ||
-        err.message === WORKER_UPLOAD_CLAIMED_MESSAGE)
-    ) {
-      return context.json({ error: err.message }, 409);
+    if (err instanceof Error && Object.hasOwn(ADMISSION_CONFLICTS, err.message)) {
+      const conflict = ADMISSION_CONFLICTS[err.message as keyof typeof ADMISSION_CONFLICTS];
+      return apiError(context, 409, conflict.code, conflict.message);
     }
     if (err instanceof Error && err.message === PROJECT_DELETING_ERROR_MESSAGE) {
-      return context.json({ error: 'project is being deleted' }, 410);
+      return projectDeleting(context);
     }
     throw err;
   }
@@ -1497,55 +1544,59 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     await paginatedR2Delete(context.env.STATIC_ASSETS_R2, stagedInput.prefix).catch(() => {});
   }
   if ('conflictingFlagSecret' in precheckResult) {
-    return context.json(
-      {
-        event: 'error',
-        message: `project secrets use binding names: ${precheckResult.conflictingFlagSecret}. Remove or rename these project secrets, then deploy again.`,
-      },
+    return deployRejected(
+      context,
       400,
+      'reserved_binding_name',
+      `Project secrets use binding names: ${precheckResult.conflictingFlagSecret}. Remove or rename these project secrets, then deploy again.`,
     );
   }
   if ('receipt' in precheckResult) {
     return deploymentReceiptResponse(context.get('db'), precheckResult.receipt);
   }
   if ('recoveryFailed' in precheckResult) {
-    return context.json(
-      {
-        error: 'deployment recovery is incomplete; retry the deploy',
-        deployment: precheckResult.recoveryFailed,
-      },
+    return apiError(
+      context,
       503,
+      'deployment_recovery_incomplete',
+      'Recovery of an earlier deployment is incomplete. Retry the deploy.',
+      { deployment: precheckResult.recoveryFailed },
     );
   }
   if ('missingWorkerModules' in precheckResult) {
     const missing = precheckResult.missingWorkerModules;
-    return context.json(
-      {
-        event: 'error',
-        error: 'worker_modules_missing',
-        message: `${missing.length === 1 ? '1 Worker module is' : `${missing.length} Worker modules are`} no longer stored. Upload ${missing.length === 1 ? 'it' : 'them'} again.`,
-        missing,
-      },
+    return deployRejected(
+      context,
       409,
+      'worker_modules_missing',
+      `${missing.length === 1 ? '1 Worker module is' : `${missing.length} Worker modules are`} no longer stored. Upload ${missing.length === 1 ? 'it' : 'them'} again.`,
+      { missing },
     );
   }
   if ('planLimit' in precheckResult) {
     const { field, requested, maximum } = precheckResult.planLimit;
-    return context.json(
-      {
-        event: 'error',
-        message: `${field} ${requested} exceeds your plan maximum of ${maximum}`,
-      },
+    return deployRejected(
+      context,
       400,
+      'plan_limit_exceeded',
+      `The requested ${field} of ${requested} exceeds your plan maximum of ${maximum}.`,
     );
   }
   if ('resourceLimit' in precheckResult) {
-    return context.json({ event: 'error', message: precheckResult.resourceLimit }, 400);
+    return deployRejected(
+      context,
+      400,
+      'resource_limit_exceeded',
+      apiErrorSentence(precheckResult.resourceLimit),
+    );
   }
   if ('canceling' in precheckResult) {
-    return context.json(
-      { error: 'deploy cancellation requested', deployment: precheckResult.canceling },
+    return apiError(
+      context,
       409,
+      'deployment_canceling',
+      'An earlier deployment of this project is being canceled. Retry when the cancellation completes.',
+      { deployment: precheckResult.canceling },
     );
   }
   for (const markerKey of precheckResult.reconciledMarkerKeys ?? []) {

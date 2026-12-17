@@ -242,6 +242,7 @@ export async function activatePlatformDomain(
     installationId?: string;
     ready?: boolean;
     error?: string;
+    message?: string;
   } | null;
   if (!body || typeof body !== 'object' || response.status === 404) {
     throw new Error(
@@ -254,9 +255,12 @@ export async function activatePlatformDomain(
     body.installationId !== manifest.id ||
     typeof body.ready !== 'boolean'
   ) {
-    throw new Error(
-      `platform: ${body.error ?? 'The running platform could not prepare domain protection. Update or repair the platform, then rerun this command.'}`,
-    );
+    // Platforms before 1.19 put the sentence in `error`; newer ones put a code there.
+    const reason =
+      body.message ??
+      body.error ??
+      'The running platform could not prepare domain protection. Update or repair the platform, then rerun this command.';
+    throw new Error(`platform: ${reason}`);
   }
   return body.ready;
 }

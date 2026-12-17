@@ -279,9 +279,10 @@ describe('platform uninstall check against the API database', () => {
       platform,
     );
     expect(response.status).toBe(409);
-    expect((await response.json<{ error: string }>()).error).toBe(
-      'The platform is being uninstalled, so new projects cannot be created.',
-    );
+    expect(await response.json()).toEqual({
+      error: 'platform_uninstalling',
+      message: 'The platform is being uninstalled, so new projects cannot be created.',
+    });
     expect(await readPlatformProjectSlugsConnection(connection)).toEqual([]);
   });
 

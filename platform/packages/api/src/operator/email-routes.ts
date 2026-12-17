@@ -607,8 +607,8 @@ async function operatorResult(
   const body = await response.json<Record<string, unknown>>();
   if (!response.ok) {
     const message =
-      typeof body.error === 'string' && body.error !== ''
-        ? body.error
+      typeof body.message === 'string' && body.message !== ''
+        ? body.message
         : 'The email domain operation failed.';
     throw new OperatorError(response.status, message, 'email_domain_error', body);
   }

@@ -2463,7 +2463,7 @@ describe('POST /projects/:id/github — post-lock status + coverage re-check', (
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('repo_not_accessible');
+    expect((await res.json<{ error: string }>()).error).toBe('repository_not_accessible');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 

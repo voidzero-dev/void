@@ -1,5 +1,7 @@
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { capabilityMiddleware } from '../capabilities.ts';
 import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import { SITE_DOMAIN } from '../constants.ts';
@@ -15,6 +17,7 @@ import {
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { tryActivateDomain } from '../provisioning/activate-domain.ts';
 import {
   CloudflareApiError,
@@ -37,7 +40,7 @@ import {
 import { requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
-const DOMAIN_LIMIT_ERROR = `Protected projects support at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains`;
+const DOMAIN_LIMIT_MESSAGE = `Protected projects support at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains.`;
 
 // Whitelist of CF status codes the create-hostname route surfaces to the
 // caller. See the catch block on `createCustomHostname` for the full
@@ -61,6 +64,37 @@ function isAdoptablePostCreateOrphan(cfHostname: CustomHostnameInfo): boolean {
   return Number.isFinite(createdAtMs) && Date.now() - createdAtMs >= ORPHAN_ADOPTION_MIN_AGE_MS;
 }
 
+function hostnameInUse(context: Context) {
+  return apiError(
+    context,
+    409,
+    'hostname_in_use',
+    'This hostname is already in use. Choose another hostname or remove it from the project that uses it.',
+  );
+}
+
+function domainLimitReached(context: Context) {
+  return apiError(context, 409, 'domain_limit_reached', DOMAIN_LIMIT_MESSAGE);
+}
+
+function domainNotFound(context: Context) {
+  return apiError(
+    context,
+    404,
+    'domain_not_found',
+    'This domain could not be found in this project.',
+  );
+}
+
+/** A Cloudflare custom hostname refusal the caller can act on; its text becomes the message. */
+function customHostnameRejected(
+  context: Context,
+  status: 400 | 409 | 422 | 429,
+  error: CloudflareApiError,
+) {
+  return apiError(context, status, 'custom_hostname_create_failed', error.message);
+}
+
 async function protectedProjectReachedDomainLimit(db: Db, projectId: string): Promise<boolean> {
   const zeroTrust = await getProjectZeroTrustState(db, projectId);
   if (!zeroTrust?.desired_protected) {
@@ -74,34 +108,34 @@ async function protectedProjectReachedDomainLimit(db: Db, projectId: string): Pr
 const app = new Hono<ApiEnv>()
   .use('/:id/domains/*', capabilityMiddleware('customDomains'))
 
-  .post('/:id/domains', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
-
+  .post('/:id/domains', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     const { hostname } = await context.req.json<{ hostname: string }>();
 
     if (!hostname || typeof hostname !== 'string') {
-      return context.json({ error: 'hostname is required' }, 400);
+      return apiError(context, 400, 'invalid_hostname', 'A hostname is required.');
     }
 
     if (!CUSTOM_HOSTNAME_SHAPE.test(hostname)) {
-      return context.json({ error: 'invalid hostname format' }, 400);
+      return apiError(context, 400, 'invalid_hostname', `${hostname} is not a valid hostname.`);
     }
 
     const siteDomain = context.env.SITE_DOMAIN ?? SITE_DOMAIN;
     if (hostname.endsWith(`.${siteDomain}`)) {
-      return context.json({ error: `cannot use ${siteDomain} subdomains` }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_hostname',
+        `Custom domains cannot be ${siteDomain} subdomains.`,
+      );
     }
 
     const existing = await getDomainByHostname(context.get('db'), hostname);
     if (existing) {
-      return context.json({ error: 'hostname already in use' }, 409);
+      return hostnameInUse(context);
     }
     if (await protectedProjectReachedDomainLimit(context.get('db'), projectId)) {
-      return context.json({ error: DOMAIN_LIMIT_ERROR }, 409);
+      return domainLimitReached(context);
     }
 
     // In a verified zone, ownership is proven before Cloudflare sees the hostname.
@@ -110,21 +144,22 @@ const app = new Hono<ApiEnv>()
       challenge = await pendingDomainChallenge(context.get('db'), projectId, hostname);
     } catch (error) {
       if (error instanceof PublicDnsError) {
-        return context.json(
-          { error: `Could not look up the TXT record for ${hostname}. Try again.` },
+        return apiError(
+          context,
           503,
+          'dns_lookup_failed',
+          `Could not look up the TXT record for ${hostname}. Try again.`,
         );
       }
       throw error;
     }
     if (challenge) {
-      return context.json(
-        {
-          error: 'domain_verification_required',
-          message: `${hostname} is in a zone that needs proof of ownership. Add a TXT record named ${challenge.name} with the value ${challenge.value}, then run \`void domain add ${hostname}\` again. A platform administrator can also approve it.`,
-          verification: challenge,
-        },
+      return apiError(
+        context,
         409,
+        'domain_verification_required',
+        `${hostname} is in a zone that needs proof of ownership. Add a TXT record named ${challenge.name} with the value ${challenge.value}, then run \`void domain add ${hostname}\` again. A platform administrator can also approve it.`,
+        { verification: challenge },
       );
     }
 
@@ -170,7 +205,7 @@ const app = new Hono<ApiEnv>()
       if (err instanceof CloudflareApiError && err.status === 409) {
         const existingAfterConflict = await getDomainByHostname(context.get('db'), hostname);
         if (existingAfterConflict) {
-          return context.json({ error: 'hostname already in use' }, 409);
+          return hostnameInUse(context);
         }
 
         let orphanedHostname: CustomHostnameInfo | null;
@@ -182,18 +217,18 @@ const app = new Hono<ApiEnv>()
           );
         } catch (lookupErr) {
           if (lookupErr instanceof CloudflareApiError && lookupErr.status === 429) {
-            return context.json({ error: lookupErr.message }, 429);
+            return customHostnameRejected(context, 429, lookupErr);
           }
-          return context.json({ error: err.message }, 409);
+          return customHostnameRejected(context, 409, err);
         }
 
         if (orphanedHostname && isAdoptablePostCreateOrphan(orphanedHostname)) {
           cfHostname = orphanedHostname;
         } else {
-          return context.json({ error: err.message }, 409);
+          return customHostnameRejected(context, 409, err);
         }
       } else if (err instanceof CloudflareApiError && CF_PASSTHROUGH_STATUSES.has(err.status)) {
-        return context.json({ error: err.message }, err.status as 400 | 409 | 422 | 429);
+        return customHostnameRejected(context, err.status as 400 | 409 | 422 | 429, err);
       } else {
         throw err;
       }
@@ -235,17 +270,17 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return context.json({ error: 'Project is being deleted' }, 409);
+          return apiError(context, 410, 'project_deleting', 'This project is being deleted.');
         }
 
         // Recheck after waiting for the project lock. A prior request for this
         // project may have committed while this request was queued.
         const lockedExisting = await getDomainByHostname(tx, hostname);
         if (lockedExisting) {
-          return context.json({ error: 'hostname already in use' }, 409);
+          return hostnameInUse(context);
         }
         if (await protectedProjectReachedDomainLimit(tx, projectId)) {
-          return context.json({ error: DOMAIN_LIMIT_ERROR }, 409);
+          return domainLimitReached(context);
         }
 
         // Under HTTP-DCV the certificate is validated at CF's edge once the
@@ -281,31 +316,18 @@ const app = new Hono<ApiEnv>()
   })
 
   // List domains for a project
-  .get('/:id/domains', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-
+  .get('/:id/domains', projectAccess('read'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     const domains = await getDomainsByProjectId(context.get('db'), projectId);
     return context.json(domains);
   })
 
   // Get domain status (polls CF API for live status)
-  .get('/:id/domains/:domainId', async (context) => {
-    const projectId = context.req.param('id');
-    const domainId = context.req.param('domainId');
-
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
-
-    const domain = await getDomain(context.get('db'), domainId);
-    if (!domain || domain.project_id !== projectId) {
-      return context.json({ error: 'domain not found' }, 404);
+  .get('/:id/domains/:domainId', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
+    const domain = await getDomain(context.get('db'), context.req.param('domainId'));
+    if (!domain || domain.project_id !== project.id) {
+      return domainNotFound(context);
     }
 
     // The live read takes one unit from the shared Cloudflare read budget, and
@@ -343,18 +365,11 @@ const app = new Hono<ApiEnv>()
     });
   })
 
-  .delete('/:id/domains/:domainId', async (context) => {
-    const projectId = context.req.param('id');
-    const domainId = context.req.param('domainId');
-
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
-
-    const domain = await getDomain(context.get('db'), domainId);
+  .delete('/:id/domains/:domainId', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
+    const domain = await getDomain(context.get('db'), context.req.param('domainId'));
     if (!domain || domain.project_id !== projectId) {
-      return context.json({ error: 'domain not found' }, 404);
+      return domainNotFound(context);
     }
 
     const warnings: Array<string> = [];
@@ -370,7 +385,7 @@ const app = new Hono<ApiEnv>()
         await lockZeroTrustConfiguration(tx, 'shared');
       } catch (error) {
         if (error instanceof ZeroTrustUnavailableError) {
-          return context.json({ error: error.message }, error.status);
+          return apiError(context, error.status, 'zero_trust_unavailable', error.message);
         }
         throw error;
       }

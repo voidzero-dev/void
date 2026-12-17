@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { apiError } from '../api-error.ts';
+import { apiError, apiErrorSentence } from '../api-error.ts';
 import { hmacVerifyState } from '../auth/hmac.ts';
 import {
   admitEmailAction,
@@ -12,7 +12,6 @@ import {
 } from '../email/admission.ts';
 import type { EmailReceiptRouteFence } from '../email/admission.ts';
 import type { EmailAdmissionInput } from '../email/admission.ts';
-import { emailErrorSentence } from '../email/domain-service.ts';
 import type { ApiEnv } from '../env.ts';
 
 const app = new Hono<ApiEnv>();
@@ -21,7 +20,7 @@ function invalidInternalSignature<ErrorContext extends Context<ApiEnv>>(context:
   return apiError(
     context,
     403,
-    'invalid_internal_signature',
+    'invalid_internal_auth',
     'Internal email requests must carry a valid platform signature.',
   );
 }
@@ -121,7 +120,7 @@ function admissionErrorResponse(context: Context<ApiEnv>, error: unknown): Respo
   }
   // `code` keeps the admission code the response carried before `error` became one.
   const extra = { code: error.code };
-  const message = emailErrorSentence(error.message);
+  const message = apiErrorSentence(error.message);
   switch (error.code) {
     case 'NOT_FOUND':
       return apiError(context, 404, 'email_admission_not_found', message, extra);

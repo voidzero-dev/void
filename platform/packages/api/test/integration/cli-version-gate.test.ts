@@ -360,7 +360,7 @@ describe('cliVersionGate — defers to project authorization', () => {
       const res = await reqPromise;
       expect(res.status).toBe(410);
       const body = await res.json<{ error?: string }>();
-      expect(body.error).toBe('project is being deleted');
+      expect(body.error).toBe('project_deleting');
     } finally {
       setTestDb(realDb);
     }

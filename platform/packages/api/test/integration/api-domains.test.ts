@@ -274,7 +274,8 @@ describe('POST /projects/:id/domains', () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'Protected projects support at most 100 custom domains',
+      error: 'domain_limit_reached',
+      message: 'Protected projects support at most 100 custom domains.',
     });
     expect(
       await env.db.select().from(domains).where(eq(domains.project_id, project.id)),
@@ -361,7 +362,7 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'hostname already in use' });
+    expect(await res.json()).toEqual({ error: 'hostname_in_use', message: expect.any(String) });
   });
 
   it('adopts an orphaned CF custom hostname when create reports a duplicate', async () => {
@@ -448,8 +449,9 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(429);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('rate limit exceeded');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body).toMatchObject({ error: 'custom_hostname_create_failed' });
+    expect(body.message).toContain('rate limit exceeded');
 
     const [row] = await env.db
       .select()
@@ -479,8 +481,9 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(409);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('Duplicate custom hostname found.');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body).toMatchObject({ error: 'custom_hostname_create_failed' });
+    expect(body.message).toContain('Duplicate custom hostname found.');
 
     const [row] = await env.db
       .select()
@@ -523,8 +526,9 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(409);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('Duplicate custom hostname found.');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body).toMatchObject({ error: 'custom_hostname_create_failed' });
+    expect(body.message).toContain('Duplicate custom hostname found.');
 
     const [row] = await env.db
       .select()
@@ -563,8 +567,9 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(409);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('Duplicate custom hostname found.');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body).toMatchObject({ error: 'custom_hostname_create_failed' });
+    expect(body.message).toContain('Duplicate custom hostname found.');
 
     const [row] = await env.db
       .select()
@@ -610,7 +615,7 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'hostname already in use' });
+    expect(await res.json()).toEqual({ error: 'hostname_in_use', message: expect.any(String) });
 
     const deletes = fetchMock.mock.calls.filter((call: Array<unknown>) => {
       const url = typeof call[0] === 'string' ? call[0] : String(call[0]);
@@ -645,7 +650,10 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'cannot use void.app subdomains' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_hostname',
+      message: 'Custom domains cannot be void.app subdomains.',
+    });
   });
 
   it('uses the installation domain for the CNAME target and reserved suffix', async () => {
@@ -681,7 +689,10 @@ describe('POST /projects/:id/domains', () => {
 
     const rejected = await addDomain('bad.apps.example.com');
     expect(rejected.status).toBe(400);
-    expect(await rejected.json()).toEqual({ error: 'cannot use apps.example.com subdomains' });
+    expect(await rejected.json()).toEqual({
+      error: 'invalid_hostname',
+      message: 'Custom domains cannot be apps.example.com subdomains.',
+    });
 
     const added = await addDomain('www.example.com');
     expect(added.status).toBe(200);
@@ -707,7 +718,7 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid hostname format' });
+    expect(await res.json()).toMatchObject({ error: 'invalid_hostname' });
   });
 
   // CF rejects certain hostnames (e.g. reserved `.test` TLD per RFC 2606) with
@@ -735,8 +746,9 @@ describe('POST /projects/:id/domains', () => {
 
     expect(res.status).toBe(400);
     expect(res.headers.get('content-type')).toContain('application/json');
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('hostname is not a valid domain');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body).toMatchObject({ error: 'custom_hostname_create_failed' });
+    expect(body.message).toContain('hostname is not a valid domain');
 
     // No orphan DB row when CF rejects.
     const [row] = await env.db.select().from(domains).where(eq(domains.hostname, 'foo.test'));
@@ -900,8 +912,9 @@ describe('POST /projects/:id/domains', () => {
     );
 
     expect(res.status).toBe(429);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toContain('rate limit exceeded');
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body).toMatchObject({ error: 'custom_hostname_create_failed' });
+    expect(body.message).toContain('rate limit exceeded');
   });
 });
 
@@ -3069,7 +3082,7 @@ describe('GET /projects/:id/domains/:domainId with the shared Cloudflare read bu
     );
     expect(res.status).toBe(503);
     expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
-    expect(await res.json()).toMatchObject({ error: 'platform busy' });
+    expect(await res.json()).toMatchObject({ error: 'platform_busy' });
     expect(cf.state.recordedCalls.filter((call) => call.url.includes('/custom_hostnames'))).toEqual(
       [],
     );
@@ -3088,7 +3101,7 @@ describe('GET /projects/:id/domains/:domainId with the shared Cloudflare read bu
     );
     expect(res.status).toBe(503);
     expect(res.headers.get('Retry-After')).toBe('300');
-    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 300 });
+    expect(await res.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 300 });
     expect(budget.calls).toMatchObject({ begin: 1, rateLimit: 1 });
   });
 });
@@ -3131,7 +3144,7 @@ describe('GET /projects/:id/domains/:domainId with a Cloudflare 429 that is not 
       const res = await read();
       expect(res.status).toBe(503);
       expect(res.headers.get('Retry-After')).toBe('120');
-      expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 120 });
+      expect(await res.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 120 });
       expect(budget.calls.rateLimit).toBe(1);
       expect(hostnameCalls()).toBe(1);
 

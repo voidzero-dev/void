@@ -380,7 +380,7 @@ describe('project route membership capabilities', () => {
     );
     expect(adminUpdate.status).toBe(409);
     expect(await adminUpdate.json()).toEqual({
-      error: 'Project Zero Trust is not ready on this platform.',
+      error: 'zero_trust_unavailable',
       message: expect.stringContaining('void project zero-trust status'),
     });
   });
@@ -670,7 +670,10 @@ describe('ownership-period account usage', () => {
 
     const response = await app.fetch(authed('/usage', owner.jwt), env);
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'usage unavailable' });
+    expect(await response.json()).toEqual({
+      error: 'usage_unavailable',
+      message: 'Usage is unavailable right now. Try again in a minute.',
+    });
   });
 
   it('queries only the former owner interval that overlaps the billing window', async () => {
@@ -848,7 +851,7 @@ describe('usage with the shared Cloudflare read budget', () => {
       );
       expect(response.status).toBe(503);
       expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(0);
-      expect(await response.json()).toMatchObject({ error: 'platform busy' });
+      expect(await response.json()).toMatchObject({ error: 'platform_busy' });
       expect(calls).toEqual([]);
     });
 
@@ -873,7 +876,7 @@ describe('usage with the shared Cloudflare read budget', () => {
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({
-        error: 'platform busy',
+        error: 'platform_busy',
         retryAfterSeconds: 300,
       });
       expect(budget.calls.rateLimit).toBe(1);
@@ -896,7 +899,7 @@ describe('usage with the shared Cloudflare read budget', () => {
         withBudget(budget),
       );
       expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({ error: 'platform busy' });
+      expect(await response.json()).toMatchObject({ error: 'platform_busy' });
       expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toMatchObject({
         status: 'refused',
       });
@@ -921,7 +924,7 @@ describe('usage with the shared Cloudflare read budget', () => {
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({
-        error: 'platform busy',
+        error: 'platform_busy',
         retryAfterSeconds: 90,
       });
       expect(await readBudget(withBudget(budget)).begin(1, 'graphql')).toMatchObject({
@@ -950,7 +953,10 @@ describe('usage with the shared Cloudflare read budget', () => {
         withBudget(budget),
       );
       expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'usage unavailable' });
+      expect(await response.json()).toEqual({
+        error: 'usage_unavailable',
+        message: 'Usage is unavailable right now. Try again in a minute.',
+      });
       expect(budget.calls.rateLimit).toBe(0);
       expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toEqual({ status: 'granted' });
     });
@@ -978,7 +984,10 @@ describe('usage with the shared Cloudflare read budget', () => {
         withBudget(budget),
       );
       expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'usage unavailable' });
+      expect(await response.json()).toEqual({
+        error: 'usage_unavailable',
+        message: 'Usage is unavailable right now. Try again in a minute.',
+      });
       expect(budget.calls.rateLimit).toBe(0);
       for (const kind of ['graphql', 'rest'] as const) {
         expect(await readBudget(withBudget(budget)).begin(1, kind)).toEqual({
@@ -1028,7 +1037,10 @@ describe('usage with the shared Cloudflare read budget', () => {
       withBudget(readBudgetNamespace()),
     );
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'usage unavailable' });
+    expect(await response.json()).toEqual({
+      error: 'usage_unavailable',
+      message: 'Usage is unavailable right now. Try again in a minute.',
+    });
   });
 
   it('keeps the GraphQL sub-cap for account usage', async () => {

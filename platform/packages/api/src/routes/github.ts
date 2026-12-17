@@ -1621,7 +1621,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
           return apiError(
             context,
             400,
-            'repo_not_accessible',
+            'repository_not_accessible',
             'This installation cannot access the repository. Check that the GitHub App has access to it.',
           );
         }
@@ -1634,7 +1634,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
           return apiError(
             context,
             400,
-            'repo_not_accessible',
+            'repository_not_accessible',
             'This installation cannot access the repository. Check that the GitHub App has access to it.',
           );
         }
@@ -1865,7 +1865,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         return apiError(
           context,
           400,
-          'repo_not_accessible',
+          'repository_not_accessible',
           'This installation cannot access the repository. Check that the GitHub App has access to it.',
         );
       }

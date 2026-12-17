@@ -17,7 +17,7 @@ function invalidInternalSignature<ErrorContext extends Context<ApiEnv>>(context:
   return apiError(
     context,
     403,
-    'invalid_internal_signature',
+    'invalid_internal_auth',
     'Internal email requests must carry a valid platform signature.',
   );
 }

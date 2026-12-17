@@ -1,7 +1,7 @@
 import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import { apiError } from '../api-error.ts';
+import { apiError, apiErrorSentence } from '../api-error.ts';
 import { signConfirmToken } from '../auth/confirm-token.ts';
 import type { ConfirmTokenPayload } from '../auth/confirm-token.ts';
 import { capabilityMiddleware } from '../capabilities.ts';
@@ -25,7 +25,6 @@ import { getProjectEmailUsage, getProjectEmailLogs } from '../email/admission.ts
 import { emailDomainRoutes, emailZoneConnections } from '../email/connection-schema.ts';
 import {
   addEmailDomainForProject,
-  emailErrorSentence,
   emailOperationErrorResponse,
   getEmailDomainStatusForProject,
   removeEmailDomainForProject,
@@ -593,7 +592,7 @@ const app = new Hono<ApiEnv>()
     }
     const nameError = projectNameError(alias, 'alias', context.env);
     if (nameError) {
-      return apiError(context, 400, 'invalid_email_alias', emailErrorSentence(nameError));
+      return apiError(context, 400, 'invalid_email_alias', apiErrorSentence(nameError));
     }
     // A retry of a request that already applied gets the same answer.
     if (access.project.email_alias === alias) {
@@ -620,7 +619,7 @@ const app = new Hono<ApiEnv>()
       return apiError(
         context,
         403,
-        'short_name_not_allowed',
+        'email_alias_too_short',
         'The selected plan does not permit short names (5 characters or fewer).',
       );
     }
@@ -633,7 +632,7 @@ const app = new Hono<ApiEnv>()
         context,
         409,
         'email_alias_held',
-        emailErrorSentence(heldProjectNameMessage(heldUntil)),
+        apiErrorSentence(heldProjectNameMessage(heldUntil)),
       );
     }
     try {

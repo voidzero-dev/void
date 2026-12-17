@@ -1985,7 +1985,7 @@ describe('operator reads with the shared Cloudflare read budget', () => {
     });
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
-      error: 'platform busy',
+      error: 'platform_busy',
       message: expect.stringContaining('The platform is busy right now.'),
       details: { retryAfterSeconds: expect.any(Number) },
     });
@@ -2007,7 +2007,7 @@ describe('operator reads with the shared Cloudflare read budget', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('90');
     expect(await response.json()).toMatchObject({
-      error: 'platform busy',
+      error: 'platform_busy',
       details: { retryAfterSeconds: 90 },
     });
     expect(budget.calls.rateLimit).toBe(1);

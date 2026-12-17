@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import type { ApiErrorBody } from '../api-error.ts';
 import { readAuthSettings, readEnabledLoginConnections } from '../auth/configuration.ts';
 import { signJwt, verifyJwt } from '../auth/jwt.ts';
 import type { OAuthRequestData, OAuthSession, OAuthScope } from '../auth/oauth-types.ts';
@@ -486,11 +487,11 @@ app.post('/approve', async (context) => {
     if (!(await getProjectBySlug(context.get('db'), slug))) {
       const result = await createUserProject(context, { slug });
       if (!result.ok) {
-        const payload = await result.json<{ error: string }>();
+        const payload = await result.json<ApiErrorBody>();
         if (result.status !== 409) {
-          throw new OAuthError('invalid_request', payload.error);
+          throw new OAuthError('invalid_request', payload.message);
         }
-        slugTaken = payload.error;
+        slugTaken = payload.message;
       }
     }
   }

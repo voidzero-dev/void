@@ -41,7 +41,7 @@ export async function platformDomainActivation(context: Context<ApiEnv>): Promis
       return apiError(context, 409, 'zero_trust_configuration_invalid', error.message);
     }
     if (error instanceof ZeroTrustUnavailableError) {
-      return apiError(context, 409, 'zero_trust_not_ready', error.message);
+      return apiError(context, error.status, 'zero_trust_unavailable', error.message);
     }
     console.error('[platform] application domain activation failed', error);
     return apiError(

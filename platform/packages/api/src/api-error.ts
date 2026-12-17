@@ -37,3 +37,13 @@ export function apiError<
 ) {
   return context.json({ ...extra, error: code, message }, status);
 }
+
+/**
+ * A lowercase failure phrase, such as a validator's `missing manifest`, as a message: capitalized
+ * and ending in a period. A leading identifier such as a hostname or `workerFiles` keeps its case.
+ */
+export function apiErrorSentence(text: string): string {
+  const firstWord = /^[^\s,:;]*/.exec(text)?.[0] ?? '';
+  const sentence = /^[a-z]+$/.test(firstWord) ? text.charAt(0).toUpperCase() + text.slice(1) : text;
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}

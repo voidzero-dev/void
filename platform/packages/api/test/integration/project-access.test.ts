@@ -240,7 +240,12 @@ describe('project access', () => {
 
     expect((await verify(owner.id)).status).toBe(200);
     expect((await verify(collaborator.id)).status).toBe(200);
-    expect((await verify(reader.id)).status).toBe(403);
+    const readerDenied = await verify(reader.id);
+    expect(readerDenied.status).toBe(403);
+    expect(await readerDenied.json()).toEqual({
+      error: 'forbidden',
+      message: 'This account cannot deploy this project.',
+    });
     await removeProjectMember(env.db, {
       projectId: project.id,
       subjectUserId: collaborator.id,

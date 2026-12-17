@@ -448,7 +448,10 @@ describe('durable deployment admission and observation', () => {
         queuedEnv,
       );
       expect(rollback.status).toBe(409);
-      expect(await rollback.json()).toMatchObject({ error: `deploy in progress: ${id}` });
+      expect(await rollback.json()).toMatchObject({
+        error: 'deployment_in_progress',
+        deployment: id,
+      });
       const deleted = await app.fetch(
         new Request(`https://api.test/projects/${project.id}`, {
           method: 'DELETE',
@@ -458,7 +461,8 @@ describe('durable deployment admission and observation', () => {
       );
       expect(deleted.status).toBe(409);
       expect(await deleted.json()).toMatchObject({
-        error: expect.stringMatching(/deploy|deployment/i),
+        error: 'project_operation_in_progress',
+        message: expect.stringMatching(/deploy/i),
       });
       expect(await env.db.select().from(projects).where(eq(projects.id, project.id))).toEqual(
         previousProject,
@@ -1559,7 +1563,8 @@ describe('durable execution of directly uploaded Worker modules', () => {
     );
     expect(other.status).toBe(409);
     expect(await other.json()).toEqual({
-      error: 'this Worker upload belongs to another deployment; run the deploy again',
+      error: 'worker_upload_claimed',
+      message: 'This Worker upload belongs to another deployment. Run the deploy again.',
     });
     expect(await keys(prefix)).toContain(`${prefix}0`);
     expect(await env.db.select().from(deploymentOperations)).toHaveLength(1);

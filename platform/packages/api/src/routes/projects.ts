@@ -8,7 +8,7 @@ import {
   lockNewProjectAiLoggingInputs,
   publishProjectAiLogging,
 } from '../ai-logging.ts';
-import { apiError } from '../api-error.ts';
+import { apiError, apiErrorSentence } from '../api-error.ts';
 import { deployTokenTtlSecondsForBuildMinutes, signPrerenderToken } from '../auth/deploy-token.ts';
 import { hmacSignState } from '../auth/hmac.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
@@ -208,11 +208,6 @@ async function rollbackLimits(
 }
 
 /** Prose from helpers shared with other callers, as a sentence for an error message. */
-function asSentence(text: string): string {
-  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
-}
-
 function deploymentNotFound(context: Context<ApiEnv>, deploymentId: string) {
   return apiError(
     context,
@@ -256,6 +251,41 @@ function rollbackProjectDeleting(context: Context<ApiEnv>) {
     409,
     'project_deleting',
     'This project is being deleted. Wait for deletion to finish before creating a replacement.',
+  );
+}
+
+function projectDeleting(context: Context<ApiEnv>) {
+  return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+}
+
+function invalidSince(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    400,
+    'invalid_since',
+    'Use a duration such as 15m, 2h or 3d, up to 7d, for since.',
+  );
+}
+
+function invalidLimit(context: Context<ApiEnv>) {
+  return apiError(context, 400, 'invalid_limit', 'Use a positive whole number for limit.');
+}
+
+function hyperdriveAlreadyProvisioned(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    409,
+    'hyperdrive_already_provisioned',
+    'Hyperdrive is already provisioned for this project. Use PUT /database-url to update it.',
+  );
+}
+
+function databaseUrlPersistFailed(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    500,
+    'database_url_persist_failed',
+    'Failed to persist database URL after Cloudflare accepted it. Run `void db set-url` again to re-sync.',
   );
 }
 
@@ -692,7 +722,7 @@ const app = new Hono<ApiEnv>()
         return apiError(
           context,
           403,
-          'build_not_active',
+          'deploy_build_inactive',
           'This build is no longer active. Start a new build to obtain a valid deployment credential.',
         );
       }
@@ -1152,7 +1182,7 @@ const app = new Hono<ApiEnv>()
                     409,
                     'sandbox_controller_unavailable',
                     error instanceof Error
-                      ? asSentence(error.message)
+                      ? apiErrorSentence(error.message)
                       : 'The Sandbox controller is unavailable.',
                   ),
                 );
@@ -1922,7 +1952,7 @@ const app = new Hono<ApiEnv>()
       return apiError(
         context,
         400,
-        'invalid_dialect_parameter',
+        'invalid_dialect',
         'Use one of sqlite, postgresql or mysql for dialect.',
       );
     }
@@ -1997,7 +2027,7 @@ const app = new Hono<ApiEnv>()
             context,
             500,
             'migration_status_failed',
-            asSentence(err instanceof Error ? err.message : String(err)),
+            apiErrorSentence(err instanceof Error ? err.message : String(err)),
           );
         }
       }
@@ -2049,7 +2079,12 @@ const app = new Hono<ApiEnv>()
       body.executionPlans,
     );
     if (planValidationError) {
-      return apiError(context, 400, 'invalid_execution_plan', asSentence(planValidationError));
+      return apiError(
+        context,
+        400,
+        'invalid_execution_plan',
+        apiErrorSentence(planValidationError),
+      );
     }
 
     // Serialize /apply and /rename per project via a pg transaction-scoped
@@ -2187,7 +2222,7 @@ const app = new Hono<ApiEnv>()
         context,
         500,
         'migration_apply_failed',
-        asSentence(err instanceof Error ? err.message : String(err)),
+        apiErrorSentence(err instanceof Error ? err.message : String(err)),
         { ok: false },
       );
     }
@@ -2547,43 +2582,40 @@ const app = new Hono<ApiEnv>()
         context,
         500,
         'migration_rename_failed',
-        asSentence(err instanceof Error ? err.message : String(err)),
+        apiErrorSentence(err instanceof Error ? err.message : String(err)),
         { ok: false },
       );
     }
   })
 
   // List resources for a project
-  .get('/:id/resources', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/resources', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
     const resources = await getProjectResources(context.get('db'), project.id);
     return context.json(resources);
   })
 
-  .get('/:id/logs', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/logs', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
 
     const since = context.req.query('since') ?? '1h';
     const sinceMs = parseDuration(since);
     if (sinceMs === null) {
-      return context.json({ error: 'invalid since parameter, use format like 15m, 2h, 3d' }, 400);
+      return invalidSince(context);
     }
 
     const limit = parseAnalyticsLimit(context.req.query('limit'));
     if (limit === null) {
-      return context.json({ error: 'invalid limit parameter, use a positive integer' }, 400);
+      return invalidLimit(context);
     }
     const deploymentId = context.req.query('deploymentId');
     if (deploymentId && !/^dpl_[0-9a-z]+$/.test(deploymentId)) {
-      return context.json({ error: 'invalid deploymentId format' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_deployment_id',
+        'Use a deployment ID such as dpl_abc123 for deploymentId.',
+      );
     }
 
     // Optional level filter applied at the AE SQL layer so sparse error rows
@@ -2597,11 +2629,11 @@ const app = new Hono<ApiEnv>()
     let level: LogLevel | null = null;
     if (levelParam !== undefined && levelParam !== 'all') {
       if (!(ALLOWED_LEVELS as ReadonlyArray<string>).includes(levelParam)) {
-        return context.json(
-          {
-            error: `invalid level parameter, must be one of: error, warn, info, log, debug, all`,
-          },
+        return apiError(
+          context,
           400,
+          'invalid_level',
+          'Use one of error, warn, info, log, debug or all for level.',
         );
       }
       level = levelParam as LogLevel;
@@ -2661,10 +2693,10 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[logs] query failed for project ${project.id} (${response.status}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
-        { error: 'log query failed', status: response.status, detail: responseText.slice(0, 500) },
-        502,
-      );
+      return apiError(context, 502, 'log_query_failed', 'The log query failed. Try again.', {
+        status: response.status,
+        detail: responseText.slice(0, 500),
+      });
     }
 
     // CF's Analytics Engine API normally returns JSON, but a 2xx response can
@@ -2688,13 +2720,12 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[logs] non-JSON response for project ${project.id} (${response.status} ${response.headers.get('content-type') ?? 'unknown'}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
-        {
-          error: 'log query returned non-JSON response',
-          status: response.status,
-          detail: responseText.slice(0, 500),
-        },
+      return apiError(
+        context,
         502,
+        'log_query_failed',
+        'The log query returned a response that is not JSON. Try again.',
+        { status: response.status, detail: responseText.slice(0, 500) },
       );
     }
 
@@ -2717,22 +2748,18 @@ const app = new Hono<ApiEnv>()
   // so it also surfaces 5xx that dispatch generated itself (missing manifest,
   // static-asset/SSR timeouts) and requests to static/SPA projects that never
   // invoke a worker.
-  .get('/:id/requests', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/requests', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
 
     const since = context.req.query('since') ?? '1h';
     const sinceMs = parseDuration(since);
     if (sinceMs === null) {
-      return context.json({ error: 'invalid since parameter, use format like 15m, 2h, 3d' }, 400);
+      return invalidSince(context);
     }
 
     const limit = parseAnalyticsLimit(context.req.query('limit'));
     if (limit === null) {
-      return context.json({ error: 'invalid limit parameter, use a positive integer' }, 400);
+      return invalidLimit(context);
     }
 
     // Optional status filter: a class like `5xx` (LIKE '5%') or an exact 3-digit
@@ -2747,9 +2774,11 @@ const app = new Hono<ApiEnv>()
         // matching nothing.
         statusFilter = `\n        AND blob4 = '${statusParam}'`;
       } else {
-        return context.json(
-          { error: 'invalid status parameter, use a class like 5xx or an exact code like 500' },
+        return apiError(
+          context,
           400,
+          'invalid_status',
+          'Use a status class such as 5xx or an exact code such as 500 for status.',
         );
       }
     }
@@ -2796,13 +2825,15 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[requests] query failed for project ${project.id} (${response.status}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
+      return apiError(
+        context,
+        502,
+        'request_query_failed',
+        'The request query failed. Try again.',
         {
-          error: 'request query failed',
           status: response.status,
           detail: responseText.slice(0, 500),
         },
-        502,
       );
     }
 
@@ -2825,13 +2856,12 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[requests] non-JSON response for project ${project.id} (${response.status} ${response.headers.get('content-type') ?? 'unknown'}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
-        {
-          error: 'request query returned non-JSON response',
-          status: response.status,
-          detail: responseText.slice(0, 500),
-        },
+      return apiError(
+        context,
         502,
+        'request_query_failed',
+        'The request query returned a response that is not JSON. Try again.',
+        { status: response.status, detail: responseText.slice(0, 500) },
       );
     }
 
@@ -2853,12 +2883,8 @@ const app = new Hono<ApiEnv>()
   })
 
   // List recent builds for a project.
-  .get('/:id/builds', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/builds', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
     const rawLimit = Number(context.req.query('limit'));
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 20;
     const rows = await getProjectBuilds(context.get('db'), project.id, limit);
@@ -2867,15 +2893,16 @@ const app = new Hono<ApiEnv>()
   // Build logs for one of a project's builds. Fronts the
   // BuildManager DO for container builds; github_actions builds return their
   // external GitHub Actions URL (no DO log store exists for them).
-  .get('/:id/builds/:buildId/logs', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/builds/:buildId/logs', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
     const build = await getBuild(context.get('db'), context.req.param('buildId'));
     if (!build || build.project_id !== project.id) {
-      return context.json({ error: 'build not found' }, 404);
+      return apiError(
+        context,
+        404,
+        'build_not_found',
+        `Build ${context.req.param('buildId')} was not found in this project.`,
+      );
     }
 
     const raw = Number(context.req.query('since'));
@@ -2942,17 +2969,14 @@ const app = new Hono<ApiEnv>()
   })
 
   // Provision Hyperdrive for an external database project
-  .post('/:id/database', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .post('/:id/database', projectAccess('configure'), async (context) => {
+    const access = context.get('projectAccess');
+    const { project } = access;
+    const projectId = project.id;
     // Fast rejection; the transaction below rechecks status and capability
     // under the project lock before touching Cloudflare.
     if (project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return projectDeleting(context);
     }
 
     const { connectionString } = await context.req.json<{ connectionString: string }>();
@@ -2960,10 +2984,7 @@ const app = new Hono<ApiEnv>()
     const existing = await getProjectResources(context.get('db'), projectId);
     const found = existing.find((r) => r.type === 'hyperdrive');
     if (found) {
-      return context.json(
-        { error: 'Hyperdrive already provisioned. Use PUT /database-url to update.' },
-        409,
-      );
+      return hyperdriveAlreadyProvisioned(context);
     }
 
     const resourceName = getHyperdriveResourceName(projectId);
@@ -2991,17 +3012,14 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return context.json({ error: 'Project is being deleted' }, 409);
+          return projectDeleting(context);
         }
 
         // Re-read after acquiring the lock. Membership changes, teardown, and
         // a competing database provision all serialize on this project row.
         const lockedResources = await getProjectResources(tx, projectId);
         if (lockedResources.some((resource) => resource.type === 'hyperdrive')) {
-          return context.json(
-            { error: 'Hyperdrive already provisioned. Use PUT /database-url to update.' },
-            409,
-          );
+          return hyperdriveAlreadyProvisioned(context);
         }
 
         try {
@@ -3009,9 +3027,9 @@ const app = new Hono<ApiEnv>()
           hyperdriveId = hd.id;
           hyperdriveCreatedByUs = hd.created;
         } catch (err: unknown) {
-          const response = toDatabaseProvisioningError(err);
+          const response = databaseProvisioningErrorResponse(context, err);
           if (response) {
-            return context.json(response.body, response.status);
+            return response;
           }
           throw err;
         }
@@ -3049,13 +3067,7 @@ const app = new Hono<ApiEnv>()
         ).catch(() => {});
       }
       if (err instanceof DatabaseUrlPersistenceError) {
-        return context.json(
-          {
-            error:
-              'Failed to persist database URL after Cloudflare accepted it. Run `void db set-url` again to re-sync.',
-          },
-          500,
-        );
+        return databaseUrlPersistFailed(context);
       }
       throw err;
     }
@@ -3063,16 +3075,13 @@ const app = new Hono<ApiEnv>()
   })
 
   // Update external database connection string (updates Hyperdrive config)
-  .put('/:id/database-url', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .put('/:id/database-url', projectAccess('configure'), async (context) => {
+    const access = context.get('projectAccess');
+    const { project } = access;
+    const projectId = project.id;
     // Fast rejection; the transaction below performs the authoritative check.
     if (project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return projectDeleting(context);
     }
 
     const { connectionString } = await context.req.json<{ connectionString: string }>();
@@ -3098,7 +3107,7 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return context.json({ error: 'Project is being deleted' }, 409);
+          return projectDeleting(context);
         }
 
         // Resolve the resource only after taking the lock. This prevents two
@@ -3116,9 +3125,9 @@ const app = new Hono<ApiEnv>()
               resourceName,
             );
           } catch (err: unknown) {
-            const response = toDatabaseProvisioningError(err);
+            const response = databaseProvisioningErrorResponse(context, err);
             if (response) {
-              return context.json(response.body, response.status);
+              return response;
             }
             throw err;
           }
@@ -3131,9 +3140,9 @@ const app = new Hono<ApiEnv>()
               createdHyperdriveId = hd.id;
             }
           } catch (err: unknown) {
-            const response = toDatabaseProvisioningError(err);
+            const response = databaseProvisioningErrorResponse(context, err);
             if (response) {
-              return context.json(response.body, response.status);
+              return response;
             }
             throw err;
           }
@@ -3172,13 +3181,7 @@ const app = new Hono<ApiEnv>()
         ).catch(() => {});
       }
       if (err instanceof DatabaseUrlPersistenceError) {
-        return context.json(
-          {
-            error:
-              'Failed to persist database URL after Cloudflare accepted it. Run `void db set-url` again to re-sync.',
-          },
-          500,
-        );
+        return databaseUrlPersistFailed(context);
       }
       throw err;
     }
@@ -3187,28 +3190,20 @@ const app = new Hono<ApiEnv>()
   })
 
   // Retrieve the stored (encrypted-at-rest) external database connection string
-  .get('/:id/database-url', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/database-url', projectAccess('configure'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     if (access.role !== 'owner') {
-      return context.json(
-        { error: 'forbidden', message: PROJECT_PERMISSION_MESSAGES['database-url'] },
-        403,
-      );
+      return apiError(context, 403, 'forbidden', PROJECT_PERMISSION_MESSAGES['database-url']);
     }
 
     const row = await getProjectDatabaseUrl(context.get('db'), projectId);
     if (!row) {
-      return context.json(
-        {
-          error: 'database_url_not_stored',
-          message:
-            "This project's database URL is not stored on the platform yet. Run `void db set-url` once to populate it.",
-        },
+      return apiError(
+        context,
         404,
+        'database_url_not_stored',
+        "This project's database URL is not stored on the platform yet. Run `void db set-url` once to populate it.",
       );
     }
 
@@ -3298,24 +3293,23 @@ function getHyperdriveResourceName(projectId: string): string {
   return `${projectId}-hyperdrive`.toLowerCase().replaceAll('_', '-');
 }
 
-function toDatabaseProvisioningError(
+function databaseProvisioningErrorResponse(
+  context: Context<ApiEnv>,
   error: unknown,
-): { body: { detail?: string; error: string }; status: 400 | 502 } | null {
+): Response | null {
   if (error instanceof CloudflareApiError) {
-    return {
-      body: {
-        error: 'Failed to provision Hyperdrive',
-        detail: error.message.replace(/^Cloudflare API error:\s*/, ''),
-      },
-      status: 502,
-    };
+    const detail = error.message.replace(/^Cloudflare API error:\s*/, '');
+    return apiError(
+      context,
+      502,
+      'hyperdrive_provision_failed',
+      `Failed to provision Hyperdrive: ${apiErrorSentence(detail)}`,
+      { detail },
+    );
   }
 
   if (error instanceof InvalidHyperdriveConnectionStringError) {
-    return {
-      body: { error: error.message },
-      status: 400,
-    };
+    return apiError(context, 400, 'invalid_connection_string', error.message);
   }
 
   return null;
@@ -3492,12 +3486,21 @@ function isSyntheticProviderEmail(email: string): boolean {
 
 export default app;
 
+function projectSlugTaken(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    409,
+    'project_slug_taken',
+    'This project slug is already taken. Choose another slug.',
+  );
+}
+
 export async function createUserProject(
   context: Context<ApiEnv>,
   body: { slug: string },
 ): Promise<Response> {
   if (!body.slug) {
-    return context.json({ error: 'slug is required' }, 400);
+    return apiError(context, 400, 'invalid_project_slug', 'A project slug is required.');
   }
 
   // Lowercase alphanumeric with dashes, short enough to fit in front of `+noreply@`
@@ -3505,15 +3508,17 @@ export async function createUserProject(
   // re-promptable.
   const nameError = projectNameError(body.slug, 'slug', context.env);
   if (nameError) {
-    return context.json({ error: nameError }, 400);
+    return apiError(context, 400, 'invalid_project_slug', apiErrorSentence(nameError));
   }
 
   // Preserve short-slug eligibility when an administrator copies or renames a plan.
   if (body.slug.length <= 5) {
     if (!(await resolvePlan(context.get('db'), context.get('user').plan)).allowShortSlugs) {
-      return context.json(
-        { error: 'the selected plan does not permit short slugs (5 characters or fewer)' },
+      return apiError(
+        context,
         403,
+        'project_slug_too_short',
+        'The selected plan does not permit short slugs (5 characters or fewer).',
       );
     }
   }
@@ -3524,11 +3529,16 @@ export async function createUserProject(
     (await getProjectBySlug(context.get('db'), body.slug)) ??
     (await getProjectByEmailAlias(context.get('db'), body.slug));
   if (existing) {
-    return context.json({ error: 'slug already taken' }, 409);
+    return projectSlugTaken(context);
   }
   const heldUntil = await projectNameHeldUntil(context.get('db'), body.slug, context.get('user'));
   if (heldUntil) {
-    return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
+    return apiError(
+      context,
+      409,
+      'project_slug_held',
+      apiErrorSentence(heldProjectNameMessage(heldUntil)),
+    );
   }
 
   const userId = context.get('user').id;
@@ -3624,29 +3634,33 @@ export async function createUserProject(
     // Only the configuration lock above throws this here: the uninstall
     // record exists.
     if (err instanceof AiLoggingPublishError) {
-      return context.json(
-        { error: 'The AI logging setting for the new project could not be applied. Retry.' },
+      return apiError(
+        context,
         503,
+        'ai_logging_publish_failed',
+        'The AI logging setting for the new project could not be applied. Retry.',
       );
     }
     if (err instanceof ProjectLimitError) {
-      return context.json(
-        {
-          error: `Your plan allows ${err.limit} projects. Delete one, or ask a platform administrator for a plan with a higher limit.`,
-        },
+      return apiError(
+        context,
         403,
+        'project_limit_reached',
+        `Your plan allows ${err.limit} projects. Delete one, or ask a platform administrator for a plan with a higher limit.`,
       );
     }
     if (err instanceof ZeroTrustUnavailableError) {
-      return context.json(
-        { error: 'The platform is being uninstalled, so new projects cannot be created.' },
+      return apiError(
+        context,
         err.status,
+        'platform_uninstalling',
+        'The platform is being uninstalled, so new projects cannot be created.',
       );
     }
     // Unique constraint violation: the slug, or an alias with that name, was
     // taken between check and insert.
     if (hasSqlState(err, '23505')) {
-      return context.json({ error: 'slug already taken' }, 409);
+      return projectSlugTaken(context);
     }
     throw err;
   }

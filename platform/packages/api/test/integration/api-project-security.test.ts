@@ -116,7 +116,7 @@ describe('project security routes', () => {
     });
     expect(again.status).toBe(409);
     expect(await json(again)).toMatchObject({
-      error: 'finding changed',
+      error: 'finding_changed',
       message: 'F-1 is already resolved (fixed).',
     });
 
@@ -228,7 +228,7 @@ describe('project security routes', () => {
 
     const needsNotice = await put({ model: FOREIGN });
     expect(needsNotice.status).toBe(422);
-    expect(await json(needsNotice)).toMatchObject({ error: 'provider notice not accepted' });
+    expect(await json(needsNotice)).toMatchObject({ error: 'provider_notice_not_accepted' });
     expect(await env.db.select().from(projectSecuritySettings)).toEqual([]);
 
     const accepted = await put({ model: FOREIGN, acceptProviderNoticeVersion: 1 });

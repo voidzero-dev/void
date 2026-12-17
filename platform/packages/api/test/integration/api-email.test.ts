@@ -2486,7 +2486,7 @@ describe('PUT /projects/:id/email/alias', () => {
     const refused = await setAlias(freeProject.id, free.jwt, { alias: 'desk' });
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({
-      error: 'short_name_not_allowed',
+      error: 'email_alias_too_short',
       message: 'The selected plan does not permit short names (5 characters or fewer).',
     });
     expect(await storedAlias(freeProject.id)).toBeNull();
@@ -2763,6 +2763,23 @@ describe('GET /projects/:id/email/logs', () => {
     const body = await res.json<{ logs: Array<unknown> }>();
     expect(body.logs).toEqual([]);
   });
+
+  it('refuses a limit outside 1 to 100', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id);
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/email/logs?limit=101`, {
+        headers: { Authorization: `Bearer ${user.jwt}` },
+      }),
+      env,
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'invalid_request',
+      message: 'The limit must be between 1 and 100.',
+    });
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -2788,7 +2805,7 @@ describe('email platform capability', () => {
   }
 
   const UNAVAILABLE = {
-    error: 'platform capability unavailable',
+    error: 'capability_unavailable',
     capability: 'email',
     message: 'This Void platform does not enable email.',
   };

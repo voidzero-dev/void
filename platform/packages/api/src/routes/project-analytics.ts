@@ -63,12 +63,12 @@ export const VISIT_QUERIES_TIMEOUT_MS = 25_000;
 const KV_RETRY_DELAYS_MS = [100, 400];
 
 type VisitParameterError =
-  | 'invalid_range_parameter'
-  | 'invalid_traffic_parameter'
-  | 'invalid_path_parameter'
-  | 'invalid_host_parameter'
-  | 'invalid_by_parameter'
-  | 'invalid_limit_parameter';
+  | 'invalid_range'
+  | 'invalid_traffic'
+  | 'invalid_path'
+  | 'invalid_host'
+  | 'invalid_by'
+  | 'invalid_limit';
 
 function badParam(context: Context<ApiEnv>, code: VisitParameterError, message: string) {
   return apiError(context, 400, code, message);
@@ -312,11 +312,11 @@ type VisitFilters = Readonly<{
 function readVisitFilters(context: Context<ApiEnv>): VisitFilters | Response {
   const range = context.req.query('range') || DEFAULT_RANGE;
   if (!isVisitRangeId(range)) {
-    return badParam(context, 'invalid_range_parameter', 'Use one of 24h, 7d, 30d or 90d.');
+    return badParam(context, 'invalid_range', 'Use one of 24h, 7d, 30d or 90d.');
   }
   const traffic = context.req.query('traffic') || DEFAULT_TRAFFIC;
   if (!isVisitTraffic(traffic)) {
-    return badParam(context, 'invalid_traffic_parameter', 'Use one of human, bots or all.');
+    return badParam(context, 'invalid_traffic', 'Use one of human, bots or all.');
   }
   const pathsHidden = context.env.PLATFORM_RUNTIME_LOGS === 'minimal';
   const path = context.req.query('path') || null;
@@ -324,14 +324,14 @@ function readVisitFilters(context: Context<ApiEnv>): VisitFilters | Response {
     if (pathsHidden) {
       return badParam(
         context,
-        'invalid_path_parameter',
+        'invalid_path',
         'This platform does not record page paths, so it cannot filter by one.',
       );
     }
     if (!validPath(path)) {
       return badParam(
         context,
-        'invalid_path_parameter',
+        'invalid_path',
         'Use a path that starts with "/", has no control characters and is at most 1024 bytes.',
       );
     }
@@ -358,7 +358,7 @@ async function readVisitScope(
   if (host !== null && !hosts.includes(host)) {
     return badParam(
       context,
-      'invalid_host_parameter',
+      'invalid_host',
       `Use one of this project's hosts: ${hosts.join(', ')}.`,
     );
   }
@@ -589,11 +589,7 @@ const projectAnalytics = new Hono<ApiEnv>()
 
     const by = parseVisitBreakdownBy(context.req.query('by') ?? '');
     if (by === null) {
-      return badParam(
-        context,
-        'invalid_by_parameter',
-        'Use one of path, userAgent or path,userAgent.',
-      );
+      return badParam(context, 'invalid_by', 'Use one of path, userAgent or path,userAgent.');
     }
     const filters = readVisitFilters(context);
     if (filters instanceof Response) {
@@ -603,7 +599,7 @@ const projectAnalytics = new Hono<ApiEnv>()
     if (limit === null) {
       return badParam(
         context,
-        'invalid_limit_parameter',
+        'invalid_limit',
         `Use a whole number from 1 to ${VISIT_BREAKDOWN_MAX_LIMIT}.`,
       );
     }

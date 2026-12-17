@@ -66,6 +66,7 @@ const CAPABILITY_LABELS: Partial<Record<keyof PlatformCapabilities, string>> = {
   images: 'Cloudflare Images',
   artifacts: 'Cloudflare Artifacts',
   sandbox: 'sandbox deployments',
+  securityAudits: 'security audits',
 };
 
 export function capabilityUnavailable(
