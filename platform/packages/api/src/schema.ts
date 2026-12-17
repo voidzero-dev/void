@@ -647,12 +647,15 @@ export const projectAuditEvents = pgTable(
     created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
       .notNull()
       .defaultNow(),
+    seq: bigint('seq', { mode: 'number' })
+      .notNull()
+      .generatedAlwaysAsIdentity({ name: 'project_audit_events_seq' }),
   },
   (table) => [
     index('idx_project_audit_events_project_created').on(
       table.project_id,
       table.created_at,
-      table.id,
+      table.seq,
     ),
     check(
       'project_audit_events_actor_kind_check',
