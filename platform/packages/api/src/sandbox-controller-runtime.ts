@@ -25,13 +25,20 @@ type Control = {
   heartbeat(instanceId: string, generation: string): Promise<Admission>;
   stopped(instanceId: string, generation: string): Promise<void>;
   sandboxHelper(): Promise<Uint8Array<ArrayBuffer>>;
-  /** Checks the project's snapshot quota and reserves a record. */
-  reserveSnapshot(image: string): Promise<SandboxSnapshotReservation>;
+  /**
+   * Checks the project's snapshot quota and reserves a record. The snapshot
+   * a new idle snapshot `replaces` doesn't count.
+   */
+  reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation>;
   /**
    * Records a taken snapshot, or drops the reservation when `snapshot` is
-   * null.
+   * null. Recording it marks the snapshot it `replaces` for deletion.
    */
-  commitSnapshot(reservation: string, snapshot: SandboxSnapshot | null): Promise<Admission>;
+  commitSnapshot(
+    reservation: string,
+    snapshot: SandboxSnapshot | null,
+    replaces?: string,
+  ): Promise<Admission>;
   /** Allows a restore only of this project's snapshot of the same image. */
   authorizeSnapshot(id: string, image: string): Promise<Admission>;
   deleteSnapshot(id: string): Promise<Admission>;
@@ -263,9 +270,12 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   get #snapshotImage(): string {
     return this.env.__VOID_SANDBOX_IMAGE ?? this.image;
   }
-  protected override async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
+  protected override async takeSnapshot(
+    options: SandboxSnapshotOptions,
+    replaces?: string,
+  ): Promise<SandboxSnapshot> {
     const control = this.env.__VOID_SANDBOX_CONTROL;
-    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage));
+    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage, replaces));
     if (!reserved.ok) {
       throw denied(reserved.reason);
     }
@@ -276,7 +286,9 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       await bounded(control.commitSnapshot(reserved.reservation, null)).catch(() => {});
       throw error;
     }
-    const committed = await bounded(control.commitSnapshot(reserved.reservation, snapshot));
+    const committed = await bounded(
+      control.commitSnapshot(reserved.reservation, snapshot, replaces),
+    );
     if (!committed.ok) {
       throw denied(committed.reason);
     }
@@ -287,6 +299,9 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, this.#snapshotImage),
     );
     return result.ok;
+  }
+  protected override async discardSnapshot(id: string): Promise<void> {
+    await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
   }
   /**
    * The platform keeps one verified copy of the helper. An older platform
