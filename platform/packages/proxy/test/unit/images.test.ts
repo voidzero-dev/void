@@ -1,3 +1,4 @@
+import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { USAGE_SIGNING_KEY_KV_KEY, verifyUsageEnvelope } from '@voidcloud/api/usage-auth';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
@@ -6,7 +7,6 @@ import {
   runImageTransformation,
 } from '../../src/images.ts';
 import { usageBlockKey } from '../../src/metered.ts';
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '../../src/platform-lifecycle.ts';
 import type { Env } from '../../src/types.ts';
 
 const PROJECT_ID = 'proj_abc123def456';

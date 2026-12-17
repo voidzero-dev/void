@@ -499,7 +499,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       expect(events.find((event) => isEvent(event, 'error'))).toBeUndefined();
       expect(events.find((event) => isEvent(event, 'done'))).toBeDefined();
       expect(head).not.toHaveBeenCalled();
-      expect(pending).toHaveLength(1);
+      // The orphan sweep, and arming the two-minute maintenance tier after the response.
+      expect(pending).toHaveLength(2);
       await vi.waitFor(() =>
         expect(list.mock.calls.filter(([options]) => options?.prefix === assetPrefix)).toHaveLength(
           1,
