@@ -626,7 +626,8 @@ describe('Artifacts tokens when a project changes owner', () => {
     // Well past the marker's 30 minutes, without waiting for the hourly cron.
     expect(ticks).toBeGreaterThan(15);
     expect(ticks).toBeLessThan(60);
-  });
+    // Dozens of scheduled runs over 1,000 repositories.
+  }, 30_000);
 
   it('queues nothing for a project without Artifacts', async () => {
     const admin = await createTestUser(env.db, 'plain-admin', 'github', undefined, 'free', 'admin');
