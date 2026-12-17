@@ -12,6 +12,7 @@ import { domainCommand } from './commands/domain.ts';
 import { emailCommand } from './commands/email.ts';
 import { envCommand } from './commands/env.ts';
 import { flagsCommand } from './commands/flags.ts';
+import { githubCommand } from './commands/github.ts';
 import { helpCommand } from './commands/help.ts';
 import { infoCommand } from './commands/info.ts';
 import { initCommand } from './commands/init.ts';
@@ -34,6 +35,7 @@ export const voidCommand: CliCommand = defineCommand({
     flags: flagsCommand,
     domain: domainCommand,
     email: emailCommand,
+    github: githubCommand,
     build: buildCommand,
     env: envCommand,
     prepare: prepareCommand,

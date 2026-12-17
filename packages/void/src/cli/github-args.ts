@@ -1,31 +1,7 @@
+import type { CliInput } from './cli-command.ts';
+import { parseCliArgs } from './cli-run.ts';
+import { voidCommand } from './commands.ts';
 import type { SubcommandDef } from './subcommand-prompt.ts';
-
-export const githubSubcommands: Array<SubcommandDef> = [
-  { name: 'install', description: 'Open the GitHub App install page in your browser' },
-  { name: 'installations', description: 'List your GitHub App installations' },
-  {
-    name: 'connect',
-    arg: '[project]',
-    description: 'Connect a repository to a project for auto-deploy',
-  },
-  {
-    name: 'update',
-    arg: '[project]',
-    description: "Update an existing connection's branch, build executor, or deploy workflow",
-  },
-  {
-    name: 'status',
-    arg: '[project]',
-    description: "Show a project's GitHub connection (repo, branch, executor, workflow)",
-  },
-  {
-    name: 'disconnect',
-    arg: '[project]',
-    description: 'Disconnect a project from its GitHub repository',
-  },
-  { name: 'link', description: 'Link your GitHub account to Void' },
-  { name: 'join', description: "Join your organization's shared GitHub App installations" },
-];
 
 type Executor = 'container' | 'github_actions';
 
@@ -60,119 +36,69 @@ export type GithubArgs =
       yes?: boolean;
     };
 
-function parseExecutor(value: string): Executor {
-  if (value !== 'container' && value !== 'github_actions') {
-    throw new Error('github: invalid --executor (expected container|github_actions).');
-  }
-  return value;
-}
-
 /**
- * Parses `[project] [flags]`, where `--project <name>` is an alias for the
- * positional. Value flags require a non-blank value and receive it untrimmed.
+ * `[project]` and `--project <name>` name the same project, so only one may be given.
+ * Values must not be blank and arrive untrimmed unless a command trims them.
  */
-function parseProjectArgs(
-  rest: Array<string>,
-  valueFlags: Record<string, (value: string) => void>,
-  booleanFlags: Record<string, () => void> = {},
-): string {
-  let projectName = '';
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i];
-    if (Object.hasOwn(booleanFlags, arg)) {
-      booleanFlags[arg]();
-      continue;
-    }
-    if (arg !== '--project' && !Object.hasOwn(valueFlags, arg)) {
-      if (arg.startsWith('-') || projectName) {
-        throw new Error(`github: Unexpected argument '${arg}'.`);
-      }
-      projectName = arg;
-      continue;
-    }
-    const value = rest[++i];
-    if (value === undefined || value.trim() === '') {
-      throw new Error(`github: ${arg} requires a value.`);
-    }
-    if (arg !== '--project') {
-      valueFlags[arg](value);
-    } else if (projectName) {
-      throw new Error(`github: Unexpected argument '${value}'.`);
-    } else {
-      projectName = value;
+export function toGithubArgs(input: CliInput): GithubArgs {
+  const subcommand = input.path[1] as GithubArgs['subcommand'];
+  const values = input.values as Record<string, string | boolean | undefined>;
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value === 'string' && value.trim() === '') {
+      throw new Error(`github: --${name} requires a value.`);
     }
   }
-  return projectName;
-}
-
-export function parseGithubArgs(args: Array<string>): GithubArgs {
-  const [subcommand, ...rest] = args;
-
   if (
     subcommand === 'install' ||
     subcommand === 'installations' ||
     subcommand === 'link' ||
     subcommand === 'join'
   ) {
-    if (rest.length > 0) {
-      throw new Error(`github: Unexpected argument '${rest[0]}'.`);
-    }
     return { subcommand };
   }
 
-  if (subcommand === 'connect') {
-    const parsed: Extract<GithubArgs, { subcommand: 'connect' }> = { subcommand, projectName: '' };
-    parsed.projectName = parseProjectArgs(rest, {
-      '--installation': (value) => {
-        parsed.installationId = value;
-      },
-      '--repo': (value) => {
-        parsed.repo = value;
-      },
-      '--branch': (value) => {
-        parsed.branch = value;
-      },
-      '--executor': (value) => {
-        parsed.executor = parseExecutor(value);
-      },
-      '--workflow': (value) => {
-        parsed.workflowPath = value.trim();
-      },
-    });
-    return parsed;
+  const positional = input.args.project as string | undefined;
+  const option = values.project as string | undefined;
+  if (positional !== undefined && option !== undefined) {
+    throw new Error(`github: Unexpected argument '${option}'.`);
   }
+  const projectName = positional ?? option ?? '';
+  const branch = values.branch as string | undefined;
+  const executor = values.executor as Executor | undefined;
+  const workflow = values.workflow as string | undefined;
+  const installationId = values.installation as string | undefined;
+  const repo = values.repo as string | undefined;
 
-  if (subcommand === 'update') {
-    const parsed: Extract<GithubArgs, { subcommand: 'update' }> = { subcommand, projectName: '' };
-    parsed.projectName = parseProjectArgs(rest, {
-      // Trimmed so the no-op check and the PATCH both use the canonical branch name.
-      '--branch': (value) => {
-        parsed.branch = value.trim();
-      },
-      '--executor': (value) => {
-        parsed.executor = parseExecutor(value);
-      },
-      '--workflow': (value) => {
-        parsed.workflowPath = value.trim();
-      },
-    });
-    return parsed;
+  switch (subcommand) {
+    case 'connect':
+      return {
+        subcommand,
+        projectName,
+        ...(installationId !== undefined && { installationId }),
+        ...(repo !== undefined && { repo }),
+        ...(branch !== undefined && { branch }),
+        ...(executor !== undefined && { executor }),
+        ...(workflow !== undefined && { workflowPath: workflow.trim() }),
+      };
+    case 'update':
+      return {
+        subcommand,
+        projectName,
+        // Trimmed so the no-op check and the PATCH both use the canonical branch name.
+        ...(branch !== undefined && { branch: branch.trim() }),
+        ...(executor !== undefined && { executor }),
+        ...(workflow !== undefined && { workflowPath: workflow.trim() }),
+      };
+    case 'status':
+      return { subcommand, projectName };
+    case 'disconnect':
+      return { subcommand, projectName, yes: values.yes === true };
   }
-
-  if (subcommand === 'status') {
-    return { subcommand, projectName: parseProjectArgs(rest, {}) };
-  }
-
-  if (subcommand === 'disconnect') {
-    let yes = false;
-    const confirm = () => {
-      yes = true;
-    };
-    const projectName = parseProjectArgs(rest, {}, { '--yes': confirm, '-y': confirm });
-    return { subcommand, projectName, yes };
-  }
-
-  throw new Error(
-    'github: Usage: void github <install|installations|connect|update|status|disconnect|link|join>.',
-  );
 }
+
+export function parseGithubArgs(args: Array<string>): GithubArgs {
+  return toGithubArgs(parseCliArgs(voidCommand, ['github', ...args]));
+}
+
+/** Temporary: cli-legacy.ts still imports this, though it no longer routes `void github`. */
+export const githubSubcommands: Array<SubcommandDef> = [];

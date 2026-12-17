@@ -7,9 +7,12 @@ describe('parseGithubArgs', () => {
       expect(parseGithubArgs([subcommand])).toEqual({ subcommand });
     });
 
-    it.each(['extra', '--flag'])('rejects %s', (arg) => {
-      expect(() => parseGithubArgs([subcommand, arg])).toThrow(
-        `github: Unexpected argument '${arg}'.`,
+    it('rejects arguments and options', () => {
+      expect(() => parseGithubArgs([subcommand, 'extra'])).toThrow(
+        "github: Unexpected argument 'extra'.",
+      );
+      expect(() => parseGithubArgs([subcommand, '--flag'])).toThrow(
+        "github: Unknown option '--flag'.",
       );
     });
   });
@@ -107,7 +110,7 @@ describe('parseGithubArgs', () => {
     it('rejects --project when --project already set', () => {
       expect(() =>
         parseGithubArgs(['connect', '--project', 'first', '--project', 'second']),
-      ).toThrow("github: Unexpected argument 'second'.");
+      ).toThrow('github: --project can only be specified once.');
     });
 
     it('parses all flags together with project name', () => {
@@ -136,7 +139,7 @@ describe('parseGithubArgs', () => {
 
     it('rejects unknown flag', () => {
       expect(() => parseGithubArgs(['connect', '--unknown'])).toThrow(
-        "github: Unexpected argument '--unknown'.",
+        "github: Unknown option '--unknown'.",
       );
     });
 
@@ -229,7 +232,7 @@ describe('parseGithubArgs', () => {
 
     it('rejects unknown flag', () => {
       expect(() => parseGithubArgs(['update', '--unknown'])).toThrow(
-        "github: Unexpected argument '--unknown'.",
+        "github: Unknown option '--unknown'.",
       );
     });
 
@@ -251,7 +254,7 @@ describe('parseGithubArgs', () => {
 
     it('rejects an invalid value', () => {
       expect(() => parseGithubArgs([subcommand, '--executor', 'docker'])).toThrow(
-        'github: invalid --executor (expected container|github_actions).',
+        'github: --executor must be container or github_actions.',
       );
     });
   });
@@ -286,7 +289,7 @@ describe('parseGithubArgs', () => {
 
     it('rejects an unknown flag', () => {
       expect(() => parseGithubArgs(['status', '--nope'])).toThrow(
-        "github: Unexpected argument '--nope'.",
+        "github: Unknown option '--nope'.",
       );
     });
 
@@ -343,7 +346,7 @@ describe('parseGithubArgs', () => {
 
     it('throws on an unknown flag', () => {
       expect(() => parseGithubArgs(['disconnect', '--nope'])).toThrow(
-        "github: Unexpected argument '--nope'.",
+        "github: Unknown option '--nope'.",
       );
     });
   });
