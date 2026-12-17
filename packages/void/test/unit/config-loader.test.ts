@@ -67,7 +67,9 @@ describe('loadVoidConfig', () => {
     expect(loadVoidConfig(root)?.value).toEqual({ sourceDir: 'two-b' });
   });
 
-  it('evaluates the config again on every load', () => {
+  // One build used to evaluate the config about seventy-five times; a process now evaluates it
+  // once until it or a file it imports changes. Loads that opt out of the cache still evaluate.
+  it('evaluates an unchanged config once, unless a load opts out of the cache', () => {
     const root = createTempProject(
       'globalThis.__voidConfigLoads = (globalThis.__voidConfigLoads ?? 0) + 1;\n' +
         'export default { sourceDir: "src" };\n',
@@ -78,7 +80,10 @@ describe('loadVoidConfig', () => {
 
     loadVoidConfig(root);
     loadVoidConfig(root);
-    expect(counter.__voidConfigLoads).toBe(2);
+    expect(counter.__voidConfigLoads).toBe(1);
+    loadVoidConfig(root, { fsCache: false });
+    loadVoidConfig(root, { fsCache: false });
+    expect(counter.__voidConfigLoads).toBe(3);
     delete counter.__voidConfigLoads;
   });
 
