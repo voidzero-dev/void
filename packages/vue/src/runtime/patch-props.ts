@@ -1,14 +1,10 @@
 import type { Component } from 'vue';
 
 type PatchableComponent = Component & {
-  props?: unknown;
+  /** Vue's `props` option: prop names, or prop definitions by name. */
+  props?: Array<string> | Record<string, unknown> | undefined;
   __voidPatched?: boolean;
 };
-
-/** Vue's array form of a props declaration. */
-function isPropNameList(declared: unknown): declared is ReadonlyArray<unknown> {
-  return Array.isArray(declared);
-}
 
 /**
  * Declare a page's props on its component, so Vue passes them as props instead of attributes.
@@ -21,24 +17,20 @@ export function patchProps(component: Component, props: Readonly<Record<string, 
     return;
   }
   const keys = Object.keys(props);
-  const declared = target.props;
-  if (isPropNameList(declared) && declared.length > 0) {
-    const missing = keys.filter((key) => !declared.includes(key));
-    if (missing.length > 0) {
-      target.props = [...declared, ...missing];
-      target.__voidPatched = true;
-    }
+  const declared = target.props ?? [];
+  const names = Array.isArray(declared) ? declared : Object.keys(declared);
+  if (names.length === 0) {
+    target.props = keys;
+    target.__voidPatched = true;
     return;
   }
-  if (typeof declared === 'object' && declared !== null && Object.keys(declared).length > 0) {
-    // defineModel() can declare runtime props even after typed loader props are stripped.
-    const missing = keys.filter((key) => !Object.hasOwn(declared, key));
-    if (missing.length > 0) {
-      target.props = { ...Object.fromEntries(missing.map((key) => [key, null])), ...declared };
-      target.__voidPatched = true;
-    }
+  const missing = keys.filter((key) => !names.includes(key));
+  if (missing.length === 0) {
     return;
   }
-  target.props = keys;
+  target.props = Array.isArray(declared)
+    ? [...declared, ...missing]
+    : // defineModel() can declare runtime props even after typed loader props are stripped.
+      { ...Object.fromEntries(missing.map((key) => [key, null])), ...declared };
   target.__voidPatched = true;
 }
