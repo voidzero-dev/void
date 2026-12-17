@@ -400,19 +400,22 @@ describe('platform installation planning', () => {
       schemaVersion: 10,
     });
     expect(on.actions).toEqual(existing.actions);
-    expect(
-      stripVTControlCharacters(formatPlatformInstallPlan(on, recordedOff.deployment)),
-    ).toContain('Outbound policy: On, denying intranet.example.com (was off)');
-    expect(
-      stripVTControlCharacters(formatPlatformInstallPlan(on, recordedOff.deployment)),
-    ).toContain(
-      'Sandboxes in deployments made before this release are refused until their projects redeploy.',
+    const sandboxWarning =
+      'Sandboxes have no internet access while the policy is on. Sandboxes started before a platform release enforced this stop within about 30 seconds';
+    const turnedOn = stripVTControlCharacters(
+      formatPlatformInstallPlan(on, recordedOff.deployment),
     );
+    expect(turnedOn).toContain('Outbound policy: On, denying intranet.example.com (was off)');
+    expect(turnedOn).toContain(sandboxWarning);
     const recordedOn = manifestFor(on);
     // Omitted keeps the recorded policy, and `--outbound on` keeps its list.
-    expect((await createPlatformInstallPlan(client(), input, recordedOn)).deployment).toEqual(
-      on.deployment,
-    );
+    const kept = await createPlatformInstallPlan(client(), input, recordedOn);
+    expect(kept.deployment).toEqual(on.deployment);
+    // An installation that turned the policy on before Sandboxes were refused
+    // internet access learns about it on its next upgrade.
+    expect(
+      stripVTControlCharacters(formatPlatformInstallPlan(kept, recordedOn.deployment)),
+    ).toContain(sandboxWarning);
     expect(
       (
         await createPlatformInstallPlan(client(), { ...input, outbound: 'on' }, recordedOn, {

@@ -115,10 +115,10 @@ While the policy is on:
 The deny list cannot be applied inside a container, so the policy turns off Sandbox internet access instead:
 
 - A Sandbox started with `enableInternet: true` is refused. The app's Sandbox call rejects with `SandboxUnavailableError`: "Sandbox internet access is off on this Void platform. Start the Sandbox without enableInternet."
-- Sandboxes in deployments made before this platform release are refused until their project redeploys. Their app sees "Managed Sandbox is unavailable", and `void project status` tells the project owner to redeploy.
-- Running Sandboxes that have internet access, or belong to those older deployments, stop within about 30 seconds of the upgrade.
+- Sandboxes in deployments made before the platform enforced this are refused until their project redeploys. Their app sees "Managed Sandbox is unavailable", and `void project status` tells the project owner to redeploy.
+- Sandboxes already running when you upgrade to a platform that enforces this stop within about 30 seconds.
 
-The upgrade plan repeats this when it turns the policy on. Ask project owners with Sandboxes to redeploy after the upgrade. `void platform status --check` does not list the affected projects.
+The upgrade plan repeats this on every upgrade while the policy is on. Ask project owners with Sandboxes to redeploy after the upgrade. `void platform status --check` does not list the affected projects.
 
 ## Using Scripts
 
