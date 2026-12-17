@@ -4209,6 +4209,25 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(wranglerArgs.at(-1)).toContain(toSlash(join(root, '.void/deploy/cloudflare/assets')));
   });
 
+  it('never stages repository data or local secrets for upload', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+      'dist/.git/config': '[remote "origin"]',
+      'dist/.dev.vars': 'SECRET=1',
+      'dist/.env.production': 'SECRET=1',
+      'dist/.npmrc': '//registry.npmjs.org/:_authToken=secret',
+    });
+    const { deps, exitCalls } = harness();
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+    const staged = join(root, '.void/deploy/cloudflare/assets');
+    expect(readdirSync(staged)).toEqual(['index.html']);
+  });
+
   it.each([
     { name: 'a SPA', dependencies: {} },
     { name: 'a static Astro build', dependencies: { astro: '5.0.0' } },

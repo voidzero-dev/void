@@ -3,7 +3,7 @@ import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import { createScanner, parse, parseTree, SyntaxKind } from 'jsonc-parser';
 import type { Node, ParseError } from 'jsonc-parser';
-import { dirname, join, resolve } from 'pathslash';
+import { dirname, join, relative, resolve } from 'pathslash';
 import { setJsoncValue } from './config.ts';
 import { workflowExports } from './workflows.ts';
 
@@ -49,6 +49,7 @@ export function renderCloudflareStaticEntry(options: {
  * Worker. Wrangler parses those files independently of `.assetsignore`, so uploading the source
  * directory would apply every rule twice and can reject valid Void fallbacks as redirect loops.
  * `headers` becomes the staged `_headers` for rules Cloudflare applies to asset responses itself.
+ * `exclude` leaves out other files, given each path relative to the source with forward slashes.
  *
  * The destination is replaced, so the caller must keep the source and the destination apart:
  * neither may contain the other.
@@ -57,6 +58,7 @@ export function stageCloudflareStaticAssets(options: {
   sourceDirectory: string;
   destinationDirectory: string;
   headers?: string;
+  exclude?: (relativePath: string) => boolean;
 }): void {
   const sourceDirectory = resolve(options.sourceDirectory);
   const destinationDirectory = resolve(options.destinationDirectory);
@@ -69,7 +71,13 @@ export function stageCloudflareStaticAssets(options: {
   mkdirSync(dirname(destinationDirectory), { recursive: true });
   cpSync(sourceDirectory, destinationDirectory, {
     recursive: true,
-    filter: (path) => !reserved.has(resolve(path)),
+    filter: (path) => {
+      const absolute = resolve(path);
+      if (absolute === sourceDirectory) {
+        return true;
+      }
+      return !reserved.has(absolute) && !options.exclude?.(relative(sourceDirectory, absolute));
+    },
   });
   if (options.headers !== undefined) {
     writeFileSync(join(destinationDirectory, '_headers'), options.headers);

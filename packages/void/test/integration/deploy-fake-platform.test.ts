@@ -181,3 +181,26 @@ it('does not warn about a long step while the executor reports', async () => {
   expect(shown).not.toContain('has not heard');
   expect(shown).not.toContain('has not reported');
 });
+
+it('never publishes repository data or local secrets from a static output folder', async () => {
+  const { fake, site } = await linkFakePlatform(successScenario());
+  for (const file of [
+    '.git/config',
+    'docs/.git/HEAD',
+    '.dev.vars',
+    '.dev.vars.staging',
+    '.env.local',
+    '.npmrc',
+  ]) {
+    mkdirSync(join(site, file, '..'), { recursive: true });
+    writeFileSync(join(site, file), 'secret\n');
+  }
+  // An .assetsignore can't opt these files back in.
+  writeFileSync(join(site, '.assetsignore'), '!.dev.vars\n!.npmrc\n!.git/config\n');
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  expect(fake.preflightAssetPaths.map((paths) => [...paths].sort())).toEqual([
+    Array.from({ length: 6 }, (_, index) => `/page-${index}.html`),
+  ]);
+});

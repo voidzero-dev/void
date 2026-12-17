@@ -25,6 +25,7 @@ import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
+import { isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
@@ -630,6 +631,8 @@ export async function runCloudflareStaticDeploy(
     sourceDirectory: preset.outputDir,
     destinationDirectory: stagedAssetsDirectory,
     headers: edgeRouting.assetHeaders,
+    // Wrangler uploads everything its own ignore rules allow, which don't cover these.
+    exclude: isPrivateProjectFile,
   });
 
   const queueConsumerCleanup = readWranglerManagedQueueCleanupCandidates(configPath);

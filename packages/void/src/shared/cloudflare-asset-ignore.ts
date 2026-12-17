@@ -2,9 +2,30 @@ import { readFileSync } from 'node:fs';
 import ignore from 'ignore';
 import { join } from 'pathslash';
 
-/** Paths the native Cloudflare deployment omits from its asset upload. */
-export function cloudflareAssetIgnore(directory: string): ignore.Ignore {
-  const ignored = ignore().add(['.DS_Store', '.env', '.env.*', '.dev.vars', '.dev.vars.*']);
+/**
+ * Files that are never public assets, so no deploy uploads them, whatever `.assetsignore` says.
+ * `.git` holds the repository's history and remotes, enough to rebuild the source. `.env` and
+ * `.dev.vars` files hold the local secrets Vite and Wrangler read. `.npmrc` can hold registry
+ * tokens.
+ */
+const PRIVATE_PROJECT_FILES = ['.git', '.env', '.env.*', '.dev.vars', '.dev.vars.*', '.npmrc'];
+
+const privateProjectFiles = ignore().add(PRIVATE_PROJECT_FILES);
+
+/** Whether a slash-separated path relative to an asset directory is a private project file. */
+export function isPrivateProjectFile(relativePath: string): boolean {
+  return privateProjectFiles.ignores(relativePath);
+}
+
+/**
+ * Paths a deploy omits from its asset upload: private project files, Cloudflare's routing files,
+ * OS metadata, `extraPatterns` and the patterns in the directory's `.assetsignore`.
+ */
+export function cloudflareAssetIgnore(
+  directory: string,
+  extraPatterns: ReadonlyArray<string> = [],
+): ignore.Ignore {
+  const ignored = ignore().add(['.DS_Store', ...extraPatterns]);
   const ignorePath = join(directory, '.assetsignore');
   try {
     ignored.add(readFileSync(ignorePath, 'utf8'));
@@ -13,6 +34,7 @@ export function cloudflareAssetIgnore(directory: string): ignore.Ignore {
       throw cause;
     }
   }
-  ignored.add(['/.assetsignore', '/_headers', '/_redirects']);
+  // Added after .assetsignore, so its negations can't bring these back.
+  ignored.add(['/.assetsignore', '/_headers', '/_redirects', ...PRIVATE_PROJECT_FILES]);
   return ignored;
 }
