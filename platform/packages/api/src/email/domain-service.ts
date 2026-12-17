@@ -3,6 +3,8 @@
  * provider request. */
 import { and, eq, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { apiError } from '../api-error.ts';
 import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -96,14 +98,43 @@ async function getOperationById(db: Db, operationId: string) {
     .limit(1);
   return operation;
 }
-function serviceError(context: Context<ApiEnv>, error: unknown): Response {
+/** Email services throw lowercase fragments; answer with a sentence. */
+export function emailErrorSentence(text: string): string {
+  const capitalized = text.charAt(0).toUpperCase() + text.slice(1);
+  return /[.!?]$/.test(capitalized) ? capitalized : `${capitalized}.`;
+}
+
+/** The operation an `EmailOperationError` failed, as the response's code. */
+type EmailOperationFailure =
+  | 'email_domain_add_failed'
+  | 'email_domain_sync_failed'
+  | 'email_secret_rotation_failed'
+  | 'email_domain_remove_failed'
+  | 'email_alias_not_routable';
+
+/**
+ * Answers for an `EmailOperationError` from the connection service. Its
+ * messages are prose, so the code names the operation that failed and the
+ * prose becomes the message.
+ */
+export function emailOperationErrorResponse(
+  context: Context<ApiEnv>,
+  error: unknown,
+  code: EmailOperationFailure,
+): Response {
   if (error instanceof EmailOperationError) {
-    return context.json(
-      { error: error.message, ...(error.userMessage ? { message: error.userMessage } : {}) },
-      error.status as 400,
+    return apiError(
+      context,
+      error.status as ContentfulStatusCode,
+      code,
+      error.userMessage ?? emailErrorSentence(error.message),
     );
   }
   throw error;
+}
+
+function emailDomainNotFound(context: Context<ApiEnv>) {
+  return apiError(context, 404, 'email_domain_not_found', 'Email domain not found.');
 }
 async function domainResult(
   context: Context<ApiEnv>,
@@ -114,7 +145,13 @@ async function domainResult(
   const resolved = await resolveEmailDomain(context.get('db'), domain);
   const found = await getEmailOperation(context.get('db'), project.id, operationId);
   if (!resolved || !found || resolved.route.project_id !== project.id) {
-    return context.json({ error: 'email operation is unavailable', operationId }, 503);
+    return apiError(
+      context,
+      503,
+      'email_operation_unavailable',
+      'The email operation is unavailable. Check its status before retrying.',
+      { operationId },
+    );
   }
   return context.json({
     ...serializeEmailRoute(resolved.route, resolved.connection, operationId),
@@ -130,7 +167,7 @@ export async function addEmailDomainForProject(
 ): Promise<Response> {
   try {
     if (project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
     }
     if (
       input.managedBy === 'owner' &&
@@ -144,17 +181,24 @@ export async function addEmailDomainForProject(
         existing.connection.managed_by !== 'owner' ||
         existing.connection.manager_user_id !== context.get('user').id
       ) {
-        return context.json(
+        return apiError(
+          context,
+          403,
+          'email_domain_admin_managed',
+          'Email domains on this platform are managed by its administrator.',
           {
-            error: 'email domains on this platform are managed by its administrator',
             adminCommand: `void platform email domain-add ${input.domain} --project ${project.slug}`,
           },
-          403,
         );
       }
     }
     if (input.apiToken && input.apiToken.length > MAX_CREDENTIAL_LENGTH) {
-      return context.json({ error: 'invalid credential' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_email_credential',
+        `The Cloudflare API token can be at most ${MAX_CREDENTIAL_LENGTH} characters.`,
+      );
     }
     const { operationId } = await requestEmailDomainAdd(context.get('db'), context.env, {
       projectId: project.id,
@@ -167,7 +211,7 @@ export async function addEmailDomainForProject(
     await runEmailOperation(context.get('db'), context.env, operationId);
     return await domainResult(context, project, input.domain, operationId);
   } catch (error) {
-    return serviceError(context, error);
+    return emailOperationErrorResponse(context, error, 'email_domain_add_failed');
   }
 }
 export async function getEmailDomainStatusForProject(
@@ -178,7 +222,7 @@ export async function getEmailDomainStatusForProject(
   const db = context.get('db');
   let resolved = await resolveEmailDomain(db, rawDomain);
   if (!resolved || resolved.route.project_id !== project.id) {
-    return context.json({ error: 'email domain not found' }, 404);
+    return emailDomainNotFound(context);
   }
   const snapshot = resolved;
   if (snapshot.route.desired_state === 'active') {
@@ -343,7 +387,7 @@ export async function getEmailDomainStatusForProject(
       });
       resolved = await resolveEmailDomain(db, rawDomain);
       if (!resolved || resolved.route.project_id !== project.id) {
-        return context.json({ error: 'email domain not found' }, 404);
+        return emailDomainNotFound(context);
       }
     }
   }
@@ -371,7 +415,7 @@ export async function syncEmailDomainForProject(
   try {
     const resolved = await resolveEmailDomain(context.get('db'), rawDomain);
     if (!resolved || resolved.route.project_id !== project.id) {
-      return context.json({ error: 'email domain not found' }, 404);
+      return emailDomainNotFound(context);
     }
     const operationId = await requestEmailDomainSync(
       context.get('db'),
@@ -384,7 +428,7 @@ export async function syncEmailDomainForProject(
     await runEmailOperation(context.get('db'), context.env, operationId);
     return await domainResult(context, project, rawDomain, operationId);
   } catch (error) {
-    return serviceError(context, error);
+    return emailOperationErrorResponse(context, error, 'email_domain_sync_failed');
   }
 }
 export async function rotateEmailIngressSecretForProject(
@@ -401,12 +445,14 @@ export async function rotateEmailIngressSecretForProject(
       resolved.route.project_id !== project.id ||
       resolved.route.desired_state !== 'active'
     ) {
-      return context.json({ error: 'email domain not found' }, 404);
+      return emailDomainNotFound(context);
     }
     if (resolved.route.inbound_mode === 'none') {
-      return context.json(
-        { error: 'outbound-only email domains have no ingress secret to rotate' },
+      return apiError(
+        context,
         409,
+        'email_domain_outbound_only',
+        'Outbound-only email domains have no ingress secret to rotate.',
       );
     }
     const operationId = await requestEmailSecretRotation(
@@ -421,7 +467,7 @@ export async function rotateEmailIngressSecretForProject(
     const operation = await getOperationById(context.get('db'), operationId);
     const current = await resolveEmailDomain(context.get('db'), rawDomain);
     if (!current || current.route.project_id !== project.id) {
-      return context.json({ error: 'email domain not found' }, 404);
+      return emailDomainNotFound(context);
     }
     return context.json({
       ...serializeEmailRoute(current.route, current.connection, operationId),
@@ -429,7 +475,7 @@ export async function rotateEmailIngressSecretForProject(
       error: operation?.failure_detail,
     });
   } catch (error) {
-    return serviceError(context, error);
+    return emailOperationErrorResponse(context, error, 'email_secret_rotation_failed');
   }
 }
 export async function removeEmailDomainForProject(
@@ -441,7 +487,7 @@ export async function removeEmailDomainForProject(
   try {
     const resolved = await resolveEmailDomain(context.get('db'), rawDomain);
     if (!resolved || resolved.route.project_id !== project.id) {
-      return context.json({ error: 'email domain not found' }, 404);
+      return emailDomainNotFound(context);
     }
     const operationId = await requestEmailDomainRemove(
       context.get('db'),
@@ -452,7 +498,7 @@ export async function removeEmailDomainForProject(
       project.id,
     );
     if (!operationId) {
-      return context.json({ error: 'email domain not found' }, 404);
+      return emailDomainNotFound(context);
     }
     await runEmailOperation(context.get('db'), context.env, operationId);
     const op = await getOperationById(context.get('db'), operationId);
@@ -464,7 +510,7 @@ export async function removeEmailDomainForProject(
       error: op?.failure_detail,
     });
   } catch (error) {
-    return serviceError(context, error);
+    return emailOperationErrorResponse(context, error, 'email_domain_remove_failed');
   }
 }
 export async function getEmailOperationForProject(
@@ -474,11 +520,11 @@ export async function getEmailOperationForProject(
 ): Promise<Response> {
   const found = await getEmailOperation(context.get('db'), project.id, key);
   if (!found) {
-    return context.json({ error: 'email operation not found' }, 404);
+    return apiError(context, 404, 'email_operation_not_found', 'Email operation not found.');
   }
   const resolved = await resolveEmailDomain(context.get('db'), found.route.domain);
   if (!resolved || resolved.route.project_id !== project.id) {
-    return context.json({ error: 'email domain not found' }, 404);
+    return emailDomainNotFound(context);
   }
   const domain = serializeEmailRoute(resolved.route, resolved.connection);
   return context.json({

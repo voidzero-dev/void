@@ -1,6 +1,7 @@
 import { readPlatformCapability } from '@void/platform';
 import type { PlatformCapabilities } from '@void/platform';
 import type { Context, MiddlewareHandler } from 'hono';
+import { apiError } from './api-error.ts';
 import type { ApiEnv } from './env.ts';
 
 const HOSTED_CAPABILITIES: PlatformCapabilities = {
@@ -64,19 +65,19 @@ const CAPABILITY_LABELS: Partial<Record<keyof PlatformCapabilities, string>> = {
   flagship: 'feature flags',
   images: 'Cloudflare Images',
   artifacts: 'Cloudflare Artifacts',
+  sandbox: 'sandbox deployments',
 };
 
 export function capabilityUnavailable(
   context: Context<ApiEnv>,
   capability: keyof PlatformCapabilities,
 ) {
-  return context.json(
-    {
-      error: 'platform capability unavailable',
-      capability,
-      message: `This Void platform does not enable ${CAPABILITY_LABELS[capability] ?? capability}.`,
-    },
+  return apiError(
+    context,
     501,
+    'capability_unavailable',
+    `This Void platform does not enable ${CAPABILITY_LABELS[capability] ?? capability}.`,
+    { capability },
   );
 }
 

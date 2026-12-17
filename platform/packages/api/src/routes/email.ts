@@ -1,7 +1,7 @@
 import { and, asc, eq, isNull, ne, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
-import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { apiError } from '../api-error.ts';
 import { signConfirmToken } from '../auth/confirm-token.ts';
 import type { ConfirmTokenPayload } from '../auth/confirm-token.ts';
 import { capabilityMiddleware } from '../capabilities.ts';
@@ -23,9 +23,10 @@ import {
 import type { Db, OwnerVerificationAudit } from '../db.ts';
 import { getProjectEmailUsage, getProjectEmailLogs } from '../email/admission.ts';
 import { emailDomainRoutes, emailZoneConnections } from '../email/connection-schema.ts';
-import { EmailOperationError } from '../email/connection-service.ts';
 import {
   addEmailDomainForProject,
+  emailErrorSentence,
+  emailOperationErrorResponse,
   getEmailDomainStatusForProject,
   removeEmailDomainForProject,
   getEmailOperationForProject,
@@ -45,6 +46,7 @@ import {
   reconcileSharedEmailRecipient,
 } from '../email/shared-recipient-service.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { hasSqlState, isForeignKeyViolation } from '../pg-errors.ts';
 import { resolvePlan } from '../plans.ts';
 import {
@@ -107,26 +109,16 @@ const app = new Hono<ApiEnv>()
   // sibling mounted after it (`githubProjectRoutes`, `projectUsage`). Pinned
   // by the sibling-router test in `api-email.test.ts`.
   .use('/:id/email/*', capabilityMiddleware('email'))
-  .get('/:id/email/usage', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-
+  .get('/:id/email/usage', projectAccess('read'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     return context.json(await getProjectEmailUsage(context.get('db'), projectId));
   })
 
-  .get('/:id/email/logs', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-
+  .get('/:id/email/logs', projectAccess('read'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     const limit = Number(context.req.query('limit') ?? 50);
     if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
-      return context.json({ error: 'limit must be between 1 and 100' }, 400);
+      return apiError(context, 400, 'invalid_request', 'The limit must be between 1 and 100.');
     }
     return context.json(await getProjectEmailLogs(context.get('db'), projectId, limit));
   })
@@ -138,13 +130,9 @@ const app = new Hono<ApiEnv>()
   // platform adds a per-project allowlist on top so projects only see /
   // send to addresses they declared.
   // -------------------------------------------------------------------------
-  .get('/:id/email/destinations', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/email/destinations', projectAccess('settings'), async (context) => {
+    const { project } = context.get('projectAccess');
+    const projectId = project.id;
 
     const rows = await getEmailDestinationsByProjectId(context.get('db'), projectId);
     // Refresh status from CF for any rows still pending. CF's
@@ -254,19 +242,15 @@ const app = new Hono<ApiEnv>()
     return context.json(rows.map(serializeDestination));
   })
 
-  .post('/:id/email/destinations', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .post('/:id/email/destinations', projectAccess('settings'), async (context) => {
+    const { project } = context.get('projectAccess');
+    const projectId = project.id;
     // Same guard the other provisioning routes use (see `routes/projects.ts`).
     // Teardown snapshots the CF destination tags it must clean up ONCE; a
     // destination registered after that snapshot but before the cascade drops
     // our rows leaves an account-level CF address no row points at any more.
     if (project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return projectDeleting(context);
     }
 
     // Malformed JSON is user input, not a server fault — 400 it here rather
@@ -276,23 +260,23 @@ const app = new Hono<ApiEnv>()
     try {
       body = await context.req.json<{ address?: unknown }>();
     } catch {
-      return context.json({ error: 'invalid address' }, 400);
+      return apiError(context, 400, 'invalid_json', 'The request body is not valid JSON.');
     }
     // Length is checked on the RAW string: `MAX_ADDRESS_LENGTH` exists to
     // bound the normalization and the regex, so neither may run first.
     const raw = body.address;
     if (typeof raw !== 'string' || raw.length > MAX_ADDRESS_LENGTH) {
-      return context.json({ error: 'invalid address' }, 400);
+      return invalidEmailAddress(context);
     }
     const address = raw.trim().toLowerCase();
     if (!isValidEmail(address)) {
-      return context.json({ error: 'invalid address' }, 400);
+      return invalidEmailAddress(context);
     }
 
     // Rate-limit before Cloudflare calls. KV reads make this abuse gate approximate.
     const rateCheck = await checkAndIncrementAddRate(context.env.ROUTING, projectId);
     if (!rateCheck.allowed) {
-      return context.json({ error: rateCheck.message }, 429);
+      return apiError(context, 429, 'email_destination_rate_limited', rateCheck.message);
     }
 
     const existing = await getEmailDestinationByAddress(context.get('db'), projectId, address);
@@ -342,20 +326,20 @@ const app = new Hono<ApiEnv>()
     } catch (err) {
       if (!isAlreadyExistsError(err)) {
         console.error('[email] addDestination failed:', err);
-        return context.json({ error: 'failed to register destination' }, 502);
+        return destinationRegisterFailed(context);
       }
       try {
         const all = await listDestinations(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN);
         const found = all.find((r) => r.email.toLowerCase() === address);
         if (!found) {
           console.error('[email] addDestination reported exists but list missed it:', err);
-          return context.json({ error: 'failed to register destination' }, 502);
+          return destinationRegisterFailed(context);
         }
         cfRow = found;
         recoveredExistingCfRow = true;
       } catch (innerErr) {
         console.error('[email] addDestination recovery failed:', innerErr);
-        return context.json({ error: 'failed to register destination' }, 502);
+        return destinationRegisterFailed(context);
       }
     }
 
@@ -406,7 +390,7 @@ const app = new Hono<ApiEnv>()
           context.env.CF_API_TOKEN,
           cfRow.tag,
         );
-        return context.json({ error: 'destination concurrently modified, try again' }, 409);
+        return destinationConflict(context);
       }
       const { row } = inserted;
       return context.json(serializeDestination(row), 201);
@@ -448,7 +432,7 @@ const app = new Hono<ApiEnv>()
           context.env.CF_API_TOKEN,
           cfRow.tag,
         );
-        return context.json({ error: 'destination concurrently modified, try again' }, 409);
+        return destinationConflict(context);
       }
       const { row } = inserted;
       // Only fire a fresh confirmation email when WE inserted the row.
@@ -495,7 +479,7 @@ const app = new Hono<ApiEnv>()
         context.env.CF_API_TOKEN,
         cfRow.tag,
       );
-      return context.json({ error: 'destination concurrently modified, try again' }, 409);
+      return destinationConflict(context);
     }
     return context.json(
       recoveredExistingCfRow
@@ -505,22 +489,18 @@ const app = new Hono<ApiEnv>()
     );
   })
 
-  .delete('/:id/email/destinations/:destId', async (context) => {
-    const projectId = context.req.param('id');
+  .delete('/:id/email/destinations/:destId', projectAccess('settings'), async (context) => {
+    const { project } = context.get('projectAccess');
+    const projectId = project.id;
     const destId = context.req.param('destId');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
     if (project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return projectDeleting(context);
     }
 
     const rows = await getEmailDestinationsByProjectId(context.get('db'), projectId);
     const dest = rows.find((r) => r.id === destId);
     if (!dest) {
-      return context.json({ error: 'destination not found' }, 404);
+      return apiError(context, 404, 'email_destination_not_found', 'Email destination not found.');
     }
 
     let cleanupTag: string | null;
@@ -552,13 +532,10 @@ const app = new Hono<ApiEnv>()
   // domains here (an `admin` platform prints the administrator's command
   // instead of opening a Cloudflare consent) and the shared-sender recipient
   // policy. Read-only for project members; the operator API and admin UI write them.
-  .get('/:id/email/settings', async (context) => {
-    const projectId = context.req.param('id');
+  .get('/:id/email/settings', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     const db = context.get('db');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
     const [management, recipientPolicy, sharedInbound] = await Promise.all([
       getEmailDomainManagement(db),
       getEmailRecipientPolicy(db),
@@ -588,72 +565,81 @@ const app = new Hono<ApiEnv>()
   // Give the project a shorter name on the shared mail domain. The alias is set
   // once and never changes, so reply addresses built on it keep working. The
   // slug keeps sending and receiving too.
-  .put('/:id/email/alias', async (context) => {
-    const projectId = context.req.param('id');
+  .put('/:id/email/alias', projectAccess('settings'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     const db = context.get('db');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
     if (access.role !== 'owner') {
-      return context.json(
-        { error: 'forbidden', message: PROJECT_PERMISSION_MESSAGES['email-alias'] },
-        403,
-      );
+      return apiError(context, 403, 'forbidden', PROJECT_PERMISSION_MESSAGES['email-alias']);
     }
-    if (!context.env.EMAIL_SENDER_DOMAIN) {
-      return context.json({ error: 'this platform has no shared mail domain' }, 409);
+    const senderDomain = context.env.EMAIL_SENDER_DOMAIN;
+    if (!senderDomain) {
+      return apiError(
+        context,
+        409,
+        'shared_email_unavailable',
+        'This platform has no shared mail domain.',
+      );
     }
     let body: { alias?: unknown };
     try {
       body = await context.req.json();
     } catch {
-      return context.json({ error: 'alias is required' }, 400);
+      return apiError(context, 400, 'invalid_json', 'The request body is not valid JSON.');
     }
     const alias = typeof body.alias === 'string' ? body.alias : '';
     if (!alias) {
-      return context.json({ error: 'alias is required' }, 400);
+      return apiError(context, 400, 'email_alias_required', 'An alias is required.');
     }
     const nameError = projectNameError(alias, 'alias', context.env);
     if (nameError) {
-      return context.json({ error: nameError }, 400);
+      return apiError(context, 400, 'invalid_email_alias', emailErrorSentence(nameError));
     }
     // A retry of a request that already applied gets the same answer.
     if (access.project.email_alias === alias) {
-      return aliasResponse(context, alias);
+      return aliasResponse(context, projectId, senderDomain, alias);
     }
     if (access.project.email_alias) {
-      return context.json(
-        {
-          error: `this project already has the email alias ${access.project.email_alias}; it cannot be changed`,
-        },
+      return apiError(
+        context,
         409,
+        'email_alias_already_set',
+        `This project already has the email alias ${access.project.email_alias}. It cannot be changed.`,
       );
     }
     if (alias === access.project.slug) {
-      return context.json({ error: 'alias must differ from the project slug' }, 400);
+      return apiError(
+        context,
+        400,
+        'email_alias_matches_slug',
+        'The alias must differ from the project slug.',
+      );
     }
     // The same plan rule as short project slugs.
     if (alias.length <= 5 && !(await resolvePlan(db, access.owner.plan)).allowShortSlugs) {
-      return context.json(
-        { error: 'the selected plan does not permit short names (5 characters or fewer)' },
+      return apiError(
+        context,
         403,
+        'short_name_not_allowed',
+        'The selected plan does not permit short names (5 characters or fewer).',
       );
     }
     if ((await getProjectBySlug(db, alias)) ?? (await getProjectByEmailAlias(db, alias))) {
-      return context.json({ error: 'this name is already taken' }, 409);
+      return emailAliasTaken(context);
     }
     const heldUntil = await projectNameHeldUntil(db, alias, context.get('user'));
     if (heldUntil) {
-      return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
+      return apiError(
+        context,
+        409,
+        'email_alias_held',
+        emailErrorSentence(heldProjectNameMessage(heldUntil)),
+      );
     }
     try {
       await checkSharedEmailAliasRoutable(db, context.env, access.project.slug, alias);
     } catch (error) {
-      if (error instanceof EmailOperationError) {
-        return context.json({ error: error.message }, error.status as ContentfulStatusCode);
-      }
-      throw error;
+      return emailOperationErrorResponse(context, error, 'email_alias_not_routable');
     }
     let saved: boolean;
     try {
@@ -674,23 +660,23 @@ const app = new Hono<ApiEnv>()
     } catch (error) {
       // The trigger and unique index refuse a name another project claimed meanwhile.
       if (hasSqlState(error, '23505')) {
-        return context.json({ error: 'this name is already taken' }, 409);
+        return emailAliasTaken(context);
       }
       throw error;
     }
     if (!saved && (await getProject(db, projectId))?.email_alias !== alias) {
-      return context.json({ error: 'the project changed; reload it and try again' }, 409);
+      return apiError(
+        context,
+        409,
+        'project_changed',
+        'The project changed. Reload it and try again.',
+      );
     }
-    return aliasResponse(context, alias);
+    return aliasResponse(context, projectId, senderDomain, alias);
   })
 
-  .get('/:id/email/domains', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-
+  .get('/:id/email/domains', projectAccess('read'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     const rows = await context
       .get('db')
       .select()
@@ -708,8 +694,7 @@ const app = new Hono<ApiEnv>()
     );
   })
 
-  .post('/:id/email/domains', async (context) => {
-    const projectId = context.req.param('id');
+  .post('/:id/email/domains', projectAccess('settings'), async (context) => {
     let body: {
       domain?: unknown;
       refreshToken?: unknown;
@@ -719,19 +704,17 @@ const app = new Hono<ApiEnv>()
     try {
       body = await context.req.json();
     } catch {
-      return context.json({ error: 'invalid domain' }, 400);
+      return apiError(context, 400, 'invalid_json', 'The request body is not valid JSON.');
     }
     if (body.refreshToken !== undefined) {
-      return context.json(
-        { error: 'OAuth grants are not supported; use a scoped Cloudflare API token' },
+      return apiError(
+        context,
         400,
+        'oauth_grant_unsupported',
+        'OAuth grants are not supported. Use a scoped Cloudflare API token.',
       );
     }
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
-    return addEmailDomainForProject(context, access.project, {
+    return addEmailDomainForProject(context, context.get('projectAccess').project, {
       domain: typeof body.domain === 'string' ? body.domain : '',
       apiToken: typeof body.apiToken === 'string' ? body.apiToken : undefined,
       attemptId: body.attemptId,
@@ -739,39 +722,30 @@ const app = new Hono<ApiEnv>()
     });
   })
 
-  .get('/:id/email/operations/:operationId', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    return getEmailOperationForProject(context, access.project, context.req.param('operationId'));
-  })
-
-  .get('/:id/email/domains/:domain', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    return getEmailDomainStatusForProject(context, access.project, context.req.param('domain'));
-  })
-
-  .post('/:id/email/domains/:domain/rotate-secret', async (context) => {
-    const access = await requireProjectRouteCapability(
+  .get('/:id/email/operations/:operationId', projectAccess('read'), async (context) => {
+    return getEmailOperationForProject(
       context,
-      context.req.param('id'),
-      'settings',
+      context.get('projectAccess').project,
+      context.req.param('operationId'),
     );
-    if (access instanceof Response) {
-      return access;
-    }
+  })
+
+  .get('/:id/email/domains/:domain', projectAccess('read'), async (context) => {
+    return getEmailDomainStatusForProject(
+      context,
+      context.get('projectAccess').project,
+      context.req.param('domain'),
+    );
+  })
+
+  .post('/:id/email/domains/:domain/rotate-secret', projectAccess('settings'), async (context) => {
     let attemptId: string | undefined;
     if (context.req.header('content-type')?.includes('application/json')) {
       let body: { attemptId?: unknown };
       try {
         body = await context.req.json();
       } catch {
-        return context.json({ error: 'invalid JSON' }, 400);
+        return apiError(context, 400, 'invalid_json', 'The request body is not valid JSON.');
       }
       if (
         body.attemptId !== undefined &&
@@ -779,37 +753,37 @@ const app = new Hono<ApiEnv>()
           body.attemptId.length < 1 ||
           body.attemptId.length > 128)
       ) {
-        return context.json({ error: 'invalid attemptId' }, 400);
+        return apiError(
+          context,
+          400,
+          'invalid_attempt_id',
+          'The attemptId must be a string of 1 to 128 characters.',
+        );
       }
       attemptId = body.attemptId;
     }
     return rotateEmailIngressSecretForProject(
       context,
-      access.project,
+      context.get('projectAccess').project,
       context.req.param('domain'),
       'owner',
       attemptId,
     );
   })
 
-  .post('/:id/email/domains/:domain/sync', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
-    return syncEmailDomainForProject(context, access.project, context.req.param('domain'), 'owner');
+  .post('/:id/email/domains/:domain/sync', projectAccess('settings'), async (context) => {
+    return syncEmailDomainForProject(
+      context,
+      context.get('projectAccess').project,
+      context.req.param('domain'),
+      'owner',
+    );
   })
 
-  .delete('/:id/email/domains/:domain', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .delete('/:id/email/domains/:domain', projectAccess('settings'), async (context) => {
     return removeEmailDomainForProject(
       context,
-      access.project,
+      context.get('projectAccess').project,
       context.req.param('domain'),
       'owner',
     );
@@ -832,13 +806,13 @@ export function parseCounter(raw: string | null): number {
  * Answer for a saved alias. Creates the alias rule now when the project
  * already receives mail; the scheduled repair retries a failure.
  */
-async function aliasResponse(context: Context<ApiEnv>, alias: string): Promise<Response> {
+async function aliasResponse(
+  context: Context<ApiEnv>,
+  projectId: string,
+  senderDomain: string,
+  alias: string,
+): Promise<Response> {
   const db = context.get('db');
-  const projectId = context.req.param('id');
-  const senderDomain = context.env.EMAIL_SENDER_DOMAIN;
-  if (!projectId || !senderDomain) {
-    return context.json({ error: 'Shared email is unavailable' }, 404);
-  }
   try {
     await reconcileSharedEmailRecipient(db, context.env, projectId);
   } catch (error) {
@@ -849,6 +823,41 @@ async function aliasResponse(context: Context<ApiEnv>, alias: string): Promise<R
     address: `${alias}@${senderDomain.toLowerCase()}`,
     sharedInbound: await getSharedEmailRecipientReadiness(db, context.env, projectId),
   });
+}
+
+function projectDeleting(context: Context<ApiEnv>) {
+  return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+}
+
+function invalidEmailAddress(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    400,
+    'invalid_email_address',
+    `The address must be a valid email address of at most ${MAX_ADDRESS_LENGTH} characters.`,
+  );
+}
+
+function destinationRegisterFailed(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    502,
+    'email_destination_register_failed',
+    'The destination could not be registered with Cloudflare Email Routing. Try again.',
+  );
+}
+
+function destinationConflict(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    409,
+    'email_destination_conflict',
+    'The destination changed during the request. Try again.',
+  );
+}
+
+function emailAliasTaken(context: Context<ApiEnv>) {
+  return apiError(context, 409, 'email_alias_taken', 'This name is already taken.');
 }
 
 function isValidEmail(s: string): boolean {
@@ -1021,13 +1030,13 @@ async function checkAndIncrementAddRate(
   if (minute >= ADD_RATE_PER_MINUTE) {
     return {
       allowed: false,
-      message: `too many destination requests per minute (limit ${ADD_RATE_PER_MINUTE}); try again shortly`,
+      message: `Too many destination requests per minute (limit ${ADD_RATE_PER_MINUTE}). Try again shortly.`,
     };
   }
   if (day >= ADD_RATE_PER_DAY) {
     return {
       allowed: false,
-      message: `too many destination requests today (limit ${ADD_RATE_PER_DAY}); try again tomorrow`,
+      message: `Too many destination requests today (limit ${ADD_RATE_PER_DAY}). Try again tomorrow.`,
     };
   }
   await Promise.all([

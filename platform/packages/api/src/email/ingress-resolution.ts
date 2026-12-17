@@ -2,6 +2,7 @@ import { isRecord } from '@void/deploy-core';
 import { and, eq, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { constantTimeEqual, hmacVerifyState } from '../auth/hmac.ts';
 import type { ApiEnv } from '../env.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
@@ -23,7 +24,7 @@ import { getSharedEmailRecipientReadiness } from './shared-recipient-service.ts'
 const app = new Hono<ApiEnv>();
 app.use('*', async (context, next) => {
   if (!context.req.header('x-void-internal')) {
-    return context.json({ error: 'forbidden' }, 403);
+    return invalidInternalSignature(context);
   }
   await next();
 });
@@ -35,6 +36,53 @@ async function verifyInternalSignature(context: Context<ApiEnv>, signed: string)
     !!auth &&
     (await hmacVerifyState(signed, auth, context.env.EMAIL_SIGNING_SECRET))
   );
+}
+
+function invalidInternalSignature<ErrorContext extends Context<ApiEnv>>(context: ErrorContext) {
+  return apiError(
+    context,
+    403,
+    'invalid_internal_signature',
+    'Internal email requests must carry a valid platform signature.',
+  );
+}
+
+function ingressIdentityMismatch(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    403,
+    'ingress_identity_mismatch',
+    'The ingress identity does not match this email domain.',
+  );
+}
+
+/** Answers for a request body that could not be read. */
+export function internalBodyErrorResponse(context: Context<ApiEnv>, error: unknown) {
+  return error instanceof EmailInternalBodyError
+    ? apiError(context, error.status, error.code, error.message)
+    : apiError(context, 400, 'invalid_request', 'The request body could not be read.');
+}
+
+function ingressIdentityUnavailable(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    503,
+    'email_ingress_identity_unavailable',
+    'The ingress identity could not be read. Retry shortly.',
+  );
+}
+
+function sharedRecipientNotFound(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    404,
+    'shared_recipient_not_found',
+    'No active project uses this shared email address.',
+  );
+}
+
+function projectUnavailable(context: Context<ApiEnv>) {
+  return apiError(context, 404, 'project_not_found', 'The project is not active.');
 }
 
 function isIngressField<Value>(value: Value): value is Value & string {
@@ -63,9 +111,7 @@ app.post('/probe-ingress', async (context) => {
   try {
     body = await readBoundedInternalJson(context.req.raw, 2048);
   } catch (error) {
-    return error instanceof EmailInternalBodyError
-      ? context.json({ error: error.message }, error.status)
-      : context.json({ error: 'invalid body' }, 400);
+    return internalBodyErrorResponse(context, error);
   }
   const { accountId, zoneId, ingressName, secret } = body;
   if (
@@ -74,11 +120,16 @@ app.post('/probe-ingress', async (context) => {
     !isIngressField(ingressName) ||
     !isIngressField(secret)
   ) {
-    return context.json({ error: 'invalid probe' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_ingress_probe',
+      'The probe needs accountId, zoneId, ingressName and secret.',
+    );
   }
   const signed = `email-probe-v1\n${accountId}\n${zoneId}\n${ingressName}`;
   if (!(await verifyInternalSignature(context, signed))) {
-    return context.json({ error: 'forbidden' }, 403);
+    return invalidInternalSignature(context);
   }
   const connection = (
     await context
@@ -96,7 +147,12 @@ app.post('/probe-ingress', async (context) => {
       .limit(1)
   )[0];
   if (!connection) {
-    return context.json({ error: 'ingress unavailable' }, 404);
+    return apiError(
+      context,
+      404,
+      'email_ingress_not_found',
+      'No email zone connection uses this ingress.',
+    );
   }
   let accepted: boolean;
   try {
@@ -108,10 +164,10 @@ app.post('/probe-ingress', async (context) => {
       );
     }
   } catch {
-    return context.json({ error: 'ingress identity unavailable' }, 503);
+    return ingressIdentityUnavailable(context);
   }
   if (!accepted) {
-    return context.json({ error: 'forbidden' }, 403);
+    return ingressIdentityMismatch(context);
   }
   return context.body(null, 204);
 });
@@ -123,9 +179,7 @@ app.post('/resolve-ingress', async (context) => {
   try {
     body = await readBoundedInternalJson(context.req.raw, 4096);
   } catch (error) {
-    return error instanceof EmailInternalBodyError
-      ? context.json({ error: error.message }, error.status)
-      : context.json({ error: 'invalid body' }, 400);
+    return internalBodyErrorResponse(context, error);
   }
   const { accountId, zoneId, ingressName, to, secret } = body;
   const credential =
@@ -141,12 +195,17 @@ app.post('/resolve-ingress', async (context) => {
     !isIngressField(to) ||
     !credential
   ) {
-    return context.json({ error: 'invalid ingress identity' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_ingress_identity',
+      'The request needs accountId, zoneId, ingressName, to and a secret or native flag.',
+    );
   }
   const recipient = to.toLowerCase();
   const signed = `email-ingress-v1\n${accountId}\n${zoneId}\n${ingressName}\n${recipient}`;
   if (!(await verifyInternalSignature(context, signed))) {
-    return context.json({ error: 'forbidden' }, 403);
+    return invalidInternalSignature(context);
   }
   const db = context.get('db');
   const resolved = await resolveEmailIngress(db, {
@@ -157,7 +216,12 @@ app.post('/resolve-ingress', async (context) => {
     recipient,
   });
   if (!resolved) {
-    return context.json({ error: 'unregistered or disabled email domain' }, 404);
+    return apiError(
+      context,
+      404,
+      'email_domain_not_found',
+      'The email domain is unregistered or disabled.',
+    );
   }
   const route = resolved.route;
   if (credential.native) {
@@ -171,13 +235,13 @@ app.post('/resolve-ingress', async (context) => {
       context.env.EMAIL_SHARED_ZONE_ID !== zoneId ||
       context.env.EMAIL_SHARED_INGRESS_NAME !== ingressName
     ) {
-      return context.json({ error: 'forbidden' }, 403);
+      return ingressIdentityMismatch(context);
     }
     if (
       route.addressing === 'shared' &&
       route.domain !== context.env.EMAIL_SENDER_DOMAIN?.toLowerCase()
     ) {
-      return context.json({ error: 'forbidden' }, 403);
+      return ingressIdentityMismatch(context);
     }
   } else {
     const { secret: ingressSecret } = credential;
@@ -185,7 +249,7 @@ app.post('/resolve-ingress', async (context) => {
     try {
       expected = await readConnectionSecret(context.env, resolved.connection);
     } catch {
-      return context.json({ error: 'ingress identity unavailable' }, 503);
+      return ingressIdentityUnavailable(context);
     }
     let authorized = constantTimeEqual(expected, ingressSecret);
     if (!authorized && resolved.connection.staged_secret_generation !== null) {
@@ -195,7 +259,12 @@ app.post('/resolve-ingress', async (context) => {
           ingressSecret,
         );
       } catch {
-        return context.json({ error: 'staged ingress identity unavailable' }, 503);
+        return apiError(
+          context,
+          503,
+          'email_ingress_identity_unavailable',
+          'The staged ingress identity could not be read. Retry shortly.',
+        );
       }
     }
     if (
@@ -210,7 +279,7 @@ app.post('/resolve-ingress', async (context) => {
       );
     }
     if (!authorized) {
-      return context.json({ error: 'forbidden' }, 403);
+      return ingressIdentityMismatch(context);
     }
   }
   let projectId = route.project_id;
@@ -222,7 +291,7 @@ app.post('/resolve-ingress', async (context) => {
     const local = recipient.slice(0, recipient.lastIndexOf('@'));
     const namePart = local.split('+', 1)[0];
     if (!namePart) {
-      return context.json({ error: 'unknown shared recipient' }, 404);
+      return sharedRecipientNotFound(context);
     }
     // Slugs and aliases share one namespace, so at most one project matches.
     const project = (
@@ -238,7 +307,7 @@ app.post('/resolve-ingress', async (context) => {
         .limit(1)
     )[0];
     if (!project) {
-      return context.json({ error: 'unknown shared recipient' }, 404);
+      return sharedRecipientNotFound(context);
     }
     projectId = project.id;
     slug = project.slug;
@@ -248,11 +317,16 @@ app.post('/resolve-ingress', async (context) => {
       (await getSharedEmailRecipientReadiness(db, context.env, projectId, false, namePart))
         ?.status !== 'ready'
     ) {
-      return context.json({ error: 'shared recipient routing is not ready' }, 503);
+      return apiError(
+        context,
+        503,
+        'shared_recipient_not_ready',
+        'Shared recipient routing is not ready.',
+      );
     }
   } else {
     if (!projectId) {
-      return context.json({ error: 'project unavailable' }, 404);
+      return projectUnavailable(context);
     }
     const project = (
       await db
@@ -262,12 +336,12 @@ app.post('/resolve-ingress', async (context) => {
         .limit(1)
     )[0];
     if (!project || project.status !== 'active') {
-      return context.json({ error: 'project unavailable' }, 404);
+      return projectUnavailable(context);
     }
     slug = project.slug;
   }
   if (!projectId) {
-    return context.json({ error: 'project unavailable' }, 404);
+    return projectUnavailable(context);
   }
   const authority = (
     await db
@@ -290,11 +364,11 @@ app.post('/resolve-ingress', async (context) => {
     authority.suspendedReason ||
     authority.emailSuspendedAt
   ) {
-    return context.json({ error: 'project email is suspended' }, 403);
+    return apiError(context, 403, 'project_email_suspended', 'Project email is suspended.');
   }
   const deploymentId = authority.activeDeploymentId;
   if (!deploymentId) {
-    return context.json({ error: 'project has no deployment' }, 409);
+    return apiError(context, 409, 'no_active_deployment', 'The project has no active deployment.');
   }
   const deployment = (
     await db
@@ -305,9 +379,11 @@ app.post('/resolve-ingress', async (context) => {
   )[0];
   const manifestLimits = readEmailDeploymentLimits(deployment?.manifest);
   if (deployment?.status !== 'live' || !manifestLimits) {
-    return context.json(
-      { error: 'active deployment does not support email gateway protocol' },
+    return apiError(
+      context,
       409,
+      'email_protocol_unsupported',
+      'The active deployment does not support the email gateway protocol.',
     );
   }
   const limits = computeDispatchLimits(await resolvePlanLimits(db, authority.plan), manifestLimits);

@@ -1,17 +1,15 @@
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { runRevalidate } from '../revalidate-core.ts';
 import { requireProjectRouteCapability } from './project-access.ts';
 
 const app = new Hono<ApiEnv>();
 
-app.post('/:id/revalidate', async (context) => {
-  const projectId = context.req.param('id');
-  const access = await requireProjectRouteCapability(context, projectId, 'deploy');
-  if (access instanceof Response) {
-    return access;
-  }
+app.post('/:id/revalidate', projectAccess('deploy'), async (context) => {
+  const projectId = context.get('projectAccess').project.id;
 
   const body = await context.req.json<{ paths?: Array<string>; all?: boolean }>();
   return context.get('db').transaction(async (tx) => {
@@ -25,7 +23,7 @@ app.post('/:id/revalidate', async (context) => {
       return lockedAccess;
     }
     if (lockedAccess.project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
     }
     return runRevalidate(context, projectId, lockedAccess.project, body, tx);
   });

@@ -1,4 +1,6 @@
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { deployTokenTtlSecondsForBuildMinutes, signDeployToken } from '../auth/deploy-token.ts';
 import {
   createGithubActionsBuildWithinLimit,
@@ -46,6 +48,48 @@ function workflowPathForRepo(workflowRef: string, repository: string): string | 
   return at === -1 ? afterRepo : afterRepo.slice(0, at);
 }
 
+/** GitHub always mints these claims for Actions; a token without one cannot deploy. */
+function oidcClaimMissing(context: Context, claim: string) {
+  return apiError(
+    context,
+    401,
+    'oidc_token_claim_missing',
+    `The GitHub Actions OIDC token has no ${claim} claim.`,
+  );
+}
+
+function projectOwnerNotFound(context: Context) {
+  return apiError(context, 401, 'project_owner_not_found', 'The project owner no longer exists.');
+}
+
+function projectOwnerSuspended(context: Context) {
+  return apiError(
+    context,
+    403,
+    'project_owner_suspended',
+    PROJECT_PERMISSION_MESSAGES['owner-suspended'],
+  );
+}
+
+/** GitHub could not confirm the branch head, so the workflow may retry. */
+function branchHeadCheckFailed(context: Context) {
+  return apiError(
+    context,
+    503,
+    'branch_head_check_failed',
+    'GitHub could not confirm the branch head. Retry the workflow.',
+  );
+}
+
+function commitNotBranchHead(context: Context, sha: string, branch: string) {
+  return apiError(
+    context,
+    409,
+    'oidc_commit_not_branch_head',
+    `Commit ${sha.slice(0, 7)} is not the current head of branch "${branch}", so it cannot deploy.`,
+  );
+}
+
 // POST /auth/github-oidc — GitHub Actions OIDC token exchange. PUBLIC: the
 // OIDC token (verified against GitHub's JWKS) is the authentication.
 //
@@ -55,10 +99,11 @@ function workflowPathForRepo(workflowRef: string, repository: string): string | 
 //     sized to the owner's plan build timeout + margin (so a long build can't
 //     expire it mid-deploy). The workflow exports it as VOID_TOKEN and runs
 //     `void deploy --project <slug>`.
-// Errors:
-//   503 { error } — GitHub App not configured in this environment.
-//   400 { error } — missing/invalid body.
-//   401 { error } — OIDC token invalid/expired, or no usable connection.
+// Errors are { error: code, message }:
+//   503 github_app_not_configured — GitHub App not configured in this environment.
+//   400 invalid_json / invalid_request — missing or invalid body.
+//   401 — OIDC token invalid/expired, or no usable connection.
+//   409 / 503 — the commit is stale, or GitHub could not confirm the branch head.
 //
 // Returns 503 (inert) when GitHub App secrets are unset so the endpoint is
 // safe to mount in prod before the App exists.
@@ -69,18 +114,23 @@ app.post('/github-oidc', async (context) => {
     typeof context.env.GITHUB_APP_PRIVATE_KEY !== 'string' ||
     context.env.GITHUB_APP_PRIVATE_KEY === ''
   ) {
-    return context.json({ error: 'github app not configured' }, 503);
+    return apiError(
+      context,
+      503,
+      'github_app_not_configured',
+      'GitHub Actions deploys are unavailable because this platform has no GitHub App configured.',
+    );
   }
 
   let body: { oidcToken?: unknown; project?: unknown };
   try {
     body = await context.req.json<{ oidcToken?: unknown; project?: unknown }>();
   } catch {
-    return context.json({ error: 'invalid body' }, 400);
+    return apiError(context, 400, 'invalid_json', 'The request body must be JSON.');
   }
 
   if (typeof body.oidcToken !== 'string' || body.oidcToken === '') {
-    return context.json({ error: 'oidcToken is required' }, 400);
+    return apiError(context, 400, 'invalid_request', 'The oidcToken field is required.');
   }
   const projectSlug = typeof body.project === 'string' ? body.project : undefined;
 
@@ -89,34 +139,44 @@ app.post('/github-oidc', async (context) => {
   // can't be replayed here.
   const claims = await verifyGithubOidcToken(body.oidcToken, { audience: 'void' });
   if (!claims) {
-    return context.json({ error: 'invalid or expired oidc token' }, 401);
+    return apiError(
+      context,
+      401,
+      'oidc_token_invalid',
+      'The GitHub Actions OIDC token is invalid or expired.',
+    );
   }
 
   // The claims we rely on for routing/identity must be present non-empty
   // strings. GitHub always mints these for an Actions OIDC token; a token
   // missing them is malformed and must not authorize a deploy.
   if (typeof claims.repository_id !== 'string' || claims.repository_id === '') {
-    return context.json({ error: 'oidc token missing repository_id' }, 401);
+    return oidcClaimMissing(context, 'repository_id');
   }
   if (typeof claims.repository_owner_id !== 'string' || claims.repository_owner_id === '') {
-    return context.json({ error: 'oidc token missing repository_owner_id' }, 401);
+    return oidcClaimMissing(context, 'repository_owner_id');
   }
   if (typeof claims.run_attempt !== 'string' || claims.run_attempt === '') {
-    return context.json({ error: 'oidc token missing run_attempt' }, 401);
+    return oidcClaimMissing(context, 'run_attempt');
   }
   const workflowRef =
     typeof claims.job_workflow_ref === 'string' && claims.job_workflow_ref !== ''
       ? claims.job_workflow_ref
       : claims.workflow_ref;
   if (typeof workflowRef !== 'string' || workflowRef === '') {
-    return context.json({ error: 'oidc token missing workflow_ref' }, 401);
+    return oidcClaimMissing(context, 'workflow_ref');
   }
 
   // Only an allowlisted trigger event may mint a deploy token (see
   // ALLOWED_OIDC_EVENTS). Rejects PR-family events whose BASE-context claims
   // would otherwise pass the branch + freshness gates before any DB/GitHub work.
   if (typeof claims.event_name !== 'string' || !ALLOWED_OIDC_EVENTS.has(claims.event_name)) {
-    return context.json({ error: 'oidc token event is not an allowed deploy trigger' }, 401);
+    return apiError(
+      context,
+      401,
+      'oidc_event_not_allowed',
+      'Only push and workflow_dispatch workflow runs can deploy.',
+    );
   }
 
   const db = context.get('db');
@@ -126,9 +186,11 @@ app.post('/github-oidc', async (context) => {
     claims.repository_owner_id,
   );
   if (connections.length === 0) {
-    return context.json(
-      { error: 'no authorized github actions connection for repository; reconnect the repository' },
+    return apiError(
+      context,
       401,
+      'github_actions_connection_not_found',
+      'No project is connected to this repository for GitHub Actions deploys. Reconnect the repository.',
     );
   }
 
@@ -141,22 +203,22 @@ app.post('/github-oidc', async (context) => {
   if (projectSlug !== undefined) {
     connection = connections.find((c) => c.project_slug === projectSlug);
     if (!connection) {
-      return context.json({ error: 'project does not match connection' }, 401);
+      return apiError(
+        context,
+        401,
+        'github_actions_project_mismatch',
+        `Project "${projectSlug}" is not connected to this repository for GitHub Actions deploys.`,
+      );
     }
   } else if (connections.length === 1) {
     connection = connections[0];
   } else {
-    return context.json(
-      { error: 'multiple projects connected to repository; specify --project' },
+    return apiError(
+      context,
       401,
+      'github_actions_project_ambiguous',
+      'Multiple projects are connected to this repository. Pass --project to choose one.',
     );
-  }
-
-  // Defense in depth: the helper already filters on build_executor, but assert it
-  // here so a future query change can't silently authorize a container connection
-  // through the OIDC path.
-  if (connection.build_executor !== 'github_actions') {
-    return context.json({ error: 'connection is not configured for github actions' }, 401);
   }
 
   // Bind the deploy token to the connection's authorized workflow file
@@ -172,18 +234,20 @@ app.post('/github-oidc', async (context) => {
   // is already verified and keyed on the verified repo id).
   const tokenWorkflowPath = workflowPathForRepo(workflowRef, claims.repository);
   if (tokenWorkflowPath !== connection.workflow_path) {
-    return context.json({ error: 'oidc token is not from the void deploy workflow' }, 401);
+    return apiError(
+      context,
+      401,
+      'oidc_workflow_not_authorized',
+      `Only the workflow at ${connection.workflow_path} can deploy this project.`,
+    );
   }
 
   const user = await getUser(db, connection.user_id);
   if (!user) {
-    return context.json({ error: 'connection owner not found' }, 401);
+    return projectOwnerNotFound(context);
   }
   if (isAdminSuspended(user.suspended_reason)) {
-    return context.json(
-      { error: 'project owner suspended', message: PROJECT_PERMISSION_MESSAGES['owner-suspended'] },
-      403,
-    );
+    return projectOwnerSuspended(context);
   }
 
   // Only branch pushes to the connected branch may mint a deploy token. This
@@ -195,14 +259,24 @@ app.post('/github-oidc', async (context) => {
   // before `.startsWith`/`.slice` so it returns the controlled 401 used for
   // every other malformed claim rather than throwing into a global 500.
   if (typeof claims.ref !== 'string' || claims.ref === '') {
-    return context.json({ error: 'oidc token missing ref' }, 401);
+    return oidcClaimMissing(context, 'ref');
   }
   if (!claims.ref.startsWith('refs/heads/')) {
-    return context.json({ error: 'oidc ref is not a branch' }, 401);
+    return apiError(
+      context,
+      401,
+      'oidc_ref_not_branch',
+      `Only branch pushes can deploy, and ${claims.ref} is not a branch.`,
+    );
   }
   const branch = claims.ref.slice('refs/heads/'.length);
   if (branch !== connection.branch) {
-    return context.json({ error: 'oidc ref does not match connected branch' }, 401);
+    return apiError(
+      context,
+      401,
+      'oidc_branch_mismatch',
+      `This project deploys from branch "${connection.branch}", not "${branch}".`,
+    );
   }
 
   // Fail-closed stale-SHA guard for the auto-deploy path. Proceed ONLY when the
@@ -224,10 +298,10 @@ app.post('/github-oidc', async (context) => {
     branch,
   );
   if (headComparison === null) {
-    return context.json({ error: 'unable to verify branch head; retry' }, 503);
+    return branchHeadCheckFailed(context);
   }
   if (headComparison !== 'identical') {
-    return context.json({ error: 'oidc sha is not the current branch head' }, 409);
+    return commitNotBranchHead(context, claims.sha, branch);
   }
 
   // Fail-closed live revocation check. The GitHub Actions path mints no
@@ -240,13 +314,28 @@ app.post('/github-oidc', async (context) => {
   // repository_owner_id` check already in `getGitHubActionsConnectionsByRepo`.
   const liveInstall = await getRepoInstallation(context.env, claims.repository);
   if (!liveInstall) {
-    return context.json({ error: 'github app is not installed on this repository' }, 401);
+    return apiError(
+      context,
+      401,
+      'github_app_not_installed',
+      'The GitHub App is not installed on this repository.',
+    );
   }
   if (liveInstall.installationId !== connection.installation_id) {
-    return context.json({ error: 'repository is not covered by this installation' }, 401);
+    return apiError(
+      context,
+      401,
+      'github_installation_mismatch',
+      'This repository is not covered by the GitHub App installation the project is connected through.',
+    );
   }
   if (liveInstall.accountId !== claims.repository_owner_id) {
-    return context.json({ error: 'repository owner does not match installation' }, 401);
+    return apiError(
+      context,
+      401,
+      'github_installation_owner_mismatch',
+      'The repository owner does not match the GitHub App installation.',
+    );
   }
 
   // Acquire the build slot and create the `building` row atomically. A workflow
@@ -286,45 +375,72 @@ app.post('/github-oidc', async (context) => {
     expectedWorkflowPath: tokenWorkflowPath,
   });
   if (result.outcome === 'limit-exceeded') {
-    return context.json({ error: 'concurrent build limit reached' }, 429);
+    return apiError(
+      context,
+      429,
+      'concurrent_build_limit_reached',
+      "The project owner's plan has reached its concurrent build limit. Wait for a running build to finish, then retry.",
+    );
   }
   if (result.outcome === 'install-revoked') {
     // A revocation (App suspend/uninstall or repo removal) committed between the
     // resolver/live-install checks and this tx; do not mint a token for a repo
     // the App no longer covers. 401 matches the route's other live-install rejects.
-    return context.json({ error: 'github app is no longer installed on this repository' }, 401);
+    return apiError(
+      context,
+      401,
+      'github_app_not_installed',
+      'The GitHub App is no longer installed on this repository.',
+    );
   }
   if (result.outcome === 'connection-removed') {
     // The connection was disconnected concurrently with this exchange; do not
     // mint a token for a repo that is no longer connected.
-    return context.json({ error: 'github connection was removed' }, 409);
+    return apiError(
+      context,
+      409,
+      'github_connection_removed',
+      'The GitHub connection was removed while the deploy was starting.',
+    );
   }
   if (result.outcome === 'connection-replaced') {
     // The connection was disconnected and reconnected to a DIFFERENT repo between
     // resolution and this tx (same branch/executor, fresh id); do not mint a token
     // for a project now bound to a different repo. 409: a concurrent config change.
-    return context.json({ error: 'github connection was replaced' }, 409);
+    return apiError(
+      context,
+      409,
+      'github_connection_replaced',
+      'The project was connected to a different repository while the deploy was starting.',
+    );
   }
   if (result.outcome === 'branch-mismatch') {
-    return context.json({ error: 'connected branch changed concurrently' }, 409);
+    return apiError(
+      context,
+      409,
+      'github_branch_changed',
+      "The project's connected branch changed while the deploy was starting.",
+    );
   }
   if (result.outcome === 'workflow-mismatch') {
     // The workflow_path was re-pinned between the pre-tx gate and this locked
     // re-read; the token's workflow is no longer the authorized one. Do not mint.
     // 409: a concurrent config change, same class as branch-mismatch above.
-    return context.json({ error: 'authorized workflow changed concurrently' }, 409);
+    return apiError(
+      context,
+      409,
+      'github_workflow_changed',
+      "The project's authorized deploy workflow changed while the deploy was starting.",
+    );
   }
   if (result.outcome === 'project-deleting') {
     // The project is being torn down (or already gone) concurrently with this
     // exchange; do not mint a deploy token for a deleting project. 409: a
     // concurrent lifecycle change, same class as the other concurrency rejects.
-    return context.json({ error: 'project is being deleted' }, 409);
+    return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
   }
   if (result.outcome === 'owner-suspended') {
-    return context.json(
-      { error: 'project owner suspended', message: PROJECT_PERMISSION_MESSAGES['owner-suspended'] },
-      403,
-    );
+    return projectOwnerSuspended(context);
   }
   const build = result.build;
   // The build helper re-reads and locks the project, so `build.user_id` is the
@@ -337,7 +453,7 @@ app.post('/github-oidc', async (context) => {
       error: 'project owner no longer exists',
       completedAt: new Date().toISOString(),
     });
-    return context.json({ error: 'connection owner not found' }, 401);
+    return projectOwnerNotFound(context);
   }
 
   // Post-create freshness re-check, closing the compare→insert TOCTOU: a newer
@@ -368,9 +484,9 @@ app.post('/github-oidc', async (context) => {
     if (headRecheck === null) {
       // Mirror the pre-check's null stance: unverifiable is retryable, not a
       // hard reject (the cancelled row above does not block the retry).
-      return context.json({ error: 'unable to verify branch head; retry' }, 503);
+      return branchHeadCheckFailed(context);
     }
-    return context.json({ error: 'oidc sha is not the current branch head' }, 409);
+    return commitNotBranchHead(context, claims.sha, branch);
   }
 
   // Best-effort: create the executor-agnostic "Void Build" GitHub Check Run so

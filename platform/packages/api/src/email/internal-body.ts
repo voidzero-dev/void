@@ -1,11 +1,20 @@
 import { isRecord } from '@void/deploy-core';
 
+const INTERNAL_BODY_ERROR_CODES = {
+  400: 'invalid_request',
+  408: 'request_timeout',
+  413: 'request_too_large',
+} as const;
+
 export class EmailInternalBodyError extends Error {
+  readonly code: (typeof INTERNAL_BODY_ERROR_CODES)[400 | 408 | 413];
+
   constructor(
     readonly status: 400 | 408 | 413,
     message: string,
   ) {
     super(message);
+    this.code = INTERNAL_BODY_ERROR_CODES[status];
   }
 }
 
@@ -16,11 +25,11 @@ export async function readBoundedInternalJson(
 ): Promise<Record<string, unknown>> {
   const length = Number(request.headers.get('content-length'));
   if (Number.isFinite(length) && length > maxBytes) {
-    throw new EmailInternalBodyError(413, 'body too large');
+    throw new EmailInternalBodyError(413, 'The request body is too large.');
   }
   const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = request.body?.getReader();
   if (!reader) {
-    throw new EmailInternalBodyError(400, 'invalid body');
+    throw new EmailInternalBodyError(400, 'The request body is not a JSON object.');
   }
   const chunks: Array<Uint8Array> = [];
   let size = 0,
@@ -33,7 +42,7 @@ export async function readBoundedInternalJson(
     for (;;) {
       const { done, value } = await reader.read();
       if (timedOut) {
-        throw new EmailInternalBodyError(408, 'body timed out');
+        throw new EmailInternalBodyError(408, 'The request body timed out.');
       }
       if (done) {
         break;
@@ -41,13 +50,13 @@ export async function readBoundedInternalJson(
       size += value.byteLength;
       if (size > maxBytes) {
         await reader.cancel();
-        throw new EmailInternalBodyError(413, 'body too large');
+        throw new EmailInternalBodyError(413, 'The request body is too large.');
       }
       chunks.push(value);
     }
   } catch (error) {
     if (timedOut) {
-      throw new EmailInternalBodyError(408, 'body timed out');
+      throw new EmailInternalBodyError(408, 'The request body timed out.');
     }
     throw error;
   } finally {
@@ -64,10 +73,10 @@ export async function readBoundedInternalJson(
   try {
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
-    throw new EmailInternalBodyError(400, 'invalid body');
+    throw new EmailInternalBodyError(400, 'The request body is not a JSON object.');
   }
   if (!isRecord(body)) {
-    throw new EmailInternalBodyError(400, 'invalid body');
+    throw new EmailInternalBodyError(400, 'The request body is not a JSON object.');
   }
   return body;
 }

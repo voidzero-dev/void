@@ -121,7 +121,8 @@ describe('POST /internal/resolve-worker/:projectId', () => {
     const response = await resolveWorker(project.id);
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'active deployment has no worker',
+      error: 'deployment_has_no_worker',
+      message: 'The active deployment serves static assets only and has no Worker.',
       deploymentId: deployment.id,
     });
   });
@@ -135,6 +136,9 @@ describe('POST /internal/resolve-worker/:projectId', () => {
 
     const response = await resolveWorker(project.id);
     expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'active deployment not found' });
+    expect(await response.json()).toEqual({
+      error: 'active_deployment_not_found',
+      message: expect.any(String),
+    });
   });
 });

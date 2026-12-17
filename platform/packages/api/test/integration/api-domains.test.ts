@@ -774,7 +774,7 @@ describe('POST /projects/:id/domains', () => {
     expect(res.status).toBe(500);
     expect(res.headers.get('content-type')).toContain('application/json');
     const body = await res.json<{ error: string }>();
-    expect(body.error).toBe('Internal Server Error');
+    expect(body.error).toBe('internal_error');
     // The raw exception message must NOT appear in the wire response.
     expect(JSON.stringify(body)).not.toContain('hunter2');
     expect(JSON.stringify(body)).not.toContain('postgres://');
@@ -812,7 +812,7 @@ describe('POST /projects/:id/domains', () => {
 
     expect(res.status).toBe(500);
     const body = await res.json<{ error: string }>();
-    expect(body.error).toBe('Internal Server Error');
+    expect(body.error).toBe('internal_error');
 
     // Still no orphan DB row.
     const [row] = await env.db
@@ -858,7 +858,7 @@ describe('POST /projects/:id/domains', () => {
 
     expect(res.status).toBe(500);
     const body = await res.json<{ error: string }>();
-    expect(body.error).toBe('Internal Server Error');
+    expect(body.error).toBe('internal_error');
     // CF auth text MUST NOT leak in the wire body.
     expect(JSON.stringify(body)).not.toContain('Authentication');
     expect(JSON.stringify(body)).not.toContain('under-scoped');

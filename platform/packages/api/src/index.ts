@@ -7,6 +7,7 @@ import {
 } from '@void/platform';
 import { eq, lt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { adminFateHandler } from './admin/fate/server.ts';
 import { adminAuthMiddleware } from './admin/middleware/auth.ts';
 import { adminCsrfMiddleware } from './admin/middleware/csrf.ts';
@@ -25,6 +26,7 @@ import { dashboardHandler, adminSystem } from './admin/routes/system.tsx';
 import adminUsers from './admin/routes/users.tsx';
 import adminZeroTrust from './admin/routes/zero-trust.tsx';
 import { sweepAiLogging } from './ai-logging-sweep.ts';
+import { apiError } from './api-error.ts';
 import { pendingAuthenticationSetup } from './auth/bootstrap.ts';
 import { readAuthSettings, readEnabledLoginConnections } from './auth/configuration.ts';
 import { purgeExpiredOAuthRequests } from './auth/oauth.ts';
@@ -201,6 +203,37 @@ function isSandboxDrainMaintenanceRequest(request: Request): boolean {
   );
 }
 
+/** An upgrade or repair pauses traffic until it commits. */
+function isPlatformMaintenance(env: ApiEnv['Bindings']): boolean {
+  return env.PLATFORM_TRAFFIC_STATE === 'staging' || env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain';
+}
+
+/** 503 while traffic is paused. `reason: 'maintenance'` tells clients an upgrade or repair will reopen it. */
+function platformDisabled<ErrorContext extends Context<ApiEnv>>(
+  context: ErrorContext,
+  maintenance: boolean,
+): Response {
+  return maintenance
+    ? apiError(
+        context,
+        503,
+        'platform_disabled',
+        'The platform is paused for an upgrade or repair. Retry when it finishes.',
+        { reason: 'maintenance' },
+      )
+    : apiError(
+        context,
+        503,
+        'platform_disabled',
+        'The platform is disabled. A platform administrator can run `void platform enable` to turn it back on.',
+      );
+}
+
+/** Installer-only routes answer callers without the probe credential as if they did not exist. */
+function installerRouteNotFound(context: Context<ApiEnv>): Response {
+  return apiError(context, 404, 'not_found', 'This platform endpoint does not exist.');
+}
+
 const app = new Hono<ApiEnv>()
   // No platform page is meant to be framed. Tenant apps can share a site with
   // the API (e.g. on workers.dev), so a framing page would get the admin cookie.
@@ -230,7 +263,12 @@ const app = new Hono<ApiEnv>()
   .onError((err, context) => {
     // Workers Logs can keep an error's stack without its message line.
     console.error('[api] unhandled error:', err.name, err.message, err);
-    return context.json({ error: 'Internal Server Error' }, 500);
+    return apiError(
+      context,
+      500,
+      'internal_error',
+      'The platform could not complete the request. Retry it; if it still fails, contact the platform administrator.',
+    );
   })
 
   // Lifecycle disablement lives in installation-owned KV, so it also gates
@@ -259,10 +297,7 @@ const app = new Hono<ApiEnv>()
       context.req.header('X-Void-Auth-Setup') &&
       context.req.method === 'POST' &&
       context.req.path === '/internal/platform/auth-initialize';
-    // An upgrade or repair pauses traffic until it commits.
-    const maintenance =
-      context.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
-      context.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain';
+    const maintenance = isPlatformMaintenance(context.env);
     const trafficPaused =
       maintenance ||
       !!(
@@ -295,12 +330,7 @@ const app = new Hono<ApiEnv>()
       }
       context.header('Cache-Control', 'no-store');
       context.header('Retry-After', '30');
-      return context.json(
-        maintenance
-          ? { error: 'Platform disabled', reason: 'maintenance' }
-          : { error: 'Platform disabled' },
-        503,
-      );
+      return platformDisabled(context, maintenance);
     }
     await next();
   })
@@ -339,7 +369,7 @@ const app = new Hono<ApiEnv>()
       !(await isAdministratorCallback(context))
     ) {
       context.header('Cache-Control', 'no-store');
-      return context.json({ error: 'Platform disabled' }, 503);
+      return platformDisabled(context, isPlatformMaintenance(context.env));
     }
     await next();
   })
@@ -442,7 +472,7 @@ const app = new Hono<ApiEnv>()
       !context.env.PLATFORM_INSTALLATION_ID ||
       !getPlatformCapabilities(context.env).email
     ) {
-      return context.json({ error: 'not found' }, 404);
+      return installerRouteNotFound(context);
     }
     let operationId: string | null = null;
     try {
@@ -516,7 +546,7 @@ const app = new Hono<ApiEnv>()
   })
   .get('/internal/platform/sandbox-drain', async (context) => {
     if (!hasInstallerProbe(context.req.raw, context.env)) {
-      return context.json({ error: 'not found' }, 404);
+      return installerRouteNotFound(context);
     }
     try {
       return context.json(await sandboxDrainStatus(context.get('db')));
@@ -535,7 +565,7 @@ const app = new Hono<ApiEnv>()
   })
   .get('/__void/platform/deployment-execution', async (context) => {
     if (!hasInstallerProbe(context.req.raw, context.env)) {
-      return context.json({ error: 'not found' }, 404);
+      return installerRouteNotFound(context);
     }
     return context.json(
       await deploymentExecutionStatus(context.get('db'), context.env.PLATFORM_INSTALLATION_ID),

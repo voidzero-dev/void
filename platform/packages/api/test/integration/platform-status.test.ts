@@ -152,7 +152,11 @@ it('keeps writes and other API routes gated while redirecting admin navigation t
       headers: { Origin: 'http://localhost' },
     });
     expect(write.status).toBe(503);
-    expect(await write.json()).toEqual({ error: 'Platform disabled', reason: 'maintenance' });
+    expect(await write.json()).toEqual({
+      error: 'platform_disabled',
+      message: 'The platform is paused for an upgrade or repair. Retry when it finishes.',
+      reason: 'maintenance',
+    });
   }
   expect((await request('/admin/health')).status).toBe(503);
   expect((await request('/auth/callback?state=not-admin&code=fixture')).status).toBe(503);
@@ -164,7 +168,10 @@ it('reports unavailable checkpoints without exposing database errors or inventin
   await env.db.execute(sql`DELETE FROM __void_platform_installation`);
   const response = await request('/admin/status.json');
   expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({ error: 'Platform status is temporarily unavailable' });
+  expect(await response.json()).toEqual({
+    error: 'platform_status_unavailable',
+    message: 'Platform status is temporarily unavailable.',
+  });
   const html = await (await request('/admin/status')).text();
   expect(html).toContain('Live status is unavailable');
   expect(html).toContain('Unknown');

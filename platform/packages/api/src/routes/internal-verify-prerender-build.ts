@@ -1,5 +1,7 @@
 import { and, eq, gt, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { ACTIVE_BUILD_STATUSES, getBuild, getUser } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProxyInternalAuth } from '../internal-proxy-auth.ts';
@@ -12,6 +14,15 @@ import { projectDeployCredentials, projects } from '../schema.ts';
 import { isAdminSuspended } from '../suspension.ts';
 
 const app = new Hono<ApiEnv>();
+
+function prerenderAuthorityInactive(context: Context<ApiEnv>): Response {
+  return apiError(
+    context,
+    403,
+    'prerender_authority_inactive',
+    'The account that issued the prerender credential can no longer deploy this project.',
+  );
+}
 
 /**
  * Authoritative check for prerender credentials. The binding proxy calls this
@@ -30,25 +41,25 @@ app.post('/:projectId', async (context) => {
     credentialId?: string;
   }>();
   if (!userId) {
-    return context.json({ error: 'userId required' }, 400);
+    return apiError(context, 400, 'invalid_request', 'Send the userId to verify.');
   }
 
   const db = context.get('db');
   const user = await getUser(db, userId);
   if (!user || isAdminSuspended(user.suspended_reason)) {
-    return context.json({ error: 'prerender authority is no longer active' }, 403);
+    return prerenderAuthorityInactive(context);
   }
   let access;
   try {
     access = await requireProjectCapability(db, projectId, userId, 'deploy');
   } catch (error) {
     if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-      return context.json({ error: 'prerender authority is no longer active' }, 403);
+      return prerenderAuthorityInactive(context);
     }
     throw error;
   }
   if (access.project.status === 'deleting') {
-    return context.json({ error: 'prerender authority is no longer active' }, 403);
+    return prerenderAuthorityInactive(context);
   }
 
   if (buildId) {
@@ -59,7 +70,7 @@ app.post('/:projectId', async (context) => {
       build.user_id !== userId ||
       !ACTIVE_BUILD_STATUSES.includes(build.status)
     ) {
-      return context.json({ error: 'build is no longer active' }, 403);
+      return apiError(context, 403, 'build_inactive', 'The build is no longer active.');
     }
   }
 
@@ -81,7 +92,12 @@ app.post('/:projectId', async (context) => {
       .limit(1)
       .then((rows) => rows[0]);
     if (!credential) {
-      return context.json({ error: 'credential is no longer active' }, 403);
+      return apiError(
+        context,
+        403,
+        'deploy_credential_inactive',
+        'The deploy credential is no longer active.',
+      );
     }
   }
 

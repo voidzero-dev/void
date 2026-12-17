@@ -138,7 +138,10 @@ describe('per-project token checks', () => {
     const forged = await loginJwtAsProjectToken();
     const response = await internalRequest('revalidate', forged.projectId, forged.token);
     expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({ error: 'invalid internal auth' });
+    expect(await response.json()).toEqual({
+      error: 'invalid_internal_auth',
+      message: expect.any(String),
+    });
   });
 
   it.each(['resolve-resource', 'resolve-worker', 'verify-prerender-build'])(
@@ -149,11 +152,17 @@ describe('per-project token checks', () => {
         'x-void-proxy-internal': forged.token,
       });
       expect(asProxy.status).toBe(403);
-      expect(await asProxy.json()).toEqual({ error: 'invalid internal auth' });
+      expect(await asProxy.json()).toEqual({
+        error: 'invalid_internal_auth',
+        message: expect.any(String),
+      });
 
       const asProject = await internalRequest(route, forged.projectId, forged.token);
       expect(asProject.status).toBe(401);
-      expect(await asProject.json()).toEqual({ error: 'missing internal auth' });
+      expect(await asProject.json()).toEqual({
+        error: 'internal_auth_required',
+        message: expect.any(String),
+      });
     },
   );
 
@@ -278,7 +287,10 @@ describe('project token generations', () => {
       { paths: ['/about'] },
     );
     expect(legacy.status).toBe(403);
-    expect(await legacy.json()).toEqual({ error: 'invalid internal auth' });
+    expect(await legacy.json()).toEqual({
+      error: 'invalid_internal_auth',
+      message: expect.any(String),
+    });
   });
 
   it('fails closed at /internal/revalidate when the floor is malformed', async () => {
@@ -291,7 +303,10 @@ describe('project token generations', () => {
       { paths: ['/about'] },
     );
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'project token state unavailable' });
+    expect(await response.json()).toEqual({
+      error: 'project_token_state_unavailable',
+      message: 'The project token state could not be read. Retry shortly.',
+    });
   });
 });
 
@@ -425,7 +440,10 @@ describe('proxy credential on the metadata routes', () => {
         bodies[route],
       );
       expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: 'invalid internal auth' });
+      expect(await response.json()).toEqual({
+        error: 'invalid_internal_auth',
+        message: expect.any(String),
+      });
     },
   );
 
@@ -447,7 +465,10 @@ describe('proxy credential on the metadata routes', () => {
         bodies[route],
       );
       expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: 'invalid internal auth' });
+      expect(await response.json()).toEqual({
+        error: 'invalid_internal_auth',
+        message: expect.any(String),
+      });
     },
   );
 
@@ -455,7 +476,10 @@ describe('proxy credential on the metadata routes', () => {
     const { project, bodies } = await liveProject();
     const missing = await internalRequest(route, project.id, {}, bodies[route]);
     expect(missing.status).toBe(401);
-    expect(await missing.json()).toEqual({ error: 'missing internal auth' });
+    expect(await missing.json()).toEqual({
+      error: 'internal_auth_required',
+      message: expect.any(String),
+    });
 
     const get = vi.spyOn(env.ROUTING, 'get');
     for (const token of [
@@ -464,7 +488,10 @@ describe('proxy credential on the metadata routes', () => {
     ]) {
       const projectToken = await internalRequest(route, project.id, token, bodies[route]);
       expect(projectToken.status).toBe(401);
-      expect(await projectToken.json()).toEqual({ error: 'missing internal auth' });
+      expect(await projectToken.json()).toEqual({
+        error: 'internal_auth_required',
+        message: expect.any(String),
+      });
     }
     expect(floorReads(get)).toEqual([]);
   });

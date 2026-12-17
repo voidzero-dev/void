@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { hmacVerifyState } from '../auth/hmac.ts';
 import {
   admitEmailAction,
@@ -11,23 +12,37 @@ import {
 } from '../email/admission.ts';
 import type { EmailReceiptRouteFence } from '../email/admission.ts';
 import type { EmailAdmissionInput } from '../email/admission.ts';
+import { emailErrorSentence } from '../email/domain-service.ts';
 import type { ApiEnv } from '../env.ts';
 
 const app = new Hono<ApiEnv>();
 
+function invalidInternalSignature<ErrorContext extends Context<ApiEnv>>(context: ErrorContext) {
+  return apiError(
+    context,
+    403,
+    'invalid_internal_signature',
+    'Internal email requests must carry a valid platform signature.',
+  );
+}
+
+function actionRequestTooLarge<ErrorContext extends Context<ApiEnv>>(context: ErrorContext) {
+  return apiError(context, 413, 'request_too_large', 'The action request is too large.');
+}
+
 app.use('*', async (context, next) => {
   const signature = context.req.header('x-void-internal');
   if (!signature) {
-    return context.json({ error: 'invalid internal auth' }, 403);
+    return invalidInternalSignature(context);
   }
   if (Number(context.req.header('content-length')) > 32_768) {
     void context.req.raw.body?.cancel().catch(() => {});
-    return context.json({ error: 'action request too large' }, 413);
+    return actionRequestTooLarge(context);
   }
   const reader: ReadableStreamDefaultReader<Uint8Array> | undefined =
     context.req.raw.body?.getReader();
   if (!reader) {
-    return context.json({ error: 'invalid body' }, 400);
+    return apiError(context, 400, 'invalid_request', 'The action request has no body.');
   }
   const chunks: Array<Uint8Array> = [];
   let size = 0;
@@ -55,13 +70,13 @@ app.use('*', async (context, next) => {
       size += value.byteLength;
       if (size > 32_768) {
         void reader.cancel().catch(() => {});
-        return context.json({ error: 'action request too large' }, 413);
+        return actionRequestTooLarge(context);
       }
       chunks.push(value);
     }
   } catch (error) {
     if (error instanceof Error && error.message === 'action request timed out') {
-      return context.json({ error: 'action request timed out' }, 408);
+      return apiError(context, 408, 'request_timeout', 'The action request timed out.');
     }
     throw error;
   } finally {
@@ -82,19 +97,19 @@ app.use('*', async (context, next) => {
   try {
     raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
   } catch {
-    return context.json({ error: 'invalid body' }, 400);
+    return apiError(context, 400, 'invalid_request', 'The action request is not valid UTF-8.');
   }
   if (
     !context.env.EMAIL_SIGNING_SECRET ||
     !(await hmacVerifyState(raw, signature, context.env.EMAIL_SIGNING_SECRET))
   ) {
-    return context.json({ error: 'invalid internal auth' }, 403);
+    return invalidInternalSignature(context);
   }
   let body: unknown;
   try {
     body = JSON.parse(raw);
   } catch {
-    return context.json({ error: 'invalid body' }, 400);
+    return apiError(context, 400, 'invalid_json', 'The action request is not valid JSON.');
   }
   context.set('emailActionBody' as never, body as never);
   await next();
@@ -104,13 +119,32 @@ function admissionErrorResponse(context: Context<ApiEnv>, error: unknown): Respo
   if (!(error instanceof EmailAdmissionError)) {
     throw error;
   }
-  const status =
-    error.code === 'NOT_FOUND'
-      ? 404
-      : error.code === 'CONFLICT' || error.code === 'INVALID_STATE'
-        ? 409
-        : 400;
-  return context.json({ error: error.message, code: error.code }, status);
+  // `code` keeps the admission code the response carried before `error` became one.
+  const extra = { code: error.code };
+  const message = emailErrorSentence(error.message);
+  switch (error.code) {
+    case 'NOT_FOUND':
+      return apiError(context, 404, 'email_admission_not_found', message, extra);
+    case 'CONFLICT':
+      return apiError(context, 409, 'email_admission_conflict', message, extra);
+    case 'INVALID_STATE':
+      return apiError(context, 409, 'email_admission_invalid_state', message, extra);
+    case 'INVALID_REQUEST':
+      return apiError(context, 400, 'invalid_email_admission', message, extra);
+  }
+}
+
+function invalidReceipt(context: Context<ApiEnv>) {
+  return apiError(context, 400, 'invalid_receipt', 'The receipt is missing or has invalid fields.');
+}
+
+function invalidRelayClaim(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    400,
+    'invalid_relay_claim',
+    'The relay claim is missing or has invalid fields.',
+  );
 }
 
 function receiptRoute(value: unknown): EmailReceiptRouteFence | undefined {
@@ -145,7 +179,12 @@ app.post('/admit', async (context) => {
     !['direct', 'forward', 'reply'].includes(body.kind) ||
     !['binding', 'send_raw', 'native_forward', 'native_reply'].includes(body.transport)
   ) {
-    return context.json({ error: 'invalid admission request' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_admission_request',
+      'The admission request is missing or has invalid fields.',
+    );
   }
   try {
     return context.json(
@@ -171,12 +210,12 @@ app.post('/receipts', async (context) => {
     typeof body.projectId !== 'string' ||
     typeof body.status !== 'string'
   ) {
-    return context.json({ error: 'invalid receipt' }, 400);
+    return invalidReceipt(context);
   }
   try {
     const route = receiptRoute(body.route);
     if (body.route !== undefined && !route) {
-      return context.json({ error: 'invalid receipt' }, 400);
+      return invalidReceipt(context);
     }
     await recordEmailReceipt(context.get('db'), {
       receiptId: body.receiptId,
@@ -197,12 +236,12 @@ app.post('/receipts/claim', async (context) => {
     typeof body.projectId !== 'string' ||
     typeof body.payloadDigest !== 'string'
   ) {
-    return context.json({ error: 'invalid relay claim' }, 400);
+    return invalidRelayClaim(context);
   }
   try {
     const route = receiptRoute(body.route);
     if (body.route !== undefined && !route) {
-      return context.json({ error: 'invalid relay claim' }, 400);
+      return invalidRelayClaim(context);
     }
     return context.json(
       await claimRelayedEmailReceipt(context.get('db'), {
@@ -225,7 +264,12 @@ app.post('/receipts/complete', async (context) => {
     typeof body.payloadDigest !== 'string' ||
     typeof body.reject !== 'boolean'
   ) {
-    return context.json({ error: 'invalid relay completion' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_relay_completion',
+      'The relay completion is missing or has invalid fields.',
+    );
   }
   try {
     await completeRelayedEmailReceipt(context.get('db'), {
@@ -243,7 +287,7 @@ app.post('/receipts/complete', async (context) => {
 app.post('/:id/start', async (context) => {
   const body = context.get('emailActionBody' as never) as { recipients?: unknown };
   if (!Array.isArray(body?.recipients) || !body.recipients.every((r) => typeof r === 'string')) {
-    return context.json({ error: 'invalid recipients' }, 400);
+    return apiError(context, 400, 'invalid_recipients', 'Recipients must be a list of strings.');
   }
   try {
     return context.json({
@@ -273,7 +317,12 @@ app.post('/:id/finish', async (context) => {
     (body.providerReference !== undefined && typeof body.providerReference !== 'string') ||
     (body.errorCode !== undefined && typeof body.errorCode !== 'string')
   ) {
-    return context.json({ error: 'invalid outcome' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_outcome',
+      'The outcome is missing or has invalid fields.',
+    );
   }
   try {
     return context.json({

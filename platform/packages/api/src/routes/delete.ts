@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import {
   ProjectAccessDeniedError,
   ProjectNotFoundError,
@@ -7,17 +9,19 @@ import {
 } from '../project-access.ts';
 import { userActor } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+
+/** Some `ProjectOperationInProgressError` text is a lowercase phrase; answer with a sentence. */
+function operationInProgressMessage(text: string): string {
+  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+  return sentence.endsWith('.') ? sentence : `${sentence}. Retry when it finishes.`;
+}
 
 const app = new Hono<ApiEnv>();
 
-app.delete('/:id', async (context) => {
-  const projectId = context.req.param('id');
-  const access = await requireProjectRouteCapability(context, projectId, 'delete');
-  if (access instanceof Response) {
-    return access;
-  }
-  const project = access.project;
+app.delete('/:id', projectAccess('delete'), async (context) => {
+  const access = context.get('projectAccess');
+  const { project } = access;
+  const projectId = project.id;
 
   // `teardownProject` handles the FOR UPDATE lock, status='deleting' flip,
   // bulk deployment cancellation, critical CF cleanup (container apps from
@@ -35,7 +39,12 @@ app.delete('/:id', async (context) => {
       return projectAccessErrorResponse(context, error);
     }
     if (error instanceof ProjectOperationInProgressError) {
-      return context.json({ error: error.message }, 409);
+      return apiError(
+        context,
+        409,
+        'project_operation_in_progress',
+        operationInProgressMessage(error.message),
+      );
     }
     throw error;
   }

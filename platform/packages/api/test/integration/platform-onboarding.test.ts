@@ -49,7 +49,11 @@ describe('platform onboarding pages', () => {
         PLATFORM_INSTALLATION_ID: 'example-installation',
       });
       expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'Platform disabled' });
+      expect(await response.json()).toEqual({
+        error: 'platform_disabled',
+        message:
+          'The platform is disabled. A platform administrator can run `void platform enable` to turn it back on.',
+      });
     } finally {
       await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
     }

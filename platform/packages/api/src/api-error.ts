@@ -24,11 +24,12 @@ export type ApiErrorCode<Code extends string> = string extends Code
 
 /** Answers with `{ error: code, message }` and any extra fields the client reads. */
 export function apiError<
+  ErrorContext extends Context,
   const Code extends string,
   Status extends ContentfulStatusCode,
   const Extra extends Record<string, unknown> = Record<never, never>,
 >(
-  context: Context,
+  context: ErrorContext,
   status: Status,
   code: Code & ApiErrorCode<Code>,
   message: string,

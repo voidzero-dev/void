@@ -386,7 +386,10 @@ describe('POST /projects/:id/email/destinations', () => {
     mockCfApi();
     const res = await addDestination(project.id, user.jwt, 'not-an-email');
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid address' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_email_address',
+      message: 'The address must be a valid email address of at most 320 characters.',
+    });
   });
 
   it('returns 400 for a malformed JSON body rather than a 500', async () => {
@@ -402,6 +405,10 @@ describe('POST /projects/:id/email/destinations', () => {
       env,
     );
     expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({
+      error: 'invalid_json',
+      message: 'The request body is not valid JSON.',
+    });
   });
 
   it('rejects an over-long address before the rate limiter, CF, or the database see it', async () => {
@@ -416,7 +423,7 @@ describe('POST /projects/:id/email/destinations', () => {
     const res = await addDestination(project.id, user.jwt, `${'a'.repeat(100 * 1024)}@example.com`);
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid address' });
+    expect(await res.json()).toMatchObject({ error: 'invalid_email_address' });
     expect(cfCalls(fetchMock, 'POST', '/email/routing/addresses')).toHaveLength(0);
     expect(await rowsFor(project.id)).toHaveLength(0);
     // A 400 must not charge the per-project add budget either way, but the
@@ -559,8 +566,9 @@ describe('POST /projects/:id/email/destinations', () => {
 
       const res = await addDestination(project.id, user.jwt, 'r5@example.com');
       expect(res.status).toBe(429);
-      expect(await res.json<{ error: string }>()).toEqual({
-        error: expect.stringMatching(/per minute|limit/i),
+      expect(await res.json()).toEqual({
+        error: 'email_destination_rate_limited',
+        message: 'Too many destination requests per minute (limit 5). Try again shortly.',
       });
     } finally {
       vi.useRealTimers();
@@ -580,8 +588,9 @@ describe('POST /projects/:id/email/destinations', () => {
 
     const res = await addDestination(project.id, user.jwt, 'over-the-cap@example.com');
     expect(res.status).toBe(429);
-    expect(await res.json<{ error: string }>()).toEqual({
-      error: expect.stringMatching(/today|day/i),
+    expect(await res.json()).toEqual({
+      error: 'email_destination_rate_limited',
+      message: 'Too many destination requests today (limit 50). Try again tomorrow.',
     });
   });
 });
@@ -2377,7 +2386,10 @@ describe('PUT /projects/:id/email/alias', () => {
     // `env` as-is: EMAIL_SENDER_DOMAIN unset.
     const res = await setAlias(project.id, user.jwt, { alias: 'support-desk' }, env);
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'this platform has no shared mail domain' });
+    expect(await res.json()).toEqual({
+      error: 'shared_email_unavailable',
+      message: 'This platform has no shared mail domain.',
+    });
     expect(await storedAlias(project.id)).toBeNull();
   });
 
@@ -2388,7 +2400,10 @@ describe('PUT /projects/:id/email/alias', () => {
     for (const body of [{}, { alias: '' }, { alias: 42 }]) {
       const res = await setAlias(project.id, user.jwt, body);
       expect(res.status, JSON.stringify(body)).toBe(400);
-      expect(await res.json()).toEqual({ error: 'alias is required' });
+      expect(await res.json()).toEqual({
+        error: 'email_alias_required',
+        message: 'An alias is required.',
+      });
     }
     expect(await storedAlias(project.id)).toBeNull();
   });
@@ -2398,25 +2413,25 @@ describe('PUT /projects/:id/email/alias', () => {
     const project = await createTestProject(env.db, user.id);
 
     const cases: Array<[string, string]> = [
-      ['Support-Desk', 'alias must be lowercase alphanumeric with dashes'],
-      ['support_desk', 'alias must be lowercase alphanumeric with dashes'],
-      ['-support', 'alias must be lowercase alphanumeric with dashes'],
-      [`len-${'a'.repeat(53)}`, 'alias must be at most 56 characters'],
-      ['postmaster', 'this name is reserved'],
-      ['preview-x', 'this name is reserved'],
-      ['payroll', 'this name is reserved'],
+      ['Support-Desk', 'Alias must be lowercase alphanumeric with dashes.'],
+      ['support_desk', 'Alias must be lowercase alphanumeric with dashes.'],
+      ['-support', 'Alias must be lowercase alphanumeric with dashes.'],
+      [`len-${'a'.repeat(53)}`, 'Alias must be at most 56 characters.'],
+      ['postmaster', 'This name is reserved.'],
+      ['preview-x', 'This name is reserved.'],
+      ['payroll', 'This name is reserved.'],
       // The installation's API hostname is `void.apps.example.com`.
-      ['void', 'this name is reserved'],
+      ['void', 'This name is reserved.'],
     ];
     const installation = {
       ...emailEnv(),
       SITE_DOMAIN: 'apps.example.com',
       AUTH_REDIRECT_URI: 'https://void.apps.example.com/auth/callback',
     };
-    for (const [alias, error] of cases) {
+    for (const [alias, message] of cases) {
       const res = await setAlias(project.id, user.jwt, { alias }, installation);
       expect(res.status, alias).toBe(400);
-      expect(await res.json()).toEqual({ error });
+      expect(await res.json()).toEqual({ error: 'invalid_email_alias', message });
     }
     expect(await storedAlias(project.id)).toBeNull();
   });
@@ -2429,7 +2444,8 @@ describe('PUT /projects/:id/email/alias', () => {
     const res = await setAlias(project.id, user.jwt, { alias: 'second-alias' });
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
-      error: 'this project already has the email alias first-alias; it cannot be changed',
+      error: 'email_alias_already_set',
+      message: 'This project already has the email alias first-alias. It cannot be changed.',
     });
     expect(await storedAlias(project.id)).toBe('first-alias');
   });
@@ -2457,7 +2473,10 @@ describe('PUT /projects/:id/email/alias', () => {
 
     const res = await setAlias(project.id, user.jwt, { alias: 'alias-project' });
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'alias must differ from the project slug' });
+    expect(await res.json()).toEqual({
+      error: 'email_alias_matches_slug',
+      message: 'The alias must differ from the project slug.',
+    });
     expect(await storedAlias(project.id)).toBeNull();
   });
 
@@ -2467,7 +2486,8 @@ describe('PUT /projects/:id/email/alias', () => {
     const refused = await setAlias(freeProject.id, free.jwt, { alias: 'desk' });
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({
-      error: 'the selected plan does not permit short names (5 characters or fewer)',
+      error: 'short_name_not_allowed',
+      message: 'The selected plan does not permit short names (5 characters or fewer).',
     });
     expect(await storedAlias(freeProject.id)).toBeNull();
 
@@ -2488,7 +2508,10 @@ describe('PUT /projects/:id/email/alias', () => {
     for (const alias of ['taken-slug', 'taken-alias']) {
       const res = await setAlias(project.id, user.jwt, { alias });
       expect(res.status, alias).toBe(409);
-      expect(await res.json()).toEqual({ error: 'this name is already taken' });
+      expect(await res.json()).toEqual({
+        error: 'email_alias_taken',
+        message: 'This name is already taken.',
+      });
     }
     expect(await storedAlias(project.id)).toBeNull();
   });
@@ -2564,9 +2587,10 @@ describe('PUT /projects/:id/email/alias', () => {
 
       const res = await setAlias(project.id, user.jwt, { alias: 'support-desk' }, sharedEnv());
       expect(res.status).toBe(409);
-      expect((await res.json<{ error: string }>()).error).toContain(
-        `already routes support-desk@${SHARED_DOMAIN}`,
-      );
+      expect(await res.json()).toEqual({
+        error: 'email_alias_not_routable',
+        message: expect.stringContaining(`already routes support-desk@${SHARED_DOMAIN}`),
+      });
       expect(await storedAlias(project.id)).toBeNull();
       expect(await env.db.select().from(emailSharedRecipients)).toEqual([]);
       expect(callsByTag(provider.calls, 'literalRuleCreate')).toHaveLength(0);
@@ -2875,7 +2899,7 @@ describe('email platform capability', () => {
 
     const github = await get(`/projects/${project.id}/github`, user.jwt, capabilityEnv(false));
     expect(github.status).toBe(404);
-    expect(await github.json()).toEqual({ error: 'connection not found' });
+    expect(await github.json()).toMatchObject({ error: 'github_connection_not_found' });
 
     const detail = await get(`/projects/${project.id}`, user.jwt, capabilityEnv(false));
     expect(detail.status).toBe(200);

@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import { platformAccessVerifier } from '../auth/access.ts';
 import { readAuthSettings } from '../auth/configuration.ts';
 import { hmacVerifyState } from '../auth/hmac.ts';
@@ -20,14 +21,19 @@ const app = new Hono<ApiEnv>();
  * Body: { "userId": "...", "proxyOrigin": "https://proxy.example.com", ... }
  * The actual proxy origin is included in the HMAC and is also the audience used
  * to verify a human Cloudflare Access assertion.
- * Returns: 200 { ok: true } or 403 { error: "forbidden" }
+ * Returns: 200 { ok: true } or 403 { error: "forbidden", message }
  */
 app.post('/:projectId', async (context) => {
   const projectId = context.req.param('projectId');
 
   const token = context.req.header('x-void-internal');
   if (!token) {
-    return context.json({ error: 'missing internal auth' }, 401);
+    return apiError(
+      context,
+      401,
+      'internal_auth_required',
+      'Send the owner verification signature in the X-Void-Internal header.',
+    );
   }
 
   const body = await context.req.json<{
@@ -48,17 +54,22 @@ app.post('/:projectId', async (context) => {
       }
     })()
   ) {
-    return context.json({ error: 'proxyOrigin required' }, 400);
+    return apiError(context, 400, 'invalid_request', 'Send proxyOrigin as an origin URL.');
   }
 
   const signed = `void-proxy-owner-v2\n${projectId}\n${proxyOrigin}`;
   if (!(await hmacVerifyState(signed, token, context.env.JWT_SECRET))) {
-    return context.json({ error: 'invalid internal auth' }, 403);
+    return apiError(
+      context,
+      403,
+      'invalid_internal_auth',
+      'The owner verification signature is not valid for this project and proxy origin.',
+    );
   }
 
   const { userId, jwt, accessAssertion } = body;
   if (typeof userId !== 'string' || !userId) {
-    return context.json({ error: 'userId required' }, 400);
+    return apiError(context, 400, 'invalid_request', 'Send the userId to verify.');
   }
 
   const payload = jwt
@@ -74,11 +85,21 @@ app.post('/:projectId', async (context) => {
         settings.protection,
       );
       if (identity.kind !== 'human') {
-        return context.json({ error: 'company user identity required' }, 403);
+        return apiError(
+          context,
+          403,
+          'access_human_identity_required',
+          'This operation requires a company user identity, not an Access service token.',
+        );
       }
       companyIdentity = identity;
     } catch {
-      return context.json({ error: 'invalid company identity' }, 403);
+      return apiError(
+        context,
+        403,
+        'access_required',
+        'Authenticate through the configured Cloudflare Access application.',
+      );
     }
   }
   if (
@@ -86,11 +107,11 @@ app.post('/:projectId', async (context) => {
     payload.sub !== userId ||
     !(await validateHumanSession(context.get('db'), payload, companyIdentity))
   ) {
-    return context.json({ error: 'session revoked' }, 403);
+    return apiError(context, 403, 'session_revoked', 'The session was revoked. Sign in again.');
   }
   const user = await getUser(context.get('db'), userId);
   if (!user || isAdminSuspended(user.suspended_reason)) {
-    return context.json({ error: 'forbidden' }, 403);
+    return apiError(context, 403, 'forbidden', 'This account cannot deploy this project.');
   }
 
   try {
@@ -98,7 +119,7 @@ app.post('/:projectId', async (context) => {
   } catch {
     // This internal authorization oracle deliberately does not disclose
     // whether the project or membership exists.
-    return context.json({ error: 'forbidden' }, 403);
+    return apiError(context, 403, 'forbidden', 'This account cannot deploy this project.');
   }
 
   return context.json({ ok: true });
