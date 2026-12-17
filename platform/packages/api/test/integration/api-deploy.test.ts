@@ -1,4 +1,8 @@
-import { createDeployArtifact, createDeployUploadPayload } from '@void/deploy-core';
+import {
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
+  createDeployArtifact,
+  createDeployUploadPayload,
+} from '@void/deploy-core';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
@@ -7442,6 +7446,42 @@ describe('POST /projects/:id/deploy/preflight', () => {
     expect(data.needed.sort()).toEqual(['/app.js', '/new.js']);
     expect(data.total).toBe(3);
     expect(data.skipped).toBe(1);
+  });
+
+  it('skips unchanged assets when the app has more assets than one upload-urls request', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id);
+    const unchanged = { hash: 'a'.repeat(32), size: 100 };
+    const prevDeploy = await createTestDeployment(env.db, project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({ asset_hashes: JSON.stringify({ '/index.html': unchanged }) })
+      .where(eq(deployments.id, prevDeploy.id));
+    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${unchanged.hash}`, new Uint8Array(100));
+    const assetManifest: Record<string, { hash: string; size: number }> = {
+      '/index.html': unchanged,
+    };
+    for (let index = 0; index < DEPLOY_UPLOAD_URLS_BATCH_LIMIT; index++) {
+      assetManifest[`/icons/${index}.svg`] = {
+        hash: index.toString(16).padStart(32, '0'),
+        size: 20,
+      };
+    }
+
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ assetManifest }),
+      }),
+      env,
+    );
+
+    expect(res.status).toBe(200);
+    const data = await res.json<{ needed: Array<string>; total: number; skipped: number }>();
+    expect(data.total).toBe(DEPLOY_UPLOAD_URLS_BATCH_LIMIT + 1);
+    expect(data.skipped).toBe(1);
+    expect(data.needed).not.toContain('/index.html');
   });
 
   it('deduplicates against the active deployment after rollback, not newer history', async () => {

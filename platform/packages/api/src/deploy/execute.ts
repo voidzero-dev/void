@@ -1,4 +1,5 @@
 import {
+  DEPLOY_ASSET_LIMIT,
   FLAGS_BINDING,
   MIGRATION_CLASSIFIER_VERSION,
   validateManifestShape,
@@ -105,7 +106,6 @@ import {
   StaticAssetDisappearedError,
 } from './serving-assets.ts';
 import {
-  MAX_UPLOAD_URLS_BATCH,
   MAX_JSON_DEPLOY_BODY_BYTES,
   HEX_32_REGEX,
   decodeBase64ToBytes,
@@ -533,11 +533,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
   }
   const rawAssetManifest = body.assetManifest as Record<string, unknown>;
   const assetEntries = Object.entries(rawAssetManifest);
-  if (assetEntries.length > MAX_UPLOAD_URLS_BATCH) {
+  if (assetEntries.length > DEPLOY_ASSET_LIMIT) {
     return context.json(
       {
         event: 'error',
-        message: `assetManifest has ${assetEntries.length} entries, exceeds the ${MAX_UPLOAD_URLS_BATCH} per-deploy limit`,
+        message: `assetManifest has ${assetEntries.length} entries, exceeds the ${DEPLOY_ASSET_LIMIT} per-deploy limit`,
       },
       400,
     );
