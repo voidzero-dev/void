@@ -1039,6 +1039,25 @@ export async function runInstalledPlatformCommand(
   }
 }
 
+/** The protocol fields an installation checkpoint and a runtime manifest both carry. */
+type PlatformProtocolLevels = Pick<
+  PlatformInstallationManifest,
+  'safetyProtocols' | 'usageProtocolVersion'
+>;
+
+/**
+ * The level of a protocol the installation relies on: the higher of its checkpoint and the
+ * verified runtime it runs. An admin CLI from before a protocol field drops the field when it
+ * rewrites the checkpoint, so the checkpoint alone can understate what deployed projects rely on.
+ */
+function installedProtocolLevel(
+  installation: PlatformProtocolLevels,
+  source: ReturnType<typeof loadPlatformRuntime>,
+  level: (levels: PlatformProtocolLevels) => number,
+): number {
+  return Math.max(level(installation), level(source.manifest));
+}
+
 export function assertPlatformRollbackCompatibility(
   installation: PlatformInstallationManifest,
   target: ReturnType<typeof loadPlatformRuntime>,
@@ -1090,7 +1109,7 @@ export function assertPlatformRollbackCompatibility(
     );
   }
   if (
-    Math.max(installation.usageProtocolVersion, source.manifest.usageProtocolVersion) >= 2 &&
+    installedProtocolLevel(installation, source, (levels) => levels.usageProtocolVersion) >= 2 &&
     target.manifest.usageProtocolVersion < 2
   ) {
     throw new Error(
@@ -1124,12 +1143,18 @@ export function assertPlatformRollbackCompatibility(
       'platform: The authoritative installation checkpoint does not record the installed runtime database schema. Repair or roll forward before rollback.',
     );
   }
-  if (target.manifest.safetyProtocols.sandboxDrain < installation.safetyProtocols.sandboxDrain) {
+  if (
+    target.manifest.safetyProtocols.sandboxDrain <
+    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.sandboxDrain)
+  ) {
     throw new Error(
       'platform: The rollback target predates the installed sandbox-drain safety protocol.',
     );
   }
-  if (target.manifest.safetyProtocols.headerStrip < installation.safetyProtocols.headerStrip) {
+  if (
+    target.manifest.safetyProtocols.headerStrip <
+    installedProtocolLevel(installation, source, (levels) => levels.safetyProtocols.headerStrip)
+  ) {
     throw new Error(
       'platform: The rollback target predates dispatch stripping forged Void- headers, which deployed projects now rely on. Roll forward with `void platform upgrade` instead.',
     );

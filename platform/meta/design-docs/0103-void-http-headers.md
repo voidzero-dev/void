@@ -439,8 +439,11 @@ The release that ships the asserted strip and binding value `'2'` becomes the ro
 - `void platform rollback` and `void platform upgrade --runtime` refuse a runtime whose
   `headerStrip` is below the installed one, the same way they refuse an older `sandboxDrain`.
 - A CLI from before the floor release doesn't know `headerStrip` and drops it when it rewrites the
-  installation manifest, so it neither enforces nor keeps the floor. That is inherent to adding a
-  protocol this way, as it was for `sandboxDrain`.
+  installation manifest, so it neither enforces nor keeps the floor. Rollback therefore checks the
+  higher of the checkpoint and the verified source runtime (`installedProtocolLevel`), as it
+  already did for the usage protocol, and now does for `sandboxDrain` too. `upgrade --runtime` has
+  no verified source runtime and still reads the checkpoint, so the maintenance guide tells
+  operators to update every CLI that manages the installation before the floor release.
 - On hosted, deploys tag dispatch versions with the platform release, from the floor release on.
   Every earlier version is untagged, so `void platform worker rollback dispatch <version>` and
   `rollback-all` refuse an untagged dispatch version (`prepareWorkerRollback`). A version created
