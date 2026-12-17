@@ -13,6 +13,7 @@ import {
   createRouterFacade,
   createSsrRouter,
   createVoidRouter,
+  currentRouterUrl,
   initIslands,
   mergeDataIntoHref,
   readPageQuery,
@@ -1533,6 +1534,21 @@ describe('createVoidRouter', () => {
     ).toEqual({ page: 2 });
     expect(createSsrRouter('/payments')._pageQuery).toEqual({});
     expect(createSsrRouter('/payments?page=2#results')._pageQuery).toEqual({ page: '2' });
+  });
+
+  it('reads the current URL as router.url does as the route changes', async () => {
+    const ssr = createSsrRouter('/posts?page=2', {}, 'https://app.test/posts?page=2');
+    expect(currentRouterUrl(ssr).href).toBe(ssr.url.href);
+
+    stubClientGlobals();
+    const { router } = await createTestRouter();
+    expect(currentRouterUrl(router).href).toBe(router.url.href);
+
+    let page = '/posts';
+    const facade = createRouterFacade(router, () => page);
+    expect(currentRouterUrl(facade).href).toBe(facade.url.href);
+    page = '/posts/1?page=2#top';
+    expect(currentRouterUrl(facade).href).toBe(facade.url.href);
   });
 
   it('returns stable route values from the SSR proxy', () => {

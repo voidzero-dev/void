@@ -240,26 +240,46 @@ beforeAll(async () => {
   writeFileSync(
     join(statusFixture, 'layout.tsx'),
     `
-import { useLayoutEffect, useRef } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Link, NavigationContext, useLinkStatus, useNavigation, useRouter } from '@void/react';
 const href = '/navigation-status/next';
+function Completion({ clicked, pending, onDone }: { clicked: boolean; pending: boolean; onDone: () => void }) {
+  useEffect(() => {
+    if (clicked && !pending) onDone();
+  }, [clicked, pending, onDone]);
+  return null;
+}
 function Reader({ id }: { id: string }) {
   const { state } = useNavigation();
   const { pending } = useLinkStatus(href);
   const commits = useRef<HTMLOutputElement>(null);
+  const done = useRef<HTMLElement>(null);
+  const [clicked, setClicked] = useState(false);
+  const onDone = useCallback(() => {
+    done.current!.textContent += location.pathname + ' ';
+  }, []);
   useLayoutEffect(() => {
     commits.current!.textContent += state + '/' + pending + ' ';
   }, [state, pending]);
-  return <section id={id}><output ref={commits} /><Link href={href} prefetch={false}>
-    {({ pending }) => pending ? 'pending' : 'idle'}
-  </Link></section>;
+  return <section id={id}><output ref={commits} /><mark ref={done} />
+    <Link href={href} prefetch={false} onNavigate={() => setClicked(true)}>
+      {({ pending }) => <><Completion clicked={clicked} pending={pending} onDone={onDone} />{pending ? 'pending' : 'idle'}</>}
+    </Link></section>;
+}
+function ContextReader() {
+  const { state } = useContext(NavigationContext);
+  const commits = useRef<HTMLOutputElement>(null);
+  useLayoutEffect(() => {
+    commits.current!.textContent += state + ' ';
+  }, [state]);
+  return <p id="context"><span>{state}</span><output ref={commits} /></p>;
 }
 export default function Layout({ children }: { children: React.ReactNode }) {
   const url = useRouter().url;
   return <><Reader id="outer" /><NavigationContext.Provider
     value={{ state: 'loading', method: 'GET', location: new URL(href, url) }}>
     <Reader id="scoped" />
-  </NavigationContext.Provider>{children}</>;
+  </NavigationContext.Provider><ContextReader />{children}</>;
 }`,
   );
   writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
@@ -1043,10 +1063,15 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   });
 
-  it('hydrates scoped Links and commits pending status together with navigation', async () => {
+  it('hydrates NavigationContext readers and scoped Links, and commits Link pending status with navigation', async () => {
     const page = await newPage();
     const errors: Array<string> = [];
     page.on('pageerror', (error) => errors.push(error.message));
+    page.on('console', (message) => {
+      if (message.type() === 'error') {
+        errors.push(message.text());
+      }
+    });
     let release = () => {};
     const waiting = new Promise<void>((resolve) => {
       release = resolve;
@@ -1058,18 +1083,26 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       });
       await page.goto(BASE + '/navigation-status');
       await waitForHydration(page);
-      expect(await page.locator('#scoped a').textContent()).toBe('pending');
       expect(await page.locator('#outer a').textContent()).toBe('idle');
+      expect(await page.locator('#scoped output').textContent()).toBe('loading/true ');
+      expect(await page.locator('#scoped a').textContent()).toBe('pending');
+      expect(await page.locator('#context span').textContent()).toBe('idle');
       expect(errors).toEqual([]);
       await page.click('#outer a');
       await page.waitForSelector('#outer a[data-void-pending]');
       const commits = await page.locator('#outer output').textContent();
       expect(commits).toContain('loading/true');
       expect(commits).not.toContain('loading/false');
+      expect(await page.locator('#context span').textContent()).toBe('loading');
+      expect(await page.locator('#outer mark').textContent()).toBe('');
       release();
       await page.waitForURL('**/navigation-status/next');
       await page.waitForSelector('#outer a:not([data-void-pending])');
       expect(await page.locator('#outer output').textContent()).not.toContain('idle/true');
+      await page.waitForSelector('#context span:text-is("idle")');
+      expect(await page.locator('#context output').textContent()).toBe('idle loading idle ');
+      expect(await page.locator('#outer mark').textContent()).toBe('/navigation-status/next ');
+      expect(errors).toEqual([]);
     } finally {
       release();
       await page.context().close();
