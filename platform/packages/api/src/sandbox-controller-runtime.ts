@@ -16,32 +16,21 @@ import type {
   SandboxSnapshotOptions,
 } from 'void/_sandbox-container';
 import type { SandboxControlResult as Admission } from './sandbox-concurrency-counter.ts';
+import type { SandboxControl } from './sandbox-control.ts';
 import { downloadSandboxHelper } from './sandbox-helper.ts';
-import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
-type Control = {
-  /** `internet` is whether the run's container has internet access. */
-  reserve(instanceId: string, generation: string, internet: boolean): Promise<Admission>;
-  /** `reused` says `reserve` was admitted within the reuse window. */
-  started(
-    instanceId: string,
-    generation: string,
-    reused: boolean,
-    internet: boolean,
-  ): Promise<Admission>;
-  heartbeat(instanceId: string, generation: string, internet: boolean): Promise<Admission>;
-  stopped(instanceId: string, generation: string): Promise<void>;
-  sandboxHelper(): Promise<Uint8Array<ArrayBuffer>>;
-  /** Checks the project's snapshot quota and reserves a record. */
-  reserveSnapshot(image: string): Promise<SandboxSnapshotReservation>;
-  /**
-   * Records a taken snapshot, or drops the reservation when `snapshot` is
-   * null. A repeated commit returns the first one's outcome.
-   */
-  commitSnapshot(reservation: string, snapshot: SandboxSnapshot | null): Promise<Admission>;
-  /** Allows a restore only of this project's snapshot of the same image. */
-  authorizeSnapshot(id: string, image: string): Promise<Admission>;
-  deleteSnapshot(id: string): Promise<Admission>;
-};
+/** What the controller calls on the platform's private `SandboxControl` entrypoint. */
+type Control = Pick<
+  SandboxControl,
+  | 'reserve'
+  | 'started'
+  | 'heartbeat'
+  | 'stopped'
+  | 'sandboxHelper'
+  | 'reserveSnapshot'
+  | 'commitSnapshot'
+  | 'authorizeSnapshot'
+  | 'deleteSnapshot'
+>;
 type ControllerEnv = {
   SANDBOX: DurableObjectNamespace<SandboxController>;
   __VOID_SANDBOX_CONTROL: Control;
@@ -56,7 +45,8 @@ type ControllerEnv = {
 type Lease = {
   generation: string;
   phase: 'pending' | 'running' | 'stopped';
-  internet: boolean;
+  /** Missing on leases from controllers that didn't report it. */
+  internet?: boolean;
   admittedAt?: number;
 };
 const LEASE_KEY = '__voidSandboxLease';
@@ -74,14 +64,13 @@ const ADMISSION_GRACE_MS = SANDBOX_HEARTBEAT_MS * 2;
 // The helper binary, fetched once per isolate.
 let helperBytes: Uint8Array<ArrayBuffer> | undefined;
 
-const DENIALS = new Set([
-  'concurrency',
-  'runtime_budget',
-  'snapshots',
-  'snapshot_unavailable',
-  'internet_disabled',
-]);
+const DENIALS = new Set(['concurrency', 'runtime_budget', 'snapshots', 'snapshot_unavailable']);
 function denied(reason: string): Error {
+  // App SDKs before this reason map any `VOID_SANDBOX_unavailable` message to
+  // SandboxUnavailableError, so they still get the documented error.
+  if (reason === 'internet_disabled') {
+    return new Error('VOID_SANDBOX_unavailable: internet_disabled');
+  }
   return new Error(`VOID_SANDBOX_${DENIALS.has(reason) ? reason : 'unavailable'}`);
 }
 async function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
@@ -176,7 +165,7 @@ export default class SandboxDefaultEntrypoint extends SandboxService {
  */
 export class SandboxController extends SandboxContainer<ControllerEnv> {
   #finishing: Promise<void> | undefined;
-  // The pending run's admitted internet access. `configure()` can change the
+  // The current run's admitted internet access. `configure()` can change the
   // options while admission waits on the platform, so the container starts
   // with what was admitted.
   #internet: boolean | undefined;
@@ -241,14 +230,17 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     return this.image === 'cloudflare/debian-trixie' ? ['sleep', 'infinity'] : undefined;
   }
   protected override instanceType: SandboxInstance = 'lite';
+  // Only an admitted run's value, never the app's options: a container can
+  // also restart while an adopted run is admitted.
   protected override get enableInternet(): boolean {
-    return this.#internet ?? super.enableInternet;
+    return this.#internet ?? false;
   }
 
   protected override async beforeStart(): Promise<void> {
     this.instanceType = this.env.__VOID_SANDBOX_INSTANCE ?? 'lite';
     let lease = await this.#lease();
     if (lease?.phase === 'running' && this.container.running) {
+      this.#internet = lease.internet ?? false;
       await this.#saveLease(await this.#admit('heartbeat', lease));
       await this.armAlarm();
       return;

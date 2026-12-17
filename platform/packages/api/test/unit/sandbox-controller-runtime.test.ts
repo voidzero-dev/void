@@ -181,7 +181,7 @@ describe('trusted Sandbox lifecycle', () => {
     const f = fixture();
     await f.controller.configure({ enableInternet: true });
     f.control.reserve.mockResolvedValue({ ok: false, reason: 'internet_disabled' });
-    await expect(f.start()).rejects.toThrow('VOID_SANDBOX_internet_disabled');
+    await expect(f.start()).rejects.toThrow('VOID_SANDBOX_unavailable: internet_disabled');
     expect(f.container.start).not.toHaveBeenCalled();
   });
   it('installs the matching helper into the managed Node image before admitting operations', async () => {
@@ -355,6 +355,47 @@ describe('trusted Sandbox lifecycle', () => {
     await resumed.invoke('exec', [['true']]);
     expect(f.control.reserve).toHaveBeenCalledOnce();
     expect(f.container.setInactivityTimeout).toHaveBeenLastCalledWith(2000 + 60_000);
+  });
+  it('never restarts a container with internet access its run was not admitted with', async () => {
+    const f = fixture();
+    await f.start();
+    expect(f.data.get('__voidSandboxLease')).toMatchObject({ phase: 'running', internet: false });
+    // The Durable Object restarts, the app asks for internet access, and the
+    // container dies during the heartbeat that adopts the running lease.
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    await resumed.configure({ enableInternet: true });
+    f.control.heartbeat.mockImplementation(async () => {
+      f.container.running = false;
+      return { ok: true };
+    });
+    await resumed.invoke('exec', [['true']]);
+    expect(f.container.start).toHaveBeenCalledTimes(2);
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enableInternet: false }),
+    );
+  });
+  it('reports no internet access for a run leased before controllers reported it', async () => {
+    const f = fixture();
+    await f.controller.configure({ enableInternet: true });
+    await f.start();
+    const lease = f.data.get('__voidSandboxLease') as Record<string, unknown>;
+    delete lease.internet;
+    f.data.set('__voidSandboxLease', lease);
+    const resumed = new SandboxController(f.ctx as never, f.env as never);
+    f.control.heartbeat.mockImplementation(async () => {
+      f.container.running = false;
+      return { ok: true };
+    });
+    await resumed.invoke('exec', [['true']]);
+    // The platform refuses an unreported value while the policy is on.
+    expect(f.control.heartbeat).toHaveBeenCalledWith(
+      'namespace-instance',
+      expect.any(String),
+      undefined,
+    );
+    expect(f.container.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ enableInternet: false }),
+    );
   });
   it('does not use a long-running monitor that defeats inactivity expiration', async () => {
     const f = fixture();

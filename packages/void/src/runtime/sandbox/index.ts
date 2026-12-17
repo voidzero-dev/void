@@ -93,7 +93,7 @@ function rethrowSandboxError(error: unknown): never {
       "This Sandbox snapshot can't be restored here. It may have been deleted or expired, belong to another project, or come from a different image.",
     );
   }
-  if (message.includes('VOID_SANDBOX_internet_disabled')) {
+  if (message.includes('VOID_SANDBOX_unavailable: internet_disabled')) {
     throw new SandboxUnavailableError(
       'Sandbox internet access is off on this Void platform. Start the Sandbox without enableInternet.',
     );
