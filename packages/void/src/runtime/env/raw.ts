@@ -50,7 +50,6 @@ export const envContext: AsyncLocalStorage<RuntimeEnv> = shared[ENV_CONTEXT_SYMB
 // we know we're in workerd — avoids silent .catch() on Node/Bun/Deno.
 if (typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers') {
   // Only env is consumed; avoid instantiating the Workers RPC exports as PromiseLike types.
-  // oxlint-disable-next-line unicorn/prefer-top-level-await -- Keep the shared runtime module synchronous for other targets and its importers.
   (import('cloudflare:workers') as Promise<{ env?: unknown }>)
     .then((mod) => {
       shared[CLOUDFLARE_MODULE_ENV_SYMBOL] = asEnv(mod.env) ?? undefined;

@@ -13,7 +13,7 @@ You can also use your own client-side router and call Void's APIs with [typed fe
 
 ## Setup
 
-In an empty project, `void init` can set up Pages for you. Choose Vite+ or plain Vite, then React, Vue, Svelte, or Solid and a database or static starter. The generated app includes the matching Vite config and page files.
+In an empty project, `void init` can set up Pages for you. Choose React, Vue, Svelte, or Solid and a database or static starter. The generated app includes the matching Vite config and page files.
 
 New Vue starters use TypeScript 6 so `defineProps<T>()` can import a props type. If you use TypeScript 7 with Vue 3.5’s default compiler and a page, error component, or child component fails on an imported props type, declare the type in the component or install `typescript@6`. [Vue compiler issue](https://github.com/vuejs/core/pull/15085)
 

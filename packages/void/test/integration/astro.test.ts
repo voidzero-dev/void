@@ -40,6 +40,53 @@ function readWranglerConfig(root: string): WranglerFixtureConfig {
   ) as WranglerFixtureConfig;
 }
 
+it('builds the Astro Worker from the config that void init sets up', () => {
+  const playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+  const { root } = playground;
+  const init = () => {
+    const cli = join(ROOT, 'packages/void/dist/cli/cli.mjs');
+    execFileSync(process.execPath, [cli, 'init', '--deploy', 'none', '--no-install'], {
+      cwd: root,
+      stdio: 'pipe',
+    });
+    return ['astro.config.mjs', 'package.json'].map((file) =>
+      readFileSync(join(root, file), 'utf8'),
+    );
+  };
+  try {
+    writeFileSync(
+      join(root, 'astro.config.mjs'),
+      "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({});\n",
+    );
+    // A new app asks for Astro with a caret range, and has no adapter yet.
+    const read = (file: string) =>
+      JSON.parse(readFileSync(join(root, file), 'utf8')) as Record<string, unknown>;
+    const astro = String(read('node_modules/astro/package.json').version);
+    const dependencies = { astro: `^${astro}` };
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({ ...read('package.json'), dependencies }, null, 2),
+    );
+    const setup = init();
+    expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
+    expect(init()).toEqual(setup);
+    execFileSync(process.execPath, [join(root, 'node_modules/astro/bin/astro.mjs'), 'build'], {
+      cwd: root,
+      stdio: 'pipe',
+      env: { ...process.env, ASTRO_DISABLE_UPDATE_CHECK: 'true', VOID_INSPECTOR_PORT: 'false' },
+    });
+    expect(existsSync(join(root, 'dist/server/entry.mjs'))).toBe(true);
+    // The Worker has the bindings of void.config.ts only if the adapter reads the generated file.
+    const worker = JSON.parse(
+      readFileSync(join(root, 'dist/server/wrangler.json'), 'utf8'),
+    ) as WranglerFixtureConfig;
+    expect(worker.d1_databases?.map((database) => database.binding)).toContain('DB');
+    expect(worker.kv_namespaces?.map((namespace) => namespace.binding)).toContain('KV');
+  } finally {
+    playground.cleanup();
+  }
+});
+
 describe('playground/astro dev', () => {
   const sourceGitignorePath = join(ROOT, PLAYGROUND, '.gitignore');
   const sourceGitignore = readFileSync(sourceGitignorePath, 'utf8');

@@ -39,12 +39,7 @@ export interface DbSessionAccess {
  * Only requests Void handles end to end share one D1 session, since only they carry its
  * bookmarks. A framework's request has a scope too, but reads as if it had none.
  */
-function inSharedSession<T>(
-  // oxlint-disable-next-line quality/no-object-parameters -- The request cache keys entries by object identity.
-  key: object,
-  initialize: () => T,
-  outsideScope: () => T,
-): T {
+function inSharedSession<T>(key: object, initialize: () => T, outsideScope: () => T): T {
   return getRequestScope()?.sharesD1Session
     ? getRuntimeRequestResource(key, initialize)
     : outsideScope();

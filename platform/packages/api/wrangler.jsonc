@@ -33,6 +33,9 @@
   },
   "limits": {
     "cpu_ms": 300000,
+    // PLATFORM_API_SUBREQUEST_LIMIT in @void/platform, so a deploy of the most
+    // assets a deployment may list fits in one invocation.
+    "subrequests": 250000,
   },
   "hyperdrive": [
     {

@@ -23,12 +23,6 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const suite = process.env.VOID_PACKED_SUITE ?? 'smoke';
 assert(['smoke', 'full'].includes(suite), 'VOID_PACKED_SUITE must be smoke or full');
 const full = suite === 'full';
-const toolchain = process.env.VOID_PACKED_TOOLCHAIN ?? 'vite';
-assert(
-  ['vite', 'vite-plus'].includes(toolchain),
-  'VOID_PACKED_TOOLCHAIN must be vite or vite-plus',
-);
-const useVitePlus = toolchain === 'vite-plus';
 const vitePlusVersion = JSON.parse(
   readFileSync(join(root, 'node_modules/vite-plus/package.json'), 'utf8'),
 ).version;
@@ -39,7 +33,6 @@ const work = mkdtempSync(join(tmpdir(), 'void-packed-consumer-'));
 const archiveDir = process.env.VOID_RELEASE_DIR || join(work, 'archives');
 console.log(`Packed consumer artifacts: ${work}`);
 console.log(`Packed consumer suite: ${suite}`);
-console.log(`Packed consumer toolchain: ${toolchain}`);
 const environment = { ...process.env, CI: 'true' };
 for (const key of Object.keys(environment)) {
   if (/^(VOID_|VP_|CLOUDFLARE_|CF_|WRANGLER_|NPM_TOKEN$|NODE_AUTH_TOKEN$)/i.test(key)) {
@@ -191,14 +184,7 @@ try {
         console.log(`Checking packed ${label}: create-void and interactive init`);
         await run(
           process.execPath,
-          [
-            join(root, '.github/scripts/packed-init.mjs'),
-            fixture,
-            framework,
-            manager,
-            version,
-            toolchain,
-          ],
+          [join(root, '.github/scripts/packed-init.mjs'), fixture, framework, manager, version],
           work,
         );
         const agentInstructions = readFileSync(join(fixture, 'AGENTS.md'), 'utf8');
@@ -278,48 +264,35 @@ try {
           );
         }
         const manifest = JSON.parse(readFileSync(join(fixture, 'package.json'), 'utf8'));
-        if (useVitePlus) {
-          assert.equal(manifest.devDependencies['@cloudflare/oxlint-config'], '^0.2.0');
-          assert.equal(
-            manifest.devDependencies['vite-plus'],
-            vitePlusVersion,
-            'Vite+ init must match the tested workspace toolchain',
-          );
-          assert.equal(
-            manifest.devDependencies.vite,
-            `npm:@voidzero-dev/vite-plus-core@${vitePlusCoreVersion}`,
-            'Vite+ init must use the matching core alias',
-          );
-          const installedVitePlus = JSON.parse(
-            readFileSync(join(fixture, 'node_modules/vite-plus/package.json'), 'utf8'),
-          );
-          assert.equal(installedVitePlus.name, 'vite-plus');
-          assert.equal(
-            installedVitePlus.version,
-            vitePlusVersion,
-            'The consumer must use the tested Vite+ release',
-          );
-          const installedCore = JSON.parse(
-            readFileSync(join(fixture, 'node_modules/vite/package.json'), 'utf8'),
-          );
-          assert.equal(installedCore.version, vitePlusCoreVersion);
-          assert.equal(
-            installedVitePlus.dependencies.vite,
-            `npm:@voidzero-dev/vite-plus-core@${installedCore.version}`,
-            'The installed CLI and core must belong to the same toolchain release',
-          );
-        } else {
-          assert(
-            !manifest.devDependencies?.['vite-plus'],
-            'Plain Vite init must not install Vite+',
-          );
-          assert(!manifest.devDependencies?.['@cloudflare/oxlint-config']);
-          const installedVite = JSON.parse(
-            readFileSync(join(fixture, 'node_modules/vite/package.json'), 'utf8'),
-          );
-          assert.equal(installedVite.name, 'vite');
-          assert(installedVite.version.startsWith('8.'), 'The consumer must use public Vite 8');
-        }
+        assert.equal(manifest.devDependencies['@cloudflare/oxlint-config'], '^0.3.0');
+        assert.equal(
+          manifest.devDependencies['vite-plus'],
+          vitePlusVersion,
+          'Vite+ init must match the tested workspace toolchain',
+        );
+        assert.equal(
+          manifest.devDependencies.vite,
+          `npm:@voidzero-dev/vite-plus-core@${vitePlusCoreVersion}`,
+          'Vite+ init must use the matching core alias',
+        );
+        const installedVitePlus = JSON.parse(
+          readFileSync(join(fixture, 'node_modules/vite-plus/package.json'), 'utf8'),
+        );
+        assert.equal(installedVitePlus.name, 'vite-plus');
+        assert.equal(
+          installedVitePlus.version,
+          vitePlusVersion,
+          'The consumer must use the tested Vite+ release',
+        );
+        const installedCore = JSON.parse(
+          readFileSync(join(fixture, 'node_modules/vite/package.json'), 'utf8'),
+        );
+        assert.equal(installedCore.version, vitePlusCoreVersion);
+        assert.equal(
+          installedVitePlus.dependencies.vite,
+          `npm:@voidzero-dev/vite-plus-core@${installedCore.version}`,
+          'The installed CLI and core must belong to the same toolchain release',
+        );
         assert.equal(
           JSON.parse(readFileSync(join(fixture, 'node_modules/void/package.json'), 'utf8')).version,
           version,
@@ -361,13 +334,8 @@ export default job;`,
         }
         await run(process.execPath, [cli, 'prepare'], fixture);
         await run(manager, manager === 'npm' ? ['ci'] : ['install', '--frozen-lockfile'], fixture);
-        const vite = join(
-          fixture,
-          useVitePlus ? 'node_modules/vite-plus/bin/vp' : 'node_modules/vite/bin/vite.js',
-        );
-        if (useVitePlus) {
-          await run(process.execPath, [vite, 'lint'], fixture);
-        }
+        const vite = join(fixture, 'node_modules/vite-plus/bin/vp');
+        await run(process.execPath, [vite, 'lint'], fixture);
         const extension = framework === 'vue' ? 'vue' : framework === 'svelte' ? 'svelte' : 'tsx';
         writeFileSync(join(fixture, `pages/index.${extension}`), pages[framework]);
         writeFileSync(join(fixture, `pages/next.${extension}`), pages[framework]);
@@ -452,22 +420,20 @@ export const href: ComponentProps<typeof Link>['href'] = '/';
           ],
           fixture,
         );
-        if (useVitePlus) {
-          // Vitest loads the app's Vite config, Void's plugin included, and runs the tests in
-          // Node.js. The test from docs/guide/testing.md replaces the KV module it uses.
-          mkdirSync(join(fixture, 'src'), { recursive: true });
-          writeFileSync(
-            join(fixture, 'src/visits.ts'),
-            `import { kv } from 'void/kv';\nexport async function countVisit(): Promise<number> {\n  const visits = ((await kv.get<number>('visits')) ?? 0) + 1;\n  await kv.put('visits', visits);\n  return visits;\n}\n`,
-          );
-          writeFileSync(
-            join(fixture, 'src/visits.test.ts'),
-            `import { expect, it, vi } from 'vite-plus/test';\nimport { loader } from '../pages/index.server';\nimport { countVisit } from './visits';\nvi.mock('void/kv', () => {\n  const values = new Map<string, unknown>();\n  return { kv: { get: async (key: string) => values.get(key) ?? null, put: async (key: string, value: unknown) => { values.set(key, value); } } };\n});\nit('counts visits', async () => {\n  await countVisit();\n  expect(await countVisit()).toBe(2);\n});\nit('imports a page loader', () => {\n  expect(loader).toBeTypeOf('function');\n});\n`,
-          );
-          await run(process.execPath, [vite, 'test', 'run'], fixture);
-          rmSync(join(fixture, 'src/visits.ts'));
-          rmSync(join(fixture, 'src/visits.test.ts'));
-        }
+        // Vitest loads the app's Vite config, Void's plugin included, and runs the tests in
+        // Node.js. The test from docs/guide/testing.md replaces the KV module it uses.
+        mkdirSync(join(fixture, 'src'), { recursive: true });
+        writeFileSync(
+          join(fixture, 'src/visits.ts'),
+          `import { kv } from 'void/kv';\nexport async function countVisit(): Promise<number> {\n  const visits = ((await kv.get<number>('visits')) ?? 0) + 1;\n  await kv.put('visits', visits);\n  return visits;\n}\n`,
+        );
+        writeFileSync(
+          join(fixture, 'src/visits.test.ts'),
+          `import { expect, it, vi } from 'vite-plus/test';\nimport { loader } from '../pages/index.server';\nimport { countVisit } from './visits';\nvi.mock('void/kv', () => {\n  const values = new Map<string, unknown>();\n  return { kv: { get: async (key: string) => values.get(key) ?? null, put: async (key: string, value: unknown) => { values.set(key, value); } } };\n});\nit('counts visits', async () => {\n  await countVisit();\n  expect(await countVisit()).toBe(2);\n});\nit('imports a page loader', () => {\n  expect(loader).toBeTypeOf('function');\n});\n`,
+        );
+        await run(process.execPath, [vite, 'test', 'run'], fixture);
+        rmSync(join(fixture, 'src/visits.ts'));
+        rmSync(join(fixture, 'src/visits.test.ts'));
         // The installed package must find and verify every bundled runtime artifact.
         await run(
           process.execPath,
@@ -643,7 +609,7 @@ if (runtime.manifest.platformVersion !== ${JSON.stringify(version)}) throw new E
           }
         }
         console.log(
-          `Passed packed ${label} (${suite}): init, frozen install, ${useVitePlus ? 'Vite+ build/typecheck/test' : 'public Vite build/typecheck'}, assets, KV, email, runtime integrity${full ? ', dev/preview, hydration/navigation' : ', dev HTTP'}${framework === 'react' ? ', Node target' : ''}`,
+          `Passed packed ${label} (${suite}): init, frozen install, Vite+ build/typecheck/test, assets, KV, email, runtime integrity${full ? ', dev/preview, hydration/navigation' : ', dev HTTP'}${framework === 'react' ? ', Node target' : ''}`,
         );
       } catch (error) {
         failures.push({ fixture: label, error: String(error.stack ?? error) });

@@ -27,17 +27,7 @@ describe('create-void delegation', () => {
       await runVoidInit(
         detectPM(),
         VOID_VERSION.version,
-        [
-          '--toolchain',
-          'vite-plus',
-          '--framework',
-          'react',
-          '--starter',
-          'static',
-          '--deploy',
-          'none',
-          '--no-install',
-        ],
+        ['--framework', 'react', '--starter', 'static', '--deploy', 'none', '--no-install'],
         root,
         async (argv, cwd, env) => {
           expect(argv).not.toContain('--package-manager');
@@ -78,17 +68,7 @@ describe('create-void delegation', () => {
       await runVoidInit(
         'pnpm',
         VOID_VERSION.version,
-        [
-          '--toolchain',
-          'vite',
-          '--framework',
-          'react',
-          '--starter',
-          'static',
-          '--deploy',
-          'none',
-          '--no-install',
-        ],
+        ['--framework', 'react', '--starter', 'static', '--deploy', 'none', '--no-install'],
         appDirectory,
         async (argv, cwd, env) => {
           invoked = true;
@@ -99,8 +79,6 @@ describe('create-void delegation', () => {
             'dlx',
             `void@${VOID_VERSION.version}`,
             'init',
-            '--toolchain',
-            'vite',
             '--framework',
             'react',
             '--starter',

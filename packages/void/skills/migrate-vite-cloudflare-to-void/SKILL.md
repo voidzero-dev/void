@@ -40,6 +40,8 @@ Keep GET and POST for the same URL in the same file. Middleware lives in
 `middleware/` and runs in filename order. Preserve existing URLs and behavior;
 framework apps keep their framework's routing conventions.
 
+To adopt direct Cloudflare deployment first, keep the existing handler object and named exports with `cloudflare.main`. Use a separate Worker build if the frontend already has a Vite config. See `integrations/cloudflare.md` for the setup and limitations.
+
 For native Void apps, move named Worker exports to `worker.exports.ts`. List each name explicitly. Void supplies the default handler. See `integrations/cloudflare.md`.
 
 Preserve configured bindings and resource IDs. Use `void.config.ts` for authored

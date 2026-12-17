@@ -18,7 +18,7 @@ async function layer(name: string, contents: Uint8Array): Promise<ArrayBuffer> {
 }
 
 describe('Sandbox helper verification', () => {
-  it('accepts only the pinned helper binary', async () => {
+  it('rejects a binary that is not the pinned helper', async () => {
     expect(await isVerifiedSandboxHelper(new TextEncoder().encode('test sandbox helper'))).toBe(
       false,
     );

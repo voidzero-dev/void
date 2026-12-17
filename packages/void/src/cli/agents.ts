@@ -33,6 +33,17 @@ export function getOwnVersion(): string {
   return manifest.version;
 }
 
+export function getVoidPeerDependencyRange(name: string): string {
+  const manifest = JSON.parse(readFileSync(join(getPackageDir(), 'package.json'), 'utf8')) as {
+    peerDependencies?: Record<string, unknown>;
+  };
+  const range = manifest.peerDependencies?.[name];
+  if (typeof range !== 'string') {
+    throw new Error(`The installed Void package is missing its ${name} peer dependency.`);
+  }
+  return range;
+}
+
 // Agent configs: project-local skillsDir and how to detect presence in the project root.
 // Skill directory locations are aligned with:
 // https://github.com/vercel-labs/skills/blob/main/README.md

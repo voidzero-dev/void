@@ -93,12 +93,11 @@ async function servePlatform(): Promise<string> {
   return origin;
 }
 
-const starter = ['--toolchain', 'vite', '--framework', 'react', '--starter', 'sqlite'];
+const starter = ['--framework', 'react', '--starter', 'sqlite'];
 
 it.each([
-  ['toolchain', []],
-  ['framework', starter.slice(0, 2)],
-  ['starter', starter.slice(0, 4)],
+  ['framework', []],
+  ['starter', starter.slice(0, 2)],
   ['deploy', starter],
 ] as const)('requires --%s before Git init when stdin is closed', async (flag, args) => {
   const root = project();
@@ -303,7 +302,7 @@ it.each([
     writeFileSync(configPath, config);
     mkdirSync(join(root, '.void'));
     writeFileSync(join(root, '.void/project.json'), JSON.stringify({ platform: saved }));
-    const { status, output } = await init(root, ['--toolchain', 'vite', '--no-git', ...args]);
+    const { status, output } = await init(root, ['--no-git', ...args]);
     expect(status, output).toBe(0);
     expect(readFileSync(configPath, 'utf8')).toBe(config);
     expect(readdirSync(root)).not.toContain('db');
