@@ -1,6 +1,6 @@
 ---
 title: Sandbox snapshots
-status: accepted
+status: proposed
 created: 2026-12-16
 ---
 
@@ -10,9 +10,10 @@ Background: [managed Sandbox restoration](./0082-managed-sandbox-restoration.md)
 [Sandbox guide](../../../docs/guide/sandboxes.md). `api/src/` means `platform/packages/api/src/`,
 and `sandbox/` means `packages/void/src/runtime/sandbox/`.
 
-Accepted as proposed, and built with the managed Sandbox work. [As built](#as-built) lists where
-the implementation differs from the proposal below, and [Verification](#verification) records what
-the live check showed. Snapshot before an idle stop is a later phase, in a follow-up change.
+Phase 1 is built with the managed Sandbox work. [As built](#as-built) lists where the
+implementation differs from the proposal below. This record stays proposed until the live check in
+[Verification](#verification) passes in release acceptance. Snapshot before an idle stop is a later
+phase, in a follow-up change.
 
 ## Problem
 

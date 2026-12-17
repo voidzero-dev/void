@@ -117,7 +117,7 @@ A Sandbox stops once it has been idle for `inactivityTimeoutMs`. It is in use wh
 
 Output alone doesn't count, even output your app reads. When you stream a long command's output, also await `process.exitCode` to keep the Sandbox running. Dropping the process without awaiting it ends that use. The timeout starts again when the last use ends.
 
-Native and managed deployments follow these rules alike. Native deployments used to rely only on Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/), where output nobody read kept a container running. Cloudflare's timeout now stays as a backstop, one minute after Void's.
+Native and managed deployments follow these rules alike. Cloudflare's [container inactivity timeout](https://developers.cloudflare.com/durable-objects/api/container/) stays as a backstop, one minute after Void's.
 
 ## State persistence
 
@@ -125,7 +125,7 @@ Native and managed deployments follow these rules alike. Native deployments used
 
 On a managed platform, each project has one Sandbox controller, created by its first Sandbox deploy. After a platform upgrade, the next deploy keeps the live deployment's Sandboxes. Deployments from before the upgrade keep their own Sandboxes until they're evicted, so rolling back to one reconnects to those.
 
-Files, running processes, and listening servers last only as long as the container. It can stop after inactivity, crash, or restart. Use [snapshots](#snapshots) to keep a prepared filesystem, and save anything else you need in your database, KV, or R2. Deleting a project on a Void platform removes its Durable Objects, containers and snapshots.
+Files, running processes, and listening servers last only as long as the container. It can stop after inactivity, crash, or restart. Use [snapshots](#snapshots) to keep a prepared filesystem, and save anything else you need in your database, KV, or R2. Deleting a project on a Void platform removes its Durable Objects and containers, and the platform's hourly cleanup deletes its snapshots.
 
 ## Snapshots
 
@@ -190,7 +190,7 @@ The runtime API, idle stops, state, WebSockets and snapshots work the same on bo
 - **Reuse a Sandbox.** A cold start pays for the container start and, on a managed platform, one admission check. Later operations on a running Sandbox skip both. Keep one Sandbox per user or thread instead of creating one per request.
 - **Prepare once, snapshot, restore.** Starting from a snapshot is faster than installing dependencies after every start.
 - **Use a WebSocket for long streams.** One `sandbox.fetch()` WebSocket carries a control channel or tunneled traffic without a request per message.
-- **Add flow control to bulk WebSocket traffic.** The Sandbox's Durable Object relays each WebSocket so it can track use, and it can't pause a sender. If one side falls more than 16 MiB behind, it closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement. Native deployments used to connect WebSockets to the container directly; they now take this relay too.
+- **Add flow control to bulk WebSocket traffic.** The Sandbox's Durable Object relays each WebSocket so it can track use, and it can't pause a sender. If one side falls more than 16 MiB behind, it closes both sides with code `1013` (try again later). Have the receiver acknowledge chunks, and send the next chunk after an acknowledgement.
 - **Keep heavy relays to a few Sandboxes.** An app's Sandboxes can share a Worker isolate and its 128 MB of memory. Several Sandboxes relaying at full speed at once can run that out, which restarts the isolate and closes their connections.
 
 ## Configuration
