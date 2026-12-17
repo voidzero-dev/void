@@ -1,4 +1,5 @@
 import type { Env } from 'hono';
+import type { InsightsScheduler } from './analytics/insights/scheduler.ts';
 import type { Db } from './db.ts';
 import type { ProjectAccess } from './project-access.ts';
 import type { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
@@ -128,6 +129,12 @@ export type ApiEnv = Env & {
      * every install; it stays idle unless the `securityAudits` capability is on.
      */
     SECURITY_SCAN_SCHEDULER: DurableObjectNamespace<SecurityScanScheduler>;
+    /**
+     * Singleton DO (`idFromName('global')`) that keeps the Insights rollups
+     * (design doc 0101). Missing only on a Worker version from before it, or on the
+     * maintenance version an upgrade uploads before the class exists.
+     */
+    INSIGHTS_SCHEDULER?: DurableObjectNamespace<InsightsScheduler>;
     /** Workers AI, bound only when the `securityAudits` capability is on. */
     AI?: Ai;
     /**

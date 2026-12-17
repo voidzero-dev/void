@@ -83,8 +83,10 @@ afterEach(async () => {
 type FakeVersion = {
   annotations: Record<string, string>;
   id: string;
-  bindsScheduler: boolean;
-  declaresScheduler: boolean;
+  /** Scheduler classes this version binds. */
+  boundClasses: Array<string>;
+  /** Scheduler classes this version declares (its migrations, or carried by a tagless upload). */
+  declaredClasses: Array<string>;
   resources: {
     bindings: Array<
       { name: string; text: string; type: 'plain_text' } | { name: string; type: 'secret_text' }
@@ -98,7 +100,11 @@ type FakeDeployment = {
   versions: Array<{ percentage: number; version_id: string }>;
 };
 
+const SCHEDULER_CLASSES = ['SecurityScanScheduler', 'InsightsScheduler'];
+
 async function createFakeCloudflare() {
+  /** Classes provisioned on a Worker that already served traffic, in order. */
+  const provisionedOnUpdate: Array<string> = [];
   const upstream = createServer((request, response) => {
     request.resume();
     request.on('end', () => {
@@ -129,7 +135,9 @@ async function createFakeCloudflare() {
   const versionConfigs = new Map<string, Record<string, unknown>>();
   const uploads: Array<{ worker: string; versionId: string }> = [];
   let loseSchedulerActivationResponse = false;
-  const schedulerNamespaces = new Set<string>();
+  /** Worker name -> scheduler classes Cloudflare has provisioned for it. */
+  const schedulerNamespaces = new Map<string, Set<string>>();
+  const provisioned = (name: string) => schedulerNamespaces.get(name) ?? new Set<string>();
 
   const configOf = async (
     operation: CloudflareOperation,
@@ -181,15 +189,17 @@ async function createFakeCloudflare() {
       : [];
     const tag = (migrations.at(-1) as { tag?: string } | undefined)?.tag;
     const version: FakeVersion = {
-      bindsScheduler:
-        (
-          config.durable_objects as { bindings: Array<{ class_name: string }> } | undefined
-        )?.bindings.some((b) => b.class_name === 'SecurityScanScheduler') ?? false,
-      declaresScheduler:
-        migrations.some((migration) =>
-          migration.new_sqlite_classes?.includes('SecurityScanScheduler'),
-        ) ||
-        (tag === undefined && schedulerNamespaces.has(name)),
+      boundClasses: SCHEDULER_CLASSES.filter(
+        (className) =>
+          (
+            config.durable_objects as { bindings: Array<{ class_name: string }> } | undefined
+          )?.bindings.some((b) => b.class_name === className) ?? false,
+      ),
+      declaredClasses: SCHEDULER_CLASSES.filter(
+        (className) =>
+          migrations.some((migration) => migration.new_sqlite_classes?.includes(className)) ||
+          (tag === undefined && provisioned(name).has(className)),
+      ),
       annotations: { 'workers/message': 'message' in operation ? (operation.message ?? '') : '' },
       id: randomUUID(),
       resources: {
@@ -240,14 +250,21 @@ async function createFakeCloudflare() {
   };
   const activate = (name: string, versionId: string) => {
     const version = workers.get(name)!.versions.get(versionId)!;
-    if (version.declaresScheduler) {
-      if (!schedulerNamespaces.has(name) && workers.get(name)!.deployments.length > 0) {
-        expect([...kv.keys()].some((key) => key.endsWith('/' + PLATFORM_DISABLED_KEY))).toBe(true);
+    const classes = provisioned(name);
+    for (const className of classes) {
+      if (!version.declaredClasses.includes(className)) {
+        throw new Error(`Cannot orphan the ${className} namespace`);
       }
-      schedulerNamespaces.add(name);
-    } else if (schedulerNamespaces.has(name)) {
-      throw new Error('Cannot orphan the scheduler namespace');
     }
+    for (const className of version.declaredClasses) {
+      if (!classes.has(className) && workers.get(name)!.deployments.length > 0) {
+        // A class provisioned on an existing Worker: only behind the maintenance gate.
+        expect([...kv.keys()].some((key) => key.endsWith('/' + PLATFORM_DISABLED_KEY))).toBe(true);
+        provisionedOnUpdate.push(className);
+      }
+      classes.add(className);
+    }
+    schedulerNamespaces.set(name, classes);
     workers.get(name)!.deployments.unshift({
       created_on: new Date((clock += 1000)).toISOString(),
       id: randomUUID(),
@@ -344,9 +361,12 @@ async function createFakeCloudflare() {
         return failed('upload failed');
       }
       const version = await storeVersion(worker!, args);
-      if (version.bindsScheduler && !schedulerNamespaces.has(worker!)) {
+      const unprovisioned = version.boundClasses.find(
+        (className) => !provisioned(worker!).has(className),
+      );
+      if (unprovisioned) {
         return failed(
-          'Durable Object binding SECURITY_SCAN_SCHEDULER references an unprovisioned class',
+          `Durable Object binding for ${unprovisioned} references an unprovisioned class`,
         );
       }
       return ok({ versionId: version.id });
@@ -359,7 +379,7 @@ async function createFakeCloudflare() {
       expect(args.versions).toHaveLength(1);
       expect(args.versions[0].percentage).toBe(100);
       activate(worker!, args.versions[0].versionId);
-      if (loseSchedulerActivationResponse && schedulerNamespaces.has(worker!)) {
+      if (loseSchedulerActivationResponse && provisioned(worker!).size > 0) {
         loseSchedulerActivationResponse = false;
         return failed('lost activation response');
       }
@@ -509,9 +529,11 @@ async function createFakeCloudflare() {
       name: list('hyperdrive').find((entry) => entry.id === id)!.name,
       origin: hyperdriveOriginFromConnectionString(DATABASE_URL),
     }),
-    hasWorkerDurableObjectBinding: async (_account: string, name: string, _className: string) => {
+    hasWorkerDurableObjectBinding: async (_account: string, name: string, className: string) => {
       const worker = workers.get(name)!;
-      return worker.versions.get(worker.deployments[0].versions[0].version_id)!.bindsScheduler;
+      return worker.versions
+        .get(worker.deployments[0].versions[0].version_id)!
+        .boundClasses.includes(className);
     },
     getWorkerPlainTextBindings: plainTextBindings,
     listKvKeys: async (_account: string, namespace: string, prefix: string) =>
@@ -601,6 +623,7 @@ async function createFakeCloudflare() {
     apiCalls,
     client,
     commands,
+    provisionedOnUpdate,
     peakUploads: () => peakUploads,
     checkpointWrites: () => checkpointWrites,
     loseSchedulerActivationResponse: () => {
@@ -797,7 +820,12 @@ async function installBeforeSecurityAudits(
     runtime: {
       ...runtime,
       manifestSha256: '0'.repeat(64),
-      manifest: { ...runtime.manifest, platformVersion: '1.10.0', securityAudits: undefined },
+      manifest: {
+        ...runtime.manifest,
+        platformVersion: '1.10.0',
+        securityAudits: undefined,
+        insights: undefined,
+      },
     },
   });
 }
@@ -865,6 +893,103 @@ it.each(['activation', 'next worker'] as const)(
     expect(migrations(repeated.manifest)).toEqual(migrations(completed.manifest));
   },
 );
+
+async function installBeforeInsights(cloud: Awaited<ReturnType<typeof createFakeCloudflare>>) {
+  const runtime = resolvePlatformRuntime();
+  return runInstall(cloud, null, {
+    runtime: {
+      ...runtime,
+      manifestSha256: '1'.repeat(64),
+      manifest: { ...runtime.manifest, platformVersion: '1.15.0', insights: undefined },
+    },
+  });
+}
+
+it('upgrades an installation with security audits to Insights through a maintenance version', async () => {
+  const cloud = await createFakeCloudflare();
+  const { manifest } = await installBeforeInsights(cloud);
+  const { apiWorker } = manifest.deployment.resources;
+  expect(
+    await cloud.client.hasWorkerDurableObjectBinding('account', apiWorker, 'InsightsScheduler'),
+  ).toBe(false);
+  expect(cloud.provisionedOnUpdate).toEqual([]);
+
+  const upgraded = await runInstall(cloud, manifest);
+  expect(upgraded.manifest.status).toBe('installed');
+  // Only the new class went through the maintenance version; the security class stayed bound.
+  expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
+  for (const className of ['SecurityScanScheduler', 'InsightsScheduler']) {
+    expect(await cloud.client.hasWorkerDurableObjectBinding('account', apiWorker, className)).toBe(
+      true,
+    );
+  }
+  const steps = upgraded.manifest.steps.filter((step) =>
+    step.key.startsWith('worker-scheduler-migration:'),
+  );
+  expect(steps.map((step) => step.resultHash)).toEqual(['InsightsScheduler']);
+  const gate =
+    upgraded.manifest.resources.find((resource) => resource.key === 'routing-kv')!.id +
+    '/' +
+    PLATFORM_DISABLED_KEY;
+  expect(cloud.kv.has(gate)).toBe(false);
+
+  // Nothing is left to provision: a repeat run uploads no maintenance version.
+  const repeated = await runInstall(cloud, upgraded.manifest);
+  expect(
+    repeated.manifest.steps.filter((step) => step.key.startsWith('worker-scheduler-migration:')),
+  ).toEqual(steps);
+  expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
+});
+
+it('refuses to resume an interrupted Insights migration with a runtime that lacks the class', async () => {
+  const cloud = await createFakeCloudflare();
+  const { manifest } = await installBeforeInsights(cloud);
+  cloud.loseSchedulerActivationResponse();
+  await expect(runInstall(cloud, manifest)).rejects.toThrow('lost activation response');
+  const failed = currentManifest();
+  expect(
+    failed.steps
+      .filter((step) => step.key.startsWith('worker-scheduler-migration:'))
+      .map((step) => step.resultHash),
+  ).toEqual(['InsightsScheduler']);
+  const runtime = resolvePlatformRuntime();
+  await expect(
+    runInstall(cloud, failed, {
+      runtime: {
+        ...runtime,
+        manifestSha256: '1'.repeat(64),
+        manifest: { ...runtime.manifest, platformVersion: '1.15.0', insights: undefined },
+      },
+    }),
+  ).rejects.toThrow('Resume this installation with a runtime that exports InsightsScheduler.');
+  const completed = await runInstall(cloud, failed);
+  expect(completed.manifest.status).toBe('installed');
+  expect(
+    await cloud.client.hasWorkerDurableObjectBinding(
+      'account',
+      completed.manifest.deployment.resources.apiWorker,
+      'InsightsScheduler',
+    ),
+  ).toBe(true);
+});
+
+it('binds both scheduler classes on a fresh install without a maintenance version', async () => {
+  const cloud = await createFakeCloudflare();
+  const { manifest } = await runInstall(cloud, null);
+  for (const className of ['SecurityScanScheduler', 'InsightsScheduler']) {
+    expect(
+      await cloud.client.hasWorkerDurableObjectBinding(
+        'account',
+        manifest.deployment.resources.apiWorker,
+        className,
+      ),
+    ).toBe(true);
+  }
+  expect(cloud.provisionedOnUpdate).toEqual([]);
+  expect(manifest.steps.some((step) => step.key.startsWith('worker-scheduler-migration:'))).toBe(
+    false,
+  );
+});
 
 it('finishes binding the scheduler while a disabled platform stays disabled', async () => {
   const cloud = await createFakeCloudflare();
@@ -1680,7 +1805,8 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     processLaunches: 34,
     peakParallelUploads: 2,
     // Includes the signup allowlist read that converts any GitHub username grants.
-    apiCalls: 263,
+    // One binding check per scheduler class the runtime ships.
+    apiCalls: 264,
     checkpointWrites: 28,
   });
 });

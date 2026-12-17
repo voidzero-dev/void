@@ -51,6 +51,10 @@ export function createPlatformWorkerConfigs(input: {
   securityScanScheduler?: boolean;
   /** Provision the class in maintenance before binding it on an existing API Worker. */
   deferSecurityScanSchedulerBinding?: boolean;
+  /** The runtime exports `InsightsScheduler` (runtime manifest `insights: 1`). */
+  insightsScheduler?: boolean;
+  /** Provision the class in maintenance before binding it on an existing API Worker. */
+  deferInsightsSchedulerBinding?: boolean;
   runtimeEntrypoints: Readonly<
     Record<'api' | 'dispatch' | 'proxy' | 'tail' | 'emailGateway', string>
   >;
@@ -214,6 +218,10 @@ export function createPlatformWorkerConfigs(input: {
         ...(input.securityScanScheduler && !input.deferSecurityScanSchedulerBinding
           ? [{ name: 'SECURITY_SCAN_SCHEDULER', class_name: 'SecurityScanScheduler' }]
           : []),
+        // Insights runs on every platform; its idle SQLite DO also works on Workers Free.
+        ...(input.insightsScheduler && !input.deferInsightsSchedulerBinding
+          ? [{ name: 'INSIGHTS_SCHEDULER', class_name: 'InsightsScheduler' }]
+          : []),
       ],
     },
     migrations: [
@@ -224,6 +232,10 @@ export function createPlatformWorkerConfigs(input: {
       // Named tag so it never clashes with the hosted Worker's v5/v6.
       ...(input.securityScanScheduler
         ? [{ tag: 'security-audits-v1', new_sqlite_classes: ['SecurityScanScheduler'] }]
+        : []),
+      // Named tag shared with the hosted Worker (design doc 0101).
+      ...(input.insightsScheduler
+        ? [{ tag: 'insights-v1', new_sqlite_classes: ['InsightsScheduler'] }]
         : []),
     ],
     queues: {

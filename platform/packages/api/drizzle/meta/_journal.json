@@ -540,6 +540,13 @@
       "when": 1797545908826,
       "tag": "0083_retire_generation_zero_proxy_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797576575862,
+      "tag": "0084_insights",
+      "breakpoints": true
     }
   ]
 }

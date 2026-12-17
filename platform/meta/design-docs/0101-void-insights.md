@@ -241,6 +241,35 @@ with the request host (`referrerHost()` in
 host; the docs say moving between a project's own hosts starts a new visit, and D2 lists drop
 own-host referrers on the API side as today.
 
+## Phases 2 and 3 as built
+
+Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) and
+[analytics/insights/](../../packages/api/src/analytics/insights/).
+
+- Tables: `insight_core`, `insight_dims`, `insight_lists` (migration 0072), all cascading on
+  `projects.id`. `latency_bins` holds 49 bins (48 bounds plus the tail). `body_hash` is hex text.
+- Writes go through one `INSERT ... SELECT FROM jsonb_to_recordset ... JOIN projects` per 500
+  rows, so deleted or unknown projects are dropped. Only `status = active` projects are
+  written. `ON CONFLICT ... WHERE (...) IS DISTINCT FROM (...)` skips unchanged rows.
+- Read budget: a third kind, `scheduled`, counts in its own column of the shared 300 s window
+  (default 150, admin range 50-300). It never reduces the 300 user reads. A token 429 sets the
+  shared block, which stops both; a GraphQL block does not stop scheduled reads.
+- `insights:capacity` in `platform_settings` is read leniently field by field. It reaches the
+  DO through the hourly cron poke and is cached in DO storage, so a quiet tick opens no
+  Postgres connection. Phase 6 must poke on admin save.
+- Per-tick cap is fixed at scheduled window / 2. A Ratelimit `r=` under 200 skips catch-up.
+- `InsightsScheduler` alarms at boundary + 2 min (+5 min after three SETTLE drifts over 1%).
+  Lanes run CORE, then SETTLE, then catch-up (newest first, 6 h chunks, 24 h horizon, then a gap
+  record). Watermarks move only after the Postgres commit. A too-large answer splits the shard
+  and retries both halves once; a queue answer drops concurrency to 1. One 30 s retry per
+  boundary after a failure or a full budget.
+- SETTLE bundle slot k runs at the hh:(5k+2) tick. A bundle is one call until Phase 4 adds DIMS.
+- Self-hosted installs add the class through the deferred-binding upgrade step that the
+  security scheduler uses; the runtime manifest carries `insights: 1`, and rollback below
+  that runtime is refused.
+- Not yet built: the degrade ladder (over the soft cap only catch-up is skipped), new-project,
+  boost and Tier 2 lanes, launch backfill, retention pruning, admin meter.
+
 ## Risks still open
 
 - Shard size and the daily pass at platform scale (check 2), and read-time sampling on busy

@@ -23,6 +23,11 @@
  * - Deploy, rollback, provisioning, write, cron, Durable Object alarm, queue
  *   and scan paths must never take it. A refused deploy is worse than a
  *   rate-limited one.
+ * - The Insights scheduler (`analytics/insights/scheduler.ts`) is the one
+ *   alarm path that is capped: it takes `scheduled` units through
+ *   `beginScheduled`, a separate window of 150 per 300 s (admin range
+ *   50-300) carved from the 900-unit reserve. Scheduled units never reduce the
+ *   300 user units, and a 429 from either side blocks both.
  * - Background readers (domain reconcile, token rotation, UsageCounter) stay
  *   uncapped and live in the 900-unit reserve. They do not report their 429s.
  *
@@ -92,6 +97,11 @@ export interface ReadBudget {
    * are refused with a 5 s wait and any stale copy.
    */
   begin(units: number, kind?: ReadKind, cacheKey?: string): Promise<ReadBegin>;
+  /**
+   * Take `units` from the scheduled window (`scheduledLimit` per window, 150
+   * when missing or outside 50..300). Never cached; a refusal carries no copy.
+   */
+  beginScheduled(units: number, scheduledLimit?: number): Promise<ReadBegin>;
   /** `begin` without a cache. Throws `PlatformBusyError` when refused. */
   spend(units: number, kind?: ReadKind): Promise<void>;
   /** Cloudflare answered 429: block every capped read for `retryAfterSeconds` (300 if missing). */
@@ -391,7 +401,12 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
       : ({ status: 'refused', retryAfterSeconds } satisfies ReadBegin);
   }
 
-  async function begin(units: number, kind: ReadKind = 'rest', cacheKey?: string) {
+  async function begin(
+    units: number,
+    kind: ReadKind = 'rest',
+    cacheKey?: string,
+    scheduledLimit?: number,
+  ): Promise<ReadBegin> {
     if (bypass) {
       return { status: 'granted' } satisfies ReadBegin;
     }
@@ -414,7 +429,13 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
     let result: BeginReadResult;
     try {
       result = await withTimeout(() =>
-        counter().beginCloudflareRead({ units, kind, cacheKey, staleOnly: blocked }),
+        counter().beginCloudflareRead({
+          units,
+          kind,
+          cacheKey,
+          staleOnly: blocked,
+          ...(scheduledLimit === undefined ? {} : { scheduledLimit }),
+        }),
       );
     } catch (error) {
       // Fail closed: without the counter's grant, Cloudflare is not called.
@@ -505,7 +526,9 @@ export function readBudget(env: ReadBudgetEnv, ctx?: WaitUntil): ReadBudget {
   }
 
   return {
-    begin,
+    begin: async (units, kind, cacheKey) => begin(units, kind, cacheKey),
+    beginScheduled: async (units, scheduledLimit) =>
+      begin(units, 'scheduled', undefined, scheduledLimit),
     rateLimited: async (retryAfterSeconds, cacheKey) =>
       recordBlock('all', retryAfterSeconds, cacheKey),
     graphqlRateLimited: async (retryAfterSeconds) => recordBlock('graphql', retryAfterSeconds),

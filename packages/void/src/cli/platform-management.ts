@@ -1177,6 +1177,12 @@ export function assertPlatformRollbackCompatibility(
       'platform: The rollback target predates security audits and cannot replace this installation. Roll forward to a runtime with security audits instead.',
     );
   }
+  // The same holds for the InsightsScheduler Durable Object.
+  if (target.manifest.insights !== 1 && source.manifest.insights === 1) {
+    throw new Error(
+      'platform: The rollback target predates Insights and cannot replace this installation. Roll forward to a runtime with Insights instead.',
+    );
+  }
 }
 
 export function resolvePlatformRuntimeTokenToPreflight(

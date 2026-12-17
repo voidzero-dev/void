@@ -57,10 +57,27 @@ it('binds the security scan scheduler and AI, in its own SQLite migration', () =
     expect(worker.ai).toEqual({ binding: 'AI' });
   }
   const migrations = (config as unknown as { migrations: Array<unknown> }).migrations;
-  expect(migrations.at(-1)).toEqual({
+  expect(migrations).toContainEqual({
     tag: 'security-audits-v1',
     new_sqlite_classes: ['SecurityScanScheduler'],
   });
+});
+
+// Insights (design doc 0101): the scheduler DO in every environment, after the security tag.
+it('binds the Insights scheduler in its own named SQLite migration', () => {
+  type Worker = { durable_objects?: { bindings?: Array<unknown> } };
+  for (const worker of [config, config.env.production, config.env.staging] as Array<Worker>) {
+    expect(worker.durable_objects?.bindings).toContainEqual({
+      name: 'INSIGHTS_SCHEDULER',
+      class_name: 'InsightsScheduler',
+    });
+  }
+  const migrations = (config as unknown as { migrations: Array<{ tag: string }> }).migrations;
+  expect(migrations.at(-1)).toEqual({
+    tag: 'insights-v1',
+    new_sqlite_classes: ['InsightsScheduler'],
+  });
+  expect(migrations.at(-2)?.tag).toBe('security-audits-v1');
 });
 
 // Self-hosted installs get the same limit from createPlatformWorkerConfigs.

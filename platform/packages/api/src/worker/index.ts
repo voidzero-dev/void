@@ -6,6 +6,7 @@ export {
   BuildScheduler,
   CronScheduler,
   ErrorAlertMonitor,
+  InsightsScheduler,
   SandboxConcurrencyCounter,
   SandboxControl,
   ManagedWorkflowControl,

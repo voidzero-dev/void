@@ -253,7 +253,7 @@ Some upgrades pause application traffic until the new version passes health chec
 2. Fix the reported problem.
 3. Run the printed resume command with the same runtime. Traffic resumes when it succeeds.
 
-An upgrade that first installs the security scan scheduler pauses traffic while Cloudflare creates its Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
+An upgrade that first installs the security scan scheduler or the Insights scheduler pauses traffic while Cloudflare creates the new Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
 
 #### Upgrading to opaque tokens {#opaque-tokens}
 

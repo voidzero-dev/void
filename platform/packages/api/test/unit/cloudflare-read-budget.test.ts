@@ -485,3 +485,46 @@ describe('busyBody', () => {
     expect(busyBody(300).message).toContain('about 5 minutes');
   });
 });
+
+describe('scheduled reads', () => {
+  it('take the scheduled window through the counter and leave the user window whole', async () => {
+    const { env } = counterEnv();
+    const budget = readBudget(env);
+    for (let index = 0; index < 60; index++) {
+      expect(await budget.beginScheduled(1, 60)).toEqual({ status: 'granted' });
+    }
+    expect(await budget.beginScheduled(1, 60)).toMatchObject({ status: 'refused' });
+    // The user window still grants its full 300 units.
+    expect(await budget.begin(300)).toEqual({ status: 'granted' });
+  });
+
+  it('a 429 seen by a scheduled read blocks user reads in the counter, and the reverse', async () => {
+    const counterRead = (data: Map<string, unknown>, kind: 'rest' | 'scheduled') =>
+      beginRead(
+        {
+          get: async <T>(key: string) => structuredClone(data.get(key)) as T | undefined,
+          put: async () => {},
+          delete: async () => true,
+        },
+        { units: 1, kind },
+        Date.now(),
+      );
+    const scheduled = counterEnv();
+    await expect(
+      readBudget(scheduled.env).checkAnalyticsResponse(
+        new Response('rate limited', { status: 429, headers: { 'Retry-After': '120' } }),
+      ),
+    ).rejects.toBeInstanceOf(PlatformBusyError);
+    expect(await counterRead(scheduled.data, 'rest')).toMatchObject({
+      status: 'refused',
+      blocked: true,
+    });
+    const user = counterEnv();
+    await readBudget(user.env).rateLimited(120);
+    expect(await counterRead(user.data, 'scheduled')).toMatchObject({
+      status: 'refused',
+      blocked: true,
+    });
+    expect(await readBudget(user.env).beginScheduled(1)).toMatchObject({ status: 'refused' });
+  });
+});

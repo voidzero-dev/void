@@ -1,6 +1,6 @@
 {
-  "id": "af598a43-9223-4ad9-b8ba-656e60a35f68",
-  "prevId": "371f83f0-ff58-4d9e-92f3-98177f816346",
+  "id": "eac9b3ed-30b9-4363-8022-eeceaaa6b6d0",
+  "prevId": "af598a43-9223-4ad9-b8ba-656e60a35f68",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -10029,6 +10029,463 @@
         "security_scans_summary_size": {
           "name": "security_scans_summary_size",
           "value": "\"security_scans\".\"summary\" IS NULL OR octet_length(\"security_scans\".\"summary\") <= 16384"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.insight_core": {
+      "name": "insight_core",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "grain": {
+          "name": "grain",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bucket_start": {
+          "name": "bucket_start",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deploy_id": {
+          "name": "deploy_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "''"
+        },
+        "requests": {
+          "name": "requests",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "bytes": {
+          "name": "bytes",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "views": {
+          "name": "views",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "visits": {
+          "name": "visits",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "bot_requests": {
+          "name": "bot_requests",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "bot_views": {
+          "name": "bot_views",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "s4xx": {
+          "name": "s4xx",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "s404": {
+          "name": "s404",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "bot_s4xx": {
+          "name": "bot_s4xx",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "s5xx": {
+          "name": "s5xx",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "platform_failures": {
+          "name": "platform_failures",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "cache_hit": {
+          "name": "cache_hit",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "cache_stale": {
+          "name": "cache_stale",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "cache_miss": {
+          "name": "cache_miss",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "cache_bypass": {
+          "name": "cache_bypass",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "cache_storage": {
+          "name": "cache_storage",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "p50_ms": {
+          "name": "p50_ms",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "p95_ms": {
+          "name": "p95_ms",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "latency_bins": {
+          "name": "latency_bins",
+          "type": "double precision[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_insight_core_grain_bucket": {
+          "name": "idx_insight_core_grain_bucket",
+          "columns": [
+            {
+              "expression": "grain",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "bucket_start",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "insight_core_project_id_projects_id_fk": {
+          "name": "insight_core_project_id_projects_id_fk",
+          "tableFrom": "insight_core",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "insight_core_project_id_grain_bucket_start_type_deploy_id_pk": {
+          "name": "insight_core_project_id_grain_bucket_start_type_deploy_id_pk",
+          "columns": ["project_id", "grain", "bucket_start", "type", "deploy_id"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "insight_core_grain_check": {
+          "name": "insight_core_grain_check",
+          "value": "\"insight_core\".\"grain\" IN ('5m', '1h', '1d')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.insight_dims": {
+      "name": "insight_dims",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "grain": {
+          "name": "grain",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "bucket_start": {
+          "name": "bucket_start",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "dim": {
+          "name": "dim",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "entries": {
+          "name": "entries",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "host_totals": {
+          "name": "host_totals",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "other": {
+          "name": "other",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'{}'::jsonb"
+        },
+        "floor": {
+          "name": "floor",
+          "type": "double precision",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "complete": {
+          "name": "complete",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "provisional": {
+          "name": "provisional",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "source": {
+          "name": "source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "idx_insight_dims_grain_bucket": {
+          "name": "idx_insight_dims_grain_bucket",
+          "columns": [
+            {
+              "expression": "grain",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "bucket_start",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "insight_dims_project_id_projects_id_fk": {
+          "name": "insight_dims_project_id_projects_id_fk",
+          "tableFrom": "insight_dims",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "insight_dims_project_id_grain_bucket_start_dim_pk": {
+          "name": "insight_dims_project_id_grain_bucket_start_dim_pk",
+          "columns": ["project_id", "grain", "bucket_start", "dim"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "insight_dims_grain_check": {
+          "name": "insight_dims_grain_check",
+          "value": "\"insight_dims\".\"grain\" IN ('1h', '1d')"
+        },
+        "insight_dims_dim_check": {
+          "name": "insight_dims_dim_check",
+          "value": "\"insight_dims\".\"dim\" IN ('pages', 'sources', 'audience', 'bots', 'paths')"
+        },
+        "insight_dims_source_check": {
+          "name": "insight_dims_source_check",
+          "value": "\"insight_dims\".\"source\" IN ('hourly', 'daily_pass', 'merged')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.insight_lists": {
+      "name": "insight_lists",
+      "schema": "",
+      "columns": {
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "list": {
+          "name": "list",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "range": {
+          "name": "range",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "body": {
+          "name": "body",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "generated_at": {
+          "name": "generated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "data_through": {
+          "name": "data_through",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tier": {
+          "name": "tier",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "estimated": {
+          "name": "estimated",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "body_hash": {
+          "name": "body_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "insight_lists_project_id_projects_id_fk": {
+          "name": "insight_lists_project_id_projects_id_fk",
+          "tableFrom": "insight_lists",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "insight_lists_project_id_list_range_pk": {
+          "name": "insight_lists_project_id_list_range_pk",
+          "columns": ["project_id", "list", "range"]
+        }
+      },
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "insight_lists_list_check": {
+          "name": "insight_lists_list_check",
+          "value": "\"insight_lists\".\"list\" IN ('pages', 'landing', 'referrers', 'ref_pages', 'audience', 'crawlers', 'agent_files', 'failing_paths', 'slow_paths')"
+        },
+        "insight_lists_range_check": {
+          "name": "insight_lists_range_check",
+          "value": "\"insight_lists\".\"range\" IN ('30d', '90d')"
         }
       },
       "isRLSEnabled": false
