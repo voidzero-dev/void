@@ -48,6 +48,28 @@ export const swap = defineLiveStream({
   allowAnonymousControl: true,
   limits: { maxSubscriptionsPerTopic: 1 },
 });
+// Its hook holds subscribes to "slow", so a request can reach the connection after a later one.
+export const slow = defineLiveStream({
+  id: 'slow',
+  allowAnonymousControl: true,
+  onSubscribe: async ({ topic }) => {
+    if (topic === 'slow') {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  },
+});
+`,
+    );
+    write(
+      'routes/api/slow.ts',
+      `import { defineHandler } from 'void';
+import { slow } from '../../src/live.ts';
+export const GET = defineHandler((c) => slow.connect(c));
+export const POST = defineHandler((c) => slow.control(c));
+export const PUT = defineHandler(async (c) => {
+  await slow.publish(c.req.query('topic') ?? '', { n: Number(c.req.query('n')) });
+  return c.text('published');
+});
 `,
     );
     write(
@@ -362,6 +384,63 @@ export const DELETE = defineHandler(async (c) => {
     expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
     await fetch(`${url}?topic=held&n=1`, { method: 'PUT' });
     await vi.waitFor(() => expect(received).toEqual([{ n: 1 }]));
+  }, 30_000);
+
+  // The first subscribe waits in a slow onSubscribe hook. The client replaces it, the stream drops,
+  // and the replacement is placed on the new stream before the first request reaches the
+  // connection. That request was for the dropped stream, so it must not replace the new one.
+  it('ignores a subscribe for a dropped stream that finishes after its replacement', async () => {
+    const url = new URL(`${base}/api/slow`);
+    const sources: Array<FetchEventSource> = [];
+    const order: Array<string> = [];
+    let answered!: (body: unknown) => void;
+    const firstAnswer = new Promise<unknown>((resolve) => {
+      answered = resolve;
+    });
+    let calls = 0;
+    const client = connectLiveStream(url, {
+      eventSource: class extends FetchEventSource {
+        constructor(source: string) {
+          super(source);
+          sources.push(this);
+        }
+      },
+      retryDelay: 50,
+      releaseHiddenAfter: false,
+      fetch: async (input, init) => {
+        calls += 1;
+        if (calls > 1) {
+          return await fetch(input, init);
+        }
+        // It reaches the server even though the client gives up on it.
+        const response = await fetch(input, { ...init, signal: null });
+        order.push('original');
+        answered(await response.clone().json());
+        return response;
+      },
+    });
+    onTestFinished(() => client.close());
+    const received: Array<unknown> = [];
+    const original = client
+      .subscribe({ id: 'card', topic: 'slow' })
+      .catch((error: unknown) => error);
+    await vi.waitFor(() => expect(calls).toBe(1));
+    const replacement = client.subscribe({
+      id: 'card',
+      topic: 'fast',
+      onEvent: (event) => received.push(event.data),
+    });
+
+    sources[0].dispatchEvent(new Event('error'));
+    await within(replacement, 'placing the replacement');
+    order.push('replacement');
+    const answer = await within(firstAnswer, 'the original request');
+    expect(order).toEqual(['replacement', 'original']);
+    await fetch(`${url}?topic=fast&n=1`, { method: 'PUT' });
+    await vi.waitFor(() => expect(received).toEqual([{ n: 1 }]));
+    // The server refused it as a request for a stream that has closed.
+    expect(answer).toMatchObject({ accepted: false, error: { code: 'CONNECTION_CLOSED' } });
+    expect(await original).toMatchObject({ code: 'CONNECTION_CLOSED' });
   }, 30_000);
 });
 

@@ -48,6 +48,8 @@ export class LiveClientConnection {
   private controller = new AbortController();
   /** The most operations one control request may carry: from `ready`, or 100 until it arrives. */
   maxOperations: number = LEGACY_MAX_OPERATIONS;
+  /** The server's number for the open stream, from `ready`. Servers from before it send none. */
+  generation: number | undefined;
 
   private source: EventSourceLike | null = null;
   private readyTimer: ReturnType<typeof setTimeout> | null = null;
@@ -120,22 +122,21 @@ export class LiveClientConnection {
         listener(String((event as MessageEvent).data));
       }
     };
-    const opened = (maxOperations: number): void => {
+    const opened = (ready: Partial<LiveReadyEvent>): void => {
       this.clearReadyTimer();
-      this.maxOperations = maxOperations;
+      this.maxOperations = ready.maxOperationsPerControlRequest ?? LEGACY_MAX_OPERATIONS;
+      this.generation = ready.generation;
       this.policy.opened();
     };
     source.addEventListener(
       'open',
       current(() => {
-        this.readyTimer = setTimeout(() => opened(LEGACY_MAX_OPERATIONS), READY_TIMEOUT_MS);
+        this.readyTimer = setTimeout(() => opened({}), READY_TIMEOUT_MS);
       }),
     );
     source.addEventListener(
       'ready',
-      current((data) =>
-        opened((JSON.parse(data) as LiveReadyEvent).maxOperationsPerControlRequest),
-      ),
+      current((data) => opened(JSON.parse(data) as LiveReadyEvent)),
     );
     source.addEventListener(
       'message',

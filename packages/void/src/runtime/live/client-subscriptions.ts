@@ -50,12 +50,13 @@ export type LiveSubscribeOptions<Data = unknown> = {
 };
 
 /**
- * Sends one control request and returns its results, or throws if it failed as a whole. `signal`
- * aborts when the stream it was sent for closes, since the answer no longer matters then.
+ * Sends one control request for the open stream and returns its results, or throws if it failed as
+ * a whole. `generation` tells the server which stream it's for, so it refuses the request once that
+ * stream closes. `signal` aborts then, since the answer no longer matters.
  */
 export type SendLiveControl = (
   operations: Array<LiveControlOperation>,
-  signal: AbortSignal,
+  stream: { generation: number | undefined; signal: AbortSignal },
 ) => Promise<Array<LiveControlOperationResult>>;
 
 type Settle = { resolve: () => void; reject: (error: unknown) => void };
@@ -334,7 +335,7 @@ export class LiveClientSubscriptions {
     this.syncing = true;
     try {
       while (this.connection.state === 'open' && !this.closed) {
-        const { signal } = this.connection;
+        const { generation, signal } = this.connection;
         const batch = this.pendingOperations().slice(0, this.connection.maxOperations);
         if (batch.length === 0) {
           this.connection.healthy();
@@ -348,7 +349,7 @@ export class LiveClientSubscriptions {
         const outcome = await unlessAborted(
           this.send(
             batch.map((entry) => entry.operation),
-            signal,
+            { generation, signal },
           ).then(
             (results) => ({ results }),
             (error: unknown) => ({ error: toSubscriptionError(error) }),
