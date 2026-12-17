@@ -254,7 +254,7 @@ describe('GET /admin/builds/:id/logs', () => {
     const cookie = await admin();
     const res = await req('/admin/builds/bld_does_not_exist/logs', cookie);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: expect.any(String), message: 'Build not found.' });
+    expect(await res.json()).toEqual({ error: 'build_not_found', message: 'Build not found.' });
   });
 
   test('missing build status probe returns build_not_found', async () => {

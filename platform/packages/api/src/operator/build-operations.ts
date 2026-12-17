@@ -9,7 +9,7 @@ import { OperatorError } from './common.ts';
 export async function buildDetail(db: Db, id: string) {
   const build = await getBuild(db, id);
   if (!build) {
-    throw new OperatorError(404, 'Build not found.');
+    throw new OperatorError(404, 'Build not found.', 'build_not_found');
   }
   return { build, terminal: isTerminalBuildStatus(build.status) };
 }
@@ -22,10 +22,10 @@ export async function buildLogs(
   limit?: number,
 ) {
   if (!Number.isSafeInteger(since) || since < 0) {
-    throw new OperatorError(400, 'since must be a nonnegative integer cursor.');
+    throw new OperatorError(400, 'since must be a nonnegative integer cursor.', 'invalid_request');
   }
   if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 500)) {
-    throw new OperatorError(400, 'limit must be between 1 and 500.');
+    throw new OperatorError(400, 'limit must be between 1 and 500.', 'invalid_request');
   }
   const { build, terminal } = await buildDetail(db, id);
   if (build.executor !== 'container') {
@@ -52,7 +52,11 @@ export async function buildLogs(
   const stub = ns.get(ns.idFromName(build.id));
   const response = await stub.fetch(`http://manager/logs?since=${since}`);
   if (!response.ok) {
-    throw new OperatorError(502, `Build log service failed (${response.status}).`);
+    throw new OperatorError(
+      502,
+      `Build log service failed (${response.status}).`,
+      'build_logs_read_failed',
+    );
   }
   const body = await response.json<{
     lines: Array<{ seq: number; line: string; stream: string; ts: number }>;
@@ -69,13 +73,21 @@ export async function buildLogs(
       body.logsComplete !== null &&
       typeof body.logsComplete !== 'boolean')
   ) {
-    throw new OperatorError(502, 'Build log service returned an invalid response.');
+    throw new OperatorError(
+      502,
+      'Build log service returned an invalid response.',
+      'build_logs_read_failed',
+    );
   }
   const lines = limit === undefined ? body.lines : body.lines.slice(0, limit);
   const hasMore = lines.length < body.lines.length;
   const lastSeq = hasMore ? lines.at(-1)?.seq : body.lastSeq;
   if (lastSeq === undefined || !Number.isSafeInteger(lastSeq)) {
-    throw new OperatorError(502, 'Build log service returned an invalid sequence.');
+    throw new OperatorError(
+      502,
+      'Build log service returned an invalid sequence.',
+      'build_logs_read_failed',
+    );
   }
   return {
     ...body,

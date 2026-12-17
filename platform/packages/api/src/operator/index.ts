@@ -20,10 +20,7 @@ import { zeroTrustOperatorRoutes } from './zero-trust-routes.ts';
 export const operatorApi = new Hono<ApiEnv>();
 operatorApi.onError((error, context) => {
   if (error instanceof AuthenticationConfigurationError) {
-    return context.json(
-      { error: error.code, message: error.message },
-      error.status as ContentfulStatusCode,
-    );
+    return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
   }
   if (error instanceof OperatorError) {
     // A busy platform also says when to retry, like the other capped reads.

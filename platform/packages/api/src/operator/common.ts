@@ -18,6 +18,8 @@ export type OperatorErrorCode =
   | 'ai_logging_publish_pending'
   | 'asset_migration_unverified'
   | 'attempt_too_recent'
+  | 'build_logs_read_failed'
+  | 'build_not_found'
   | 'capability_unavailable'
   | 'conflict'
   | 'custom_plan_reset'

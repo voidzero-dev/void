@@ -63,10 +63,7 @@ app.onError((error, context) => {
         error.status as ContentfulStatusCode,
       );
     }
-    return context.json(
-      { error: error.code, message: error.message },
-      error.status as ContentfulStatusCode,
-    );
+    return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
   }
   if (acceptsBrowserHtml(context)) {
     return platformBrowserError(
