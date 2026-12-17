@@ -1,3 +1,6 @@
+// Platform scripts import this file into a program that also loads Workers types, which declare
+// `process` as `any`. Load the Node types first, so that `process` keeps its Node type there.
+/// <reference types="node" />
 import { spawn } from 'node:child_process';
 import type { ChildProcessWithoutNullStreams, SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
@@ -20,9 +23,6 @@ import { basename, join, relative } from 'node:path/posix';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
-// Platform scripts import this file into a program that also loads Workers types, which declare
-// `process` as `any`. Load the Node types first, so that `process` keeps its Node type there.
-/// <reference types="node" />
 import { execAsync } from './child-process.ts';
 import { pathExists } from './path-exists.ts';
 
