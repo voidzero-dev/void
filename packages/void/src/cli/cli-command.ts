@@ -81,6 +81,27 @@ type ArgValue<Spec extends string> = Spec extends `${string}...${string}`
     : string | undefined;
 
 /** A parsed command line. Shared converters read values and arguments by name. */
+/**
+ * A refusal whose `--json` report keeps a machine-readable code, the HTTP status and
+ * details such as blockers, instead of the generic `invalid_command`.
+ */
+export class CliCommandError extends Error {
+  readonly code: string;
+  readonly status: number | undefined;
+  readonly details: Record<string, unknown>;
+  constructor(
+    message: string,
+    code: string,
+    status: number | undefined,
+    details: Record<string, unknown> = {},
+  ) {
+    super(message);
+    this.code = code;
+    this.status = status;
+    this.details = details;
+  }
+}
+
 export type CliInput = {
   /** The project directory: where the command runs. */
   readonly root: string;

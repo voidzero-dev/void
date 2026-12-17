@@ -1,4 +1,5 @@
 import {
+  CliCommandError,
   missingSubcommandError,
   optionLabel,
   parseCliInput,
@@ -163,31 +164,24 @@ async function reportCliError(error: unknown, argv: ReadonlyArray<string>): Prom
     error instanceof Error ? error.message : String(error),
   );
   if (wantsJson(argv)) {
-    const { code, status, details } = error as {
-      code?: unknown;
-      status?: unknown;
-      details?: unknown;
-    };
+    const { PlatformApiError } = await import('./client.ts');
     process.stderr.write(
       `${JSON.stringify(
         error instanceof OperatorClientError
           ? { ...error.toJSON(), message }
-          : {
-              // A refusal's details (urgent blockers, a closed request's state) stay in the JSON.
-              ...(details !== null && typeof details === 'object' && !Array.isArray(details)
-                ? details
-                : {}),
-              error: typeof code === 'string' ? code : 'invalid_command',
-              message,
-              ...(typeof status === 'number' ? { status } : {}),
-            },
+          : error instanceof CliCommandError
+            ? // A refusal's details (urgent blockers, a closed request's state) stay in the JSON.
+              { ...error.details, error: error.code, message, ...statusField(error.status) }
+            : error instanceof PlatformApiError
+              ? { error: error.code ?? 'invalid_command', message, status: error.status }
+              : { error: 'invalid_command', message },
       )}\n`,
     );
   } else {
     const { log } = await import('./output.ts');
     log.error(
       error instanceof OperatorClientError && error.details !== undefined
-        ? `${message}\n${isPartialResult(error) ? 'Partial result' : 'Details'}:\n${JSON.stringify(error.details, null, 2)}`
+        ? `${message}\n${error.partial ? 'Partial result' : 'Details'}:\n${JSON.stringify(error.details, null, 2)}`
         : message,
       { output: process.stderr },
     );
@@ -195,13 +189,6 @@ async function reportCliError(error: unknown, argv: ReadonlyArray<string>): Prom
   process.exit(1);
 }
 
-// A refusal can carry details (blockers, a revision, a capability). Only a
-// request that did part of its work returns a partial result.
-function isPartialResult(error: { code: string; details?: unknown }): boolean {
-  return (
-    error.code === 'partial_failure' ||
-    (typeof error.details === 'object' &&
-      error.details !== null &&
-      (error.details as { partial?: unknown }).partial === true)
-  );
+function statusField(status: number | undefined): { status?: number } {
+  return status === undefined ? {} : { status };
 }

@@ -1,5 +1,6 @@
 import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
+import { CliCommandError } from './cli-command.ts';
 import { PlatformApiError } from './client.ts';
 import type {
   PlatformClient,
@@ -30,31 +31,8 @@ function isOpenRequest(
   return Boolean(request && OPEN_PUBLIC_REQUEST_STATES.has(request.state));
 }
 
-/**
- * A refusal that keeps the platform's error code, status and details (blockers, the
- * closed request's state), so `--json` prints them (cli-main).
- */
-class ZeroTrustRefusal extends Error {
-  readonly code: string;
-  readonly status?: number;
-  readonly details: Record<string, unknown>;
-  constructor(
-    message: string,
-    code: string,
-    status: number | undefined,
-    details: Record<string, unknown> = {},
-  ) {
-    super(message);
-    this.code = code;
-    if (status !== undefined) {
-      this.status = status;
-    }
-    this.details = details;
-  }
-}
-
-function noRequestRefusal(slug: string, status?: number): ZeroTrustRefusal {
-  return new ZeroTrustRefusal(
+function noRequestRefusal(slug: string, status?: number): CliCommandError {
+  return new CliCommandError(
     `project: ${slug} has no public request to bypass. Run: void project zero-trust public`,
     'no public request',
     status,
@@ -153,7 +131,7 @@ function closedRefusalText(slug: string, state: string, fallback: string): strin
 }
 
 /** The CLI copy of a 409 from the bypass route, keeping its code; else `null`. */
-function bypassRefusal(slug: string, error: PlatformApiError): ZeroTrustRefusal | null {
+function bypassRefusal(slug: string, error: PlatformApiError): CliCommandError | null {
   let body: { error?: unknown; state?: unknown; blockers?: { count?: unknown; ids?: unknown } };
   try {
     body = JSON.parse(error.body) as typeof body;
@@ -166,7 +144,7 @@ function bypassRefusal(slug: string, error: PlatformApiError): ZeroTrustRefusal 
   if (body.error === 'public request closed') {
     // A protect, a pass or another bypass closed the request this bypass saw (edge #72).
     const state = typeof body.state === 'string' ? body.state : '';
-    return new ZeroTrustRefusal(
+    return new CliCommandError(
       closedRefusalText(slug, state, error.message),
       body.error,
       error.status,
@@ -180,7 +158,7 @@ function bypassRefusal(slug: string, error: PlatformApiError): ZeroTrustRefusal 
     ? body.blockers.ids.filter((id): id is string => typeof id === 'string').map(cleanLine)
     : [];
   const count = ids.length;
-  return new ZeroTrustRefusal(
+  return new CliCommandError(
     `project: ${slug} has ${count} urgent ${count === 1 ? 'finding' : 'findings'} open (${ids.join(', ')}). A bypass skips only the scan, not open findings.\n  Resolve them first: fixed (then deploy the fix), or false-positive / accepted-risk with a comment.\n  Then the request unlocks.   → void project security list --urgent`,
     body.error,
     error.status,

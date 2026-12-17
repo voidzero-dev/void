@@ -19,6 +19,8 @@ export class OperatorClientError extends Error {
     public readonly code = 'operator_error',
     public readonly status?: number,
     public readonly details?: unknown,
+    /** The request did part of its work; `details` holds what it returned. */
+    public readonly partial = false,
   ) {
     super(message);
     this.name = 'OperatorClientError';
@@ -158,6 +160,7 @@ export class OperatorClient {
           typeof result.error === 'string' ? result.error : 'request_failed',
           response.status,
           result.details,
+          (result.details as { partial?: unknown } | null | undefined)?.partial === true,
         );
       }
       if (result.partial === true || result.ok === false) {
@@ -166,6 +169,7 @@ export class OperatorClient {
           'partial_failure',
           response.status,
           result,
+          true,
         );
       }
       return result;
