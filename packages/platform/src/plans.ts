@@ -1,3 +1,4 @@
+import type { PlatformCapabilities } from './manifest.ts';
 import { isPrintableText, record } from './validate.ts';
 
 /** Installation-defined plan IDs are stable even when a display name changes. */
@@ -183,31 +184,105 @@ export const BUILD_INSTANCE_LARGE = 'standard-4';
 /** Container instance size used for a plan's deploy builds. */
 export type BuildInstanceType = typeof BUILD_INSTANCE_FREE | typeof BUILD_INSTANCE_LARGE;
 
-export const PLAN_EDITABLE_LIMIT_KEYS = [
-  'requestsPerMonth',
-  'cpuMsPerRequest',
-  'maxCpuMsPerRequest',
-  'subRequestsPerInvocation',
-  'deploysPerDay',
-  'aiNeuronsPerMonth',
-  'retainedDeployments',
-  'sandboxRuntimeSecondsPerMonth',
-  'sandboxMaxConcurrentInstances',
-  'sandboxMaxSnapshots',
-  'sandboxMaxSnapshotBytes',
-  'workflowsPerProject',
-  'workflowSchedulesPerProject',
-  'workflowMaxConcurrentInstances',
-  'browserRuntimeSecondsPerMonth',
-  'browserRequestsPer10Seconds',
-  'imageTransformationsPerMonth',
-  'concurrentBuilds',
-  'buildTimeoutMinutes',
-  'maxProjects',
-  'resourcesPerProject',
+/** The admin dashboard sections that hold plan limits, in display order. */
+export const PLAN_LIMIT_GROUPS = [
+  'Requests',
+  'Projects',
+  'Deployments and builds',
+  'Workflows',
+  'Sandbox',
+  'Browser Run',
+  'Images',
 ] as const;
-export type EditablePlanLimit = (typeof PLAN_EDITABLE_LIMIT_KEYS)[number];
+export type PlanLimitGroup = (typeof PLAN_LIMIT_GROUPS)[number];
+
+/**
+ * How operators see a plan limit. A limit with a `capability` belongs to an optional
+ * platform feature: while that capability is off, operators can't change the limit and
+ * saved catalogs leave it out, so a runtime from before the feature stays a rollback
+ * target. `capabilityOff` tells an operator who tries to change it how to turn it on.
+ */
+export type PlanLimitField = Readonly<
+  { label: string; group: PlanLimitGroup } & (
+    | { capability?: never }
+    | { capability: keyof PlatformCapabilities; capabilityOff: string }
+  )
+>;
+
+/** Every plan limit, in the order the CLI lists them and the admin dashboard groups them. */
+export const PLAN_LIMIT_FIELDS: Readonly<Record<keyof PlanLimits, PlanLimitField>> = {
+  requestsPerMonth: { label: 'Requests per billing month', group: 'Requests' },
+  cpuMsPerRequest: { label: 'Default CPU per request (ms)', group: 'Requests' },
+  maxCpuMsPerRequest: { label: 'Maximum app CPU per request (ms)', group: 'Requests' },
+  subRequestsPerInvocation: { label: 'Subrequests per invocation', group: 'Requests' },
+  deploysPerDay: { label: 'Deployments per day', group: 'Deployments and builds' },
+  aiNeuronsPerMonth: { label: 'AI neurons per billing month', group: 'Requests' },
+  retainedDeployments: { label: 'Retained Worker deployments', group: 'Deployments and builds' },
+  sandboxRuntimeSecondsPerMonth: {
+    label: 'Sandbox runtime per billing month (seconds)',
+    group: 'Sandbox',
+  },
+  sandboxMaxConcurrentInstances: { label: 'Concurrent Sandbox instances', group: 'Sandbox' },
+  sandboxMaxSnapshots: { label: 'Sandbox snapshots per project', group: 'Sandbox' },
+  sandboxMaxSnapshotBytes: {
+    label: 'Sandbox snapshot storage per project (bytes)',
+    group: 'Sandbox',
+  },
+  workflowsPerProject: { label: 'Workflow definitions per project', group: 'Workflows' },
+  workflowSchedulesPerProject: {
+    label: 'Recurring Workflow schedules per project',
+    group: 'Workflows',
+  },
+  workflowMaxConcurrentInstances: {
+    label: 'Concurrent Workflow instances per project',
+    group: 'Workflows',
+  },
+  browserRuntimeSecondsPerMonth: {
+    label: 'Browser Run time per billing month (seconds)',
+    group: 'Browser Run',
+  },
+  browserRequestsPer10Seconds: {
+    label: 'Browser Run requests per app in 10 seconds',
+    group: 'Browser Run',
+  },
+  imageTransformationsPerMonth: {
+    label: 'Image transformations per billing month',
+    group: 'Images',
+    capability: 'images',
+    capabilityOff:
+      'Turn on Cloudflare Images with `void platform upgrade --images` before changing its plan limit.',
+  },
+  concurrentBuilds: { label: 'Concurrent builds', group: 'Deployments and builds' },
+  buildTimeoutMinutes: { label: 'Build timeout (minutes)', group: 'Deployments and builds' },
+  maxProjects: { label: 'Projects per account', group: 'Projects' },
+  resourcesPerProject: {
+    label: 'D1, KV, R2 and Queue resources per project',
+    group: 'Projects',
+  },
+};
+
+export type EditablePlanLimit = keyof PlanLimits;
+
+function isEditablePlanLimit(key: string): key is EditablePlanLimit {
+  return Object.hasOwn(PLAN_LIMIT_FIELDS, key);
+}
+
+export const PLAN_EDITABLE_LIMIT_KEYS: ReadonlyArray<EditablePlanLimit> =
+  Object.keys(PLAN_LIMIT_FIELDS).filter(isEditablePlanLimit);
 export type PlanLimitsPatch = Partial<Pick<PlanLimits, EditablePlanLimit>>;
+
+/**
+ * The limits operators can change, and saved catalogs keep, with these capabilities:
+ * every limit except those whose capability is off.
+ */
+export function editablePlanLimitKeys(
+  capabilities: Partial<PlatformCapabilities>,
+): Array<EditablePlanLimit> {
+  return PLAN_EDITABLE_LIMIT_KEYS.filter((key) => {
+    const { capability } = PLAN_LIMIT_FIELDS[key];
+    return !capability || capabilities[capability] === true;
+  });
+}
 
 /**
  * Browser Run Quick Action rates a plan or project can use: unlimited, Cloudflare's
@@ -288,7 +363,7 @@ export function parsePlanName(value: unknown): string {
 export function parsePlanLimitsPatch(value: unknown): PlanLimitsPatch {
   const input = record(value, 'Plan limits');
   for (const [key, limit] of Object.entries(input)) {
-    if (!(PLAN_EDITABLE_LIMIT_KEYS as ReadonlyArray<string>).includes(key)) {
+    if (!isEditablePlanLimit(key)) {
       throw new Error('Unknown or unenforced plan limit: ' + key + '.');
     }
     if (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 0) {

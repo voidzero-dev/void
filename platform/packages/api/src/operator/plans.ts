@@ -5,6 +5,8 @@ import {
   parsePlanName,
   parsePlatformPlanCatalog,
   parsePlatformPlanId,
+  PLAN_EDITABLE_LIMIT_KEYS,
+  PLAN_LIMIT_FIELDS,
   PLAN_LIMITS,
 } from '@void/platform/plans';
 import type {
@@ -75,41 +77,34 @@ function initialPlanDefault(context: Context<ApiEnv>): BuiltinPlanId {
   return initialPlanDefaultFor(context.env);
 }
 
-function catalogWriteOptions(context: Context<ApiEnv>) {
-  return { images: getPlatformCapabilities(context.env).images === true };
-}
-
 /**
- * While Images is off the saved catalog leaves the Images limit out, so an edit
- * would be dropped and the next `--images` would apply the built-in default
- * instead. Resending the current value, as the admin form does, is not an edit;
- * for a new plan that is the value of the plan it copies.
+ * While a limit's capability is off the saved catalog leaves the limit out, so an
+ * edit would be dropped and turning the capability on would apply the built-in
+ * default instead. Resending the current value, as the admin form does, is not an
+ * edit; for a new plan that is the value of the plan it copies.
  */
-function assertImagesLimitEditable(
+function assertPlanLimitsEditable(
   context: Context<ApiEnv>,
   previous: PlatformPlanCatalog,
   id: string | undefined,
   body: Record<string, unknown>,
 ): void {
+  const capabilities = getPlatformCapabilities(context.env);
   const limits = body.limits;
-  if (
-    catalogWriteOptions(context).images ||
-    !limits ||
-    typeof limits !== 'object' ||
-    !Object.hasOwn(limits, 'imageTransformationsPerMonth')
-  ) {
+  if (!limits || typeof limits !== 'object') {
     return;
   }
   const current = previous.plans.find((plan) => plan.id === (id ?? body.copyFrom))?.limits;
-  if (
-    (limits as Record<string, unknown>).imageTransformationsPerMonth !==
-    current?.imageTransformationsPerMonth
-  ) {
-    throw new OperatorError(
-      400,
-      'Turn on Cloudflare Images with `void platform upgrade --images` before changing its plan limit.',
-      'images_disabled',
-    );
+  for (const key of PLAN_EDITABLE_LIMIT_KEYS) {
+    const field = PLAN_LIMIT_FIELDS[key];
+    if (
+      field.capability &&
+      !capabilities[field.capability] &&
+      Object.hasOwn(limits, key) &&
+      (limits as Record<string, unknown>)[key] !== current?.[key]
+    ) {
+      throw new OperatorError(400, field.capabilityOff, field.capability + '_disabled');
+    }
   }
 }
 
@@ -451,7 +446,7 @@ export async function mutateOperatorPlanCatalog(
       initialPlanDefault(context),
     );
     revision(body, previous, preview);
-    assertImagesLimitEditable(context, previous, id, body);
+    assertPlanLimitsEditable(context, previous, id, body);
     if (previous.reconciliation && !previous.reconciliation.complete) {
       throw new OperatorError(
         409,
@@ -577,7 +572,7 @@ export async function mutateOperatorPlanCatalog(
         .set({ plan: proposal.replacementPlanId })
         .where(eq(users.plan, proposal.removedPlanId));
     }
-    await writePlanCatalog(tx, proposal.catalog, catalogWriteOptions(context));
+    await writePlanCatalog(tx, proposal.catalog, getPlatformCapabilities(context.env));
     const aiLoggingSettings: PlanAiLoggingSettings = {
       modes: aiLoggingModes,
       publish: aiLoggingPublish,
@@ -823,7 +818,7 @@ async function reconcilePlanAccountsPage(
           ...(failure ? { error: failure } : { cursor: account.id, error: undefined }),
         },
       };
-      await writePlanCatalog(tx, next, catalogWriteOptions(context));
+      await writePlanCatalog(tx, next, getPlatformCapabilities(context.env));
       return next;
     });
     if (
@@ -864,7 +859,7 @@ async function reconcilePlanAccountsPage(
         ...current,
         reconciliation: { ...current.reconciliation, complete: true, error: undefined },
       };
-      await writePlanCatalog(tx, next, catalogWriteOptions(context));
+      await writePlanCatalog(tx, next, getPlatformCapabilities(context.env));
       return next;
     });
   }
