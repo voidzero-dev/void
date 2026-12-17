@@ -111,7 +111,11 @@ import {
   isAlreadyExistsError as isDestinationAlreadyExistsError,
 } from '../provisioning/email-routing.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { isManagedSandbox, verifySandboxController } from '../provisioning/sandbox-controller.ts';
+import {
+  isManagedSandbox,
+  restoreProjectSandboxController,
+  verifySandboxController,
+} from '../provisioning/sandbox-controller.ts';
 import {
   proxyTokenRotationWarnings,
   requestRotationIfReplacingUntrustedCode,
@@ -898,6 +902,7 @@ const app = new Hono<ApiEnv>()
     let rollbackErrorToThrow: unknown;
     let leaseReleaseError: AggregateError | undefined;
     let hostsMovedBeforeLock = false;
+    let sandboxControllerMovedBeforeLock = false;
     // Before each host move outside the lock: refresh the running lease so a
     // same-target retry does not adopt it as abandoned, and stop once another
     // request owns it.
@@ -1062,15 +1067,12 @@ const app = new Hono<ApiEnv>()
         // target onto it, which takes minutes for a large app: longer than a
         // transaction holding the project lock keeps its connection. Move the
         // hosts first, under the rollback lease. The reconcile under the lock
-        // then finds them on the target, and a failed rollback moves them back
-        // to the committed deployment below, outside the lock too. The lease
-        // keeps out deploys and other rollbacks; the lock re-checks all of it.
+        // only verifies them, and a failed rollback, including one that finds
+        // a host off the target, moves them back to the committed deployment
+        // below, outside the lock too. The lease keeps out deploys and other
+        // rollbacks; the lock re-checks all of it.
         const unlockedTarget = await getDeployment(context.get('db'), deploymentId);
-        if (
-          unlockedTarget?.project_id === projectId &&
-          unlockedTarget.retained &&
-          unlockedTarget.manifest
-        ) {
+        if (unlockedTarget?.project_id === projectId && unlockedTarget.retained) {
           // Reject an unconfirmed destructive rollback before any host write.
           const unlockedProject = await getProject(context.get('db'), projectId);
           await confirmedMigrationDiff(
@@ -1078,8 +1080,29 @@ const app = new Hono<ApiEnv>()
             unlockedProject?.active_deployment_id ?? null,
             unlockedTarget,
           );
-          const targetManifest = JSON.parse(unlockedTarget.manifest) as DeployManifest;
+          // A target without a manifest declares no class: idle every host.
+          const targetManifest = unlockedTarget.manifest
+            ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
+            : null;
           await rollbackLimits(context.get('db'), rollbackLease.ownerPlan, targetManifest);
+          // The project's one Sandbox controller takes the target's image and
+          // instance type, which restarts running containers when they differ.
+          if (unlockedProject && targetManifest?.sandbox) {
+            sandboxControllerMovedBeforeLock = true;
+            try {
+              await restoreProjectSandboxController(
+                context.env,
+                context.get('db'),
+                unlockedProject,
+                { id: unlockedTarget.id, manifest: targetManifest },
+              );
+            } catch (error) {
+              throw new RollbackError(
+                409,
+                error instanceof Error ? error.message : 'Sandbox controller is unavailable.',
+              );
+            }
+          }
           hostsMovedBeforeLock = true;
           await reconcileManagedDurableObjects(
             context.env,
@@ -1142,9 +1165,9 @@ const app = new Hono<ApiEnv>()
                 await verifySandboxController(
                   context.env.CF_ACCOUNT_ID,
                   context.env.CF_API_TOKEN,
+                  tx,
                   projectId,
-                  deploymentId,
-                  manifest.sandbox,
+                  { id: deploymentId, manifest },
                 );
               } catch (error) {
                 throw new RollbackError(
@@ -1334,6 +1357,8 @@ const app = new Hono<ApiEnv>()
               target.id,
               manifest ?? null,
               (undo) => externalUndo.push(async () => undo()),
+              undefined,
+              { verifyHosts: true },
             );
             await putRouting(projectRouteKey(lockedProject), routingJson);
 
@@ -1614,7 +1639,11 @@ const app = new Hono<ApiEnv>()
       // unless the rollback may have committed or another operation has since
       // taken over the project.
       let hostRestoreError: unknown;
-      if (hostsMovedBeforeLock && !rollbackCommitted && ambiguousCommitOutcome !== 'unknown') {
+      if (
+        (hostsMovedBeforeLock || sandboxControllerMovedBeforeLock) &&
+        !rollbackCommitted &&
+        ambiguousCommitOutcome !== 'unknown'
+      ) {
         try {
           const db = context.get('db');
           const activeLease = await getActiveDeployment(db, projectId);
@@ -1636,16 +1665,24 @@ const app = new Hono<ApiEnv>()
             committedProject.status !== 'deleting' &&
             (!committedActive || committedActive.manifest)
           ) {
-            await reconcileManagedDurableObjects(
-              context.env,
-              db,
-              projectId,
-              committedActive?.id ?? null,
-              committedActive?.manifest
-                ? (JSON.parse(committedActive.manifest) as DeployManifest)
-                : null,
-              { beforeHost: refreshLeaseBeforeHost, restoreEach: true },
-            );
+            if (sandboxControllerMovedBeforeLock && committedActive?.manifest) {
+              await restoreProjectSandboxController(context.env, db, committedProject, {
+                id: committedActive.id,
+                manifest: JSON.parse(committedActive.manifest) as DeployManifest,
+              });
+            }
+            if (hostsMovedBeforeLock) {
+              await reconcileManagedDurableObjects(
+                context.env,
+                db,
+                projectId,
+                committedActive?.id ?? null,
+                committedActive?.manifest
+                  ? (JSON.parse(committedActive.manifest) as DeployManifest)
+                  : null,
+                { beforeHost: refreshLeaseBeforeHost, restoreEach: true },
+              );
+            }
           }
         } catch (error) {
           hostRestoreError = error;

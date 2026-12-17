@@ -75,7 +75,7 @@ describe('managed Cloudflare support table', () => {
   it('gives a platform entry only to keys a platform deploy keeps', () => {
     const unreachable = MANAGED_CLOUDFLARE_KEYS.filter((key) => {
       const { status, platform } = managedCloudflareKeySupport(key);
-      return platform !== undefined && status !== 'supported' && status !== 'proxied';
+      return platform !== undefined && (status === 'refused' || status === 'native-only');
     });
     expect(unreachable).toEqual([]);
   });

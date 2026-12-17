@@ -148,6 +148,8 @@ export default defineConfig({
       'src/nitro.ts',
       'src/pages/index.ts',
       'src/pages/protocol.ts',
+      // Imported by the server build's rewritten `import()` calls, so it stays small.
+      'src/pages/render-imports.ts',
       'src/pages/head.ts',
       'src/pages/prefetch.ts',
       'src/pages/client.ts',

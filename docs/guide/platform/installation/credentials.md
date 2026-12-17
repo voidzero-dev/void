@@ -108,6 +108,19 @@ When maintaining the platform from another machine, set `VOID_PLATFORM_RUNTIME_C
 
 The installer configures the email gateway and shared mail route. If setup fails, fix the reported permission, DNS, or routing problem and rerun the command. Resume a fresh installation with `void platform install --resume --name <installation-id>`.
 
+## Enable Artifacts {#enable-artifacts}
+
+[Artifacts](/guide/artifacts#void-platform) adds **Account → Artifacts → Write** to the runtime token. The platform uses it to delete a project's repositories when the project is deleted and to revoke their tokens when the project changes owner. Apps get their own namespaces and no Cloudflare token.
+
+Add the permission to the runtime token in Cloudflare, then run:
+
+```sh
+VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN=your-runtime-token \
+void platform upgrade your-installation-id --artifacts
+```
+
+Before saving the change, the command checks that the token can reach Artifacts. That check can't tell Read from Write without changing a repository, so make sure the token has Write: with Read only, project deletion and transfers fail to clean up repositories and tokens. A new installation created with `void platform install --artifacts` preselects it in the runtime-token link.
+
 ## R2 Upload Credentials
 
 `void deploy --platform void` uploads your app's static files straight to R2 instead of through the platform API. The API signs short-lived upload links for them with an R2 key pair.

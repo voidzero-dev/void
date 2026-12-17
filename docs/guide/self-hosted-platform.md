@@ -26,7 +26,7 @@ Both targets use the same application APIs. A core platform adds shared access a
 | Runtime logs                                     | Live Cloudflare tail             | Retained platform logs                                                                            |
 | Application rollback                             | Worker versions                  | Retained platform deployments                                                                     |
 | Typed Durable State and native Durable Objects   | Supported                        | Supported                                                                                         |
-| Sandboxes                                        | Requires Workers Paid and Docker | Requires Workers Paid on the platform account                                                     |
+| Sandboxes                                        | Workers Paid; Docker for deploys | Requires Workers Paid on the platform account                                                     |
 | Security audits of each deploy                   | Not available                    | Enable with `--security-audits`; needs Workers Paid, Containers, and Workers AI access or credits |
 | Custom application domains                       | Supported                        | Enable with `--custom-domains`                                                                    |
 | Generated GitHub deployment workflow             | Supported                        | Use your CI with a scoped developer token                                                         |

@@ -175,6 +175,8 @@ export type PlatformInstallationManifest = Readonly<{
   managedWorkflows?: 0 | 1;
   /** Project limit support in the last activated runtime. */
   projectLimits?: 1;
+  /** Sandbox snapshot limit support in the last activated runtime. */
+  sandboxSnapshotLimits?: 1;
   /** Desired domain while DNS/TLS activation is pending; current addressing remains live. */
   pendingDomain?: PlatformDeploymentManifest['application'];
   desiredState: 'enabled' | 'disabled';
@@ -593,11 +595,15 @@ export function parsePlatformInstallationManifest(value: unknown): PlatformInsta
   if (value.projectLimits !== undefined && value.projectLimits !== 1) {
     throw new Error('Unsupported project limit protocol.');
   }
+  if (value.sandboxSnapshotLimits !== undefined && value.sandboxSnapshotLimits !== 1) {
+    throw new Error('Unsupported Sandbox snapshot limit protocol.');
+  }
   return {
     ...next,
     schemaVersion: value.schemaVersion,
     ...(value.flagship === 1 && { flagship: 1 }),
     ...(value.projectLimits === 1 && { projectLimits: 1 }),
+    ...(value.sandboxSnapshotLimits === 1 && { sandboxSnapshotLimits: 1 }),
     ...(value.managedWorkflows !== undefined && { managedWorkflows: value.managedWorkflows }),
     databaseSchemaDigest: recordedDatabaseSchemaDigest,
     updatedAt,

@@ -65,21 +65,28 @@ describe('classifyCloudflareDeployApp', () => {
     });
   });
 
-  it('keeps the full Worker when Pages are prerendered and a Workflow is declared', async () => {
-    const root = project();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(
-      join(root, 'pages', 'index.tsx'),
-      'export default function Page() { return null; }',
-    );
-    const config = { output: 'static' } satisfies VoidConfig;
-    expect(await resolveCloudflareVoidStaticPreset(root, config)).toMatchObject({
-      appType: 'static',
-    });
+  it.each(['Workflow', 'named export'])(
+    'keeps the full Worker when Pages are prerendered with a %s',
+    async (feature) => {
+      const root = project();
+      mkdirSync(join(root, 'pages'));
+      writeFileSync(
+        join(root, 'pages', 'index.tsx'),
+        'export default function Page() { return null; }',
+      );
+      const config = { output: 'static' } satisfies VoidConfig;
+      expect(await resolveCloudflareVoidStaticPreset(root, config)).toMatchObject({
+        appType: 'static',
+      });
 
-    addWorkflow(root);
-    expect(await resolveCloudflareVoidStaticPreset(root, config)).toBeNull();
-  });
+      if (feature === 'Workflow') {
+        addWorkflow(root);
+      } else {
+        writeFileSync(join(root, 'worker.exports.js'), 'export class Greeting {}');
+      }
+      expect(await resolveCloudflareVoidStaticPreset(root, config)).toBeNull();
+    },
+  );
 
   it('accepts a SvelteKit project whose routes live under src/routes', () => {
     const root = project();

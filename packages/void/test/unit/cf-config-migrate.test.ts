@@ -29,6 +29,19 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+it.each([
+  { mode: 'invalid' },
+  { mode: 'deferred', max_delay: -1 },
+  { mode: 'deferred', max_delay: 0.0001 },
+  { mode: 'deferred', max_delay: 86_401 },
+])('rejects an invalid update strategy %j', (strategy) => {
+  expect(() =>
+    migrateBuiltWranglerConfig({
+      durable_objects: { bindings: [], code_update_strategy: strategy },
+    }),
+  ).toThrow('durable_objects.code_update_strategy');
+});
+
 it('translates in process, without a subprocess or a file, and leaves its input alone', () => {
   const raw = {
     name: 'void-migrate-test',

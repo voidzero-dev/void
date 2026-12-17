@@ -16,12 +16,13 @@ import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
+import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
 import { encryptPlatformCredential, decryptPlatformCredential } from '../project-secrets.ts';
 import { projects, resources, deployments } from '../schema.ts';
-import type { DeployManifest, Resource } from '../types.ts';
+import type { DeployManifest, Deployment, Resource } from '../types.ts';
 import {
   findStoredWorkerModules,
   workerModuleKey,
@@ -41,6 +42,7 @@ import {
   withKnownLength,
   workerUploadBody,
   workerUploadDeadline,
+  WorkerModuleIntegrityError,
 } from '../worker-upload.ts';
 import type { SnapshotLimit, WorkerModule } from '../worker-upload.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
@@ -51,7 +53,7 @@ import {
   SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
 import { ReleasePackError, releasePackKey, releasePackModules } from './release-pack.ts';
-import type { ReleasePackEntry } from './release-pack.ts';
+import type { ReleasePackEntry, ReleasePackProgress } from './release-pack.ts';
 
 type Env = ApiEnv['Bindings'];
 type DispatchWorkerEnv = Pick<Env, 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'DISPATCH_NAMESPACE'>;
@@ -758,8 +760,11 @@ async function loadSnapshot(
   signal?: AbortSignal,
 ): Promise<{ snapshot: Snapshot; modules: Array<WorkerModule> }> {
   const snapshot = await readSnapshot(env, projectId, deploymentId, signal);
+  // A release missing its snapshot or a module, or whose module changed,
+  // stays that way: these throw WorkerModuleIntegrityError, which no retry
+  // fixes. Anything else may be R2 failing for a moment.
   if (!snapshot) {
-    throw new Error('Custom Durable Object release snapshot is missing.');
+    throw new WorkerModuleIntegrityError('Custom Durable Object release snapshot is missing.');
   }
   const errors = {
     missing: 'Custom Durable Object release module is missing.',
@@ -780,10 +785,10 @@ async function loadSnapshot(
       key = `${prefix}${file.name}`;
       size = legacy.get(key)?.size;
       if (size === undefined) {
-        throw new Error(errors.missing);
+        throw new WorkerModuleIntegrityError(errors.missing);
       }
     } else if (workerModuleKeyHash(projectId, key) !== file.sha256) {
-      throw new Error(errors.changed);
+      throw new WorkerModuleIntegrityError(errors.changed);
     }
     modules.push(
       r2WorkerModule(
@@ -869,6 +874,17 @@ export async function copyDurableSnapshotModules(
   return { copied, errors };
 }
 
+/** What a host replay logs once the host runs its release. */
+type HostReplayTiming = {
+  modules: number;
+  moduleBytes: number;
+  uploadMs: number;
+  assetHashes: number;
+  assetMs: number;
+  /** Where the replay read its modules: the pack, or why it fell back to the store. */
+  pack?: 'read' | 'failed' | NonNullable<ReleasePackProgress['fallback']>;
+};
+
 async function restoreObject(
   env: Env,
   projectId: string,
@@ -880,7 +896,13 @@ async function restoreObject(
   slots?: AssetUploadSlots,
 ): Promise<void> {
   const startedAt = Date.now();
-  const timing = { modules: 0, moduleBytes: 0, uploadMs: 0, assetHashes: 0, assetMs: 0 };
+  const timing: HostReplayTiming = {
+    modules: 0,
+    moduleBytes: 0,
+    uploadMs: 0,
+    assetHashes: 0,
+    assetMs: 0,
+  };
   const current = await readBindings(env, resource.cf_id);
   if (!current) {
     throw new Error('Custom Durable Object Worker is missing.');
@@ -1035,28 +1057,37 @@ async function restoreObject(
     );
     // One read of the release pack instead of one per module (design doc 0098).
     const packKey = releasePackKey(projectId, deploymentId);
-    const progress = { reading: false };
+    const progress: ReleasePackProgress = { reading: false };
     const packed = releasePackModules(env.STATIC_ASSETS_R2, packKey, modules, progress);
-    const replayDeadline = workerUploadDeadline(deadline, DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     const uploadStartedAt = Date.now();
     timing.modules = modules.length + 1;
     timing.moduleBytes = modules.reduce((sum, module) => sum + module.size, entry.size);
     try {
       await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline, {
-        deadline: replayDeadline,
+        deadline: workerUploadDeadline(deadline, DURABLE_OBJECT_UPLOAD_OUT_OF_TIME),
         pack: progress,
       });
+      timing.pack = progress.fallback ?? 'read';
     } catch (error) {
       if (!(error instanceof ReleasePackError)) {
         throw error;
       }
       // The body stopped before its closing boundary, so Cloudflare saved
-      // nothing and the asset token is unused. Replay from the store.
+      // nothing and the asset token is unused. Replay from the store, with
+      // the time a first attempt gets: the pack attempt may have used most of
+      // its own.
+      console.warn('[durable-objects] release pack failed; replaying from the store', {
+        worker: resource.cf_id,
+        deploymentId,
+        corrupt: error.corrupt,
+        err: error.message,
+      });
       if (error.corrupt) {
         await env.STATIC_ASSETS_R2.delete(packKey).catch(() => {});
       }
+      timing.pack = 'failed';
       await upload(env, resource.cf_id, metadata, [...modules, entry], false, deadline, {
-        deadline: replayDeadline,
+        deadline: workerUploadDeadline(deadline, DURABLE_OBJECT_UPLOAD_OUT_OF_TIME),
       });
     }
     timing.uploadMs = Date.now() - uploadStartedAt;
@@ -1091,7 +1122,11 @@ async function restoreObject(
 }
 
 /**
- * Called only under the project cutover/rollback lock. Captures undo before each provider write.
+ * Move class hosts for a deploy or rollback. A deploy and the rollback route
+ * call it outside the project lock first, with `beforeHost` checking they
+ * still own the operation. The cutover fence then calls it under the lock
+ * through `reconcileManagedResources`, where only idle hosts are left to
+ * write (see `moveDurableObjectHosts`). Captures undo before each provider write.
  * `deadline` (epoch ms) is when a queued deployment run's host moves must end
  * (its cutover deadline), the uploads that undo this pass included. The
  * recorded undo gets no deadline: compensation runs it in the time this pass
@@ -1103,7 +1138,8 @@ async function restoreObject(
  * `restoreEach` is for a pass that puts hosts back after a failure. A host that
  * cannot be checked or moved does not stop the others: the pass moves every
  * host it can, then throws one error naming those it could not. Otherwise a
- * host that does not match stops the pass before any host moves.
+ * host that does not match stops the pass before any host moves. Nothing
+ * undoes a restore, so its hosts may use all the time left before `deadline`.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -1128,12 +1164,90 @@ export async function reconcileManagedDurableObjects(
     restoreEach?: boolean;
   } = {},
 ): Promise<void> {
+  const { moves, failures } = await planHostMoves(env, db, projectId, deploymentId, manifest, {
+    resources: projectResources,
+    onlyFrom,
+    restoreEach,
+  });
+  // Undoing a move replays a release onto the host again, which takes about as
+  // long as the move did. So each batch of a pass that may be undone uses half
+  // of what is left before `deadline` once the batches this pass already moved
+  // are paid for. Hosts in a batch move at once: each move reads its release
+  // pack once, so a batch takes about as long as one move, and so does undoing
+  // it. The moves share one set of asset upload slots, so a batch holds the
+  // asset bytes of at most three buckets, as one move does.
+  const slots = assetUploadSlots();
+  let movedMs = 0;
+  for (let index = 0; index < moves.length; index += HOST_MOVES_AT_ONCE) {
+    const batch = moves.slice(index, index + HOST_MOVES_AT_ONCE);
+    await beforeHost?.();
+    const started = Date.now();
+    const hostDeadline =
+      deadline === undefined || restoreEach
+        ? deadline
+        : started + (deadline - started - movedMs) / 2;
+    const outcomes = await Promise.allSettled(
+      batch.map(async ({ resource, previous, next }) => {
+        recordUndo?.(() => restoreObject(env, projectId, resource, previous));
+        await restoreObject(env, projectId, resource, next, hostDeadline, slots);
+      }),
+    );
+    movedMs += Date.now() - started;
+    for (const [position, outcome] of outcomes.entries()) {
+      const { resource, next } = batch[position];
+      if (outcome.status === 'rejected') {
+        failures.push({ resource, error: outcome.reason });
+        continue;
+      }
+      const [deployment] = next
+        ? await db.select().from(deployments).where(eq(deployments.id, next))
+        : [];
+      await db
+        .update(resources)
+        .set({
+          metadata: { ...resource.metadata, proxyTokenGen: deployment?.proxy_token_gen ?? null },
+        })
+        .where(eq(resources.id, resource.id));
+    }
+    if (failures.length > 0 && !restoreEach) {
+      throw failures[0].error;
+    }
+  }
+  if (failures.length > 0) {
+    throw new AggregateError(
+      failures.map(({ error }) => error),
+      `Custom Durable Object hosts could not be restored: ${failures
+        .map(({ resource }) => resource.binding_name)
+        .join(', ')}.`,
+    );
+  }
+}
+
+/** A class host that is not on the release a pass wants. */
+type HostMove = { resource: Resource; previous: string | null; next: string | null };
+
+/**
+ * Read every class host and list those not on `deploymentId`'s release, or
+ * the idle script for a class `manifest` does not declare. Writes nothing.
+ * Without `restoreEach`, a host that does not match throws; with it, it is
+ * listed among the failures and the others are still read.
+ */
+async function planHostMoves(
+  env: Env,
+  db: Db,
+  projectId: string,
+  deploymentId: string | null,
+  manifest: DeployManifest | null,
+  {
+    resources: projectResources,
+    onlyFrom,
+    restoreEach,
+  }: { resources?: ReadonlyArray<Resource>; onlyFrom?: string; restoreEach: boolean },
+): Promise<{ moves: Array<HostMove>; failures: Array<{ resource: Resource; error: unknown }> }> {
   const desired = new Set(
     manifest?.durableObjects?.bindings.map((binding) => binding.className) ?? [],
   );
-  // Check every host before moving any, so one that does not match stops the
-  // pass before it changes anything, unless the pass restores each host it can.
-  const moves: Array<{ resource: Resource; previous: string | null; next: string | null }> = [];
+  const moves: Array<HostMove> = [];
   const failures: Array<{ resource: Resource; error: unknown }> = [];
   const check = async (resource: Resource) => {
     if (
@@ -1176,54 +1290,135 @@ export async function reconcileManagedDurableObjects(
       failures.push({ resource, error });
     }
   }
-  // Undoing a move replays a release onto the host again, which takes about as
-  // long as the move did. So each batch may use half of what is left before
-  // `deadline` once the batches this pass already moved are paid for. Hosts in
-  // a batch move at once: each move reads its release pack once, so a batch
-  // takes about as long as one move, and so does undoing it. The moves share
-  // one set of asset upload slots, so a batch holds the asset bytes of at most
-  // three buckets, as one move does.
-  const slots = assetUploadSlots();
-  let movedMs = 0;
-  for (let index = 0; index < moves.length; index += HOST_MOVES_AT_ONCE) {
-    const batch = moves.slice(index, index + HOST_MOVES_AT_ONCE);
-    await beforeHost?.();
-    const started = Date.now();
-    const hostDeadline =
-      deadline === undefined ? undefined : started + (deadline - started - movedMs) / 2;
-    const outcomes = await Promise.allSettled(
-      batch.map(async ({ resource, previous, next }) => {
-        recordUndo?.(() => restoreObject(env, projectId, resource, previous));
-        await restoreObject(env, projectId, resource, next, hostDeadline, slots);
-      }),
-    );
-    movedMs += Date.now() - started;
-    for (const [position, outcome] of outcomes.entries()) {
-      const { resource, next } = batch[position];
-      if (outcome.status === 'rejected') {
-        failures.push({ resource, error: outcome.reason });
-        continue;
-      }
-      const [deployment] = next
-        ? await db.select().from(deployments).where(eq(deployments.id, next))
-        : [];
-      await db
-        .update(resources)
-        .set({
-          metadata: { ...resource.metadata, proxyTokenGen: deployment?.proxy_token_gen ?? null },
-        })
-        .where(eq(resources.id, resource.id));
+  return { moves, failures };
+}
+
+/**
+ * A class host is not on the release a locked restore expects. The restore
+ * moves it outside the lock and tries again (`finishAfterHostMoves`).
+ */
+export class DurableObjectHostsNotInPlaceError extends Error {}
+
+/** How many times a restore moves hosts before its locked finish gives up. */
+export const HOST_RESTORE_ATTEMPTS = 3;
+
+/** The wait before a restore's second host move; it doubles for the third. */
+const HOST_RESTORE_BACKOFF_MS = 250;
+
+/**
+ * Move every class host of a project to `target`'s release, idling a class
+ * `target` does not declare, or every class for `null`. This is the one way a
+ * deployment restore moves hosts: compensation, recovery, admission and a
+ * superseded deployment all call it. It is a `restoreEach` pass.
+ *
+ * Callers run it outside the project lock, under a claim that keeps other
+ * deployments out, and throw from `owns` once they have lost it. A restore
+ * or rollback writes no host while the lock is held: its locked pass only
+ * verifies hosts (see `finishAfterHostMoves`). Hosts are written under the
+ * lock only by:
+ * - a superseded deployment putting back the hosts it moved. It has lost its
+ *   cutover and holds no claim, so only the lock keeps the takeover from going
+ *   live meanwhile;
+ * - a deploy's cutover fence (`publish-worker.ts`, `publish-static.ts`),
+ *   which writes idle scripts; a Worker deploy moves its release hosts
+ *   outside the lock first. Idle scripts are small and carry no deployment
+ *   identity, so a superseded one must not land after its replacement goes
+ *   live;
+ * - `prepareManagedDurableObjects` creating the idle host of a new class.
+ *
+ * Before each batch the project must not be deleting, and `owns` must not
+ * throw. Hosts already on their release are only read. `onlyFrom` limits the
+ * move to hosts that still run that release.
+ */
+export async function moveDurableObjectHosts(
+  env: Env,
+  db: Db,
+  projectId: string,
+  target: Pick<Deployment, 'id' | 'manifest'> | null,
+  { deadline, owns, onlyFrom }: { deadline: number; owns: () => Promise<void>; onlyFrom?: string },
+): Promise<void> {
+  if (target && !target.manifest) {
+    throw new Error(`deployment ${target.id} has no manifest to restore Durable Object hosts from`);
+  }
+  await reconcileManagedDurableObjects(
+    env,
+    db,
+    projectId,
+    target?.id ?? null,
+    target?.manifest ? (JSON.parse(target.manifest) as DeployManifest) : null,
+    {
+      deadline,
+      beforeHost: async () => {
+        await assertProjectNotDeleting(db, projectId);
+        await owns();
+      },
+      onlyFrom,
+      restoreEach: true,
+    },
+  );
+}
+
+/**
+ * Run a restore's locked `finish` once `move` has put the hosts in place.
+ * The finish's replays only verify hosts and throw
+ * `DurableObjectHostsNotInPlaceError` for one that is not in place, which
+ * rolls the finish back and runs `move` again outside the lock, up to
+ * `HOST_RESTORE_ATTEMPTS` times, after a short wait that ends before
+ * `deadline`, the moves' own. `finish` learns whether this is its last
+ * attempt, after which a host not in place fails it like any other error.
+ */
+export async function finishAfterHostMoves<T>(
+  move: () => Promise<void>,
+  finish: (lastAttempt: boolean) => Promise<T>,
+  { deploymentId, deadline }: { deploymentId: string; deadline: number },
+): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    if (attempt > 1) {
+      // Let a brief R2 or provider failure pass before moving again.
+      await delay(
+        Math.max(0, Math.min(HOST_RESTORE_BACKOFF_MS * 2 ** (attempt - 2), deadline - Date.now())),
+      );
     }
-    if (failures.length > 0 && !restoreEach) {
-      throw failures[0].error;
+    await move();
+    try {
+      return await finish(attempt === HOST_RESTORE_ATTEMPTS);
+    } catch (error) {
+      if (
+        !(error instanceof DurableObjectHostsNotInPlaceError) ||
+        attempt === HOST_RESTORE_ATTEMPTS
+      ) {
+        throw error;
+      }
+      console.warn('[durable-objects] class hosts not in place; moving them again', {
+        deploymentId,
+        attempt,
+        err: error.message,
+      });
     }
   }
-  if (failures.length > 0) {
-    throw new AggregateError(
-      failures.map(({ error }) => error),
-      `Custom Durable Object hosts could not be restored: ${failures
-        .map(({ resource }) => resource.binding_name)
-        .join(', ')}.`,
+}
+
+/**
+ * Check, without writing, that every class host runs `deploymentId`'s release,
+ * or the idle script for a class `manifest` does not declare. Throws
+ * `DurableObjectHostsNotInPlaceError` for the first that does not.
+ */
+export async function verifyManagedDurableObjects(
+  env: Env,
+  db: Db,
+  projectId: string,
+  deploymentId: string | null,
+  manifest: DeployManifest | null,
+  resources?: ReadonlyArray<Resource>,
+): Promise<void> {
+  const { moves } = await planHostMoves(env, db, projectId, deploymentId, manifest, {
+    resources,
+    restoreEach: false,
+  });
+  if (moves.length > 0) {
+    const [{ resource, previous, next }] = moves;
+    throw new DurableObjectHostsNotInPlaceError(
+      `Custom Durable Object host ${resource.cf_id} runs ${previous ?? 'no release'}, not ${next ?? 'no release'}.`,
     );
   }
 }

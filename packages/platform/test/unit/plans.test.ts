@@ -40,6 +40,8 @@ describe('installation plan contract', () => {
       retainedDeployments: 1,
       sandboxRuntimeSecondsPerMonth: 1,
       sandboxMaxConcurrentInstances: 1,
+      sandboxMaxSnapshots: 10,
+      sandboxMaxSnapshotBytes: 20_000_000_000,
       workflowsPerProject: 3,
       workflowSchedulesPerProject: 1,
       workflowMaxConcurrentInstances: 5,
@@ -66,7 +68,9 @@ describe('installation plan contract', () => {
       requestsPerMonth: 0,
       buildTimeoutMinutes: 42,
     });
-    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(19);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toHaveLength(21);
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('sandboxMaxSnapshots');
+    expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('sandboxMaxSnapshotBytes');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('maxProjects');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('resourcesPerProject');
     expect(PLAN_EDITABLE_LIMIT_KEYS).toContain('imageTransformationsPerMonth');
@@ -158,6 +162,40 @@ describe('installation plan contract', () => {
       sponsored: 0,
       custom: 0,
       team: 1000,
+    });
+  });
+
+  test('fills Sandbox snapshot limits into catalogs saved before they existed', () => {
+    const catalog = createDefaultPlanCatalog();
+    const withoutSnapshots = ({
+      sandboxMaxSnapshots: _count,
+      sandboxMaxSnapshotBytes: _bytes,
+      ...limits
+    }: PlanLimits) => limits;
+    const custom = catalog.plans.find((plan) => plan.id === 'custom')!;
+    const parsed = parsePlatformPlanCatalog({
+      ...catalog,
+      plans: [
+        ...catalog.plans.map((plan) => ({ ...plan, limits: withoutSnapshots(plan.limits) })),
+        // Copied from the unlimited custom plan, but it reads the Free defaults.
+        { ...custom, id: 'team', limits: withoutSnapshots(custom.limits) },
+      ],
+    });
+    expect(
+      Object.fromEntries(
+        parsed.plans.map((plan) => [
+          plan.id,
+          [plan.limits.sandboxMaxSnapshots, plan.limits.sandboxMaxSnapshotBytes],
+        ]),
+      ),
+    ).toEqual({
+      free: [10, 20_000_000_000],
+      solo: [10, 20_000_000_000],
+      pro: [10, 20_000_000_000],
+      standard: [10, 20_000_000_000],
+      sponsored: [0, 0],
+      custom: [0, 0],
+      team: [10, 20_000_000_000],
     });
   });
 

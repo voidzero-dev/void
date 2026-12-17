@@ -61,6 +61,17 @@ const count = await kv.get<number>('stats:authors');
 
 A missing or expired key returns `null`. Void decodes JSON on read, so a stored number stays a number and a stored string such as `"123"` stays a string. If another client wrote plain text that isn’t valid JSON, Void returns the raw string.
 
+### Get Many Keys
+
+To show every commenter on a post, pass their usernames as an array. Void reads them in one KV call instead of one call per author:
+
+```ts
+const commenters = await authors.get(['alice', 'bob', 'carol']);
+const alice = commenters.get('alice'); // Author | null
+```
+
+The result is a `Map` from each username to its profile. A missing username maps to `null`. `kv.get<T>()` takes an array the same way. Cloudflare reads up to 100 keys per call, so Void splits a longer list into 100-key calls and returns one `Map`. In [remote development](./remote-dev.md), the proxy still reads each key with its own request.
+
 ### Delete
 
 ```ts

@@ -120,6 +120,26 @@ State migrations update your saved values. Void manages Cloudflare’s separate 
 
 For direct Cloudflare deployments, do not delete or reorder generated Durable Object migrations in `void.lock.json` after deployment. For a class addition, rename, or removal on an existing Worker, review the migration and run `void deploy --platform cloudflare --atomic`. If this Worker needs atomic publication on every deploy, set `deploy: { cloudflare: { mode: 'atomic' } }` in `void.config.ts`. Cloudflare applies class lifecycle changes in one deployment. The Worker receives traffic before Void checks readiness, and you cannot roll back across that migration boundary. Staged deploys keep pre-traffic readiness verification.
 
+## Deploy updates to active objects
+
+When you deploy directly to Cloudflare, you can give active objects time to finish work before they switch to the new code. For example, a room hosting a call can keep running for up to an hour.
+
+```ts
+// void.config.ts
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  cloudflare: {
+    durable_objects: {
+      bindings: [],
+      code_update_strategy: { mode: 'deferred', max_delay: 3600 },
+    },
+  },
+});
+```
+
+Keep any existing bindings in the array. Void adds inferred bindings. The strategy applies to all Durable Objects in the Worker when the deployment switches traffic. Use `mode: 'immediate'` to reset active objects right away. Omit the strategy to keep Cloudflare's default. Void platforms do not support this setting.
+
 ## Rename a file while keeping its state
 
 Before renaming a deployed definition, run:

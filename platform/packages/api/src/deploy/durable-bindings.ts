@@ -122,6 +122,7 @@ export function buildSandboxUploadBindings(
   type: 'service';
   name: string;
   service: string;
+  entrypoint: 'SandboxService';
 }> {
   if (!sandbox) {
     return [];
@@ -134,6 +135,7 @@ export function buildSandboxUploadBindings(
       type: 'service',
       name: '__VOID_SANDBOX',
       service: controllerWorkerName,
+      entrypoint: 'SandboxService',
     },
   ];
 }

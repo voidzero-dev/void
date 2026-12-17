@@ -141,6 +141,7 @@ it('clears the rollback guard once each limit is set back to the default it name
   const rollbackGuard = () =>
     assertProjectLimitsRollbackSafe(
       env.db.$client as unknown as Parameters<typeof assertProjectLimitsRollbackSafe>[0],
+      ['projectLimits'],
     );
   const setLimit = async (
     id: string,
@@ -182,4 +183,53 @@ it('clears the rollback guard once each limit is set back to the default it name
     }
   }
   await rollbackGuard();
+});
+
+it('saves Sandbox snapshot limits only when set and blocks a rollback past them', async () => {
+  const catalog = createDefaultPlanCatalog('standard');
+  const pro = catalog.plans.find((plan) => plan.id === 'pro')!;
+  await writePlanCatalog(
+    env.db,
+    {
+      ...catalog,
+      plans: [
+        ...catalog.plans,
+        { ...pro, id: 'team', name: 'Team', limits: { ...pro.limits, sandboxMaxSnapshots: 3 } },
+      ],
+    },
+    { images: true },
+  );
+  const saved = (await getPlatformSetting(env.db, PLAN_CATALOG_SETTING)) as {
+    plans: Array<{ id: string; limits: Record<string, number> }>;
+  };
+  // Runtimes from before these limits require exactly their own keys, so a plan at its
+  // defaults leaves them out.
+  expect(
+    Object.fromEntries(
+      saved.plans.map((plan) => [
+        plan.id,
+        [plan.limits.sandboxMaxSnapshots, plan.limits.sandboxMaxSnapshotBytes],
+      ]),
+    ),
+  ).toEqual({
+    free: [undefined, undefined],
+    solo: [undefined, undefined],
+    pro: [undefined, undefined],
+    standard: [undefined, undefined],
+    sponsored: [undefined, undefined],
+    custom: [undefined, undefined],
+    team: [3, undefined],
+  });
+  const team = (await readPlanCatalog(env.db)).plans.find((plan) => plan.id === 'team');
+  expect(team?.limits).toMatchObject({
+    sandboxMaxSnapshots: 3,
+    sandboxMaxSnapshotBytes: 20_000_000_000,
+  });
+
+  const client = env.db.$client as unknown as Parameters<typeof assertProjectLimitsRollbackSafe>[0];
+  // A runtime with project limits but not snapshot limits can't read the catalog.
+  await assertProjectLimitsRollbackSafe(client, ['projectLimits']);
+  await expect(assertProjectLimitsRollbackSafe(client, ['sandboxSnapshotLimits'])).rejects.toThrow(
+    'Sandbox snapshot limits saved on these plans: team (sandboxMaxSnapshots is 3, default 10).',
+  );
 });
