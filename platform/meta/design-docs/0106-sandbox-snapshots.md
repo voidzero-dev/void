@@ -242,6 +242,7 @@ Approved as listed:
 Phase 1 is built. Snapshot before an idle stop comes in a follow-up change. Where the code differs from the proposal:
 
 - **Table keys.** `id` is the reservation id, and Cloudflare's id is a unique `snapshot_id` column, filled in on commit. A reservation exists before Cloudflare has an id, so the id can't be the key. `image` is the deployment's `__VOID_SANDBOX_IMAGE`: the digest-pinned image for a Dockerfile build, or `cloudflare/debian-trixie`. Rows have no foreign key to `projects`, so they outlive project deletion until the sweep deletes their snapshots.
+- **Repeated commits.** A controller whose commit times out retries it once. The platform answers a repeated commit of the same reservation with the first one's outcome, so a snapshot it already recorded isn't lost or orphaned against the limits.
 - **Over the storage limit.** `commitSnapshot` marks the row `deleting`, deletes the snapshot at once, and removes the row when Cloudflare confirms. If the delete can't finish, the sweep retries it.
 - **Project deletion** marks every row `deleting` in `cleanupCriticalResources`, and the scheduled sweep deletes the snapshots, at most 25 per pass. Teardown makes no snapshot API calls, so it stays inside its subrequest budget.
 - **No eviction cleanup and no account listing.** Two of the proposed sweeper jobs are left to Cloudflare's 30-day expiry:
@@ -270,9 +271,10 @@ Tests:
   - the quota as `SandboxLimitError`;
   - a failed snapshot giving back its reservation;
   - delete;
+  - a commit whose reply was lost;
   - an older platform.
 - `api/test/integration/sandbox-snapshots.test.ts` covers the store against Postgres:
-  - count and storage limits, including concurrent reservations and commits;
+  - count and storage limits, including concurrent reservations and commits, and repeated commits;
   - project and image matching;
   - renewal on restore;
   - delete retries;

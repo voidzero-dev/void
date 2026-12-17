@@ -136,6 +136,37 @@ describe('Sandbox snapshot store', () => {
     expect(results.filter((result) => result.ok)).toHaveLength(1);
   });
 
+  it('returns the first outcome when a controller repeats a commit', async () => {
+    const identity = await owner();
+    snapshotApi();
+    const commit = async (id: string, size: number) => {
+      const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 0);
+      if (!reserved.ok) {
+        throw new Error('reserve denied');
+      }
+      const again = () =>
+        commitSandboxSnapshot(env.db, env, identity, reserved.reservation, { id, size }, 15 * GB);
+      return [await again(), await again()];
+    };
+    // A controller whose commit timed out after the platform recorded it.
+    expect(await commit('snap-1', 10 * GB)).toEqual([{ ok: true }, { ok: true }]);
+    // One over the storage limit stays refused; its row waits for the sweep
+    // when Cloudflare can't delete it yet.
+    snapshotApi(() => 409);
+    expect(await commit('snap-2', 10 * GB)).toEqual([
+      { ok: false, reason: 'snapshots' },
+      { ok: false, reason: 'snapshots' },
+    ]);
+    const rows = await env.db
+      .select({ id: sandboxSnapshots.snapshot_id, state: sandboxSnapshots.state })
+      .from(sandboxSnapshots)
+      .orderBy(sandboxSnapshots.snapshot_id);
+    expect(rows).toEqual([
+      { id: 'snap-1', state: 'ready' },
+      { id: 'snap-2', state: 'deleting' },
+    ]);
+  });
+
   it('drops a reservation whose snapshot failed', async () => {
     const identity = await owner();
     const reserved = await reserveSandboxSnapshot(env.db, identity, IMAGE, 1);

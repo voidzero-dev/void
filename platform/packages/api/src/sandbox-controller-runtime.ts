@@ -29,7 +29,7 @@ type Control = {
   reserveSnapshot(image: string): Promise<SandboxSnapshotReservation>;
   /**
    * Records a taken snapshot, or drops the reservation when `snapshot` is
-   * null.
+   * null. A repeated commit returns the first one's outcome.
    */
   commitSnapshot(reservation: string, snapshot: SandboxSnapshot | null): Promise<Admission>;
   /** Allows a restore only of this project's snapshot of the same image. */
@@ -276,7 +276,11 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       await bounded(control.commitSnapshot(reserved.reservation, null)).catch(() => {});
       throw error;
     }
-    const committed = await bounded(control.commitSnapshot(reserved.reservation, snapshot));
+    // A commit can time out after the platform recorded it. A repeated commit
+    // returns the first one's outcome, so retry once rather than lose a
+    // snapshot that exists and counts toward the project's limits.
+    const commit = () => bounded(control.commitSnapshot(reserved.reservation, snapshot));
+    const committed = await commit().catch(commit);
     if (!committed.ok) {
       throw denied(committed.reason);
     }

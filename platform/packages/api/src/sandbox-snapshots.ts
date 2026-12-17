@@ -110,6 +110,10 @@ export async function reserveSandboxSnapshot(
 /**
  * Records a taken snapshot within the project's storage quota, or drops the
  * reservation when `snapshot` is null. A snapshot over the quota is deleted.
+ *
+ * Committing the same snapshot again returns the first commit's outcome, so
+ * a controller whose commit timed out after the platform recorded it can
+ * retry and still learn it succeeded.
  */
 export async function commitSandboxSnapshot(
   db: Db,
@@ -119,12 +123,12 @@ export async function commitSandboxSnapshot(
   snapshot: SandboxSnapshot | null,
   maxBytes: number,
 ): Promise<SandboxControlResult> {
-  const reserved = and(
+  const ours = and(
     eq(sandboxSnapshots.id, reservation),
     eq(sandboxSnapshots.project_id, owner.projectId),
     eq(sandboxSnapshots.deployment_id, owner.deploymentId),
-    eq(sandboxSnapshots.state, 'pending'),
   );
+  const reserved = and(ours, eq(sandboxSnapshots.state, 'pending'));
   if (snapshot === null) {
     await db.delete(sandboxSnapshots).where(reserved);
     return { ok: true };
@@ -153,7 +157,16 @@ export async function commitSandboxSnapshot(
     return { row, overQuota };
   });
   if (!row) {
-    return { ok: false, reason: 'unavailable' };
+    // A retry of a commit that already landed.
+    const [committed] = await db
+      .select({ state: sandboxSnapshots.state })
+      .from(sandboxSnapshots)
+      .where(and(ours, eq(sandboxSnapshots.snapshot_id, snapshot.id)))
+      .limit(1);
+    if (committed?.state === 'ready') {
+      return { ok: true };
+    }
+    return { ok: false, reason: committed?.state === 'deleting' ? 'snapshots' : 'unavailable' };
   }
   if (!overQuota) {
     return { ok: true };

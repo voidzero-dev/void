@@ -24,7 +24,7 @@ import { WorkerEntrypoint, RpcTarget } from 'cloudflare:workers';
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 export { default } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
 // The platform's snapshot records, shared by every sandbox in this isolate.
-const platform = { snapshots: new Map(), deleted: [], commits: [], full: false, taken: 0 };
+const platform = { snapshots: new Map(), deleted: [], commits: [], full: false, dropReply: false, taken: 0 };
 const image = 'registry.example/app@sha256:1';
 const control = {
   reserve: async () => ({ ok: true }),
@@ -33,9 +33,15 @@ const control = {
   stopped: async () => {},
   reserveSnapshot: async (snapshotImage) =>
     platform.full ? { ok: false, reason: 'snapshots' } : { ok: true, reservation: snapshotImage },
+  // Like the platform, a repeated commit returns the first one's outcome.
   commitSnapshot: async (reservation, snapshot) => {
     platform.commits.push(snapshot?.id ?? null);
     if (snapshot) platform.snapshots.set(snapshot.id, reservation);
+    // As when the reply is lost after the platform recorded the commit.
+    if (platform.dropReply) {
+      platform.dropReply = false;
+      throw new Error('connection lost');
+    }
     return { ok: true };
   },
   authorizeSnapshot: async (id, snapshotImage) =>
@@ -77,6 +83,7 @@ export class SandboxService extends Service {
   failNext(id) { return this.stub(id).failNext(); }
   platform() { return { ...platform, snapshots: [...platform.snapshots.keys()] }; }
   full(value) { platform.full = value; }
+  dropReply() { platform.dropReply = true; }
 }
 // A platform from before snapshots: its controller has no snapshot operation,
 // option or delete method.
@@ -112,6 +119,7 @@ export default { async fetch(request, env) {
       await sandbox.run(['true']);
       return Response.json(await service.record(id));
     }
+    if (route === 'drop-reply') return Response.json(await service.dropReply() ?? null);
     if (route === 'delete') return Response.json(await deleteSandboxSnapshot(value) ?? null);
     if (route === 'fail-next') return Response.json(await service.failNext(id) ?? null);
     if (route === 'full') return Response.json(await service.full(value === 'on') ?? null);
@@ -224,6 +232,21 @@ export default { async fetch(request, env) {
     };
     expect(deleted).toContain(id);
     expect(snapshots).not.toContain(id);
+  });
+
+  it('keeps a snapshot whose commit reply was lost', async () => {
+    await call('/drop-reply');
+    const snapshot = (await call('/snapshot/unlucky')) as { id: string };
+    const { commits, snapshots } = (await call('/platform')) as {
+      commits: Array<string | null>;
+      snapshots: Array<string>;
+    };
+    expect(snapshots).toContain(snapshot.id);
+    expect(commits.slice(-2)).toEqual([snapshot.id, snapshot.id]);
+    expect(await call('/restore/unlucky-copy/' + snapshot.id)).toEqual({
+      starts: [snapshot.id],
+      running: true,
+    });
   });
 
   it('tells apps on an older platform to upgrade and redeploy', async () => {

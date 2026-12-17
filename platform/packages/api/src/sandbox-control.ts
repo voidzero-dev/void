@@ -254,7 +254,8 @@ export class SandboxControl extends WorkerEntrypoint<
 
   /**
    * Records the snapshot taken for a reservation (or drops the reservation
-   * when it failed), within the project's snapshot storage.
+   * when it failed), within the project's snapshot storage. A repeated commit
+   * returns the first one's outcome.
    */
   async commitSnapshot(
     reservation: string,
