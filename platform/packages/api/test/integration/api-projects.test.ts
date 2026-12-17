@@ -2526,6 +2526,11 @@ describe('GET /projects/:id/deployments with the outbound network policy', () =>
     expect(await warnings({ PLATFORM_OUTBOUND_POLICY: 'on' })).toEqual([
       'Sandboxes in the live deployment are refused while this platform turns off Sandbox internet access. Redeploy the project to start them again.',
     ]);
+    // The live deployment can be older than the newest 20 the list returns.
+    for (let failed = 0; failed < 20; failed++) {
+      await createTestDeployment(env.db, project.id, 'failed');
+    }
+    expect(await warnings({ PLATFORM_OUTBOUND_POLICY: 'on' })).toHaveLength(1);
     await live(4);
     expect(await warnings({ PLATFORM_OUTBOUND_POLICY: 'on' })).toBeUndefined();
   });

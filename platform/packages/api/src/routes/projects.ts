@@ -720,9 +720,10 @@ const app = new Hono<ApiEnv>()
             manifest: sanitizeDeploymentManifest(deployment.manifest),
           }))
         : deployments;
-    const sandboxWarning = sandboxRedeployWarning(
+    const sandboxWarning = await sandboxRedeployWarning(
       context.env,
-      deployments.find((deployment) => deployment.id === project.active_deployment_id),
+      context.get('db'),
+      project.active_deployment_id,
     );
     const warnings = [
       ...(await proxyTokenRotationWarnings(

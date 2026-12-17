@@ -49,15 +49,24 @@ export function isManagedSandbox(manifest: DeployManifest | null | undefined): b
 
 /**
  * Project status notice while the outbound network policy refuses the live
- * deployment's Sandboxes: deployments from before admission protocol 4 run a
- * controller that doesn't report internet access until the next deploy
- * updates it.
+ * deployment's Sandboxes: below admission protocol 4, its controller runs
+ * code that doesn't report internet access. Reinstalling the controller
+ * raises the protocol.
  */
-export function sandboxRedeployWarning(
+export async function sandboxRedeployWarning(
   env: Readonly<{ PLATFORM_OUTBOUND_POLICY?: 'on' }>,
-  deployment: Readonly<{ manifest: string | null; admission_protocol: number }> | undefined,
-): string | null {
-  if (env.PLATFORM_OUTBOUND_POLICY !== 'on' || !deployment || deployment.admission_protocol >= 4) {
+  db: Db,
+  activeDeploymentId: string | null,
+): Promise<string | null> {
+  if (env.PLATFORM_OUTBOUND_POLICY !== 'on' || !activeDeploymentId) {
+    return null;
+  }
+  const [deployment] = await db
+    .select({ manifest: deployments.manifest, admission_protocol: deployments.admission_protocol })
+    .from(deployments)
+    .where(eq(deployments.id, activeDeploymentId))
+    .limit(1);
+  if (!deployment || deployment.admission_protocol >= 4) {
     return null;
   }
   return isManagedSandbox(JSON.parse(deployment.manifest ?? 'null') as DeployManifest | null)
@@ -211,6 +220,19 @@ export async function provisionProjectSandboxController(input: {
     },
     sandbox: { ...input.sandbox, containerName },
   });
+  // The controller now runs this release's code, which reports Sandbox
+  // internet access, for every deployment it serves. Deployments refused
+  // before protocol 3 stay refused.
+  await input.db
+    .update(deployments)
+    .set({ admission_protocol: 4 })
+    .where(
+      and(
+        eq(deployments.project_id, input.projectId),
+        eq(deployments.admission_protocol, 3),
+        sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}', ${deployments.id}) = ${controller}`,
+      ),
+    );
   return controller;
 }
 
