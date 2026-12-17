@@ -12,6 +12,7 @@ import { deployCommand } from './commands/deploy.ts';
 import { domainCommand } from './commands/domain.ts';
 import { envCommand } from './commands/env.ts';
 import { flagsCommand } from './commands/flags.ts';
+import { genCommand } from './commands/gen.ts';
 import { helpCommand } from './commands/help.ts';
 import { infoCommand } from './commands/info.ts';
 import { initCommand } from './commands/init.ts';
@@ -36,6 +37,7 @@ export const voidCommand: CliCommand = defineCommand({
     build: buildCommand,
     db: dbCommand,
     env: envCommand,
+    gen: genCommand,
     prepare: prepareCommand,
     help: helpCommand,
   },

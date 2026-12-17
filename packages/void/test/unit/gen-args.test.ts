@@ -1,7 +1,27 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { subcommandMenu } from '../../src/cli/cli-run.ts';
+import { genCommand } from '../../src/cli/commands/gen.ts';
 import { parseGenArgs } from '../../src/cli/gen-args.ts';
 
 describe('parseGenArgs', () => {
+  it('asks for model columns and route methods after the menu pick', () => {
+    const menu = subcommandMenu(genCommand);
+    expect(menu.find(({ name }) => name === 'model')).toMatchObject({
+      arg: '<name> [columns...]',
+      followUp: { type: 'repeat-input' },
+    });
+    expect(menu.find(({ name }) => name === 'route')?.followUp).toMatchObject({
+      type: 'multi-select',
+      flag: '--methods',
+    });
+    expect(menu.find(({ name }) => name === 'ssr')?.flags?.map(({ name }) => name)).toEqual([
+      '--react',
+      '--vue',
+      '--svelte',
+      '--solid',
+    ]);
+  });
+
   it('errors on no subcommand', () => {
     expect(() => parseGenArgs([])).toThrow(
       'gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>.',
@@ -146,7 +166,7 @@ describe('parseGenArgs', () => {
 
     it('errors on missing path', () => {
       expect(() => parseGenArgs(['route'])).toThrow(
-        'gen: Usage: void gen route <path> [--methods get,post,...].',
+        'gen: Usage: void gen route <path> [--methods <list>].',
       );
     });
 
@@ -211,10 +231,14 @@ describe('parseGenArgs', () => {
       );
     });
 
-    it.each(['1bad', '--foo'])('rejects the invalid name %s', (name) => {
-      expect(() => parseGenArgs([subcommand, name])).toThrow(
+    it('rejects an invalid name', () => {
+      expect(() => parseGenArgs([subcommand, '1bad'])).toThrow(
         `gen: ${label} name must be lowercase alphanumeric with underscores or hyphens and no leading digits.`,
       );
+    });
+
+    it('reads a name starting with a dash as an option', () => {
+      expect(() => parseGenArgs([subcommand, '--foo'])).toThrow("gen: Unknown option '--foo'.");
     });
   });
 });
