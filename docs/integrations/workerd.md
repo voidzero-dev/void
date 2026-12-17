@@ -97,6 +97,7 @@ The target does not support these features yet. The build fails when an app uses
 - [Auth](../guide/auth.md) (`void/auth`)
 - [Email](../guide/email.md) (`void/email`, `email/`)
 - Workers AI, image generation with Browser Run, and Sandboxes
+- [Your own Worker entrypoint](./cloudflare.md#keep-your-worker-entrypoint) (`cloudflare.main`) and [named Worker exports](./cloudflare.md#named-worker-exports) (`worker.exports.ts`)
 - [Meta frameworks](./frameworks/overview.md) and [`output: "static"`](../reference/config.md#output)
 
 The error names the feature. For Workers AI, Browser Run, and Sandboxes, it names the field that the feature adds to the Worker config: `ai`, `browser`, or `containers`.

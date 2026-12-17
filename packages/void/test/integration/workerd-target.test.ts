@@ -1,5 +1,13 @@
 import { createHash } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync, renameSync, symlinkSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
@@ -490,6 +498,46 @@ describe('target workerd with a feature it does not support', () => {
           ),
         ),
       `kv: target: 'workerd' cannot give the bindings "KV" and "CACHE" the one KV namespace that they share ("shared"). workerd keeps the data of each binding under the name of the binding, so each would get data of its own. Use one binding for the KV namespace.`,
+    ],
+    [
+      // Void generates no Worker entry for it, so nothing would load the server env values.
+      'a Worker entrypoint of its own and no routes',
+      'playground/workerd-app',
+      (root) => {
+        for (const directory of [
+          'crons',
+          'durable-objects',
+          'pages',
+          'queues',
+          'routes',
+          'workflows',
+        ]) {
+          rmSync(join(root, directory), { recursive: true });
+        }
+        write(root, 'void.config.ts', workerdConfig("cloudflare: { main: 'worker.ts' },"));
+        write(root, 'worker.ts', "export default { fetch: () => new Response('mine') };\n");
+      },
+      `worker: a Worker entrypoint of your own (cloudflare.main) requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    ],
+    [
+      // The entry would export the class without loading the server env values for it.
+      'a Durable Object among its named Worker exports',
+      'playground/workerd-app',
+      (root) => {
+        write(
+          root,
+          'void.config.ts',
+          workerdConfig(
+            "cloudflare: { durable_objects: { bindings: [{ name: 'CLOCK', class_name: 'Clock' }] }, migrations: [{ tag: 'v1', new_sqlite_classes: ['Clock'] }] },",
+          ),
+        );
+        write(
+          root,
+          'worker.exports.ts',
+          "import { DurableObject } from 'cloudflare:workers';\n\nexport class Clock extends DurableObject {}\n",
+        );
+      },
+      `worker: named Worker exports (worker.exports.ts) require target: "cloudflare". They are not available with target: 'workerd'.`,
     ],
     [
       'a framework with its own Cloudflare adapter',

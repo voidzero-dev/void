@@ -165,6 +165,7 @@ The target does not support these features yet. A build of an app that uses one 
 - Void-managed auth (`void/auth`)
 - Email (`void/email`, `email/`)
 - Workers AI, image generation with Browser Run, and Sandboxes
+- A Worker entrypoint of your own (`cloudflare.main`) and named Worker exports (`worker.exports.ts`)
 - Framework apps and `output: "static"`
 
 This app does not use every feature. The guide lists [what works](../../docs/integrations/workerd.md#what-works) and [what is not supported yet](../../docs/integrations/workerd.md#what-is-not-supported-yet).

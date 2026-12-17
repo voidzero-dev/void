@@ -38,6 +38,8 @@ const APP = join(tmpdir(), 'void-workerd-app-that-does-not-exist');
 const supported: WorkerdTargetFacts = {
   root: APP,
   framework: undefined,
+  keepsWorkerEntry: false,
+  hasWorkerExports: false,
   output: undefined,
   usesDatabase: false,
   hasDatabaseDirectory: false,
@@ -130,6 +132,16 @@ describe('findWorkerdUnsupportedFeatures', () => {
       `framework: framework adapter mode (sveltekit) requires target: "cloudflare". It is not available with target: 'workerd'.`,
     ],
     [
+      "the app's own Worker entrypoint",
+      { keepsWorkerEntry: true },
+      `worker: a Worker entrypoint of your own (cloudflare.main) requires target: "cloudflare". It is not available with target: 'workerd'.`,
+    ],
+    [
+      'named Worker exports',
+      { hasWorkerExports: true },
+      `worker: named Worker exports (worker.exports.ts) require target: "cloudflare". They are not available with target: 'workerd'.`,
+    ],
+    [
       'static output',
       { output: 'static' },
       `static: output: "static" requires target: "cloudflare", "node", "bun" or "deno". It is not available with target: 'workerd'.`,
@@ -142,6 +154,8 @@ describe('findWorkerdUnsupportedFeatures', () => {
     const problems = findWorkerdUnsupportedFeatures({
       root: APP,
       framework: 'astro',
+      keepsWorkerEntry: true,
+      hasWorkerExports: true,
       output: 'static',
       usesDatabase: true,
       hasDatabaseDirectory: false,
@@ -157,6 +171,8 @@ describe('findWorkerdUnsupportedFeatures', () => {
     });
     expect(problems.map((problem) => problem.slice(0, problem.indexOf(':')))).toEqual([
       'framework',
+      'worker',
+      'worker',
       'static',
       'db',
       'auth',
@@ -165,10 +181,10 @@ describe('findWorkerdUnsupportedFeatures', () => {
       'env',
       'output',
     ]);
-    for (const problem of problems.slice(0, 5)) {
+    for (const problem of problems.slice(0, 7)) {
       expect(problem).toMatch(/not available with target: 'workerd'\.$/);
     }
-    for (const problem of problems.slice(5, 7)) {
+    for (const problem of problems.slice(7, 9)) {
       expect(problem).toMatch(/^env: target: 'workerd' cannot /);
     }
   });

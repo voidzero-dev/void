@@ -36,6 +36,10 @@ export type WorkerdTargetFacts = {
   root: string;
   /** The detected framework, for an app in framework adapter mode. */
   framework: string | undefined;
+  /** The app keeps its own Worker entrypoint (`cloudflare.main`): Void generates no entry. */
+  keepsWorkerEntry: boolean;
+  /** The entry that Void generates re-exports the app's `worker.exports.ts`. */
+  hasWorkerExports: boolean;
   output: VoidConfig['output'];
   /** The app imports `void/db`, or `inference.bindings.db` turns the binding on. */
   usesDatabase: boolean;
@@ -231,6 +235,16 @@ export function findWorkerdUnsupportedFeatures(facts: WorkerdTargetFacts): Array
   const problems: Array<string> = [];
   if (facts.framework !== undefined) {
     problems.push(`framework: ${unavailable(`framework adapter mode (${facts.framework})`)}`);
+  }
+  // The Worker entry that Void generates loads the server env values ahead of its own handlers
+  // and classes (`compileWorkerEntry`). Nothing loads them ahead of these two. A Durable Object
+  // that runs before any request, for an alarm, would read a binding in place of each value,
+  // without an error, and `void/env` would keep that for the whole app.
+  if (facts.keepsWorkerEntry) {
+    problems.push(`worker: ${unavailable('a Worker entrypoint of your own (cloudflare.main)')}`);
+  }
+  if (facts.hasWorkerExports) {
+    problems.push(`worker: ${unavailable('named Worker exports (worker.exports.ts)', true)}`);
   }
   if (facts.output === 'static') {
     problems.push(

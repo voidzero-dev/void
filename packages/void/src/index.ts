@@ -330,6 +330,8 @@ export function voidPlugin(options?: {
   // warns about it. The Worker config fields are checked only in a Void app: a framework app
   // fails for its framework first.
   const workerdTarget = (sources?: {
+    /** The app keeps its own Worker entrypoint (`cloudflare.main`). */
+    keepsWorkerEntry?: boolean;
     readServerEnvKeys?: () => ReadonlyArray<string>;
     /** Where a build writes each Vite environment, for the config that Vite resolved. */
     readOutputDirectories?: (
@@ -351,6 +353,9 @@ export function voidPlugin(options?: {
     ): WorkerdTargetFacts => ({
       root,
       framework: detected?.name,
+      keepsWorkerEntry: sources?.keepsWorkerEntry === true,
+      // A framework app has an entry of its framework, which leaves the file out.
+      hasWorkerExports: !detected && paths.workerExports !== undefined,
       output: config.output,
       usesDatabase: used.bindings.needsD1,
       hasDatabaseDirectory: existsSync(paths.dbDir),
@@ -951,6 +956,7 @@ export function voidPlugin(options?: {
     remoteBindings: options?.remoteBindings,
     viteEnvironment: { name: DEFAULT_WORKER_ENVIRONMENT_NAME },
     config: mergeBindings,
+    preview: !previewsWithWorkerd,
   };
 
   if (standalone) {
@@ -963,6 +969,8 @@ export function voidPlugin(options?: {
       ...cloudflareWithModuleRules(root, cloudflareOptions),
       workerMinifyPlugin,
       implicitDeployGuard,
+      ...workerdTarget({ keepsWorkerEntry: true }),
+      ...(previewsWithWorkerd ? [workerdPreviewPlugin(root)] : []),
     ];
   }
 
@@ -1144,7 +1152,6 @@ export function voidPlugin(options?: {
           queues: application.queues,
           reserved: envSchemaFacts?.serverKeys ?? [],
         }),
-        preview: !previewsWithWorkerd,
       }),
       implicitDeployGuard,
       ...workerdTarget(),
@@ -1458,7 +1465,6 @@ export function voidPlugin(options?: {
           }));
         },
       }),
-      preview: !previewsWithWorkerd,
     }),
     prerenderPlugin(root, config),
     // After the plugins above, whose `buildApp` hooks complete `dist/`.

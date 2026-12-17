@@ -219,6 +219,32 @@ describe('voidPlugin() with target "workerd"', () => {
     );
   });
 
+  // Void generates no Worker entry for such an app, and gives it few of its plugins.
+  it('refuses an app that keeps its own Worker entrypoint, in a build and in dev', async () => {
+    const root = createApp('workerd', {
+      'void.config.ts':
+        "export default { target: 'workerd', cloudflare: { main: 'src/worker.ts' } };\n",
+      'src/worker.ts': "export default { fetch: () => new Response('mine') };\n",
+    });
+    rmSync(join(root, 'routes'), { recursive: true });
+    const plugins = await loadPlugins(root);
+    const reason = `worker: a Worker entrypoint of your own (cloudflare.main) requires target: "cloudflare". It is not available with target: 'workerd'.`;
+    expect(() => runGuard(plugins)).toThrow(reason);
+    expect(devWarnings(plugins).join('\n')).toContain(`• ${reason}`);
+    expect(plugins.map(({ name }) => name)).toContain('void:workerd-preview');
+    expect(cloudflareOptions(plugins).preview).toBe(false);
+  });
+
+  it('refuses an app with named Worker exports', async () => {
+    const root = createApp('workerd', {
+      'worker.exports.ts': 'export class Greeting {}\n',
+    });
+    const plugins = await loadPlugins(root);
+    const reason = `worker: named Worker exports (worker.exports.ts) require target: "cloudflare". They are not available with target: 'workerd'.`;
+    expect(() => runGuard(plugins)).toThrow(reason);
+    expect(devWarnings(plugins).join('\n')).toContain(`• ${reason}`);
+  });
+
   it("warns in dev with the build's reasons, from the app and its dev Worker config", async () => {
     const root = createApp('workerd', {
       'routes/api/notes.ts':
