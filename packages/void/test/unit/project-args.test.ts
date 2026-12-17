@@ -452,6 +452,29 @@ describe('security', () => {
     ).toThrow('project: --reason must be fixed, false-positive, or accepted-risk.');
   });
 
+  it("accepts only each action's own options", () => {
+    expect(() => parseProjectArgs(['security', 'status', '--off'])).toThrow(
+      "project: Unknown option '--off'.",
+    );
+    expect(() => parseProjectArgs(['security', 'list', '--state', 'bad'])).toThrow(
+      'project: --state must be open, resolved, or all.',
+    );
+    expect(() => parseProjectArgs(['security'])).toThrow(
+      'project: Usage: void project security <status|list|show|comment|resolve|reopen|severity|scans|scan|check|model|budget|open>.',
+    );
+  });
+
+  it('takes text that starts with a dash after -- or =', () => {
+    expect(parseProjectArgs(['security', 'comment', 'F-4', '--', '-1 was wrong'])).toMatchObject({
+      action: 'comment',
+      id: 'F-4',
+      text: '-1 was wrong',
+    });
+    expect(parseProjectArgs(['security', 'reopen', 'F-4', '--comment=-1 was wrong'])).toMatchObject(
+      { action: 'reopen', comment: '-1 was wrong' },
+    );
+  });
+
   it('shows the comment command in its own form when the text is empty', () => {
     expect(() => parseProjectArgs(['security', 'comment', 'F-4', ' '])).toThrow(
       'project: A comment is required. Say why, for example: void project security comment F-4 "Checked with the team"',
