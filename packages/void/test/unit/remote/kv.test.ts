@@ -5,7 +5,7 @@ vi.mock('cloudflare:workers', () => ({ env: {} }));
 import { createKV } from '../../../src/runtime/kv/index.ts';
 import { createBindingHandler } from '../../../src/runtime/remote/binding-handler.ts';
 import { ProxyClient } from '../../../src/runtime/remote/client.ts';
-import { ProxyKVNamespace } from '../../../src/runtime/remote/kv.ts';
+import { PROXY_KV_READS_IN_FLIGHT, ProxyKVNamespace } from '../../../src/runtime/remote/kv.ts';
 
 function createClient() {
   return new ProxyClient('https://proxy.void.cloud', 'jwt-token', 'proj_1');
@@ -146,6 +146,30 @@ describe('ProxyKVNamespace', () => {
           ['bob', { name: 'Bob' }],
         ]),
       );
+    });
+
+    it('limits how many proxy requests a many-key read has in flight', async () => {
+      let inFlight = 0;
+      let mostInFlight = 0;
+      globalThis.fetch = vi.fn(async (_input, init) => {
+        inFlight++;
+        mostInFlight = Math.max(mostInFlight, inFlight);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 1);
+        });
+        inFlight--;
+        const { key } = JSON.parse(String(init?.body)) as { key: string };
+        return Response.json(key.endsWith('7') ? null : `value of ${key}`);
+      }) as typeof fetch;
+      const keys = Array.from({ length: 50 }, (_, i) => `k${i}`);
+
+      const values = await new ProxyKVNamespace(createClient(), 'KV').get(keys);
+
+      expect(mostInFlight).toBe(PROXY_KV_READS_IN_FLIGHT);
+      expect([...values.keys()]).toEqual(keys);
+      expect(values.get('k0')).toBe('value of k0');
+      expect(values.get('k17')).toBeNull();
+      expect(values.get('k49')).toBe('value of k49');
     });
 
     it('reads many keys as JSON', async () => {

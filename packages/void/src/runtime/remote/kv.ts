@@ -2,6 +2,9 @@ import { bytesToBase64 } from '../../shared/base64.ts';
 import type { ProxyClient } from './client.ts';
 import { KV_METADATA_HEADER } from './kv-metadata.ts';
 
+/** How many single-key reads a many-key `get` sends to the proxy at once. */
+export const PROXY_KV_READS_IN_FLIGHT = 10;
+
 /**
  * KVNamespace implementation backed by the remote proxy.
  * Used during local development when `remote: true` is set in void.config.ts.
@@ -37,11 +40,20 @@ export class ProxyKVNamespace {
     if (typeof key === 'string') {
       return this.readKey(key, type);
     }
-    // The proxy reads one key per request, so a many-key read sends one request per key.
-    const values = await Promise.all(
-      key.map(async (k) => [k, await this.readKey(k, type)] as const),
+    // The proxy reads one key per request, so a many-key read sends one request per key,
+    // at most PROXY_KV_READS_IN_FLIGHT at a time. Results keep the caller's key order.
+    const values = new Map<string, unknown>(key.map((k) => [k, null]));
+    const keys = [...values.keys()];
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: Math.min(keys.length, PROXY_KV_READS_IN_FLIGHT) }, async () => {
+        while (next < keys.length) {
+          const k = keys[next++];
+          values.set(k, await this.readKey(k, type));
+        }
+      }),
     );
-    return new Map(values);
+    return values;
   }
 
   private async readKey(key: string, type: string): Promise<unknown> {
