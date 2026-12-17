@@ -1,25 +1,11 @@
-import { createSignal, createMemo, useContext } from 'solid-js';
-import { createStore, reconcile } from 'solid-js/store';
+import { useContext } from 'solid-js';
 import {
-  changedFormErrorKeys,
-  cloneFormValue,
-  formErrorKeysWithin,
-  getValidationErrors,
+  formReplyFromAction,
   interpolateRouteParams,
-  isAbortError,
-  isCallSiteActionError,
-  isEqualFormValue,
-  omitFormErrors,
-  parseFormResetArgs,
   submitAction,
   withoutUnsetOptions,
 } from 'void/pages-client';
-import type {
-  FormResetOptions,
-  FormState,
-  FormSubmitOptions,
-  VoidActionError,
-} from 'void/pages-client';
+import type { FormState, FormSubmitOptions } from 'void/pages-client';
 import type {
   ActionFormOptions,
   ActionUrl,
@@ -27,6 +13,7 @@ import type {
   ResolveActionResult,
 } from 'void/routes';
 import { RouterContext, ErrorsContext } from './context.ts';
+import { useFormController } from './form-binding.ts';
 
 type FormReturn<TData, TResult = undefined> = FormState<TData, 'setters', TResult> &
   Readonly<{
@@ -50,204 +37,59 @@ export function useForm(
   options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
 ): FormReturn<Record<string, unknown>, unknown> {
   const router = useContext(RouterContext);
-  // ErrorsContext provides the errors signal accessor — a reactive function
-  // that returns the current global errors object. This allows useForm to
-  // derive errors from the global state, surviving component re-creation
-  // during Solid's reactive tree rebuild after router.visit().
-  const globalErrors = useContext(ErrorsContext);
-  const initialDefaults = cloneFormValue(defaults);
-  const [data, setDataStore] = createStore<Record<string, unknown>>(
-    cloneFormValue(initialDefaults),
+  const { controller, data, snapshot, hasChanges, setData } = useFormController(
+    defaults,
+    useContext(ErrorsContext),
   );
-  const serverErrors = createMemo(() => {
-    // globalErrors is a signal accessor (function) on the client, or a plain
-    // object on the server. Handle both cases.
-    if (!globalErrors) {
-      return {};
-    }
-    if (typeof globalErrors === 'function') {
-      return globalErrors();
-    }
-    return globalErrors;
-  });
-  const [localErrors, setLocalErrors] = createSignal<{
-    source: Record<string, string>;
-    values: Record<string, string>;
-  } | null>(null);
-  const errors = createMemo(() => {
-    const server = serverErrors();
-    const local = localErrors();
-    // A new router result replaces earlier edits, including explicit clears.
-    return local?.source === server ? local.values : server;
-  });
 
-  function replaceErrors(values: Record<string, string>) {
-    setLocalErrors({ source: serverErrors(), values });
-  }
-  const [pending, setPending] = createSignal(false);
-  const [error, setActionError] = createSignal<VoidActionError | null>(null);
-  const [wasSuccessful, setWasSuccessful] = createSignal(false);
-  const [recentlySuccessful, setRecentlySuccessful] = createSignal(false);
-  const [result, setResult] = createSignal<unknown>(undefined);
-
-  const [defaults_, setDefaults] = createSignal<Record<string, unknown>>(initialDefaults);
-  let successTimeout: ReturnType<typeof setTimeout> | null = null;
-  let latestRequestId = 0;
-
-  const hasChanges = createMemo(() => {
-    const current = defaults_();
-    return Object.keys(current).some((key) => !isEqualFormValue(data[key], current[key]));
-  });
-
-  function setData(field: string, value: unknown) {
-    // The store can merge the new value into the existing object. Snapshot that field
-    // before the write and compare against what the store actually kept.
-    const previous = { ...data };
-    if (Object.hasOwn(previous, field)) {
-      previous[field] = cloneFormValue(previous[field]);
-    }
-    setDataStore(field, value);
-    const current = errors();
-    const affected = changedFormErrorKeys(current, previous, data);
-    if (affected.length > 0) {
-      replaceErrors(omitFormErrors(current, affected));
-    }
-  }
-
-  function reset(...args: ReadonlyArray<string | FormResetOptions>) {
-    const { initial, fields } = parseFormResetArgs(args);
-    const source = initial ? initialDefaults : defaults_();
-    if (fields.length === 0) {
-      setDataStore(reconcile(cloneFormValue(source)));
-    } else {
-      for (const field of fields) {
-        setDataStore(field, cloneFormValue(source[field]));
-      }
-    }
-  }
-
-  function clearErrors(...fields: ReadonlyArray<string>) {
-    const current = errors();
-    replaceErrors(
-      fields.length === 0
-        ? {}
-        : omitFormErrors(current, formErrorKeysWithin(current, fields, data)),
+  function submit(method: string, opts: FormSubmitOptions = {}) {
+    return controller.submit(
+      async (body) => {
+        if (!router) {
+          throw new Error('useForm(): requires the Void Router.');
+        }
+        // Params are filled in on submit, so a param that would change the
+        // request path (such as "..") fails this submit, not the page render.
+        const reply = await submitAction(
+          router,
+          interpolateRouteParams(url, options?.params),
+          { method, data: body, ...withoutUnsetOptions(opts) },
+          options,
+        );
+        return formReplyFromAction(reply);
+      },
+      { resetOnSuccess: options?.resetOnSuccess },
     );
   }
 
-  function setFieldError(field: string, message: string) {
-    replaceErrors({ ...errors(), [field]: message });
-  }
-
-  function clearError() {
-    setActionError(null);
-  }
-
-  async function submit(method: string, opts: FormSubmitOptions = {}) {
-    const requestId = ++latestRequestId;
-    // Edits made while this request is in flight stay unsaved.
-    const submittedData = cloneFormValue(data);
-    setPending(true);
-    setWasSuccessful(false);
-    setRecentlySuccessful(false);
-    setResult(undefined);
-    if (successTimeout) {
-      clearTimeout(successTimeout);
-    }
-    clearErrors();
-    clearError();
-
-    try {
-      if (!router) {
-        throw new Error('useForm(): requires the Void Router.');
-      }
-
-      // Params are filled in on submit, so a param that would change the
-      // request path (such as "..") fails this submit, not the page render.
-      const reply = await submitAction(
-        router,
-        interpolateRouteParams(url, options?.params),
-        {
-          method,
-          data: submittedData,
-          ...withoutUnsetOptions(opts),
-        },
-        options,
-      );
-      // A newer submit owns the form's state, even if this one still completed.
-      if (requestId !== latestRequestId) {
-        return;
-      }
-
-      if (!reply.ok) {
-        const validationErrors = isCallSiteActionError(reply.error)
-          ? getValidationErrors(reply.error.body)
-          : null;
-        if (validationErrors) {
-          replaceErrors(validationErrors);
-        } else {
-          setActionError(reply.error);
-        }
-        return;
-      }
-
-      // The result first: an effect tracking the success flags reads it in the same update.
-      setResult(reply.result);
-      setWasSuccessful(true);
-      setRecentlySuccessful(true);
-      if (options?.resetOnSuccess) {
-        if (isEqualFormValue(data, submittedData)) {
-          setDataStore(reconcile(cloneFormValue(initialDefaults)));
-        }
-        setDefaults(cloneFormValue(initialDefaults));
-      } else {
-        setDefaults(cloneFormValue(submittedData));
-      }
-      successTimeout = setTimeout(() => {
-        setRecentlySuccessful(false);
-      }, 2000);
-    } catch (submitError) {
-      if (isAbortError(submitError)) {
-        return;
-      }
-      throw submitError;
-    } finally {
-      if (requestId === latestRequestId) {
-        setPending(false);
-      }
-    }
-  }
-
   return {
-    get data() {
-      return data;
-    },
+    data,
     setData,
     get errors() {
-      return errors();
+      return snapshot().errors;
     },
     get error() {
-      return error();
+      return snapshot().error;
     },
     get pending() {
-      return pending();
+      return snapshot().pending;
     },
     get hasChanges() {
       return hasChanges();
     },
     get wasSuccessful() {
-      return wasSuccessful();
+      return snapshot().wasSuccessful;
     },
     get recentlySuccessful() {
-      return recentlySuccessful();
+      return snapshot().recentlySuccessful;
     },
     get result() {
-      return result();
+      return snapshot().result;
     },
-    reset,
-    setError: setFieldError,
-    clearErrors,
-    clearError,
+    reset: controller.reset,
+    setError: controller.setError,
+    clearErrors: controller.clearErrors,
+    clearError: controller.clearError,
     post: (opts?: FormSubmitOptions) => submit('POST', opts),
     put: (opts?: FormSubmitOptions) => submit('PUT', opts),
     patch: (opts?: FormSubmitOptions) => submit('PATCH', opts),

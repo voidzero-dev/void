@@ -144,7 +144,7 @@ The validator in `index.server.ts` supplies the types for `name` and `email`. Wi
 | Property / Method                | Purpose                                                                                                                                                                                                  |
 | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `data` / `setData`               | Current form values, typed to match the action's body schema.                                                                                                                                            |
-| `errors`                         | Field-level validation errors, keyed by body field and by nested paths such as `profile.name` or `contacts.0.email`.                                                                                     |
+| `errors`                         | Field-level validation errors, keyed by body field and by nested paths such as `profile.name` or `contacts.0.email`. Includes the page's validation errors after a form posted without JavaScript.       |
 | `error`                          | Action error, or `null`.                                                                                                                                                                                 |
 | `throwOnError` (option)          | Set to `false` to keep authentication and server failures in `form.error` instead of throwing them.                                                                                                      |
 | `post`, `put`, `patch`, `delete` | Submit the form with that method. In React these are native form action callbacks.                                                                                                                       |
@@ -160,6 +160,8 @@ The validator in `index.server.ts` supplies the types for `name` and `email`. Wi
 | `clearError()`                   | Clear `error`.                                                                                                                                                                                           |
 
 For a nested field, call `form.setError('profile.name', 'Please enter a name')`. Editing that name clears its error and keeps errors on other fields. Call `form.clearErrors('profile')` to clear errors on the whole profile.
+
+A submission clears `errors` when it starts. Its validation errors then replace every error, including one set with `setError` while the request was in flight.
 
 For a native React form, use `form.post`, `form.put`, `form.patch`, or `form.delete` as a native form action. For an awaitable mutation, use `action()`. In Vue, Svelte, and Solid, form submissions return `Promise<void>`; catch thrown errors or use your framework's error handling.
 
@@ -371,6 +373,8 @@ To refresh the page after a mutation, await the action before calling `router.re
 ## Validation Errors
 
 `withValidator()` and `ValidationError` populate `form.errors` automatically.
+
+A form posted before the page hydrates, or with JavaScript turned off, gets the page back with its validation errors. `form.errors` includes them once the page loads, so each message appears where your form renders it. Editing a field clears its error, as it does for errors from a submission.
 
 Expected errors such as `400`, `404`, `409`, `422`, and `429` stay with the form or action call. `useForm` stores them in `form.errors` or `form.error`; `action()` returns `{ ok: false, error }`.
 

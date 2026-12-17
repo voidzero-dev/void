@@ -45,15 +45,11 @@ export function registerSharedFormTests({
       await Promise.all([
         page.waitForEvent('load'),
         page.evaluate(() => {
-          const form = document.createElement('form');
-          form.method = 'post';
-          form.action = location.pathname;
-          const title = document.createElement('input');
-          title.name = 'title';
-          title.value = '';
-          form.append(title);
-          document.body.append(form);
-          form.submit();
+          document.body.insertAdjacentHTML(
+            'beforeend',
+            '<form method="post" name="native-post"><input name="title" value=""></form>',
+          );
+          document.forms.namedItem('native-post')?.submit();
         }),
       ]);
       await page.waitForSelector('#app[data-hydrated="true"]');

@@ -50,10 +50,12 @@ function svelteBrowserUrl(specifier: string): string {
 function writeCompiled(file: string, code: string): void {
   writeFileSync(
     join(TMP, file),
-    code.replaceAll(
-      /(from |import )['"](svelte(?:\/[^'"]*)?)['"]/g,
-      (_, keyword: string, specifier: string) => `${keyword}'${svelteBrowserUrl(specifier)}'`,
-    ),
+    code
+      .replaceAll(
+        /(from |import )['"](svelte(?:\/[^'"]*)?)['"]/g,
+        (_, keyword: string, specifier: string) => `${keyword}'${svelteBrowserUrl(specifier)}'`,
+      )
+      .replaceAll(/(from ['"]\.\/[^'"]+\.svelte)\.ts(['"])/g, '$1.js$2'),
   );
 }
 
@@ -63,18 +65,23 @@ let Host: Component<{
   options?: { resetOnSuccess?: boolean };
   onform: (form: TestForm) => void;
 }>;
-let useIslandForm: (defaults: Record<string, unknown>) => TestIslandForm;
+let IslandHost: Component<{
+  defaults: Record<string, unknown>;
+  onform: (form: TestIslandForm) => void;
+}>;
 const mounted: Array<ReturnType<typeof import('svelte').mount>> = [];
 
 beforeAll(async () => {
   svelte = await import(/* @vite-ignore */ svelteBrowserUrl('svelte'));
-  const source = join(import.meta.dirname, '../../src/runtime/use-form.svelte.ts');
-  const { code } = await transformWithOxc(readFileSync(source, 'utf8'), source);
   mkdirSync(TMP, { recursive: true });
-  writeCompiled(
-    'use-form.svelte.js',
-    compileModule(code, { filename: source, generate: 'client' }).js.code,
-  );
+  for (const name of ['form-binding', 'use-form', 'use-island-form']) {
+    const source = join(import.meta.dirname, `../../src/runtime/${name}.svelte.ts`);
+    const { code } = await transformWithOxc(readFileSync(source, 'utf8'), source);
+    writeCompiled(
+      `${name}.svelte.js`,
+      compileModule(code, { filename: source, generate: 'client' }).js.code,
+    );
+  }
   const host = `<script>
   import { useForm } from './use-form.svelte.js';
   let { defaults, options, onform } = $props();
@@ -82,13 +89,16 @@ beforeAll(async () => {
 </script>`;
   writeCompiled('Host.js', compile(host, { filename: 'Host.svelte', generate: 'client' }).js.code);
   Host = (await import(pathToFileURL(join(TMP, 'Host.js')).href)).default;
-  const islandSource = join(import.meta.dirname, '../../src/runtime/use-island-form.svelte.ts');
-  const island = await transformWithOxc(readFileSync(islandSource, 'utf8'), islandSource);
+  const islandHost = `<script>
+  import { useIslandForm } from './use-island-form.svelte.js';
+  let { defaults, onform } = $props();
+  onform(useIslandForm(defaults));
+</script>`;
   writeCompiled(
-    'use-island-form.svelte.js',
-    compileModule(island.code, { filename: islandSource, generate: 'client' }).js.code,
+    'IslandHost.js',
+    compile(islandHost, { filename: 'IslandHost.svelte', generate: 'client' }).js.code,
   );
-  ({ useIslandForm } = await import(pathToFileURL(join(TMP, 'use-island-form.svelte.js')).href));
+  IslandHost = (await import(pathToFileURL(join(TMP, 'IslandHost.js')).href)).default;
 });
 
 afterAll(() => {
@@ -100,6 +110,18 @@ afterEach(() => {
     void svelte.unmount(component);
   }
 });
+
+function useIslandForm(defaults: Record<string, unknown>): TestIslandForm {
+  let form!: TestIslandForm;
+  mounted.push(
+    svelte.mount(IslandHost, {
+      target: document.createElement('div'),
+      props: { defaults, onform: (value) => (form = value) },
+    }),
+  );
+  svelte.flushSync();
+  return form;
+}
 
 function mountForm(
   defaults: Record<string, unknown>,

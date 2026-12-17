@@ -89,6 +89,18 @@ export type { ActionErrorHandlingScope, ActionResult } from './action-result.ts'
 export { submitIslandAction, type IslandActionResult } from './island-action.ts';
 export { isEqualFormValue } from './form-value-equality.ts';
 export {
+  createFormController,
+  editableFormErrors,
+  formHasChanges,
+  formReplyFromAction,
+  submitIslandForm,
+  type FormController,
+  type FormDataAccess,
+  type FormReply,
+  type FormSnapshot,
+  type FormSubmission,
+} from './form-controller.ts';
+export {
   cloneFormValue,
   isFormResetOptions,
   parseFormResetArgs,
