@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
@@ -76,8 +75,11 @@ function preservedTriggerMessage(): string {
   return encodeCloudflareVersionMessage([], triggersWith({ preserve: true }));
 }
 
-function readConfigArg(args: Array<string>): Record<string, unknown> {
-  return JSON.parse(readFileSync(args[args.indexOf('-c') + 1], 'utf8')) as Record<string, unknown>;
+async function readConfigArg(args: Array<string>): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(args[args.indexOf('-c') + 1], 'utf8')) as Record<
+    string,
+    unknown
+  >;
 }
 
 function sdkDraftActivation(
@@ -2006,9 +2008,9 @@ describe('Cloudflare version activation', () => {
     try {
       const base = runner();
       const validateUploadedVersion = vi.fn().mockResolvedValue(undefined);
-      const runWrangler = operationFixture((args: Array<string>) => {
+      const runWrangler = operationFixture(async (args: Array<string>) => {
         if (args[0] === 'versions' && args[1] === 'deploy') {
-          expect(readConfigArg(args)).toEqual({ account_id: 'account', name: 'my-worker' });
+          expect(await readConfigArg(args)).toEqual({ account_id: 'account', name: 'my-worker' });
         }
         return base(args);
       });
@@ -2544,7 +2546,7 @@ describe('Cloudflare version activation', () => {
       let applied: Record<string, unknown> | undefined;
       await deployCloudflareVersionTriggers({
         runWrangler: operationFixture(async (args) => {
-          applied = readConfigArg(args);
+          applied = await readConfigArg(args);
           return ok();
         }),
         workerName: 'app',
@@ -2609,9 +2611,9 @@ describe('Cloudflare version activation', () => {
   it('uses the last published traffic values while adding an ordinary cron', async () => {
     let applied: Record<string, unknown> | undefined;
     const base = runner();
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (args[0] === 'triggers') {
-        applied = readConfigArg(args);
+        applied = await readConfigArg(args);
         return ok();
       }
       return base(args);
@@ -2760,7 +2762,7 @@ describe('Cloudflare version activation', () => {
     await deployCloudflareVersionTriggers({
       manageRoutes: false,
       runWrangler: operationFixture(async (args) => {
-        applied = readConfigArg(args);
+        applied = await readConfigArg(args);
         return ok();
       }),
       workerName: 'app',
@@ -2826,8 +2828,8 @@ describe('Cloudflare version activation', () => {
         throw new Error('Missing trigger snapshot');
       }
       const runWrangler = vi.fn(
-        operationFixture((args) => {
-          expect(readConfigArg(args)).toMatchObject({
+        operationFixture(async (args) => {
+          expect(await readConfigArg(args)).toMatchObject({
             workflows: [{ ...bound, ...settings }],
             exports: { Daily: daily },
           });
@@ -3268,7 +3270,7 @@ describe('Cloudflare version activation', () => {
       const publish = async (triggerConfig: CloudflareTriggerConfig, preserveTriggers = false) =>
         deployCloudflareVersionTriggers({
           runWrangler: operationFixture(async (args) => {
-            applied = readConfigArg(args);
+            applied = await readConfigArg(args);
             return ok();
           }),
           workerName: 'app',
@@ -3319,7 +3321,7 @@ describe('Cloudflare version activation', () => {
         const publish = (triggerConfig: CloudflareTriggerConfig) =>
           deployCloudflareVersionTriggers({
             runWrangler: operationFixture(async (args) => {
-              applied = readConfigArg(args);
+              applied = await readConfigArg(args);
               return ok();
             }),
             workerName: 'app',
@@ -3366,7 +3368,7 @@ describe('Cloudflare version activation', () => {
         const publish = (triggerConfig: CloudflareTriggerConfig) =>
           deployCloudflareVersionTriggers({
             runWrangler: operationFixture(async (args) => {
-              applied = readConfigArg(args);
+              applied = await readConfigArg(args);
               return ok();
             }),
             workerName: 'app',
@@ -3404,7 +3406,7 @@ describe('Cloudflare version activation', () => {
       let config: Record<string, unknown> | undefined;
       await deployCloudflareVersionTriggers({
         runWrangler: operationFixture(async (args) => {
-          config = readConfigArg(args);
+          config = await readConfigArg(args);
           return ok();
         }),
         workerName: 'app',
@@ -3449,7 +3451,7 @@ describe('Cloudflare version activation', () => {
       let rollbackConfig: Record<string, unknown> | undefined;
       await deployCloudflareVersionTriggers({
         runWrangler: operationFixture(async (args) => {
-          rollbackConfig = readConfigArg(args);
+          rollbackConfig = await readConfigArg(args);
           return ok();
         }),
         workerName: 'app',
@@ -3570,7 +3572,7 @@ describe('Cloudflare version activation', () => {
         );
       }
       if (args[0] === 'triggers') {
-        appliedTriggerConfig = readConfigArg(args);
+        appliedTriggerConfig = await readConfigArg(args);
         return ok();
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
@@ -3684,7 +3686,7 @@ describe('Cloudflare version activation', () => {
           );
         }
         if (args[0] === 'triggers') {
-          appliedTriggerConfig = readConfigArg(args);
+          appliedTriggerConfig = await readConfigArg(args);
           return ok();
         }
         if (args[0] === 'queues') {
@@ -3770,7 +3772,7 @@ describe('Cloudflare version activation', () => {
           triggerStarted.resolve(undefined);
           return failedTriggers.promise;
         }
-        repairedConfig = readConfigArg(args);
+        repairedConfig = await readConfigArg(args);
         return ok();
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
@@ -3845,12 +3847,12 @@ describe('Cloudflare version activation', () => {
     const base = runner();
     let secretsPath: string | undefined;
     let uploadedSecrets: unknown;
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (args[0] === 'versions' && args[1] === 'upload') {
         secretsPath = args[args.indexOf('--secrets-file') + 1];
-        uploadedSecrets = JSON.parse(readFileSync(secretsPath, 'utf8'));
+        uploadedSecrets = JSON.parse(await readFile(secretsPath, 'utf8'));
         if (process.platform !== 'win32') {
-          expect(statSync(secretsPath).mode & 0o777).toBe(0o600);
+          expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
         }
       }
       return base(args);
@@ -5269,9 +5271,9 @@ describe('Cloudflare version activation', () => {
       triggers: { ...ok(), status: 1 },
     });
     const publications: Array<Record<string, unknown>> = [];
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (args[0] === 'triggers') {
-        publications.push(readConfigArg(args));
+        publications.push(await readConfigArg(args));
       }
       return base(args);
     });
@@ -6076,7 +6078,7 @@ describe('Cloudflare version activation', () => {
       let bootstrapped = false;
       let superseded = false;
       const published: Array<unknown> = [];
-      const runWrangler = operationFixture((args: Array<string>) => {
+      const runWrangler = operationFixture(async (args: Array<string>) => {
         if (superseded && args[0] === 'deployments') {
           return ok(JSON.stringify({ versions: [{ version_id: CONCURRENT, percentage: 100 }] }));
         }
@@ -6093,7 +6095,7 @@ describe('Cloudflare version activation', () => {
           );
         }
         if (args[0] === 'triggers') {
-          published.push(readConfigArg(args));
+          published.push(await readConfigArg(args));
         }
         const result = base(args);
         if (args[0] === 'deploy') {
@@ -6153,14 +6155,14 @@ describe('Cloudflare version activation', () => {
     });
     const secretPayloads: Array<unknown> = [];
     const secretPaths: Array<string> = [];
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (
         (args[0] === 'deploy' || (args[0] === 'versions' && args[1] === 'upload')) &&
         args.includes('--secrets-file')
       ) {
         const path = args[args.indexOf('--secrets-file') + 1];
         secretPaths.push(path);
-        secretPayloads.push(JSON.parse(readFileSync(path, 'utf8')));
+        secretPayloads.push(JSON.parse(await readFile(path, 'utf8')));
       }
       return base(args);
     });
@@ -6200,7 +6202,8 @@ describe('Cloudflare version activation', () => {
     expect(deployArgs).toContain('/app/.void/deploy/cloudflare/assets');
     expect(secretPayloads).toEqual([{ API_TOKEN: 'first-secret' }, { API_TOKEN: 'first-secret' }]);
     expect(new Set(secretPaths).size).toBe(1);
-    expect(secretPaths.every((path) => !existsSync(path))).toBe(true);
+    const secretPathsExist = await Promise.all(secretPaths.map((path) => pathExists(path)));
+    expect(secretPathsExist.every((exists) => !exists)).toBe(true);
     expect(fetcher).toHaveBeenCalledWith(
       'https://first.example.workers.dev/__void/ready',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),

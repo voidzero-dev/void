@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
@@ -242,10 +241,13 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
       }
       expect(clientGraph).not.toContain('/routes/');
       const files = await readdir(join(root, 'dist/client'), { recursive: true });
-      const clientCode = files
-        .filter((file) => file.endsWith('.js') || file.endsWith('.json'))
-        .map((file) => readFileSync(join(root, 'dist/client', file), 'utf8'))
-        .join('\n');
+      const clientCode = (
+        await Promise.all(
+          files
+            .filter((file) => file.endsWith('.js') || file.endsWith('.json'))
+            .map((file) => readFile(join(root, 'dist/client', file), 'utf8')),
+        )
+      ).join('\n');
       expect(clientCode).not.toContain('COMPANION_SERVER_ONLY');
       expect(clientCode).not.toContain('COMPANION_ACTION_ONLY');
       expect(clientCode).not.toContain('DEV_ONLY_JSX_HANDLER');

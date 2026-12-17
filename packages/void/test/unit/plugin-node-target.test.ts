@@ -1,4 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -129,8 +128,8 @@ describe('nodeTargetPlugin build', () => {
         environments: { ssr: { config: { root, build: { outDir: 'dist/ssr' } } }, client },
         build: async (environment: unknown) => {
           if (environment === client) {
-            mkdirSync(assets, { recursive: true });
-            writeFileSync(join(assets, 'entry.js'), 'export const value = 1;\n'.repeat(100));
+            await mkdir(assets, { recursive: true });
+            await writeFile(join(assets, 'entry.js'), 'export const value = 1;\n'.repeat(100));
           }
         },
       } as unknown as ViteBuilder;

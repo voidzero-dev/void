@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
@@ -20,7 +19,7 @@ type IslandCssApp = {
   /** Extra assertions for each page. */
   check?: (page: { file: string; html: string; css: string }) => void;
   /** Extra assertions against this same production build. */
-  checkBuild?: (build: Awaited<ReturnType<typeof buildIslandApp>>) => void;
+  checkBuild?: (build: Awaited<ReturnType<typeof buildIslandApp>>) => Promise<void> | void;
 };
 
 /** The stylesheet links of a page, without a regular expression. */
@@ -40,10 +39,10 @@ export async function buildIslandApp(
   app: Omit<IslandCssApp, 'expectedCss' | 'check' | 'checkBuild'>,
 ): Promise<{
   root: string;
-  page(file: string): { html: string; css: string };
+  page(file: string): Promise<{ html: string; css: string }>;
   /** The text of every built file under `dist/<dir>`, keyed by its URL-style relative path. */
-  output(dir: 'client' | 'ssr'): Map<string, string>;
-  cleanup(): void;
+  output(dir: 'client' | 'ssr'): Promise<Map<string, string>>;
+  cleanup(): Promise<void>;
 }> {
   const root = await createPackageFixtureDir(app.packageDir, '__tmp_island_css_');
   try {
@@ -73,25 +72,25 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
   const client = join(root, 'dist/client');
   return {
     root,
-    page(file) {
-      const html = readFileSync(join(client, file), 'utf8');
-      const css = stylesheetHrefs(html)
-        .map((href) => readFileSync(join(client, href), 'utf8'))
-        .join('\n');
+    async page(file) {
+      const html = await readFile(join(client, file), 'utf8');
+      const css = (
+        await Promise.all(stylesheetHrefs(html).map((href) => readFile(join(client, href), 'utf8')))
+      ).join('\n');
       return { html, css };
     },
-    output(dir) {
+    async output(dir) {
       const out = join(root, 'dist', dir);
       const files = new Map<string, string>();
-      for (const file of readdirSync(out, { recursive: true, encoding: 'utf8' })) {
+      for (const file of await readdir(out, { recursive: true, encoding: 'utf8' })) {
         if (file.endsWith('.js') || file.endsWith('.css') || file.endsWith('.html')) {
-          files.set(file.replaceAll('\\', '/'), readFileSync(join(out, file), 'utf8'));
+          files.set(file.replaceAll('\\', '/'), await readFile(join(out, file), 'utf8'));
         }
       }
       return files;
     },
-    cleanup() {
-      rmSync(root, { recursive: true, force: true });
+    async cleanup() {
+      await rm(root, { recursive: true, force: true });
     },
   };
 }
@@ -111,7 +110,7 @@ export function defineIslandCssBuildTest(app: IslandCssApp): void {
     const build = await buildIslandApp(app);
     try {
       for (const file of ['index.html', 'about.html']) {
-        const { html, css } = build.page(file);
+        const { html, css } = await build.page(file);
         for (const rule of app.expectedCss) {
           expect(countOf(css, rule), `${file}: ${rule}`).toBe(1);
         }
@@ -119,15 +118,15 @@ export function defineIslandCssBuildTest(app: IslandCssApp): void {
         app.check?.({ file, html, css });
       }
       // Rolldown keeps each stylesheet module in one chunk, so no rule repeats.
-      const clientCss = [...build.output('client')]
+      const clientCss = [...(await build.output('client'))]
         .flatMap(([file, text]) => (file.endsWith('.css') ? [text] : []))
         .join('\n');
       for (const rule of app.expectedCss) {
         expect(countOf(clientCss, rule), rule).toBe(1);
       }
-      app.checkBuild?.(build);
+      await app.checkBuild?.(build);
     } finally {
-      build.cleanup();
+      await build.cleanup();
     }
   }, 120_000);
 }

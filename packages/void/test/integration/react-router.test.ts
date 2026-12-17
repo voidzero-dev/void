@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from 'node:fs';
+import { globSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
@@ -134,11 +134,13 @@ it('ships a minified Worker when only SSR selects esbuild', async () => {
     stdio: 'pipe',
     shell: process.platform === 'win32',
   });
-  const bundle = globSync('.cloudflare/output/v1/workers/default/bundle/**/*.js', {
-    cwd: fixture.root,
-  })
-    .map((file) => readFileSync(join(fixture.root, file), 'utf8'))
-    .find((code) => code.includes('void-minification-probe'));
+  const bundle = (
+    await Promise.all(
+      globSync('.cloudflare/output/v1/workers/default/bundle/**/*.js', {
+        cwd: fixture.root,
+      }).map((file) => readFile(join(fixture.root, file), 'utf8')),
+    )
+  ).find((code) => code.includes('void-minification-probe'));
   expect(bundle).toBeDefined();
   expect(bundle?.includes('WorkerMinificationProbeError')).toBe(false);
 });

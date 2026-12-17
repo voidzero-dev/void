@@ -1,5 +1,4 @@
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
 import {
   copyFile,
   cp,
@@ -826,9 +825,11 @@ describe('generateWrapper with migrations', { timeout: migrationTestTimeout }, (
     expect(
       (await readdir(workerDir)).some((file) => file.startsWith('__void_migration_handler-')),
     ).toBe(true);
-    const bundled = (await readdir(workerDir))
-      .map((file) => readFileSync(join(workerDir, file), 'utf8'))
-      .join('\n');
+    const bundled = (
+      await Promise.all(
+        (await readdir(workerDir)).map((file) => readFile(join(workerDir, file), 'utf8')),
+      )
+    ).join('\n');
     expect(bundled).not.toContain('PGPASSFILE');
     expect(bundled).not.toContain('createReadStream');
     expect(bundled).not.toContain('__require("pgpass")');

@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
@@ -10,10 +9,10 @@ const packageDir = join(import.meta.dirname, '../..');
 
 async function workerBundleText(root: string): Promise<string> {
   const output = join(root, '.cloudflare/output');
-  return (await readdir(output, { recursive: true, encoding: 'utf8' }))
-    .filter((file) => file.endsWith('.js') && file.replaceAll('\\', '/').includes('/bundle/'))
-    .map((file) => readFileSync(join(output, file), 'utf8'))
-    .join('\n');
+  const files = (await readdir(output, { recursive: true, encoding: 'utf8' })).filter(
+    (file) => file.endsWith('.js') && file.replaceAll('\\', '/').includes('/bundle/'),
+  );
+  return (await Promise.all(files.map((file) => readFile(join(output, file), 'utf8')))).join('\n');
 }
 
 it('bundles only the streaming React renderer into a production Worker', async () => {

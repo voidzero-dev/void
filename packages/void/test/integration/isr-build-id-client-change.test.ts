@@ -1,5 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
-import { readFile, readdir, rm } from 'node:fs/promises';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { describe, expect, it, onTestFinished } from 'vite-plus/test';
@@ -61,8 +60,8 @@ async function clientFiles(root: string): Promise<Array<string>> {
     .sort();
 }
 
-function edit(path: string, update: (source: string) => string): void {
-  writeFileSync(path, update(readFileSync(path, 'utf8')));
+async function edit(path: string, update: (source: string) => string): Promise<void> {
+  await writeFile(path, update(await readFile(path, 'utf8')));
 }
 
 // Each setup returns a writer for a client-only change: the server bundle stays the same,
@@ -70,16 +69,16 @@ function edit(path: string, update: (source: string) => string): void {
 const cases: Array<{
   name: string;
   playground: string;
-  setup(root: string): (variant: string) => NodeJS.ProcessEnv | void;
+  setup(root: string): Promise<(variant: string) => NodeJS.ProcessEnv | Promise<void>>;
 }> = [
   {
     name: 'a browser define supplied by another Vite plugin',
     playground: 'playground/ssr',
-    setup(root: string) {
-      edit(join(root, 'void.config.ts'), (source) =>
+    async setup(root: string) {
+      await edit(join(root, 'void.config.ts'), (source) =>
         source.replace('worker: {', 'routing: { revalidate: 60 },\n  worker: {'),
       );
-      edit(join(root, 'vite.config.ts'), (source) =>
+      await edit(join(root, 'vite.config.ts'), (source) =>
         source.replace(
           'voidPlugin()]',
           `voidPlugin(), {
@@ -88,7 +87,7 @@ const cases: Array<{
         }]`,
         ),
       );
-      edit(
+      await edit(
         join(root, 'src/main.client.tsx'),
         (source) => `document.body.dataset.variant = __VARIANT__;\n${source}`,
       );
@@ -100,16 +99,16 @@ const cases: Array<{
     // Browser-only code does not, and without deploy recovery no client build id does either.
     name: 'a Pages app without deploy recovery',
     playground: 'playground/named-layouts',
-    setup(root: string) {
-      edit(join(root, 'vite.config.ts'), (source) =>
+    async setup(root: string) {
+      await edit(join(root, 'vite.config.ts'), (source) =>
         source.replace('voidReact()', 'voidReact({ deployRecovery: false })'),
       );
-      edit(
+      await edit(
         join(root, 'pages/layout.tsx'),
         (source) => `import { mark } from './client-mark.ts';\nmark();\n${source}`,
       );
       return (variant: string) =>
-        writeFileSync(
+        writeFile(
           join(root, 'pages/client-mark.ts'),
           [
             'export function mark(): void {',
@@ -125,13 +124,13 @@ const cases: Array<{
   {
     name: 'an app with routing.revalidate and no Pages',
     playground: 'playground/ssr',
-    setup(root: string) {
-      edit(join(root, 'void.config.ts'), (source) =>
+    async setup(root: string) {
+      await edit(join(root, 'void.config.ts'), (source) =>
         source.replace('worker: {', 'routing: { revalidate: 60 },\n  worker: {'),
       );
-      edit(join(root, 'src/main.client.tsx'), (source) => `import './style.css';\n${source}`);
+      await edit(join(root, 'src/main.client.tsx'), (source) => `import './style.css';\n${source}`);
       return (variant: string) =>
-        writeFileSync(join(root, 'src/style.css'), `body { color: ${variant}; }\n`);
+        writeFile(join(root, 'src/style.css'), `body { color: ${variant}; }\n`);
     },
   },
 ];
@@ -140,9 +139,9 @@ describe('fallback ISR build id', () => {
   it.each(cases)('changes after a client-only change in $name', async ({ playground, setup }) => {
     const app = await createIsolatedPlayground(ROOT, playground);
     onTestFinished(() => app.cleanup());
-    const write = setup(app.root);
+    const write = await setup(app.root);
     const build = async (variant: string) => {
-      const env = write(variant);
+      const env = await write(variant);
       await rm(join(app.root, 'dist'), { recursive: true, force: true });
       await viteBuild(app.root, env ?? {});
       return { id: await isrBuildId(app.root), client: await clientFiles(app.root) };

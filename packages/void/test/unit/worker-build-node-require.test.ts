@@ -1,5 +1,5 @@
-import { readFileSync, realpathSync } from 'node:fs';
-import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createBuilder } from 'vite';
@@ -67,11 +67,14 @@ it('serves the Node built-ins that CommonJS requires in a MySQL Worker build fro
   await builder.buildApp();
 
   const output = join(root, 'dist/ssr');
-  const code = (await readdir(output, { recursive: true }))
-    .map(String)
-    .filter((file) => file.endsWith('.js'))
-    .map((file) => readFileSync(join(output, file), 'utf8'))
-    .join('\n');
+  const code = (
+    await Promise.all(
+      (await readdir(output, { recursive: true }))
+        .map(String)
+        .filter((file) => file.endsWith('.js'))
+        .map((file) => readFile(join(output, file), 'utf8')),
+    )
+  ).join('\n');
   // workerd has no `require`, so this call would throw when the route runs.
   expect(code).not.toMatch(/\(\s*["'`]node:buffer["'`]\s*\)/);
   expect(code).toMatch(/\bimport [\w$]+ from\s*"node:buffer";/);

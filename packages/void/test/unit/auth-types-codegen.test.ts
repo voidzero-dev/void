@@ -1,5 +1,4 @@
-import { rmSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
@@ -12,7 +11,7 @@ import {
 async function withTempProject(setup: (root: string) => Promise<void> | void): Promise<{
   root: string;
   outDir: string;
-  cleanup: () => void;
+  cleanup: () => Promise<void>;
 }> {
   const root = await mkdtemp(join(tmpdir(), 'void-auth-codegen-'));
   await setup(root);
@@ -21,7 +20,7 @@ async function withTempProject(setup: (root: string) => Promise<void> | void): P
   return {
     root,
     outDir,
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    cleanup: () => rm(root, { recursive: true, force: true }),
   };
 }
 
@@ -36,7 +35,7 @@ describe('syncAuthTypesFile', () => {
       expect(syncAuthTypesFile(null, outDir)).toBe(true);
       expect(removeAuthTypesIfPresent(outDir)).toBe(false);
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });
@@ -63,7 +62,7 @@ describe('generateAuthTypes', () => {
       expect(dts).toContain('user: _VoidAuthSession["user"];');
       expect(dts).toContain('session: _VoidAuthSession["session"];');
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });

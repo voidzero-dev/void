@@ -1,5 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -207,11 +206,11 @@ describe('prerender pool', () => {
       const assets = {
         async fetch(request: Request): Promise<Response> {
           let file = join(root, decodeURIComponent(new URL(request.url).pathname));
-          if (existsSync(file) && statSync(file).isDirectory()) {
+          if ((await pathExists(file)) && (await stat(file)).isDirectory()) {
             file = join(file, 'index.html');
           }
           try {
-            return new Response(readFileSync(file), { status: 200 });
+            return new Response(await readFile(file), { status: 200 });
           } catch {
             return new Response('missing', { status: 404 });
           }

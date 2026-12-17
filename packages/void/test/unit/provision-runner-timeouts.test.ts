@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -221,17 +220,21 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
       return;
     } catch (error) {
       const left = (await pathExists(killClassifyTmp)) ? await readdir(killClassifyTmp) : [];
-      const live = left
-        .filter((entry) => entry.endsWith('.pid'))
-        .map((entry) => Number(readFileSync(join(killClassifyTmp, entry), 'utf8').trim()))
-        .filter((pid) => {
-          try {
-            process.kill(pid, 0);
-            return true;
-          } catch {
-            return false;
-          }
-        });
+      const pids = await Promise.all(
+        left
+          .filter((entry) => entry.endsWith('.pid'))
+          .map(async (entry) =>
+            Number((await readFile(join(killClassifyTmp, entry), 'utf8')).trim()),
+          ),
+      );
+      const live = pids.filter((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      });
       const detail =
         `${(error as Error).message}\n` +
         `  entries remaining: ${left.length > 0 ? left.join(', ') : '(none)'}\n` +

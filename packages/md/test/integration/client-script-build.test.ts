@@ -48,7 +48,7 @@ document.querySelector('#out').textContent = 'set-by-script';
     );
     expect(manifest).toHaveProperty(['virtual:void-md-client']);
     // A page without client code still ships no JavaScript.
-    expect(build.page('about.html').html).not.toContain('<script');
+    expect((await build.page('about.html')).html).not.toContain('<script');
 
     server = await preview({
       root: build.root,
@@ -79,6 +79,6 @@ document.querySelector('#out').textContent = 'set-by-script';
   } finally {
     await browser?.close();
     await server?.close();
-    build.cleanup();
+    await build.cleanup();
   }
 }, 120_000);

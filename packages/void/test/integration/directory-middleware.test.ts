@@ -1,4 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
@@ -14,7 +13,7 @@ import {
 import { voidPlugin } from '../../src/index.ts';
 
 async function withServer(
-  setup: (write: (file: string, source: string) => void) => void,
+  setup: (write: (file: string, source: string) => Promise<void>) => Promise<void>,
   test: (
     load: (path: string, init?: RequestInit) => Promise<Response>,
     root: string,
@@ -24,16 +23,16 @@ async function withServer(
     join(import.meta.dirname, '../..'),
     'directory-middleware-',
   );
-  const write = (file: string, source: string) => {
+  const write = async (file: string, source: string) => {
     const path = join(root, file);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, source);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, source);
   };
   const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
   try {
-    write('package.json', '{"type":"module"}');
-    write('void.config.ts', 'export default { target: "node", sourceDir: "app" };');
-    setup(write);
+    await write('package.json', '{"type":"module"}');
+    await write('void.config.ts', 'export default { target: "node", sourceDir: "app" };');
+    await setup(write);
     const server = await createServer({
       root,
       configFile: false,
@@ -116,15 +115,18 @@ it('applies and removes directory middleware in a running watch build', async ()
 describe('directory middleware on actual Node dev requests', () => {
   it('runs guards named with JSX file extensions', async () => {
     await withServer(
-      (write) => {
-        write(
+      async (write) => {
+        await write(
           'app/routes/tsx/_middleware.tsx',
           `/** @jsxImportSource hono/jsx */
 export default c => c.html(<p>Sign in to see the report.</p>, 401);`,
         );
-        write('app/routes/jsx/_middleware.jsx', 'export default c => c.text("jsx guard", 401);');
-        write('app/routes/tsx/report.ts', textRoute);
-        write('app/routes/jsx/report.ts', textRoute);
+        await write(
+          'app/routes/jsx/_middleware.jsx',
+          'export default c => c.text("jsx guard", 401);',
+        );
+        await write('app/routes/tsx/report.ts', textRoute);
+        await write('app/routes/jsx/report.ts', textRoute);
       },
       async (load) => {
         for (const [path, body] of [
@@ -141,11 +143,11 @@ export default c => c.html(<p>Sign in to see the report.</p>, 401);`,
 
   it('keeps the response a route assigns before returning void', async () => {
     await withServer(
-      (write) => {
+      async (write) => {
         const route = "export const GET = c => { c.res = c.text('created', 201); };";
-        write('app/routes/plain.ts', route);
-        write('app/routes/guarded/index.ts', route);
-        write(
+        await write('app/routes/plain.ts', route);
+        await write('app/routes/guarded/index.ts', route);
+        await write(
           'app/routes/guarded/_middleware.ts',
           'export default async (c, next) => { await next(); };',
         );
@@ -168,20 +170,20 @@ export default c => c.html(<p>Sign in to see the report.</p>, 401);`,
     ],
   ])('matches global middleware when returning %s after next', async (_label, replacement) => {
     await withServer(
-      (write) => {
-        write(
+      async (write) => {
+        await write(
           'app/after-next.ts',
           `export default async (c, next) => {
   await next();
   return ${replacement};
 };`,
         );
-        write(
+        await write(
           'app/middleware/01.after-next.ts',
           `import guard from '../after-next.ts';
 export default (c, next) => c.req.path === '/global' ? guard(c, next) : next();`,
         );
-        write(
+        await write(
           'app/routes/directory/_middleware.ts',
           'export { default } from "../../after-next.ts";',
         );
@@ -189,8 +191,8 @@ export default (c, next) => c.req.path === '/global' ? guard(c, next) : next();`
   'Cache-Control': 'public, max-age=60',
   'Content-Length': '23',
 });`;
-        write('app/routes/global.ts', route);
-        write('app/routes/directory/index.ts', route);
+        await write('app/routes/global.ts', route);
+        await write('app/routes/directory/index.ts', route);
       },
       async (load) => {
         const read = async (path: string) => {
@@ -216,8 +218,8 @@ export default (c, next) => c.req.path === '/global' ? guard(c, next) : next();`
 
   it('resumes the outer directory middleware with the rendered error response', async () => {
     await withServer(
-      (write) => {
-        write(
+      async (write) => {
+        await write(
           'app/routes/guarded/_middleware.ts',
           `export default async (c, next) => {
   await next();
@@ -225,17 +227,17 @@ export default (c, next) => c.req.path === '/global' ? guard(c, next) : next();`
 };`,
         );
         const errorImport = "import { HTTPException } from 'hono/http-exception';";
-        write(
+        await write(
           'app/routes/guarded/endpoint.ts',
           errorImport +
             "export const GET = () => { throw new HTTPException(401, { message: 'endpoint' }); };",
         );
-        write(
+        await write(
           'app/routes/guarded/inner/_middleware.ts',
           errorImport +
             "export default () => { throw new HTTPException(403, { message: 'inner guard' }); };",
         );
-        write('app/routes/guarded/inner/index.ts', textRoute);
+        await write('app/routes/guarded/inner/index.ts', textRoute);
       },
       async (load) => {
         for (const [path, status, message] of [
@@ -253,14 +255,14 @@ export default (c, next) => c.req.path === '/global' ? guard(c, next) : next();`
 
   it('uses the winning file ancestry in method selection and unwinds root to leaf', async () => {
     await withServer(
-      (write) => {
+      async (write) => {
         for (const [file, label] of [
           ['middleware/01.global.ts', 'global'],
           ['routes/_middleware.ts', 'root'],
           ['routes/admin/_middleware.mts', 'admin'],
           ['routes/admin/[id]/_middleware.js', 'param'],
         ]) {
-          write(
+          await write(
             `app/${file}`,
             `export default async (c, next) => {
   if (c.req.header('x-global-deny') && ${JSON.stringify(label)} === 'global') return c.text('global denial', 403);
@@ -270,23 +272,29 @@ export default (c, next) => c.req.path === '/global' ? guard(c, next) : next();`
 };`,
           );
         }
-        write('app/routes/admin.ts', 'export const GET = c => c.json(c.get("calls"));');
-        write(
+        await write('app/routes/admin.ts', 'export const GET = c => c.json(c.get("calls"));');
+        await write(
           'app/routes/admin/index.ts',
           `export const POST = c => c.json(c.get("calls"));
 export const OPTIONS = c => c.json(c.get("calls"));`,
         );
-        write('app/routes/admin/[id].ts', 'export const GET = c => c.text(c.req.param("id"));');
-        write(
+        await write(
+          'app/routes/admin/[id].ts',
+          'export const GET = c => c.text(c.req.param("id"));',
+        );
+        await write(
           'app/routes/admin/special/index.ts',
           'export const GET = c => c.text("static file");',
         );
-        write(
+        await write(
           'app/routes/admin/special/_middleware.ts',
           'export default (c) => c.text("static directory guard", 403);',
         );
-        write('app/routes/admin/[id]/detail.ts', 'export const GET = c => c.json(c.get("calls"));');
-        write(
+        await write(
+          'app/routes/admin/[id]/detail.ts',
+          'export const GET = c => c.json(c.get("calls"));',
+        );
+        await write(
           'app/routes/admin/private.ts',
           'export const GET = () => { throw new Error("endpoint loaded"); };',
         );
@@ -322,8 +330,8 @@ export const OPTIONS = c => c.json(c.get("calls"));`,
 
   it('keeps a compressed HEAD denial and lets an independent replacement fall through', async () => {
     await withServer(
-      (write) => {
-        write(
+      async (write) => {
+        await write(
           'app/middleware/01.head.ts',
           `import { compress } from 'hono/compress';
 const compression = compress({ threshold: 0 });
@@ -336,13 +344,13 @@ export default async (c, next) => {
   }
 };`,
         );
-        write('app/routes/hidden/_middleware.ts', notFoundGuard);
+        await write('app/routes/hidden/_middleware.ts', notFoundGuard);
         for (const name of ['compressed.txt', 'replacement.txt']) {
-          write(
+          await write(
             `app/routes/hidden/${name}.ts`,
             'throw new Error("endpoint evaluated");\n' + textRoute,
           );
-          write(`hidden/${name}`, 'same-path Vite file');
+          await write(`hidden/${name}`, 'same-path Vite file');
         }
       },
       async (load) => {
@@ -364,8 +372,8 @@ export default async (c, next) => {
 
   it('preserves chosen denials through rewrites and leaves genuine misses unowned', async () => {
     await withServer(
-      (write) => {
-        write(
+      async (write) => {
+        await write(
           'void.config.ts',
           `export default {
   target: 'node', sourceDir: 'app',
@@ -375,10 +383,13 @@ export default async (c, next) => {
   },
 };`,
         );
-        write('public/404.html', '<h1>Dedicated 404</h1>');
-        write('app/routes/code.ts', 'export const GET = c => c.rewrite("/protected/rendered");');
-        write('app/routes/wrong.ts', 'export const GET = c => c.text("wrong fallback");');
-        write(
+        await write('public/404.html', '<h1>Dedicated 404</h1>');
+        await write(
+          'app/routes/code.ts',
+          'export const GET = c => c.rewrite("/protected/rendered");',
+        );
+        await write('app/routes/wrong.ts', 'export const GET = c => c.text("wrong fallback");');
+        await write(
           'app/routes/protected/_middleware.ts',
           `export default async c => {
   const path = c.req.path;
@@ -391,11 +402,11 @@ export default async (c, next) => {
 };`,
         );
         for (const name of ['rendered', 'thrown', 'returned', 'discarded']) {
-          write(`app/routes/protected/${name}.ts`, textRoute);
-          write(`public/protected/${name}`, 'same-path Vite file');
+          await write(`app/routes/protected/${name}.ts`, textRoute);
+          await write(`public/protected/${name}`, 'same-path Vite file');
         }
         for (const name of ['code', 'forced']) {
-          write(`public/${name}`, 'same-path Vite file');
+          await write(`public/${name}`, 'same-path Vite file');
         }
       },
       async (load) => {
@@ -422,24 +433,24 @@ export default async (c, next) => {
 
   it('rejects guards that do nothing or advance twice', async () => {
     await withServer(
-      (write) => {
-        write('app/routes/empty/_middleware.ts', 'export default () => undefined;');
-        write('app/routes/empty/item.ts', textRoute);
-        write(
+      async (write) => {
+        await write('app/routes/empty/_middleware.ts', 'export default () => undefined;');
+        await write('app/routes/empty/item.ts', textRoute);
+        await write(
           'app/routes/twice/_middleware.ts',
           `export default async (_c, next) => {
   await next();
   await next();
 };`,
         );
-        write(
+        await write(
           'app/routes/twice/item.ts',
           `export const GET = c => {
   globalThis.directoryMiddlewareReads = (globalThis.directoryMiddlewareReads ?? 0) + 1;
   return c.text('route');
 };`,
         );
-        write(
+        await write(
           'app/routes/count.ts',
           'export const GET = c => c.json(globalThis.directoryMiddlewareReads ?? 0);',
         );
@@ -454,10 +465,10 @@ export default async (c, next) => {
 
   it('reports invalid conventions during a failed rescan and recovers on the same server', async () => {
     await withServer(
-      (write) => {
-        write('app/routes/admin/record.ts', textRoute);
-        write('app/routes/admin/_middleware.ts', 'export default c => c.text("guard", 401);');
-        write('app/routes/unrelated.ts', textRoute);
+      async (write) => {
+        await write('app/routes/admin/record.ts', textRoute);
+        await write('app/routes/admin/_middleware.ts', 'export default c => c.text("guard", 401);');
+        await write('app/routes/unrelated.ts', textRoute);
       },
       async (load, root) => {
         const read = () => load('/admin/record');

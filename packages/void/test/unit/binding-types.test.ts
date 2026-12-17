@@ -1,5 +1,4 @@
-import { rmSync } from 'node:fs';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -8,7 +7,11 @@ import { generateBindingTypes, syncBindingTypes } from '../../src/codegen/bindin
 import { ensureProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
 
 const roots: Array<string> = [];
-afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
+afterEach(async () => {
+  for (const root of roots.splice(0)) {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 describe('custom Cloudflare binding types', () => {
   it.each([

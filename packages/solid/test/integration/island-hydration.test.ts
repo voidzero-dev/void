@@ -191,7 +191,7 @@ describe.each(['dev', 'production'])('%s island hydration', (mode) => {
   afterAll(async () => {
     await productionBrowser?.close();
     await productionServer?.close();
-    productionBuild?.cleanup();
+    await productionBuild?.cleanup();
   });
 
   function newFixture(path = '') {

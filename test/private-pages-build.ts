@@ -54,12 +54,12 @@ export default function Home() { return <Frame><Counter /></Frame>; }`,
       expect(Object.values(manifest)).toContainEqual(
         expect.objectContaining({ name: 'islands-client', isEntry: true }),
       );
-      const { html, css } = build.page('index.html');
+      const { html, css } = await build.page('index.html');
       expect(html).toContain('data-frame="575_SERVER_FRAME"');
       expect(html).toContain('data-layout="docs"');
       expect(css).toContain('.private-frame{outline-offset:11px}');
       expect(css).toContain('.private-layout{word-spacing:3px}');
-      for (const [file, text] of build.output('client')) {
+      for (const [file, text] of await build.output('client')) {
         if (file.endsWith('.js')) {
           expect(text, file).not.toContain('575_SERVER_FRAME');
         }
@@ -88,7 +88,7 @@ export default function Home() { return <Frame><Counter /></Frame>; }`,
     } finally {
       await browser?.close();
       await server?.close();
-      build.cleanup();
+      await build.cleanup();
     }
   }, 120_000);
 }

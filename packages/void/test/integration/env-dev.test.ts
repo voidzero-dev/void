@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { createBuilder, createServer, preview } from 'vite';
@@ -90,7 +89,7 @@ describe('required server env values', () => {
     const worker = output.workers.default;
     expect(worker.config.env?.LINK_SECRET).toEqual({ type: 'secret' });
     const paths = [worker.configPath, join(root, 'dist/ssr/wrangler.json')];
-    const builtConfigs = paths.map((path) => readFileSync(path, 'utf8'));
+    const builtConfigs = await Promise.all(paths.map((path) => readFile(path, 'utf8')));
     for (const text of builtConfigs) {
       expect(text).not.toContain('local-secret');
     }
@@ -105,7 +104,7 @@ describe('required server env values', () => {
         secret: 'local-secret',
         url: 'https://default.example.com',
       });
-      expect(paths.map((path) => readFileSync(path, 'utf8'))).toEqual(builtConfigs);
+      expect(await Promise.all(paths.map((path) => readFile(path, 'utf8')))).toEqual(builtConfigs);
     } finally {
       await server.close();
     }

@@ -1,5 +1,5 @@
-import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -37,21 +37,21 @@ registerHooks({
 });
 `;
 
-function createTanStackRoot(
+async function createTanStackRoot(
   voidConfig?: Record<string, unknown>,
   ...startPackages: Array<string>
-): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-class-a-wrapper-'));
+): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-class-a-wrapper-'));
   roots.push(root);
   const names = startPackages.length > 0 ? startPackages : ['@tanstack/react-start'];
-  writeFileSync(
+  await writeFile(
     join(root, 'package.json'),
     JSON.stringify({
       type: 'module',
       dependencies: Object.fromEntries(names.map((name) => [name, '^1.168.19'])),
     }),
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' }, ...voidConfig }),
   );
@@ -95,7 +95,7 @@ describe('Class A framework custom entry', () => {
     'Middleware.ts',
     'src/Proxy.ts',
   ])('detects vinext convention file %s without importing application code', async (file) => {
-    const root = createTanStackRoot();
+    const root = await createTanStackRoot();
     expect(hasVinextMiddleware(root)).toBe(false);
     await mkdir(join(root, file, '..'), { recursive: true });
     await writeFile(join(root, file), 'throw new Error("must not execute during config");');
@@ -105,7 +105,7 @@ describe('Class A framework custom entry', () => {
   it.each(['serve', 'build'] as const)(
     'preserves a custom TanStack Worker entry and named exports during %s',
     async (command) => {
-      const root = createTanStackRoot({ cloudflare: { main: './server.mjs' } });
+      const root = await createTanStackRoot({ cloudflare: { main: './server.mjs' } });
       await writeFile(
         join(root, 'server.mjs'),
         'export class Counter {}\n' +
@@ -162,8 +162,8 @@ describe('Class A framework custom entry', () => {
 
   it.each(['@tanstack/react-start', '@tanstack/solid-start'])(
     'keeps the default server entry of %s when no custom entry is configured',
-    (startPackage) => {
-      const root = createTanStackRoot(undefined, startPackage);
+    async (startPackage) => {
+      const root = await createTanStackRoot(undefined, startPackage);
       expect(getOriginalFrameworkEntry('tanstack-start', root)).toBe(
         `${startPackage}/server-entry`,
       );
@@ -175,15 +175,22 @@ describe('Class A framework custom entry', () => {
     ['@tanstack/react-start', '@tanstack/react-start/server-entry.js'],
     ['@tanstack/solid-start', '@tanstack/solid-start/server-entry'],
     ['@tanstack/solid-start', '@tanstack/solid-start/server-entry.js'],
-  ])('keeps the default server entry of %s for a migrated main of %s', (startPackage, main) => {
-    const root = createTanStackRoot(undefined, startPackage);
-    expect(getOriginalFrameworkEntry('tanstack-start', root, main)).toBe(
-      `${startPackage}/server-entry`,
-    );
-  });
+  ])(
+    'keeps the default server entry of %s for a migrated main of %s',
+    async (startPackage, main) => {
+      const root = await createTanStackRoot(undefined, startPackage);
+      expect(getOriginalFrameworkEntry('tanstack-start', root, main)).toBe(
+        `${startPackage}/server-entry`,
+      );
+    },
+  );
 
-  it('takes the server entry from the loaded TanStack Start package when package.json lists both', () => {
-    const root = createTanStackRoot(undefined, '@tanstack/react-start', '@tanstack/solid-start');
+  it('takes the server entry from the loaded TanStack Start package when package.json lists both', async () => {
+    const root = await createTanStackRoot(
+      undefined,
+      '@tanstack/react-start',
+      '@tanstack/solid-start',
+    );
     expect(getOriginalFrameworkEntry('tanstack-start', root)).toBe(
       '@tanstack/react-start/server-entry',
     );
@@ -194,8 +201,12 @@ describe('Class A framework custom entry', () => {
 
   it.each(['@tanstack/solid-start/server-entry', '@tanstack/solid-start/server-entry.js'])(
     'keeps the server entry that a main of %s names when package.json lists both packages',
-    (main) => {
-      const root = createTanStackRoot(undefined, '@tanstack/react-start', '@tanstack/solid-start');
+    async (main) => {
+      const root = await createTanStackRoot(
+        undefined,
+        '@tanstack/react-start',
+        '@tanstack/solid-start',
+      );
       expect(getOriginalFrameworkEntry('tanstack-start', root, main)).toBe(
         '@tanstack/solid-start/server-entry',
       );
@@ -216,7 +227,11 @@ describe('Class A framework custom entry', () => {
   it.each(['serve', 'build'] as const)(
     'wraps the entry of the loaded TanStack Start plugin during %s when package.json lists both',
     async (command) => {
-      const root = createTanStackRoot(undefined, '@tanstack/react-start', '@tanstack/solid-start');
+      const root = await createTanStackRoot(
+        undefined,
+        '@tanstack/react-start',
+        '@tanstack/solid-start',
+      );
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       const { voidPlugin } = await import('../../src/index.ts');
       const wrapperPlugin = voidPlugin().find(
@@ -245,15 +260,17 @@ describe('Class A framework custom entry', () => {
 
   it.each(['@acme/worker/entry', '@acme/worker/entry.js', 'acme-worker/entry.js'])(
     'leaves the package entry %s for Vite to resolve',
-    (main) => {
-      expect(getOriginalFrameworkEntry('tanstack-start', createTanStackRoot(), main)).toBe(main);
+    async (main) => {
+      expect(getOriginalFrameworkEntry('tanstack-start', await createTanStackRoot(), main)).toBe(
+        main,
+      );
     },
   );
 
   it.each(['src/server.ts', 'src/worker.cjs', './src/server', '../shared/server.tsx'])(
     'reads the file entry %s from the app root',
     async (main) => {
-      const root = createTanStackRoot();
+      const root = await createTanStackRoot();
       await mkdir(join(root, 'src'), { recursive: true });
       await writeFile(join(root, 'src/server.ts'), 'export default {};\n');
       await writeFile(join(root, 'src/worker.cjs'), 'module.exports = {};\n');
@@ -263,14 +280,15 @@ describe('Class A framework custom entry', () => {
     },
   );
 
-  it.each(['', '  ', null, false, 1])('rejects an invalid custom entry %s', (main) => {
-    expect(() => getOriginalFrameworkEntry('tanstack-start', createTanStackRoot(), main)).toThrow(
+  it.each(['', '  ', null, false, 1])('rejects an invalid custom entry %s', async (main) => {
+    const root = await createTanStackRoot();
+    expect(() => getOriginalFrameworkEntry('tanstack-start', root, main)).toThrow(
       'cloudflare.main must be a non-empty Worker entry path',
     );
   });
 
-  it('rejects a custom entry that points back to the generated wrapper', () => {
-    const root = createTanStackRoot();
+  it('rejects a custom entry that points back to the generated wrapper', async () => {
+    const root = await createTanStackRoot();
     expect(() =>
       getOriginalFrameworkEntry(
         'tanstack-start',
@@ -288,7 +306,7 @@ describe('Class A framework build wrapper', () => {
   ] as const)(
     'falls through framework 404s to ASSETS with routing.notFound %s',
     async (notFound, expected) => {
-      const root = createTanStackRoot(notFound ? { routing: { notFound } } : undefined);
+      const root = await createTanStackRoot(notFound ? { routing: { notFound } } : undefined);
       vi.spyOn(process, 'cwd').mockReturnValue(root);
 
       const { voidPlugin } = await import('../../src/index.ts');
@@ -317,7 +335,7 @@ describe('Class A framework build wrapper', () => {
 
 describe('Class A framework dev wrapper', () => {
   it('scopes imported Worker bindings and keeps cron imports lazy', async () => {
-    const root = createTanStackRoot();
+    const root = await createTanStackRoot();
     await linkVoidPackage(root);
     await mkdir(join(root, 'crons'), { recursive: true });
     await mkdir(join(root, 'helpers'), { recursive: true });
@@ -378,7 +396,7 @@ describe('Class A bare void imports', () => {
   ] as const)(
     'sends bare void in the %s environment to the handler entry: %s',
     async (environment, redirected) => {
-      const root = realpathSync.native(createTanStackRoot());
+      const root = realpathSync.native(await createTanStackRoot());
       const installed = join(root, 'node_modules/void');
       await mkdir(installed, { recursive: true });
       await writeFile(
@@ -445,7 +463,7 @@ describe('Class A framework request scope', () => {
   ])(
     'runs each request of an app %s in the request scope, with the imported bindings in dev',
     async (_name, schema) => {
-      const root = createTanStackRoot();
+      const root = await createTanStackRoot();
       if (schema) {
         await mkdir(join(root, 'db'));
         await writeFile(join(root, 'db/schema.ts'), schema);
@@ -494,7 +512,7 @@ export default {
   it.each(['pg', 'mysql'])(
     'runs the framework fetch in the request scope with %s',
     async (database) => {
-      const root = createTanStackRoot({ database });
+      const root = await createTanStackRoot({ database });
 
       const { dev, build } = await generateWrappers(root);
 
@@ -540,7 +558,7 @@ export default {
   it.each(['react-router', 'vinext-app', 'vinext-pages'] as const)(
     'runs each request of a %s D1 app in the request scope, with the imported bindings in dev',
     async (framework) => {
-      const root = createTanStackRoot();
+      const root = await createTanStackRoot();
       const wrapper = async (isBuild: boolean) =>
         await readFile(
           generateClassATriggerWrapper(root, framework, 'entry', isBuild, 'sqlite'),
@@ -563,7 +581,7 @@ export default {
   ])(
     'runs each dev request inside its own Void request scope with %s and %s',
     async (database, startPackage) => {
-      const root = createTanStackRoot({ database }, startPackage);
+      const root = await createTanStackRoot({ database }, startPackage);
       const packageRoot = join(root, 'node_modules', startPackage);
       await mkdir(packageRoot, { recursive: true });
       await writeFile(
@@ -633,7 +651,7 @@ export default defineEnv({
 
   /** A TanStack app with env.ts, and its wrappers for dev and build. */
   async function createApp(voidConfig?: Record<string, unknown>) {
-    const root = createTanStackRoot(voidConfig);
+    const root = await createTanStackRoot(voidConfig);
     await writeFile(join(root, 'env.ts'), ENV_TS);
     await linkVoidPackage(root);
     const packageRoot = join(root, 'node_modules/@tanstack/react-start');
@@ -820,7 +838,7 @@ export default {
 describe('Class A routing.notFound self-host warning', () => {
   /** Run a Class A `build` twice and return every line the plugin logged. */
   async function buildTwiceWithNotFound(): Promise<Array<string>> {
-    const root = createTanStackRoot({ routing: { notFound: '404-page' } });
+    const root = await createTanStackRoot({ routing: { notFound: '404-page' } });
     vi.spyOn(process, 'cwd').mockReturnValue(root);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 
@@ -865,7 +883,7 @@ describe('Class A routing.notFound self-host warning', () => {
   });
 
   it('says nothing when routing.notFound is unset', async () => {
-    const root = createTanStackRoot();
+    const root = await createTanStackRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(root);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 

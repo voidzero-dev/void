@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -16,9 +15,9 @@ type Outcome = number | NodeJS.Signals | 'hang';
 type DockerStub = {
   root: string;
   dockerfile: string;
-  calls: () => Array<unknown>;
+  calls: () => Promise<Array<unknown>>;
   /** The process id of a command that hangs, once it runs. */
-  hungPid: () => number | undefined;
+  hungPid: () => Promise<number | undefined>;
 };
 
 const roots: Array<string> = [];
@@ -57,13 +56,13 @@ async function stubDocker(outcomes: { build: Outcome; info?: Outcome }): Promise
   return {
     root,
     dockerfile: join(root, 'Dockerfile'),
-    calls: () =>
-      readFileSync(log, 'utf8')
+    calls: async () =>
+      (await readFile(log, 'utf8'))
         .split('\n')
         .filter(Boolean)
         .map((line): unknown => JSON.parse(line)),
-    hungPid: () => {
-      const text = readFileSync(pidFile, 'utf8');
+    hungPid: async () => {
+      const text = await readFile(pidFile, 'utf8');
       // The line ends once the whole id is written.
       return text.endsWith('\n') ? Number(text) : undefined;
     },
@@ -86,7 +85,7 @@ function buildArgs(dockerfile: string, context: string): Array<unknown> {
 /** Wait until the command that hangs runs, and return its process id. */
 async function hung(docker: DockerStub): Promise<number> {
   for (let tries = 0; tries < 400; tries += 1) {
-    const pid = docker.hungPid();
+    const pid = await docker.hungPid();
     if (pid !== undefined) {
       return pid;
     }
@@ -103,10 +102,10 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
     const docker = await stubDocker({ build: 0, info: 0 });
 
     const image = await buildContainerImage(docker.dockerfile);
-    expect(docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root)]);
+    expect(await docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root)]);
 
     await image.dispose();
-    expect(docker.calls()).toEqual([
+    expect(await docker.calls()).toEqual([
       buildArgs(docker.dockerfile, docker.root),
       ['image', 'rm', image.localReference],
     ]);
@@ -118,14 +117,14 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
     await expect(buildContainerImage(docker.dockerfile)).rejects.toThrow(
       `Sandbox image preparation failed: \`docker build\` exited with code 1 for ${docker.dockerfile}. See the Docker output above.`,
     );
-    expect(docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root), ['info']]);
+    expect(await docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root), ['info']]);
   });
 
   it('asks to start Docker when the daemon does not answer', async () => {
     const docker = await stubDocker({ build: 1, info: 1 });
 
     await expect(buildContainerImage(docker.dockerfile)).rejects.toThrow(START_DOCKER);
-    expect(docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root), ['info']]);
+    expect(await docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root), ['info']]);
   });
 
   it('reports the failed build when `docker info` does not finish in time', async () => {
@@ -140,7 +139,7 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
     vi.runOnlyPendingTimers();
     await failure;
 
-    expect(docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root), ['info']]);
+    expect(await docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root), ['info']]);
     // The deadline stopped the command: signal 0 only asks whether the process exists.
     expect(() => process.kill(pid, 0)).toThrow();
   });
@@ -151,7 +150,7 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
     await expect(buildContainerImage(docker.dockerfile)).rejects.toThrow(
       `Sandbox image preparation failed: \`docker build\` was stopped by SIGTERM for ${docker.dockerfile}.`,
     );
-    expect(docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root)]);
+    expect(await docker.calls()).toEqual([buildArgs(docker.dockerfile, docker.root)]);
   });
 
   it('names the cause when the Docker CLI is missing', async () => {
@@ -162,6 +161,6 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
     await expect(buildContainerImage(docker.dockerfile)).rejects.toThrow(
       `Sandbox image preparation failed: the Docker CLI could not be started (spawn ${missing} ENOENT). Check that Docker is installed and retry the deployment.`,
     );
-    expect(docker.calls()).toEqual([]);
+    expect(await docker.calls()).toEqual([]);
   });
 });

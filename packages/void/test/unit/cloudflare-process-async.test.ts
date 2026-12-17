@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -227,7 +227,8 @@ setTimeout(() => {}, 10_000);
       await new Promise((resolve) => {
         setTimeout(resolve, 2000);
       });
-      expect(markers.filter((marker) => existsSync(marker))).toEqual([]);
+      const markersExist = await Promise.all(markers.map((marker) => pathExists(marker)));
+      expect(markers.filter((_, index) => markersExist[index])).toEqual([]);
     },
     20_000,
   );

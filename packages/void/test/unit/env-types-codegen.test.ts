@@ -1,5 +1,4 @@
-import { rmSync } from 'node:fs';
-import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -9,7 +8,7 @@ import { generateEnvTypes, findEnvFile } from '../../src/codegen/env-types.ts';
 async function withTempProject(setup: (root: string) => Promise<void> | void): Promise<{
   root: string;
   outDir: string;
-  cleanup: () => void;
+  cleanup: () => Promise<void>;
 }> {
   const root = await mkdtemp(join(tmpdir(), 'void-env-codegen-'));
   await setup(root);
@@ -18,7 +17,7 @@ async function withTempProject(setup: (root: string) => Promise<void> | void): P
   return {
     root,
     outDir,
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    cleanup: () => rm(root, { recursive: true, force: true }),
   };
 }
 
@@ -28,7 +27,7 @@ describe('findEnvFile', () => {
     try {
       expect(findEnvFile(root)).toBeNull();
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
@@ -39,7 +38,7 @@ describe('findEnvFile', () => {
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
@@ -51,7 +50,7 @@ describe('findEnvFile', () => {
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
@@ -63,7 +62,7 @@ describe('findEnvFile', () => {
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'src', 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
@@ -76,7 +75,7 @@ describe('findEnvFile', () => {
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });
@@ -101,7 +100,7 @@ describe('generateEnvTypes', () => {
         'type _VoidEnvShape = _VoidEnvSchema extends { default: infer D } ? D : _VoidEnvSchema extends { env: infer E } ? E : {};',
       );
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });

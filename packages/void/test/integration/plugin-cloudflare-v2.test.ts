@@ -1,4 +1,4 @@
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -1115,7 +1115,7 @@ export default {
     expect(await pathExists(join(root, 'dist/client/index.html'))).toBe(true);
     expect(await pathExists(join(getWorkerAssetsDir(root), 'index.html'))).toBe(true);
     const files = [output.workers.default.configPath, join(root, 'dist/ssr/wrangler.json')];
-    const buildConfigs = files.map((file) => readFileSync(file, 'utf8'));
+    const buildConfigs = await Promise.all(files.map((file) => readFile(file, 'utf8')));
     expect(buildConfigs[1]).toContain('"main": "index.js"');
     expect(buildConfigs.every((text) => !text.includes('QUEUE_INBOX'))).toBe(true);
     await writeFile(join(root, '.env'), 'PREVIEW_VALUE=local-preview-only\nQUEUE_DOTENV=kept');
@@ -1142,7 +1142,7 @@ export default {
       } finally {
         await server.close();
       }
-      expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(buildConfigs);
+      expect(await Promise.all(files.map((file) => readFile(file, 'utf8')))).toEqual(buildConfigs);
     }
   });
 });

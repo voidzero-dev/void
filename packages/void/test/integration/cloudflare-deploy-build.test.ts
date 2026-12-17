@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, normalize } from 'node:path';
 import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
@@ -175,10 +174,13 @@ describe('playground/kitchen-sink --platform cloudflare real-build deploy guard'
   });
 
   it('routes the Worker-scoped queue name to its handler by exact match', async () => {
-    const worker = (await readdir(join(pg, 'dist', 'ssr'), { recursive: true, encoding: 'utf8' }))
-      .filter((file) => file.endsWith('.js'))
-      .map((file) => readFileSync(join(pg, 'dist', 'ssr', file), 'utf8'))
-      .join('\n');
+    const worker = (
+      await Promise.all(
+        (await readdir(join(pg, 'dist', 'ssr'), { recursive: true, encoding: 'utf8' }))
+          .filter((file) => file.endsWith('.js'))
+          .map((file) => readFile(join(pg, 'dist', 'ssr', file), 'utf8')),
+      )
+    ).join('\n');
     const queueIndex = worker.match(
       new RegExp(String.raw`(?<![\w$])([\w$]+)\s*=\s*\{\s*"${WORKER_NAME}-demo-queue":\s*0\b`),
     )?.[1];

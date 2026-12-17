@@ -1,5 +1,5 @@
-import { mkdtempSync, readFileSync, realpathSync } from 'node:fs';
-import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdtempSync, realpathSync } from 'node:fs';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -102,10 +102,10 @@ describe('void and void/handler in the browser', () => {
       plugins: [voidRedirect],
       build: { outDir, rollupOptions: { input } },
     });
-    const server: Server = createHttpServer((request, response) => {
+    const server: Server = createHttpServer(async (request, response) => {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
       try {
-        const body = readFileSync(join(outDir, path));
+        const body = await readFile(join(outDir, path));
         response.writeHead(200, { 'content-type': CONTENT_TYPES[extname(path)] ?? 'text/plain' });
         response.end(body);
       } catch {

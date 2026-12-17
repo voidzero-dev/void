@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -70,22 +69,29 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
 
       // Stylesheets: everything the first page loads in one file, in the order the imports run,
       // then the page's own.
-      const shellCss = home.styles.find((file) => out.text(file).includes('--shell-first')) ?? '';
+      const styleTexts = await Promise.all(home.styles.map(out.text));
+      const shellCss =
+        home.styles.find((_, index) => styleTexts[index].includes('--shell-first')) ?? '';
       expect(shellCss).toMatch(/^styles-/);
-      const shellText = out.text(shellCss);
+      const shellText = await out.text(shellCss);
       const authored = ['--reset', '--fake-ui', '--shell-first', '--shell-second'];
       const positions = authored.map((marker) => shellText.indexOf(marker));
       expect(positions.every((position) => position >= 0)).toBe(true);
       expect(positions).toEqual([...positions].sort((a, b) => a - b));
-      const pageCss = home.styles.find((file) => out.text(file).includes('--index-page')) ?? '';
+      const pageCss =
+        home.styles.find((_, index) => styleTexts[index].includes('--index-page')) ?? '';
       expect(pageCss).not.toBe('');
       expect(home.styles.indexOf(shellCss)).toBeLessThan(home.styles.indexOf(pageCss));
 
       // An island page loads the islands entry and common, never the shell or vendor.
       const island = await out.page('counter');
       // A dependency the shell shares with a lazy island stays off the island's initial load.
-      expect(home.scripts.map(out.text).join('\n')).toContain('counter-state-marker');
-      expect(island.scripts.map(out.text).join('\n')).not.toContain('counter-state-marker');
+      expect((await Promise.all(home.scripts.map(out.text))).join('\n')).toContain(
+        'counter-state-marker',
+      );
+      expect((await Promise.all(island.scripts.map(out.text))).join('\n')).not.toContain(
+        'counter-state-marker',
+      );
       expect(island.scripts.some((file) => file.startsWith('islands-client-'))).toBe(true);
       expect(island.scripts.some((file) => file.startsWith('common-'))).toBe(true);
       for (const file of [...island.scripts, ...island.styles]) {
@@ -125,8 +131,13 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
         if (!extraConfig) {
           const home = await out.page('index');
           expect(out.files.filter((file) => /^vendor-.*\.js$/.test(file))).toHaveLength(1);
-          const packageCss = home.styles.find((file) => out.text(file).includes('--fake-ui'));
-          const appCss = home.styles.find((file) => out.text(file).includes('--shell-second'));
+          const styleTexts = await Promise.all(home.styles.map(out.text));
+          const packageCss = home.styles.find((_, index) =>
+            styleTexts[index].includes('--fake-ui'),
+          );
+          const appCss = home.styles.find((_, index) =>
+            styleTexts[index].includes('--shell-second'),
+          );
           expect(packageCss).toMatch(/^styles-/);
           expect(appCss).toBe(packageCss);
         }
@@ -164,7 +175,8 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
         expect(
           await page.locator('button').evaluate((button) => getComputedStyle(button).color),
         ).toBe('rgb(0, 128, 0)');
-        const css = async (name: string) => (await out.page(name)).styles.map(out.text).join('\n');
+        const css = async (name: string) =>
+          (await Promise.all((await out.page(name)).styles.map(out.text))).join('\n');
         expect(await css('counter')).not.toContain('--root-layout');
         expect(await css('index')).not.toContain('--counter');
       } finally {
@@ -271,7 +283,7 @@ async function build(root: string) {
     layoutEntryFile,
     staticImports,
     files: (await readdir(assets)).sort(),
-    text: (file: string) => readFileSync(join(assets, file), 'utf8'),
+    text: (file: string) => readFile(join(assets, file), 'utf8'),
     /** The files a file imports statically, directly or not. */
     staticClosure(file: string): Set<string> {
       const closure = new Set<string>();

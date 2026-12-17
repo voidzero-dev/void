@@ -1,5 +1,5 @@
-import { readFileSync, readdirSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { readFileSync, readdirSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -130,9 +130,9 @@ import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
 const logHome = vi.hoisted(() => ({ dir: '', shared: '' }));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
-  const { mkdtempSync } = await import('node:fs');
+  const { mkdtemp } = await import('node:fs/promises');
   const { join } = await import('node:path');
-  logHome.shared = mkdtempSync(join(actual.tmpdir(), 'void-cloudflare-home-'));
+  logHome.shared = await mkdtemp(join(actual.tmpdir(), 'void-cloudflare-home-'));
   return { ...actual, homedir: () => logHome.dir || logHome.shared };
 });
 afterAll(async () => {
@@ -347,15 +347,15 @@ describe('Cloudflare deploy log end record', () => {
 
   function openRealLog(opts?: { mirrorToStderr?: boolean }): {
     cliLog: CliLogger;
-    readRecords: () => Array<Record<string, unknown>>;
+    readRecords: () => Promise<Array<Record<string, unknown>>>;
   } {
     const cliLog = openDeployLog(opts);
     expect(cliLog.path).not.toBeNull();
     expect(dirname(resolve(cliLog.path!))).toBe(resolve(logHome.dir, '.void', 'logs'));
     return {
       cliLog,
-      readRecords: () =>
-        readFileSync(cliLog.path!, 'utf8')
+      readRecords: async () =>
+        (await readFile(cliLog.path!, 'utf8'))
           .trimEnd()
           .split('\n')
           .map((line) => JSON.parse(line) as Record<string, unknown>),
@@ -374,7 +374,7 @@ describe('Cloudflare deploy log end record', () => {
     try {
       await expect(runCloudflareDeploy(root, {}, cliLog, deps)).rejects.toBeInstanceOf(ExitError);
       // Read before close(): each record must already be on disk when exit() runs.
-      const ends = readRecords().filter((record) => record.msg === 'deploy_end');
+      const ends = (await readRecords()).filter((record) => record.msg === 'deploy_end');
       expect(exitCalls).toEqual([1]);
       expect(ends).toEqual([expect.objectContaining({ lvl: 'error', ok: false, exitCode: 1 })]);
     } finally {
@@ -412,7 +412,7 @@ describe('Cloudflare deploy log end record', () => {
         await expect(
           runCloudflareDeploy(root, kind === 'static' ? { dir: 'public' } : {}, cliLog, deps),
         ).rejects.toBeInstanceOf(ExitError);
-        const records = readRecords();
+        const records = await readRecords();
         expect(exitCalls).toEqual([1]);
         expect(records.filter((record) => record.msg === 'deploy_end')).toHaveLength(1);
         expect(records.at(-1)).toEqual(
@@ -9218,24 +9218,26 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     const { deps, exitCalls } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     expect(exitCalls).toEqual([]);
-    const readLockedQueues = () => {
-      const lock = JSON.parse(readFileSync(join(root, 'void.lock.json'), 'utf8')) as {
+    const readLockedQueues = async () => {
+      const lock = JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8')) as {
         resolved: { queues: { consumers: unknown } };
       };
       return lock.resolved.queues;
     };
-    expect(readLockedQueues().consumers).toEqual([{ queue: 'skapp-email', max_concurrency: 2 }]);
+    expect((await readLockedQueues()).consumers).toEqual([
+      { queue: 'skapp-email', max_concurrency: 2 },
+    ]);
 
     await writeFile(join(root, 'queues/email.ts'), 'export default async () => {};');
     const expectedQueues = {
       producers: [{ queue: 'skapp-email', binding: 'QUEUE_EMAIL' }],
       consumers: [{ queue: 'skapp-email' }],
     };
-    const runBuild = vi.fn(() => {
+    const runBuild = vi.fn(async () => {
       expect(parseRootWranglerConfig(materializeCloudflareConfig(root)).queues).toEqual(
         expectedQueues,
       );
-      expect(readLockedQueues()).toEqual(expectedQueues);
+      expect(await readLockedQueues()).toEqual(expectedQueues);
     });
     deps.runBuild = runBuild;
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -9246,7 +9248,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     expect(parseRootWranglerConfig(materializeCloudflareConfig(root)).queues).toEqual(
       expectedQueues,
     );
-    expect(readLockedQueues()).toEqual(expectedQueues);
+    expect(await readLockedQueues()).toEqual(expectedQueues);
   });
 
   it('gives the framework wrapper the queue names it binds', async () => {
@@ -9416,9 +9418,14 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     expect(await pathExists(join(directory, '__void_handlers.js'))).toBe(true);
     expect(await pathExists(join(directory, '__void_isr.mjs'))).toBe(true);
     const ignored = ignore().add(await readFile(join(directory, '.assetsignore'), 'utf8'));
-    const assets = (await readdir(directory, { recursive: true, encoding: 'utf8' }))
-      .map((file) => toSlash(file))
-      .filter((file) => statSync(join(directory, file)).isFile())
+    const entries = (await readdir(directory, { recursive: true, encoding: 'utf8' })).map((file) =>
+      toSlash(file),
+    );
+    const isFile = await Promise.all(
+      entries.map(async (file) => (await stat(join(directory, file))).isFile()),
+    );
+    const assets = entries
+      .filter((_, index) => isFile[index])
       .filter((file) => file !== '.assetsignore' && !ignored.ignores(file));
     expect(assets).toEqual(['_app/immutable/app.js']);
   });

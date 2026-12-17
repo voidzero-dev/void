@@ -55,10 +55,10 @@ it('links component styles once when a regular page also uses the layout', async
   });
   try {
     for (const file of ['index.html', 'about.html', 'regular.html']) {
-      const { css } = build.page(file);
+      const { css } = await build.page(file);
       expect(countOf(css, '{outline-width:9px}'), file).toBe(1);
     }
   } finally {
-    build.cleanup();
+    await build.cleanup();
   }
 }, 120_000);

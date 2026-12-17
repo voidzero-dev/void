@@ -1,10 +1,10 @@
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { UserConfig } from 'vite';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import type { DatabaseDialect } from '../../src/config.ts';
 import { createServerRuntimeOptimizerPlugin } from '../../src/plugin-worker-environment.ts';
 import type { WorkerRuntimeFeatures } from '../../src/plugin-worker-environment.ts';
@@ -34,11 +34,16 @@ async function workerIncludes(
   return config.optimizeDeps?.include ?? [];
 }
 
-function resolveSource(specifier: string, importer: string): string {
+async function resolveSource(specifier: string, importer: string): Promise<string> {
   const base = resolve(dirname(importer), specifier);
-  const file = [base, base.replace(/\.js$/, '.ts'), `${base}.ts`, join(base, 'index.ts')].find(
-    (candidate) => candidate.endsWith('.ts') && existsSync(candidate),
-  );
+  const candidates = [
+    base,
+    base.replace(/\.js$/, '.ts'),
+    `${base}.ts`,
+    join(base, 'index.ts'),
+  ].filter((candidate) => candidate.endsWith('.ts'));
+  const exists = await Promise.all(candidates.map((candidate) => pathExists(candidate)));
+  const file = candidates.find((_, index) => exists[index]);
   if (!file) {
     throw new Error(`Cannot resolve ${specifier} from ${importer}`);
   }
@@ -70,7 +75,7 @@ async function runtimeImports(modules: Array<string>): Promise<Set<string>> {
       if (specifier.startsWith('.')) {
         // Queried imports such as `?raw` load assets, not modules.
         if (!specifier.includes('?')) {
-          pending.push(resolveSource(specifier, file));
+          pending.push(await resolveSource(specifier, file));
         }
       } else if (!/^(?:node:|cloudflare:|#)/.test(specifier)) {
         packages.add(specifier);

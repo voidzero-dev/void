@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -2257,10 +2256,13 @@ describe('platform credential onboarding', () => {
     const saved = readPendingInstallationSecrets(first)!;
     expect(saved.cloudflareApiToken).toBe(environment.VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN);
     expect(saved.githubClientId).toBeUndefined();
-    const serialized = (await readdir(directory, { recursive: true }))
-      .filter((entry): entry is string => typeof entry === 'string' && entry.endsWith('.enc'))
-      .map((entry) => readFileSync(join(directory, entry), 'utf8'))
-      .join('');
+    const serialized = (
+      await Promise.all(
+        (await readdir(directory, { recursive: true }))
+          .filter((entry): entry is string => typeof entry === 'string' && entry.endsWith('.enc'))
+          .map((entry) => readFile(join(directory, entry), 'utf8')),
+      )
+    ).join('');
     expect(serialized).not.toContain(environment.VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN);
     const initialApi = mocks.plan.mock.results[0].value;
     mocks.password.mockImplementation(normalPassword);
@@ -2442,7 +2444,7 @@ describe('platform credential onboarding', () => {
     const uploaded: Array<string> = [];
     mocks.cfRunner.mockImplementation(async (operation: { configPath: string }) => {
       events.push('review-upload');
-      uploaded.push(readFileSync(operation.configPath, 'utf8'));
+      uploaded.push(await readFile(operation.configPath, 'utf8'));
       return { status: 0, stdout: '', stderr: '' };
     });
     mocks.progress.pause.mockImplementation(() => events.push('progress-pause'));

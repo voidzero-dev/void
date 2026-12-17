@@ -1,4 +1,3 @@
-import { readdirSync } from 'node:fs';
 import { mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -485,8 +484,10 @@ describe('TestEnv.room()', () => {
 describe('room build cache', () => {
   const builds = async () => {
     const cache = join(root, 'node_modules/.cache/void/testing');
-    return (await readdir(cache)).flatMap((key) =>
-      readdirSync(join(cache, key))
+    const keys = await readdir(cache);
+    const entries = await Promise.all(keys.map((key) => readdir(join(cache, key))));
+    return keys.flatMap((key, index) =>
+      entries[index]
         .filter((name) => name !== 'manifest.json')
         .map((name) => join(cache, key, name, 'worker.mjs')),
     );

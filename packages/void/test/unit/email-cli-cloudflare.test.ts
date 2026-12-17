@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,7 +8,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test'
 import type { MockInstance } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { SENDING_FREE_PLAN_HINT } from '../../src/cli/email-cloudflare.ts';
-import type { EmailDns, EmailWranglerRunResult } from '../../src/cli/email-cloudflare.ts';
+import type {
+  EmailDns,
+  EmailWranglerRun,
+  EmailWranglerRunResult,
+} from '../../src/cli/email-cloudflare.ts';
 import { runEmailCloudflareCommand, runEmailCommand } from '../../src/cli/email.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as terminalOutput from '../../src/cli/output.ts';
@@ -934,19 +937,22 @@ describe('void email status --platform cloudflare', () => {
     const { getSessionBearer: _injectedBearer, ...defaultBearerDeps } = deps;
     const runWrangler = defaultBearerDeps.runWrangler;
     const temporaryConfigPaths: Array<string> = [];
-    defaultBearerDeps.runWrangler = (operation, options) => {
+    const checkedRunWrangler: EmailWranglerRun = async (operation, options) => {
       const temporaryConfigPath = operation.configPath as string;
       temporaryConfigPaths.push(temporaryConfigPath);
       expect(temporaryConfigPath).not.toBe(parentConfigPath);
       expect(temporaryConfigPath).not.toBe(configPath);
-      expect(readFileSync(temporaryConfigPath, 'utf8')).toBe('{}\n');
+      expect(await readFile(temporaryConfigPath, 'utf8')).toBe('{}\n');
       return runWrangler(operation, options);
     };
     const savedAccountId = process.env.CLOUDFLARE_ACCOUNT_ID;
     process.env.CLOUDFLARE_ACCOUNT_ID = ACCOUNT;
 
     try {
-      const code = await run(root, 'status', defaultBearerDeps);
+      const code = await run(root, 'status', {
+        ...defaultBearerDeps,
+        runWrangler: checkedRunWrangler,
+      });
 
       expect(code).toBe(1);
       expect(await pathExists(configPath)).toBe(false);

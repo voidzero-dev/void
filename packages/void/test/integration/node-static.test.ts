@@ -1,5 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { extname, isAbsolute, join, relative, resolve } from 'node:path';
@@ -78,7 +77,7 @@ function contentType(filePath: string): string {
   }
 }
 
-function resolveStaticFile(clientDir: string, requestUrl: string): string | null {
+async function resolveStaticFile(clientDir: string, requestUrl: string): Promise<string | null> {
   const url = new URL(requestUrl, 'http://localhost');
   const pathname = decodeURIComponent(url.pathname);
   const candidates =
@@ -93,7 +92,7 @@ function resolveStaticFile(clientDir: string, requestUrl: string): string | null
     if (relativePath.startsWith('..') || isAbsolute(relativePath)) {
       continue;
     }
-    if (existsSync(filePath) && statSync(filePath).isFile()) {
+    if ((await pathExists(filePath)) && (await stat(filePath)).isFile()) {
       return filePath;
     }
   }
@@ -188,15 +187,15 @@ export const loader = defineHandler((c) => ({ id: c.req.param('id') ?? '' }));
     await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
     const clientDir = join(DIST, 'client');
-    staticServer = createServer((req, res) => {
-      const filePath = resolveStaticFile(clientDir, req.url || '/');
+    staticServer = createServer(async (req, res) => {
+      const filePath = await resolveStaticFile(clientDir, req.url || '/');
       if (!filePath) {
         res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
         res.end('Not Found');
         return;
       }
       res.writeHead(200, { 'content-type': contentType(filePath) });
-      res.end(readFileSync(filePath));
+      res.end(await readFile(filePath));
     });
     await new Promise<void>((resolveListen) => {
       staticServer!.listen(0, '127.0.0.1', resolveListen);
@@ -577,7 +576,7 @@ describe('playground/node-static routing rules (target: node, output: static)', 
     externalBase = `http://127.0.0.1:${externalAddress.port}`;
 
     const clientDir = join(DIST, 'client');
-    redirectedServer = createServer((req, res) => {
+    redirectedServer = createServer(async (req, res) => {
       const url = new URL(req.url || '/', 'http://localhost');
       if (url.pathname === '/legacy') {
         res.writeHead(302, { location: '/about' });
@@ -590,7 +589,7 @@ describe('playground/node-static routing rules (target: node, output: static)', 
         return;
       }
 
-      const filePath = resolveStaticFile(
+      const filePath = await resolveStaticFile(
         clientDir,
         url.pathname === '/alias' ? '/about' : url.pathname,
       );
@@ -600,7 +599,7 @@ describe('playground/node-static routing rules (target: node, output: static)', 
         return;
       }
       res.writeHead(200, { 'content-type': contentType(filePath) });
-      res.end(readFileSync(filePath));
+      res.end(await readFile(filePath));
     });
     await new Promise<void>((resolveListen) => {
       redirectedServer!.listen(0, '127.0.0.1', resolveListen);

@@ -1,6 +1,6 @@
 import { once } from 'node:events';
-import { readFileSync, statSync } from 'node:fs';
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -473,12 +473,17 @@ export const GET = () =>
     }
     const dist = join(playground.root, 'dist');
     // Local development reads .dev.vars, and a deploy leaves it out of the upload.
-    const files = (await readdir(dist, { recursive: true, encoding: 'utf8' })).filter(
-      (file) => !file.endsWith('.dev.vars') && statSync(join(dist, file)).isFile(),
+    const candidates = (await readdir(dist, { recursive: true, encoding: 'utf8' })).filter(
+      (file) => !file.endsWith('.dev.vars'),
     );
+    const isFile = await Promise.all(
+      candidates.map(async (file) => (await stat(join(dist, file))).isFile()),
+    );
+    const files = candidates.filter((_, index) => isFile[index]);
     expect(files.some((file) => file.endsWith('.mjs'))).toBe(true);
-    const found = files.flatMap((file) => {
-      const content = readFileSync(join(dist, file), 'utf8');
+    const contents = await Promise.all(files.map((file) => readFile(join(dist, file), 'utf8')));
+    const found = files.flatMap((file, index) => {
+      const content = contents[index];
       return Object.entries({ ...LOCAL_ENV, ...SHELL_ENV })
         .filter(([, value]) => content.includes(value))
         .map(([name]) => `${name} in ${file}`);

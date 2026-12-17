@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -910,11 +909,13 @@ describe('Nitro and Analog dev trigger files', () => {
             );
           }
         }
-        expect(files.every((file) => existsSync(file))).toBe(true);
+        const existing = await Promise.all(files.map((file) => pathExists(file)));
+        expect(existing.every(Boolean)).toBe(true);
       } finally {
         await server.close();
       }
-      expect(files.filter((file) => existsSync(file))).toEqual([]);
+      const remaining = await Promise.all(files.map((file) => pathExists(file)));
+      expect(files.filter((_, index) => remaining[index])).toEqual([]);
       expect(process.listenerCount('exit')).toBe(exitListeners);
     },
   );

@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
@@ -158,10 +157,13 @@ export const GET = defineHandler(async (c) => c.html(await html\`<h1>\${Promise.
       build(root);
       const files = await builtFiles(root);
       expect(files.filter((file) => file.endsWith('.wasm'))).toEqual([]);
-      const code = files
-        .filter((file) => file.endsWith('.js'))
-        .map((file) => readFileSync(join(root, 'dist/ssr', file), 'utf8'))
-        .join('\n');
+      const code = (
+        await Promise.all(
+          files
+            .filter((file) => file.endsWith('.js'))
+            .map((file) => readFile(join(root, 'dist/ssr', file), 'utf8')),
+        )
+      ).join('\n');
       expect(code).not.toContain('Browser Run screenshot failed');
       if (target === 'node') {
         return;

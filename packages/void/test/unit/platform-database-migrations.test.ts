@@ -1,5 +1,4 @@
-import { writeFileSync } from 'node:fs';
-import { cp, mkdtemp, rm } from 'node:fs/promises';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
@@ -227,7 +226,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
         query: async (sql: string, values?: Array<unknown>) => {
           if (!replaced) {
             replaced = true;
-            writeFileSync(
+            await writeFile(
               join(directory, 'drizzle', `${migrations[0].tag}.sql`),
               'CREATE TABLE "replaced" ("id" integer)',
             );

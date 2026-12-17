@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -1266,11 +1266,14 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       );
       await builder.buildApp();
       const output = join(root, 'dist/ssr');
-      return (await readdir(output, { recursive: true }))
-        .map(String)
-        .filter((file) => file.endsWith('.js'))
-        .map((file) => readFileSync(join(output, file), 'utf8'))
-        .join('\n');
+      return (
+        await Promise.all(
+          (await readdir(output, { recursive: true }))
+            .map(String)
+            .filter((file) => file.endsWith('.js'))
+            .map((file) => readFile(join(output, file), 'utf8')),
+        )
+      ).join('\n');
     }
 
     it('bundles void and its adapters, as the dev server inlines them', async () => {
