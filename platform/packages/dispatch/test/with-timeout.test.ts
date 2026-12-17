@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
+  dispatchDeadline,
   DispatchTimeoutError,
   resolveTimeoutMs,
   withDelayedHedge,
-  withTimeout,
 } from '../src/with-timeout.ts';
 
-describe('withTimeout', () => {
+describe('dispatchDeadline', () => {
   beforeEach(() => {
     vi.useFakeTimers();
   });
@@ -15,62 +15,38 @@ describe('withTimeout', () => {
     vi.useRealTimers();
   });
 
-  it('resolves with the same value on a fast resolve and clears the timer', async () => {
-    const p = withTimeout(Promise.resolve('ok'), 1000, 'fast-resolve');
+  it('aborts with a DispatchTimeoutError carrying the label once the budget is spent', async () => {
+    const signal = dispatchDeadline(1000, 'slow-op');
+    await vi.advanceTimersByTimeAsync(999);
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
 
-    await expect(p).resolves.toBe('ok');
-    expect(vi.getTimerCount()).toBe(0);
+    expect(signal.reason).toBeInstanceOf(DispatchTimeoutError);
+    expect((signal.reason as DispatchTimeoutError).label).toBe('slow-op');
+    expect((signal.reason as DispatchTimeoutError).name).toBe('DispatchTimeoutError');
   });
 
-  it('propagates the ORIGINAL rejection on a fast reject and clears the timer', async () => {
-    const original = new Error('boom');
-    const p = withTimeout(Promise.reject(original), 1000, 'fast-reject');
+  it('counts the budget from startedAt and is already aborted when it is spent', async () => {
+    const startedAt = Date.now();
+    await vi.advanceTimersByTimeAsync(600);
+    const rest = dispatchDeadline(1000, 'static-asset', startedAt);
+    await vi.advanceTimersByTimeAsync(399);
+    expect(rest.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(rest.aborted).toBe(true);
 
-    const caught = await p.catch((e: unknown) => e);
-    expect(caught).toBe(original);
-    expect(caught).not.toBeInstanceOf(DispatchTimeoutError);
-    expect(vi.getTimerCount()).toBe(0);
+    const spent = dispatchDeadline(1000, 'static-asset', startedAt);
+    expect(spent.reason).toBeInstanceOf(DispatchTimeoutError);
   });
 
-  it('rejects with DispatchTimeoutError carrying the label when the timer wins', async () => {
-    const neverSettles = new Promise<never>(() => {});
-    const p = withTimeout(neverSettles, 1000, 'slow-op');
-    // Attach the handler up front so the eventual rejection is never "unhandled".
-    const caught = p.catch((e: unknown) => e);
-
-    await vi.advanceTimersByTimeAsync(1000);
-
-    const err = await caught;
-    expect(err).toBeInstanceOf(DispatchTimeoutError);
-    expect((err as DispatchTimeoutError).label).toBe('slow-op');
-    expect((err as DispatchTimeoutError).name).toBe('DispatchTimeoutError');
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  describe('escape hatch (no timer scheduled)', () => {
-    for (const ms of [0, -1, Number.POSITIVE_INFINITY, Number.NaN]) {
-      it(`returns the same promise instance for ms=${String(ms)}`, async () => {
-        const inner = Promise.resolve('passthrough');
-        const p = withTimeout(inner, ms, 'escape');
-
-        expect(p).toBe(inner);
-        expect(vi.getTimerCount()).toBe(0);
-        await expect(p).resolves.toBe('passthrough');
-        expect(vi.getTimerCount()).toBe(0);
+  describe('escape hatch (never expires)', () => {
+    for (const raw of ['0', '-1', 'abc', 'Infinity']) {
+      it(`does not expire for DISPATCH_TIMEOUT_MS=${raw}`, async () => {
+        const signal = dispatchDeadline(resolveTimeoutMs(raw), 'escape', Date.now() - 60_000);
+        await vi.advanceTimersByTimeAsync(3_600_000);
+        expect(signal.aborted).toBe(false);
       });
     }
-  });
-
-  it('resolves normally when the promise settles slightly before the deadline', async () => {
-    const inner = new Promise<string>((resolve) => {
-      setTimeout(() => resolve('done'), 999);
-    });
-    const p = withTimeout(inner, 1000, 'near-miss');
-
-    await vi.advanceTimersByTimeAsync(999);
-
-    await expect(p).resolves.toBe('done');
-    expect(vi.getTimerCount()).toBe(0);
   });
 });
 
@@ -96,12 +72,16 @@ describe('withDelayedHedge', () => {
     vi.useRealTimers();
   });
 
+  // What stays scheduled after a settled read: the deadline's own unref'd
+  // timer, which needs no clearing. The hedge timer must not stay.
+  const DEADLINE_TIMERS = 1;
+
   it('keeps the fast path to one read and clears the hedge timer', async () => {
     const operation = vi.fn(async () => 'first');
 
     await expect(withDelayedHedge(operation, options())).resolves.toBe('first');
     expect(operation).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
   });
 
   it('launches one hedge after the delay and lets attempt two recover', async () => {
@@ -118,7 +98,7 @@ describe('withDelayedHedge', () => {
 
     await expect(result).resolves.toBe('second');
     expect(operation).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
   });
 
   it('retries a fast binding rejection immediately', async () => {
@@ -130,7 +110,7 @@ describe('withDelayedHedge', () => {
 
     await expect(withDelayedHedge(operation, options())).resolves.toBe('retry');
     expect(operation).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
   });
 
   it('does not let a hedged miss beat a pending usable result', async () => {
@@ -156,7 +136,7 @@ describe('withDelayedHedge', () => {
 
     await expect(withDelayedHedge(operation, options())).resolves.toBeNull();
     expect(operation).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(0);
+    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
   });
 
   it('cancels a late successful loser and never cancels the winner', async () => {
@@ -303,31 +283,5 @@ describe('resolveTimeoutMs', () => {
 
   it('passes "Infinity" through as Infinity', () => {
     expect(resolveTimeoutMs('Infinity')).toBe(Number.POSITIVE_INFINITY);
-  });
-
-  describe('feeds withTimeout escape hatch (no timer scheduled)', () => {
-    beforeEach(() => {
-      vi.useFakeTimers();
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
-    it('disables the timer for a "0" budget', async () => {
-      const ms = resolveTimeoutMs('0');
-      const p = withTimeout(Promise.resolve('x'), ms, 'off');
-
-      await expect(p).resolves.toBe('x');
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('disables the timer for a non-numeric (NaN) budget', async () => {
-      const ms = resolveTimeoutMs('abc');
-      const p = withTimeout(Promise.resolve('x'), ms, 'off');
-
-      await expect(p).resolves.toBe('x');
-      expect(vi.getTimerCount()).toBe(0);
-    });
   });
 });

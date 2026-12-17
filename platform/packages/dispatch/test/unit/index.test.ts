@@ -1,4 +1,5 @@
 import { isrEdgeCacheUrl } from '@void/isr';
+import { PLATFORM_DISABLED_KEY } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { Mock } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../../../packages/edge/src/pages-protocol.ts';
@@ -17,7 +18,7 @@ import {
   unpackIsrValue,
 } from '../../src/isr.ts';
 import { classifyPageView } from '../../src/page-view.ts';
-import { PLATFORM_DISABLED_KEY } from '../../src/platform-lifecycle.ts';
+import { DispatchTimeoutError } from '../../src/with-timeout.ts';
 import {
   createMockExecutionContext as createCtx,
   waitForBackgroundTasks,
@@ -141,7 +142,7 @@ function createEnv(options: {
   analyticsMarker?: () => Promise<string | null>;
 }): {
   env: Env;
-  workerFetch: Mock<(request: Request) => Promise<Response>>;
+  workerFetch: Mock<(request: Request, init?: RequestInit) => Promise<Response>>;
   dispatchGet: ReturnType<typeof vi.fn>;
   kvStore: Map<
     string,
@@ -153,7 +154,7 @@ function createEnv(options: {
   analyticsWrites: Array<unknown>;
   logWrites: Array<unknown>;
 } {
-  const workerFetch = vi.fn<(request: Request) => Promise<Response>>(
+  const workerFetch = vi.fn<(request: Request, init?: RequestInit) => Promise<Response>>(
     async () => options.workerFetchImpl?.() ?? options.workerResponse ?? new Response('worker'),
   );
   const kvStore = new Map<
@@ -6837,19 +6838,22 @@ describe('static asset caching', () => {
 describe('static deployment caching (KV/R2)', () => {
   function createStaticDeployEnv(options: {
     routing: RoutingEntry;
-    manifest: Record<string, string>;
+    manifest: Record<string, string> | null;
     assets: Record<string, { body: string; contentType?: string }>;
     r2Get?: (key: string) => Promise<R2ObjectBody | null>;
   }): {
     env: Env;
     usageSend: ReturnType<typeof vi.fn>;
+    manifestReads: Array<string>;
   } {
     const usageSend = vi.fn(async () => {});
+    const manifestReads: Array<string> = [];
     const env = {
       ROUTING: {
         get: async (key: string) => {
           if (key.startsWith('manifest:')) {
-            return JSON.stringify(options.manifest);
+            manifestReads.push(key);
+            return options.manifest && JSON.stringify(options.manifest);
           }
           return JSON.stringify(options.routing);
         },
@@ -6874,7 +6878,7 @@ describe('static deployment caching (KV/R2)', () => {
       USAGE_QUEUE: { send: usageSend },
     } as unknown as Env;
 
-    return { env, usageSend };
+    return { env, usageSend, manifestReads };
   }
 
   it('client response omits s-maxage for static deployment', async () => {
@@ -7166,6 +7170,63 @@ describe('static deployment caching (KV/R2)', () => {
     expect(res.status).toBe(200);
     expect(await res.text()).toBe('RIVE-BYTES');
   });
+
+  describe('serving manifest per isolate', () => {
+    const routing = {
+      workerName: '',
+      projectId: 'proj-1',
+      staticDeploymentId: 'deploy-abc',
+      version: 'deploy-abc',
+    };
+    const assets = {
+      hash_a: { body: 'a', contentType: 'text/plain' },
+      hash_b: { body: 'b', contentType: 'text/plain' },
+    };
+    const fetchPath = (env: Env, path: string) =>
+      app.fetch(new Request(`https://test.void.app${path}`), env, createCtx());
+
+    it('reads a deployment manifest once for every later asset it serves', async () => {
+      const { env, manifestReads } = createStaticDeployEnv({
+        routing,
+        manifest: { '/a.txt': 'hash_a', '/b.txt': 'hash_b' },
+        assets,
+      });
+
+      expect(await (await fetchPath(env, '/a.txt')).text()).toBe('a');
+      expect(await (await fetchPath(env, '/b.txt')).text()).toBe('b');
+      expect(manifestReads).toEqual(['manifest:deploy-abc']);
+    });
+
+    it('reads a missing manifest again, since its write may not have arrived yet', async () => {
+      const options: Parameters<typeof createStaticDeployEnv>[0] = {
+        routing,
+        manifest: null,
+        assets,
+      };
+      const { env, manifestReads } = createStaticDeployEnv(options);
+      const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+      try {
+        expect((await fetchPath(env, '/a.txt')).status).toBe(503);
+      } finally {
+        error.mockRestore();
+      }
+      options.manifest = { '/a.txt': 'hash_a' };
+      expect(await (await fetchPath(env, '/a.txt')).text()).toBe('a');
+      expect(manifestReads).toHaveLength(2);
+    });
+
+    it('does not keep a manifest too large for the per-isolate bound', async () => {
+      const manifest: Record<string, string> = { '/a.txt': 'hash_a', '/b.txt': 'hash_b' };
+      for (let i = 0; i < 40_000; i++) {
+        manifest[`/assets/chunk-${i}.js`] = 'f'.repeat(32);
+      }
+      const { env, manifestReads } = createStaticDeployEnv({ routing, manifest, assets });
+
+      expect(await (await fetchPath(env, '/a.txt')).text()).toBe('a');
+      expect(await (await fetchPath(env, '/b.txt')).text()).toBe('b');
+      expect(manifestReads).toHaveLength(2);
+    });
+  });
 });
 
 describe('static asset content-type normalization', () => {
@@ -7433,7 +7494,7 @@ describe('worker timeout explains itself in the project log stream', () => {
   function createHangingEnv(workerName: string) {
     const { env, logWrites, analyticsWrites } = createEnv({
       routing: { workerName, projectId: 'proj_1', type: 'void', ssr: true },
-      // Never settles — `withTimeout` wins the race.
+      // Never settles — the dispatch deadline wins.
       workerFetchImpl: () => new Promise<Response>(() => {}),
     });
     return {
@@ -7442,6 +7503,24 @@ describe('worker timeout explains itself in the project log stream', () => {
       analyticsWrites,
     };
   }
+
+  it('cancels the hung worker request when the budget runs out', async () => {
+    const { env, workerFetch } = createEnv({
+      routing: { workerName: 'user-my-app-dpl_abc123', projectId: 'proj_1', type: 'void' },
+      workerFetchImpl: () => new Promise<Response>(() => {}),
+    });
+
+    const response = await app.fetch(
+      new Request('https://my-app.void.app/api/slow', { method: 'POST' }),
+      { ...env, DISPATCH_TIMEOUT_MS: '20' },
+      createCtx(),
+    );
+
+    expect(response.status).toBe(503);
+    const signal = workerFetch.mock.calls[0][1]?.signal;
+    expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toBeInstanceOf(DispatchTimeoutError);
+  });
 
   it('returns 503 and writes one log row attributed to the project', async () => {
     const { env, logWrites } = createHangingEnv('user-my-app-dpl_abc123');
