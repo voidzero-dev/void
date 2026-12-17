@@ -56,6 +56,23 @@ Record the candidate commit, artifact digest, nonsecret resource identifiers,
 results and times outside this reusable checklist. Keep credentials in the
 secret manager. This document records a procedure, not a completed signoff.
 
+## Sandbox acceptance
+
+Before release, deploy a Sandbox app on a disposable platform installation with Containers access and on native Cloudflare. Miniflare stubs the container and pumps RPC streams itself, so these are the facts only Cloudflare can show. Record each result, and update the [Sandbox guide](../../docs/guide/sandboxes.md) where one differs from what it says.
+
+- **WebSockets through dispatch.** `sandbox.fetch()` with a WebSocket upgrade reaches the app as a `101` through the dispatch Worker, and a real container's inactivity timeout doesn't stop a Sandbox while the relay holds an open socket.
+- **Unread output.** Start a process that writes output forever and never read it. If Workers RPC pulls a transferred stream only as the app reads it, read output can count as use: set `OUTPUT_IS_ACTIVITY` in `sandbox/container.ts` and update the guide. If RPC pumps it eagerly, keep the shipped behavior, where only holds count.
+- **Default image.** Record `node --version` and the tools in `cloudflare/debian-trixie`. Native keeps its Node.js 26 image until that image provides the version the guide promises.
+- **Snapshots.** Restore a snapshot in a Sandbox of another container application of the same account, and record whether it works. Delete a container application and record whether its snapshots remain. Restore a snapshot under a different image and check the error. Time a snapshot and a restore at 1 GB and 10 GB.
+- **One controller per project.** Upgrade a platform with a running Sandbox from the previous release and deploy once. The new release's controller source differs, so that deploy updates the promoted controller: expect its Durable Objects to keep their storage and running containers, with their processes and WebSockets, to restart. Record what happens. Then redeploy with the same image: the Sandbox keeps its process, files and WebSocket. Change the image and confirm containers restart.
+- **Apps deployed before the upgrade.** Before upgrading, deploy a Sandbox app with the previous release's SDK. After the upgrade, call `getSandbox()` from that deployment through its original binding, deploy once, then roll back to the pre-upgrade deployment and call it again.
+- **Interrupted deploy.** Start a deploy that changes the Sandbox image and stop its runner after upload. Once recovery marks it failed, the project's running Sandboxes use the live deployment's image again.
+- **Transfer, then delete.** Transfer a project with a running Sandbox to another owner, then delete the project before any other deploy. Deletion removes the controller and its container application, and neither owner's Sandbox concurrency stays held.
+- **Snapshot restore.** Restore a snapshot after the upgrade and after a redeploy, in the same Sandbox and in another one.
+- **Deploy time.** Time a Sandbox app's first deploy and an unchanged redeploy, against the previous release.
+- **Outbound connections.** `connect()` from `cloudflare:sockets` in a managed Sandbox app, with the outbound network policy off and on.
+- **WebSocket throughput.** Send 100 MB over a `sandbox.fetch()` WebSocket, and confirm a receiver more than 16 MiB behind is closed with `1013`.
+
 ## Email acceptance
 
 Before enabling production email, verify the native and platform paths with live Cloudflare resources and disposable accounts:

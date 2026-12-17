@@ -215,16 +215,17 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
 it('refuses a rollback past project limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
   const check = () =>
-    assertProjectLimitsRollbackSafe({
-      query: (text, values) => database.query(text, values as Array<unknown>),
-    });
+    assertProjectLimitsRollbackSafe(
+      { query: (text, values) => database.query(text, values as Array<unknown>) },
+      ['projectLimits'],
+    );
   await check();
   // Plans at their default omit the limit, so a catalog without changes stays readable.
   await database.exec(
     `INSERT INTO platform_settings VALUES ('plans:catalog', '{"plans":[{"id":"standard","limits":{"requestsPerMonth":1}},{"id":"employee","limits":{"maxProjects":20}}]}')`,
   );
   await expect(check()).rejects.toThrow(
-    'The rollback runtime cannot read the project or resource limits saved on these plans: employee (maxProjects is 20, default 0).',
+    'The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: employee (maxProjects is 20, default 0).',
   );
   await database.exec(
     `UPDATE platform_settings SET value = '{"plans":[{"id":"team","limits":{"resourcesPerProject":5}}]}'`,
@@ -236,4 +237,28 @@ it('refuses a rollback past project limits only while the catalog saves one', as
     `UPDATE platform_settings SET value = '{"plans":[{"id":"employee","limits":{"requestsPerMonth":1}}]}'`,
   );
   await check();
+});
+
+it('refuses a rollback past Sandbox snapshot limits only while the catalog saves one', async () => {
+  await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
+  const check = (flags: Parameters<typeof assertProjectLimitsRollbackSafe>[1]) =>
+    assertProjectLimitsRollbackSafe(
+      { query: (text, values) => database.query(text, values as Array<unknown>) },
+      flags,
+    );
+  await database.exec(
+    `INSERT INTO platform_settings VALUES ('plans:catalog', '{"plans":[{"id":"sponsored","limits":{"requestsPerMonth":1}},{"id":"sponsored-capped","limits":{"sandboxMaxSnapshotBytes":5000000000}},{"id":"team","limits":{"maxProjects":4}}]}')`,
+  );
+  // A runtime that reads project limits but not snapshot limits fails on the capped plan only.
+  await expect(check(['sandboxSnapshotLimits'])).rejects.toThrow(
+    'The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: sponsored-capped (sandboxMaxSnapshotBytes is 5000000000, default 20000000000).',
+  );
+  // A runtime from before both reads neither.
+  await expect(check(['projectLimits', 'sandboxSnapshotLimits'])).rejects.toThrow(
+    'saved on these plans: sponsored-capped (sandboxMaxSnapshotBytes is 5000000000, default 20000000000), team (maxProjects is 4, default 0).',
+  );
+  await database.exec(
+    `UPDATE platform_settings SET value = '{"plans":[{"id":"team","limits":{"maxProjects":4}}]}'`,
+  );
+  await check(['sandboxSnapshotLimits']);
 });

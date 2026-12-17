@@ -505,6 +505,27 @@ describe('registered OAuth applications', () => {
         )
       ).status,
     ).toBe(400);
+    // The project's Sandbox controller is shared by its deployments, so a
+    // preview never gets one.
+    const sandboxed = await credential(
+      preview.project_id,
+      createDeployArtifact({
+        ...artifact,
+        manifest: {
+          ...artifact.manifest,
+          sandbox: {
+            bindingName: 'SANDBOX',
+            className: 'Sandbox',
+            containerName: 'sandbox',
+            image: 'cloudflare/debian-trixie',
+          },
+        },
+      }),
+    );
+    expect(sandboxed.status).toBe(400);
+    expect(await sandboxed.json()).toMatchObject({
+      error_description: expect.stringContaining('containers'),
+    });
     const newer = await credential(
       preview.project_id,
       createDeployArtifact({ ...artifact, manifest: { ...artifact.manifest, version: 99 } }),

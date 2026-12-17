@@ -60,6 +60,7 @@ import {
 } from '../plans.ts';
 import { installationAdminActor, recordProjectAuditEvent } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
+import { rebindProjectSandboxController } from '../provisioning/sandbox-controller.ts';
 import {
   getAccountUsageProjectWindows,
   getRequestsDataset,
@@ -393,15 +394,20 @@ async function getOwnershipTransferBlockers(
       .orderBy(asc(builds.created_at), asc(builds.id)),
     // Live/failed/canceled deployments no longer block as active work, but
     // their owner-bound Sandbox controllers still do until cleanup completes.
+    // The project's own controller doesn't: the transfer rebinds it to the
+    // new owner and releases the previous owner's capacity for it.
     db
       .select({ id: deployments.id, status: deployments.status })
       .from(deployments)
+      .innerJoin(projects, eq(projects.id, deployments.project_id))
       .where(
         and(
           eq(deployments.project_id, projectId),
           inArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
           sql`${deployments.manifest}::jsonb #>> '{sandbox,runtime,protocol}' IN ('1', '2')`,
           sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,cleanupComplete}', 'false') <> 'true'`,
+          sql`COALESCE(${deployments.manifest}::jsonb #>> '{sandbox,runtime,controller}', ${deployments.id}) = ${deployments.id}`,
+          sql`${projects.sandbox_controller_deployment_id} IS DISTINCT FROM ${deployments.id}`,
         ),
       )
       .orderBy(asc(deployments.created_at), asc(deployments.id)),
@@ -936,6 +942,7 @@ export async function transferOperatorProjectOwner(
     countersComplete: false,
     routingComplete: false,
     aiLoggingComplete: false,
+    sandboxControllerComplete: false,
   };
   let convergedOwner = transfer.newOwner;
   // Once, not inside republishProjectOwnerState: that runs twice back to back and
@@ -949,13 +956,17 @@ export async function transferOperatorProjectOwner(
   convergence.aiLoggingComplete = aiLoggingResult.status === 'fulfilled';
   // Publish immediately even if counter reconciliation fails, then repeat after
   // it settles so a concurrent plan or suspension change wins in the final state.
-  const [counterResult, earlyRoutingResult] = await Promise.allSettled([
+  const [counterResult, earlyRoutingResult, sandboxResult] = await Promise.allSettled([
     updateOwnershipCounters(context, transfer),
     republishTransferredProject(context, transfer),
+    // The project's Sandbox controller follows the owner, so its runs count
+    // against the new one and project deletion finds the owner it expects.
+    rebindProjectSandboxController(context.env, db, transfer.project.id),
   ]);
   if (counterResult.status === 'fulfilled') {
     convergence.countersComplete = true;
   }
+  convergence.sandboxControllerComplete = sandboxResult.status === 'fulfilled';
   if (earlyRoutingResult.status === 'fulfilled') {
     convergedOwner = earlyRoutingResult.value;
   }
@@ -969,7 +980,8 @@ export async function transferOperatorProjectOwner(
   if (
     counterResult.status === 'rejected' ||
     finalRoutingResult.status === 'rejected' ||
-    aiLoggingResult.status === 'rejected'
+    aiLoggingResult.status === 'rejected' ||
+    sandboxResult.status === 'rejected'
   ) {
     console.error('[admin] project owner convergence failed', {
       projectId,
@@ -982,6 +994,8 @@ export async function transferOperatorProjectOwner(
           : undefined,
       aiLoggingError:
         aiLoggingResult.status === 'rejected' ? (aiLoggingResult.reason as unknown) : undefined,
+      sandboxControllerError:
+        sandboxResult.status === 'rejected' ? (sandboxResult.reason as unknown) : undefined,
     });
     throw new OperatorError(
       500,

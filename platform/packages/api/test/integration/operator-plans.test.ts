@@ -263,7 +263,9 @@ describe('operator installation plans', () => {
         (key) =>
           key !== 'imageTransformationsPerMonth' &&
           key !== 'maxProjects' &&
-          key !== 'resourcesPerProject',
+          key !== 'resourcesPerProject' &&
+          key !== 'sandboxMaxSnapshots' &&
+          key !== 'sandboxMaxSnapshotBytes',
       ),
       'd1StorageBytes',
       'r2StorageBytes',
