@@ -524,11 +524,11 @@ export async function recoverFailedDeployment(input: {
         });
         failedInRestore = outcome === 'failed';
         lostClaim = outcome === 'lost';
-      } catch (error) {
-        // No host write of this compensation is in flight any more. Let the
-        // next deploy recover the deployment now rather than once it is stale.
-        await releaseDeploymentCompensation(db, deployment.id).catch(() => {});
-        throw error;
+      } finally {
+        // No host write of this compensation is in flight any more. However it
+        // ended, let the next deploy recover the deployment now rather than once
+        // it is stale. A finished restore or another owner keeps the row.
+        await releaseDeploymentCompensation(db, deployment.id, compensationClaim).catch(() => {});
       }
       if (failedInRestore) {
         // The restore has committed. A stale marker is private to this terminal

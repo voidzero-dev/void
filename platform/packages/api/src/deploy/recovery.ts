@@ -553,6 +553,11 @@ type SandboxDrainClaim = Readonly<{
   /** Throws once another recovery owns the deployment. */
   owns: () => Promise<void>;
   /**
+   * Lets the next recovery or deploy take the deployment at once, if this
+   * recovery still owns it. Runs however the restore ends.
+   */
+  release: () => Promise<void>;
+  /**
    * Restores every surface under the lock and settles the deployment. Throws
    * `DurableObjectHostsNotInPlaceError` to move hosts again, unless this is
    * the `lastAttempt`.
@@ -683,6 +688,9 @@ export async function settleDeploymentForSandboxDrain(
               throw new Error('The rollback lease recovery lost its lease.');
             }
           },
+          release: async () => {
+            await markRetryable(db);
+          },
           finish: async (lockedTx, lastAttempt) => {
             // A request that adopted the lease once it looked abandoned
             // restores the project itself: write nothing after it.
@@ -807,6 +815,7 @@ export async function settleDeploymentForSandboxDrain(
             throw new Error('The cutover recovery lost its claim.');
           }
         },
+        release: () => releaseDeploymentCompensation(db, deployment.id, claim),
         finish: async (lockedTx, lastAttempt) => {
           if (!(await holdsDeploymentCompensation(lockedTx, deployment.id, claim))) {
             return { state: 'waiting' };
@@ -828,16 +837,14 @@ export async function settleDeploymentForSandboxDrain(
               deploymentId: deployment.id,
               err: error instanceof Error ? error.message : String(error),
             });
-            await updateDeploymentStatus(
-              lockedTx,
-              deployment.id,
-              'compensating',
-              options.reason ?? 'Sandbox drain cutover compensation incomplete',
-              { force: true },
-            );
             // Nothing of this recovery is in flight any more: the next one may
             // retry at once.
-            await releaseDeploymentCompensation(lockedTx, deployment.id);
+            await releaseDeploymentCompensation(
+              lockedTx,
+              deployment.id,
+              claim,
+              options.reason ?? 'Sandbox drain cutover compensation incomplete',
+            );
             return { state: 'recovery_incomplete' };
           }
           return settle(lockedTx, 'abandoned cutover recovered for managed Sandbox disable');
@@ -851,31 +858,37 @@ export async function settleDeploymentForSandboxDrain(
     settlement = claimed;
   } else {
     const deadline = hostRestoreDeadline(claimed.claimedAt, options.runDeadline, claimed.staleMs);
-    settlement = await finishAfterHostMoves(
-      async () => {
-        try {
-          await moveDurableObjectHosts(env, db, claimed.projectId, claimed.committed, {
-            deadline,
-            owns: claimed.owns,
-          });
-        } catch (error) {
-          // A move that failed or lost its acknowledgement may still have
-          // landed. The locked finish reads every host again.
-          console.warn('[deploy-recovery] durable object host restore failed', {
-            deploymentId,
-            err: error instanceof Error ? error.message : String(error),
-          });
-        }
-      },
-      (lastAttempt) =>
-        db.transaction(async (tx) => {
-          await tx.execute(
-            drizzleSql`SELECT id FROM projects WHERE id = ${claimed.projectId} FOR UPDATE`,
-          );
-          return claimed.finish(tx, lastAttempt);
-        }),
-      { deploymentId, deadline },
-    );
+    try {
+      settlement = await finishAfterHostMoves(
+        async () => {
+          try {
+            await moveDurableObjectHosts(env, db, claimed.projectId, claimed.committed, {
+              deadline,
+              owns: claimed.owns,
+            });
+          } catch (error) {
+            // A move that failed or lost its acknowledgement may still have
+            // landed. The locked finish reads every host again.
+            console.warn('[deploy-recovery] durable object host restore failed', {
+              deploymentId,
+              err: error instanceof Error ? error.message : String(error),
+            });
+          }
+        },
+        (lastAttempt) =>
+          db.transaction(async (tx) => {
+            await tx.execute(
+              drizzleSql`SELECT id FROM projects WHERE id = ${claimed.projectId} FOR UPDATE`,
+            );
+            return claimed.finish(tx, lastAttempt);
+          }),
+        { deploymentId, deadline },
+      );
+    } finally {
+      // Every move has settled. However the restore ended, a later recovery or
+      // deploy may take the deployment at once rather than once it is stale.
+      await claimed.release().catch(() => {});
+    }
   }
 
   for (const markerKey of markerKeys) {
