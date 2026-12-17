@@ -77,6 +77,27 @@ it('binds new copy stores, the stub sandbox and fake secret values only', () => 
   expect(JSON.stringify(metadata)).not.toContain(LIVE_SECRET);
 });
 
+it('leaves Artifacts out so a scan copy cannot reach the project repositories', () => {
+  const made = planSecurityRuntimeCopy(
+    {
+      version: 11,
+      workerMain: 'index.js',
+      bindings: { artifacts: ['REPOS'] },
+    } as Partial<DeployManifest> as DeployManifest,
+    { engine: 'void_loop', script: SCRIPT, secretNames: [] },
+  );
+  if (made.kind !== 'copy') {
+    throw new Error(`expected a copy plan, got ${made.reason}`);
+  }
+  expect(made.dropped).toContain('REPOS (artifacts)');
+  const { bindings } = securityRuntimeCopyMetadata(
+    made,
+    { sandbox: TARGET.sandbox },
+    { ids: new Map(), fakes: new Map(), projectId: 'proj_1', projectSlug: 'app' },
+  );
+  expect(bindings).not.toContainEqual(expect.objectContaining({ name: 'REPOS' }));
+});
+
 function useCloudflare(failUpload = false) {
   const calls: Array<{ method: string; path: string }> = [];
   const ok = (result: unknown) => Response.json({ success: true, errors: [], result });

@@ -95,6 +95,8 @@ const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
   retainedDeployments: 'Retained Worker deployments',
   sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
   sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
+  sandboxMaxSnapshots: 'Sandbox snapshots per project',
+  sandboxMaxSnapshotBytes: 'Sandbox snapshot storage per project (bytes)',
   workflowsPerProject: 'Workflow definitions per project',
   workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
   workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',

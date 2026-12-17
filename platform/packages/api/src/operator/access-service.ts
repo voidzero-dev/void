@@ -8,6 +8,7 @@ import {
   readLoginRevision,
 } from '../auth/configuration.ts';
 import { accountsRefusedAtNextSignIn, readAdmissionState } from '../auth/identities.ts';
+import type { SignupReview } from '../auth/identities.ts';
 import {
   countInvitations,
   createInvitation,
@@ -214,6 +215,7 @@ export async function removeOperatorSignup(
   input: unknown,
   dryRun = false,
   action: 'remove' | 'disallow' = 'remove',
+  review?: SignupReview,
 ) {
   const candidate = canonicalEntry(parseOperatorAllowlistEntry(input));
   if (
@@ -243,25 +245,33 @@ export async function removeOperatorSignup(
     );
   }
   const target = entryTarget(candidate);
+  const allowlist = entries.filter((entry) => !sameEntry(entry, candidate));
+  const refusals = async (db: Db) => {
+    const current = await readAdmissionState(db, context.env, entries);
+    return current
+      ? accountsRefusedAtNextSignIn(
+          db,
+          { ...current, allowlist },
+          current,
+          review ? Infinity : undefined,
+        )
+      : undefined;
+  };
   if (dryRun) {
-    const current = await readAdmissionState(context.get('db'), context.env);
     return preview(`signup.${action}`, target, {
       removed,
-      ...(current
-        ? {
-            refusedAtNextSignIn: await accountsRefusedAtNextSignIn(
-              context.get('db'),
-              { ...current, allowlist: entries.filter((entry) => !sameEntry(entry, candidate)) },
-              current,
-            ),
-          }
-        : {}),
+      refusedAtNextSignIn: await refusals(context.get('db')),
     });
   }
-  await putAllowlist(
-    context.env.ROUTING,
-    entries.filter((entry) => !sameEntry(entry, candidate)),
-  );
+  if (review) {
+    await context.get('db').transaction(async (tx) => {
+      await lockAuthSettings(tx);
+      await review.check(await refusals(tx));
+      await putAllowlist(context.env.ROUTING, allowlist);
+    });
+  } else {
+    await putAllowlist(context.env.ROUTING, allowlist);
+  }
   return { action: `signup.${action}`, target, removed };
 }
 

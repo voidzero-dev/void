@@ -237,7 +237,8 @@ logins and connected-app access. Project deploy tokens the account created are
 revoked too.
 
 Before you save a policy change or remove a grant that would refuse existing
-accounts, the Access page names them and asks you to confirm. The
+accounts, the Access page names them and asks you to confirm. If the affected
+accounts change before you save, Void asks you to review the updated list. The
 `void platform signup restrict`, `disallow` and `config auth admission` previews
 list them too. Accounts the saved rules already refuse, such as ones that joined
 while signup was open, stay listed at the top of the Access page and in

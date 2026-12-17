@@ -8,7 +8,8 @@
  *   platform proxy          PlatformStub (AI, email, revalidation answer a stub)
  *   project secrets         fake values; text vars whose name looks secret too
  *   other text vars         kept
- *   hyperdrive, sandbox,    left out (named in `dropped`)
+ *   hyperdrive, artifacts,  left out (named in `dropped`)
+ *   sandbox,
  *   assets, cron, consumers
  */
 import { createDeployIntent, FLAGS_BINDING, isWorkerManifestWithFlags } from '@void/deploy-core';
@@ -119,6 +120,10 @@ export function planSecurityRuntimeCopy(
         break;
       case 'hyperdrive':
         dropped.push(`${resource.bindingName} (hyperdrive)`);
+        break;
+      // A scan copy must never reach the project's real repositories.
+      case 'artifacts':
+        dropped.push(`${resource.bindingName} (artifacts)`);
         break;
     }
   }

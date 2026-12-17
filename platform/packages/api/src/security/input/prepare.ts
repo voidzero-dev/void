@@ -1,8 +1,9 @@
 /**
  * The I/O side of the scan input (M10), for `SecurityScanControl.input()`:
  *
- *   fence ─► head modules: snapshot (`input_r2_key`), else copy the staged input or the
- *            stored bundle to it, else failed (input_missing, edge #12)
+ *   fence ─► head modules: snapshot (`input_r2_key`), else none for a static or SPA site,
+ *            else copy the staged input or the stored bundle to it, else failed
+ *            (input_missing, edge #12)
  *   base = last succeeded scan ─► its backlog ─► tier ─► assets, secrets, findings
  *   misses (scans in parts that ran out of turns) ─► batch caps
  *   diff on a hosted install with GitHub ─► T1 (`t1-github.ts`), else T2 ─► build ─► tar
@@ -42,7 +43,7 @@ import {
   serializeSecurityScanScope,
 } from '../ingest.ts';
 import { securityRawOutputPrefix } from '../maintenance.ts';
-import { readSecurityManifest } from '../manifest.ts';
+import { readSecurityManifest, securityManifestHasNoWorker } from '../manifest.ts';
 import { endSecurityScanAttempt, securityScanAt } from '../queue.ts';
 import { securityRuntimeCopyWanted } from '../runtime-copy-plan.ts';
 import { securityScans } from '../schema.ts';
@@ -447,7 +448,8 @@ async function readOriginalSources(
 
 /**
  * The head deployment's modules. Staged input or a stored bundle is copied to the snapshot
- * and the hold released with a fenced write; `null` when that write misses.
+ * and the hold released with a fenced write; `null` when that write misses. A static or
+ * SPA deployment has no modules: its snapshot is an empty list, and its assets are scanned.
  */
 async function loadHeadModules(
   env: SecurityInputEnv,
@@ -475,7 +477,9 @@ async function loadHeadModules(
   const prefix = securityScanInputPrefix(scan.projectId, scan.deploymentId);
   let sources: Array<ModuleSource>;
   let originalSources: OriginalSourcesSource | null = null;
-  if (scan.inputPrefix !== null) {
+  if (!scan.bundleStored && securityManifestHasNoWorker(readSecurityManifest(scan.manifest))) {
+    sources = [];
+  } else if (scan.inputPrefix !== null) {
     const [operation] = await db
       .select({ payload: deploymentOperations.payload })
       .from(deploymentOperations)

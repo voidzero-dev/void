@@ -1,0 +1,1 @@
+ALTER TABLE "projects" ADD COLUMN "sandbox_controller_deployment_id" text;

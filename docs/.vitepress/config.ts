@@ -367,6 +367,7 @@ export default extendConfig(
               { text: 'Key-Value Storage', link: '/guide/kv' },
               { text: 'Object Storage', link: '/guide/storage' },
               { text: 'Durable State', link: '/guide/durable-state' },
+              { text: 'Git Repositories (Artifacts)', link: '/guide/artifacts' },
               { text: 'Environment Variables', link: '/guide/env-vars' },
             ],
           },

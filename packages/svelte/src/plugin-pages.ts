@@ -222,7 +222,7 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
     onNavigationChange(navigation) {
       navigationStore.set(navigation);
     },
-  }).catch(error => { if (Object.keys(boundaryManifest.plans).length) showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
+  }).catch(error => { showTerminalPageError(undefined, { error, dev: import.meta.env.DEV }); throw error; });
 
 const reactiveRouter = createRouterFacade(router, () => routeUrl, () => routeParams, () => routeQuery);
 

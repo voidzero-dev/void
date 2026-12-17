@@ -1,4 +1,4 @@
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { chromium } from 'playwright';
 import {
@@ -789,6 +789,12 @@ describe('configured platform login routes', () => {
         env,
       );
     }
+    function confirmation(html: string) {
+      const values = [...html.matchAll(/<input type="hidden" name="confirm" value="([^"]+)"/g)];
+      expect(values).toHaveLength(1);
+      return values[0][1];
+    }
+
     type Refusals = { refusedAtNextSignIn: { total: number; accounts: Array<{ login: string }> } };
 
     it('names an account that joined while signup was open before restricting signup refuses it', async () => {
@@ -837,13 +843,96 @@ describe('configured platform login routes', () => {
       const page = await review.text();
       expect(page).toContain('1 existing account will lose access');
       expect(page).toContain(`/admin/users/${member.id}`);
-      expect(page).toContain('name="confirm"');
       // Nothing changes until the administrator confirms.
       expect(await getAllowlist(env.ROUTING)).toHaveLength(1);
 
-      expect((await adminForm('/delete', { ...grant, confirm: 'true' })).status).toBe(302);
+      expect((await adminForm('/delete', { ...grant, confirm: confirmation(page) })).status).toBe(
+        302,
+      );
       expect(await getAllowlist(env.ROUTING)).toHaveLength(0);
     }, 30_000);
+
+    it('asks again if someone signs up while the administrator reviews the policy', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      await createTestUser(env.db, 'existing');
+      const [settings] = await env.db.select().from(platformAuthSettings);
+      const fields = { revision: String(settings.revision), mode: 'restricted' };
+      const original = await (await adminForm('/policy', fields)).text();
+      expect(original).toContain('1 existing account will lose access');
+
+      expect((await callback(await start())).status).toBe(302);
+      const response = await adminForm('/policy', { ...fields, confirm: confirmation(original) });
+      expect(response.status).toBe(200);
+      const refreshed = await response.text();
+      expect(refreshed).toContain('2 existing accounts will lose access');
+      expect(refreshed).toContain('employee@example.com');
+      expect((await env.db.select().from(platformAuthSettings))[0]).toEqual(settings);
+
+      const save = await adminForm('/policy', { ...fields, confirm: confirmation(refreshed) });
+      expect(save.status).toBe(302);
+      expect((await env.db.select().from(platformAuthSettings))[0].admission.mode).toBe(
+        'restricted',
+      );
+    }, 30_000);
+
+    it('checks accounts beyond the first 100 even when the number losing access stays the same', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'restricted' } });
+      const grant = { type: 'email', pattern: '*@example.org' } as const;
+      await putAllowlist(env.ROUTING, [grant]);
+      await env.db.insert(users).values(
+        Array.from({ length: 101 }, (_, index) => ({
+          id: `member-${index}`,
+          provider: 'github',
+          provider_id: String(index),
+          login: `member-${String(index).padStart(3, '0')}`,
+          email: `member-${index}@example.org`,
+        })),
+      );
+      const original = await (await adminForm('/delete', grant)).text();
+      expect(original).toContain('101 existing accounts will lose access');
+      expect(original).not.toContain('member-100@example.org');
+      await env.db.delete(users).where(eq(users.id, 'member-100'));
+      const replacement = await createTestUser(env.db, 'replacement');
+      await env.db
+        .update(users)
+        .set({ email: 'replacement@example.org' })
+        .where(eq(users.id, replacement.id));
+
+      const response = await adminForm('/delete', { ...grant, confirm: confirmation(original) });
+      expect(response.status).toBe(200);
+      const refreshed = await response.text();
+      expect(refreshed).toContain('101 existing accounts will lose access');
+      expect(confirmation(refreshed)).not.toBe(confirmation(original));
+      expect(await getAllowlist(env.ROUTING)).toEqual([grant]);
+      expect(
+        (await adminForm('/delete', { ...grant, confirm: confirmation(refreshed) })).status,
+      ).toBe(302);
+      expect(await getAllowlist(env.ROUTING)).toEqual([]);
+    }, 30_000);
+
+    it('rejects a signup policy save if someone joined between validation and the write', async () => {
+      await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
+      const [settings] = await env.db.select().from(platformAuthSettings);
+      // Complete a signup as the audit intent is persisted, before the policy transaction starts.
+      await env.db.execute(sql`CREATE FUNCTION join_before_save() RETURNS trigger AS $$
+        BEGIN
+          INSERT INTO users (id, login, provider_id) VALUES ('late', 'late', 'late');
+          RETURN NEW;
+        END;
+      $$ LANGUAGE plpgsql`);
+      try {
+        await env.db.execute(sql`CREATE TRIGGER signup_during_save AFTER INSERT ON operator_events
+          FOR EACH ROW WHEN (NEW.action = 'config/auth/admission') EXECUTE FUNCTION join_before_save()`);
+        const save = await adminForm('/policy', {
+          revision: String(settings.revision),
+          mode: 'restricted',
+        });
+        expect(save.status).toBe(409);
+        expect((await env.db.select().from(platformAuthSettings))[0]).toEqual(settings);
+      } finally {
+        await env.db.execute(sql`DROP FUNCTION join_before_save() CASCADE`);
+      }
+    });
 
     it('asks before an Access page policy change that refuses existing accounts', async () => {
       await env.db.update(platformAuthSettings).set({ admission: { mode: 'public' } });
@@ -853,7 +942,8 @@ describe('configured platform login routes', () => {
 
       const review = await adminForm('/policy', fields);
       expect(review.status).toBe(200);
-      expect(await review.text()).toContain('This signup policy leaves nothing that admits');
+      const page = await review.text();
+      expect(page).toContain('This signup policy leaves nothing that admits');
       // The Authentication page saves the same policy through its own form.
       const authReview = await app.fetch(
         new Request(`${origin}/admin/config/auth/admission`, {
@@ -873,7 +963,9 @@ describe('configured platform login routes', () => {
         mode: 'public',
       });
 
-      expect((await adminForm('/policy', { ...fields, confirm: 'true' })).status).toBe(302);
+      expect((await adminForm('/policy', { ...fields, confirm: confirmation(page) })).status).toBe(
+        302,
+      );
       expect((await env.db.select().from(platformAuthSettings))[0].admission).toEqual({
         mode: 'restricted',
       });

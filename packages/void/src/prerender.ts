@@ -21,7 +21,7 @@ import {
   renderBoundary404,
 } from './prerender-render.ts';
 import type { PrerenderResult } from './prerender-render.ts';
-import { renderDefaultErrorPage } from './runtime/routing/error-pages/index.ts';
+import { renderDefaultNotFoundPage } from './runtime/routing/error-pages/index.ts';
 import { scopedAccessCredentials } from './shared/cf-access.ts';
 import { collectFiles } from './shared/collect-files.ts';
 import { stripInternalEnvKeys } from './shared/env.ts';
@@ -387,7 +387,7 @@ function ensureStatic404(clientDir: string): void {
     return;
   }
   mkdirSync(clientDir, { recursive: true });
-  writeFileSync(file, renderDefaultErrorPage(404));
+  writeFileSync(file, renderDefaultNotFoundPage());
 }
 
 /**

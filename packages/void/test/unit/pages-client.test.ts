@@ -76,7 +76,14 @@ function stubPageBuildMeta(selector: string): { getAttribute(name: string): stri
 
 function stubClientGlobals(origin = 'http://localhost') {
   const documentStub = {
-    createElement: vi.fn(() => ({ appendChild: vi.fn(), setAttribute: vi.fn(), style: {} })),
+    createElement: vi.fn((tagName: string) => ({
+      tagName,
+      appendChild: vi.fn(),
+      setAttribute: vi.fn(),
+      style: {},
+      innerHTML: '',
+      content: { querySelectorAll: () => [] },
+    })),
     getElementById: vi.fn((id: string) => {
       if (id === '__VOID_PAGE_DATA__') {
         return {
@@ -124,8 +131,19 @@ function stubClientGlobals(origin = 'http://localhost') {
     callback(0);
     return 0;
   });
+  vi.stubGlobal('reportError', vi.fn());
 
   return documentStub;
+}
+
+/** Keeps the one document reload a tab may spend per URL across visits. */
+function stubReloadGuard(): void {
+  const stored = new Map<string, string>();
+  vi.stubGlobal('sessionStorage', {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => void stored.set(key, value),
+    removeItem: (key: string) => void stored.delete(key),
+  });
 }
 
 function pageJson(body: unknown): Response {
@@ -240,15 +258,6 @@ describe('Pages build recovery', () => {
     expect(applyUpdate).toHaveBeenCalled();
   });
 
-  function stubReloadGuard(): void {
-    const stored = new Map<string, string>();
-    vi.stubGlobal('sessionStorage', {
-      getItem: (key: string) => stored.get(key) ?? null,
-      setItem: (key: string, value: string) => void stored.set(key, value),
-      removeItem: (key: string) => void stored.delete(key),
-    });
-  }
-
   // The shape the server actually sends: a reload response, not page props.
   const staleReloadResponse = () =>
     new Response(null, {
@@ -291,8 +300,8 @@ describe('Pages build recovery', () => {
     stubReloadGuard();
     if (reloadSpent) {
       sessionStorage.setItem(
-        '__void_pages_deploy_reload',
-        JSON.stringify({ build: 'build-1', url: '/old', at: Date.now() }),
+        '__void_pages_reload',
+        JSON.stringify({ url: '/old', at: Date.now() }),
       );
     }
     // The old visit's response arrives after the newer visit aborted it, as a
@@ -1402,6 +1411,44 @@ describe('createVoidRouter', () => {
     );
   });
 
+  it('reloads the document once, then shows the fallback, when the initial page fails to load', async () => {
+    const documentStub = stubClientGlobals();
+    stubReloadGuard();
+    const navigations: Array<string> = [];
+    Object.defineProperty(window.location, 'href', {
+      get: () => 'http://localhost/',
+      set: (url: string) => navigations.push(url),
+    });
+    const failure = new Error('Page chunk failed');
+    const settled = vi.fn();
+    const start = () =>
+      void createTestRouter({
+        components: {
+          home: async () => {
+            throw failure;
+          },
+        },
+      }).then(settled, settled);
+    const tick = () =>
+      new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+
+    start();
+    await tick();
+    expect(navigations).toEqual(['http://localhost/']);
+    expect(documentStub.body.replaceChildren).not.toHaveBeenCalled();
+
+    // The reloaded document failed the same way: stop on the fallback, not in a loop.
+    start();
+    await tick();
+    expect(navigations).toHaveLength(1);
+    expect(documentStub.body.replaceChildren).toHaveBeenCalledOnce();
+    expect(reportError).toHaveBeenCalledExactlyOnceWith(failure);
+    // The page is gone, so the router never starts.
+    expect(settled).not.toHaveBeenCalled();
+  });
+
   it('requires the page-data script even when a legacy data-page attribute is present', async () => {
     const documentStub = stubClientGlobals();
     documentStub.getElementById.mockImplementation((id: string) =>
@@ -1588,8 +1635,9 @@ describe('createVoidRouter', () => {
     },
   );
 
-  it('surfaces a speculative import failure when the response selects that page', async () => {
-    stubClientGlobals();
+  it('reloads once, then shows the fallback, when a speculative import fails without boundaries', async () => {
+    const documentStub = stubClientGlobals();
+    stubReloadGuard();
     const response = controlledPromise<Response>();
     const failure = new Error('Page chunk failed');
     const pageLoader = vi.fn(async () => {
@@ -1605,13 +1653,24 @@ describe('createVoidRouter', () => {
     });
 
     const visit = router.visit('/users');
-    const rejected = expect(visit).rejects.toBe(failure);
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
     response.resolve(pageJson({ component: 'users', props: {} }));
-    await rejected;
+    // The chunk may be gone after a deploy: a new document load can fetch the new one.
+    await expect(visit).resolves.toBeUndefined();
     expect(pageLoader).toHaveBeenCalledOnce();
+    expect(window.location.href).toBe('/users');
+    expect(documentStub.body.replaceChildren).not.toHaveBeenCalled();
+
+    // The reload is spent, so the next failure ends at the fallback instead of looping.
+    (window.location as unknown as { href?: string }).href = 'http://localhost/';
+    vi.mocked(fetch).mockResolvedValue(pageJson({ component: 'users', props: {} }));
+    await expect(router.visit('/users')).resolves.toBeUndefined();
+    expect(window.location.href).toBe('http://localhost/');
+    expect(documentStub.body.replaceChildren).toHaveBeenCalledOnce();
+    expect(reportError).toHaveBeenCalledWith(failure);
+    expect((failure as Error & { pageErrorId?: string }).pageErrorId).toMatch(/^[0-9a-f]{16}$/);
   });
 
   it('ignores a speculative import failure after the visit is aborted', async () => {
@@ -2140,8 +2199,9 @@ describe('createVoidRouter', () => {
     await expect(router.visit('/users')).resolves.toBeUndefined();
     expect(window.location.href).toBe('/users');
   });
-  it('recovers a failed component import with an uncached, sanitized boundary', async () => {
+  it('reloads once, then recovers a failed component import with an uncached, sanitized boundary', async () => {
     stubClientGlobals();
+    stubReloadGuard();
     const fetchMock = vi.fn().mockImplementation(() =>
       Promise.resolve(
         pageJson({
@@ -2181,23 +2241,37 @@ describe('createVoidRouter', () => {
       cacheVisitedPageData: true,
     });
     try {
+      await expect(router.visit('/users')).resolves.toBeUndefined();
+      expect(window.location.href).toBe('/users');
       await expect(router.visit('/users')).resolves.toMatchObject({
         component: 'error',
-        props: { error: { status: 500, message: 'Internal Server Error' } },
+        props: {
+          error: {
+            status: 500,
+            message: 'Internal Server Error',
+            id: expect.stringMatching(/^[0-9a-f]{16}$/),
+            // The chunk failed to load in the browser; the server answered.
+            origin: 'browser',
+          },
+        },
         // Layouts around the boundary read the page's shared data, as on the server.
         shared: { viewer: 'alice' },
       });
       await router.visit('/users');
-      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock).toHaveBeenCalledTimes(3);
     } finally {
       router.flushAll();
     }
   });
 
-  it('shows the failure on the terminal screen in dev when the boundary layout fails too', async () => {
+  it('shows the failure on the fallback screen in dev when the boundary layout fails too', async () => {
     const documentStub = stubClientGlobals();
+    stubReloadGuard();
+    sessionStorage.setItem(
+      '__void_pages_reload',
+      JSON.stringify({ url: '/users', at: Date.now() }),
+    );
     window.location.href = 'http://localhost/';
-    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.stubGlobal(
       'fetch',
       vi
@@ -2235,13 +2309,14 @@ describe('createVoidRouter', () => {
       },
     });
     try {
-      await expect(router.visit('/users')).rejects.toBe(layoutFailure);
-      expect(consoleError).toHaveBeenCalledWith(layoutFailure);
+      await expect(router.visit('/users')).resolves.toBeUndefined();
+      expect(reportError).toHaveBeenCalledExactlyOnceWith(layoutFailure);
       expect(documentStub.body.replaceChildren).toHaveBeenCalledTimes(1);
-      const created = documentStub.createElement.mock.results.map(
-        (result) => (result.value as { textContent?: string }).textContent,
-      );
-      expect(created).toContain('SyntaxError: Unexpected token in layout.tsx');
+      const markup = documentStub.createElement.mock.results
+        .map((result) => (result.value as { innerHTML?: string }).innerHTML)
+        .join('');
+      expect(markup).toContain('SyntaxError: Unexpected token in layout.tsx');
+      expect(markup).toContain('browser');
     } finally {
       router.flushAll();
     }

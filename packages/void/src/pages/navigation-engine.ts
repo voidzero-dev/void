@@ -17,7 +17,7 @@ import {
   searchWithoutActionKey,
 } from './action-key.ts';
 import { createActionErrorFromResponse, isAbortError } from './action-result.ts';
-import { pageBoundarySlots, clientPageError, showTerminalPageError } from './boundary-client.ts';
+import { pageBoundarySlots, reportPageError, showTerminalPageError } from './boundary-client.ts';
 import type { BoundaryManifest } from './boundary-plans.ts';
 import { isPlainObject } from './form-value-equality.ts';
 import { initClientHead, applyClientHead } from './head-client.ts';
@@ -317,36 +317,42 @@ function abortError(): DOMException {
   return new DOMException('Navigation aborted', 'AbortError');
 }
 
-const DEPLOY_RELOAD_KEY = '__void_pages_deploy_reload';
-/** A reload that lands on the same stale build must not reload again. */
-const DEPLOY_RELOAD_WINDOW_MS = 10_000;
+const DOCUMENT_RELOAD_KEY = '__void_pages_reload';
+/** A reload that lands on the same failure must not reload again. */
+const DOCUMENT_RELOAD_WINDOW_MS = 10_000;
 
 /**
- * Claims the one reload this tab may spend to recover `url` from `build`. Returns
- * false when that reload already happened: a cache can keep serving the document
- * from the old build, and reloading it again would loop.
+ * Claims the one full document load this tab may spend to recover `url`, after a
+ * newer build answered or a page or layout module failed to load. Returns false when
+ * that load already happened: a cache can keep serving the old document, or the
+ * module can keep failing, and loading it again would loop.
+ *
+ * When storage is blocked or full the claim cannot be recorded. A navigation still
+ * reloads once, since the new document's start-up then refuses the next reload. The
+ * start-up passes `startup` so it refuses, which is what stops the loop.
  */
-function claimDeployReload(build: string, url: string): boolean {
+function claimDocumentReload(url: string, { startup = false } = {}): boolean {
   try {
+    // The initial load names the document's URL, a navigation its path.
+    const target = new URL(url, window.location.origin);
+    url = target.pathname + target.search + target.hash;
     const now = Date.now();
-    const previous = JSON.parse(sessionStorage.getItem(DEPLOY_RELOAD_KEY) ?? 'null') as {
-      build?: unknown;
+    const previous = JSON.parse(sessionStorage.getItem(DOCUMENT_RELOAD_KEY) ?? 'null') as {
       url?: unknown;
       at?: unknown;
     } | null;
     if (
-      previous?.build === build &&
-      previous.url === url &&
+      previous?.url === url &&
       typeof previous.at === 'number' &&
-      now - previous.at < DEPLOY_RELOAD_WINDOW_MS
+      now - previous.at < DOCUMENT_RELOAD_WINDOW_MS
     ) {
       return false;
     }
-    sessionStorage.setItem(DEPLOY_RELOAD_KEY, JSON.stringify({ build, url, at: now }));
+    sessionStorage.setItem(DOCUMENT_RELOAD_KEY, JSON.stringify({ url, at: now }));
+    return true;
   } catch {
-    // Storage may be blocked or full. A reload is still better than a dead page.
+    return !startup;
   }
-  return true;
 }
 
 /**
@@ -901,7 +907,7 @@ export async function createPageNavigationEngine<Component>(
       const pageData: PageData = {
         ...page,
         component: boundary.id,
-        props: { error: clientPageError(error, config.dev) },
+        props: { error: reportPageError(error, config.dev) },
         deferred: undefined,
         deferredKeys: undefined,
         deferredErrors: undefined,
@@ -1623,7 +1629,7 @@ export async function createPageNavigationEngine<Component>(
         }
         const staleBuild = stalePrefetches.get(fetchUrl);
         stalePrefetches.delete(fetchUrl);
-        if (staleBuild !== undefined && !claimDeployReload(staleBuild, url)) {
+        if (staleBuild !== undefined && !claimDocumentReload(url)) {
           // The last reload landed on the same old document; see the visit path below.
           showTerminalPageError(url);
           return undefined;
@@ -1708,7 +1714,7 @@ export async function createPageNavigationEngine<Component>(
         if (signal.aborted) {
           throw abortError();
         }
-        if (claimDeployReload(servedBy, url)) {
+        if (claimDocumentReload(url)) {
           response = null;
           pageData = undefined;
         } else {
@@ -1893,10 +1899,16 @@ export async function createPageNavigationEngine<Component>(
         abortSignalPromise(signal),
       ]);
     } catch (error) {
-      if (isAbortError(error) || signal.aborted || method !== 'GET' || !hasBoundaries) {
+      if (isAbortError(error) || signal.aborted || method !== 'GET') {
         throw error;
       }
       _prefetchCache.flush(fetchUrl);
+      // A deploy can remove chunks this tab still names, and a network failure can pass.
+      // Load the page as a new document once before showing an error.
+      if (claimDocumentReload(url)) {
+        loadDocument(url);
+        return undefined;
+      }
       try {
         const recovered = await Promise.race([
           recoverImportFailure(pageData, error),
@@ -1905,10 +1917,11 @@ export async function createPageNavigationEngine<Component>(
         ({ pageData, component, layouts } = recovered);
         deferredRegistry.setup(pageData);
       } catch (failure) {
-        if (!signal.aborted && !isAbortError(failure)) {
-          showTerminalPageError(url, { error: failure, dev: config.dev });
+        if (signal.aborted || isAbortError(failure)) {
+          throw failure;
         }
-        throw failure;
+        showTerminalPageError(url, { error: failure, dev: config.dev, stage: 'failed to load' });
+        return undefined;
       }
     }
 
@@ -2051,16 +2064,32 @@ export async function createPageNavigationEngine<Component>(
       resolveLayouts(initialPageData.component),
     ]);
   } catch (error) {
-    if (!hasBoundaries) {
-      throw error;
+    // As on a navigation: one new document load, then the nearest boundary or the fallback.
+    if (claimDocumentReload(window.location.href, { startup: true })) {
+      loadDocument(window.location.href);
+      return new Promise<never>(() => {});
     }
-    const recovered = await recoverImportFailure(initialPageData, error);
+    let recovered: PageNavigationResult<Component>;
+    try {
+      recovered = await recoverImportFailure(initialPageData, error);
+    } catch (failure) {
+      showTerminalPageError(undefined, {
+        error: failure,
+        dev: config.dev,
+        stage: 'failed to load',
+      });
+      return new Promise<never>(() => {});
+    }
     ({
       pageData: initialPageData,
       component: initialComponent,
       layouts: initialLayouts,
     } = recovered);
-    document.getElementById('app')?.setAttribute('data-void-ssr', 'false');
+    // The boundary renders in the browser in place of the server's markup, as on a page with
+    // `ssr = false`. Svelte and Solid mount next to existing content, so remove it.
+    const app = document.getElementById('app');
+    app?.setAttribute('data-void-ssr', 'false');
+    app?.replaceChildren();
   }
 
   if (

@@ -188,6 +188,19 @@ executes its selection multiple times; never run it on the whole monorepo as a r
 Its suggestions require correctness checks: this repository's native dependencies and timezone
 tests rule out blanket VM pools, and shared mocks/state require keeping isolation enabled.
 
+### Benchmarking managed Sandboxes
+
+`platform/packages/api/scripts/bench-sandbox.mjs` times the managed Sandbox path in Miniflare: the
+real SDK, controller Worker and Durable Object, a stubbed container, and admission calls delayed by a
+fixed 25 ms. It reports cold start, warm operation, exec throughput and WebSocket throughput over
+seven runs. Pass another checkout, such as a `git worktree` of main, to run the same workload
+against that code, and compare ranges from both rather than single runs:
+
+```sh
+node platform/packages/api/scripts/bench-sandbox.mjs
+node platform/packages/api/scripts/bench-sandbox.mjs ../void-main
+```
+
 ## Suite organization and CI scheduling
 
 CI builds and typechecks every playground once per OS in a dedicated required job. Integration
