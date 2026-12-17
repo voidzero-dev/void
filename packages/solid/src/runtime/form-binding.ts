@@ -7,7 +7,8 @@ import type { FormController, FormSnapshot } from 'void/pages-client';
 type FormBinding = {
   controller: FormController;
   data: Record<string, unknown>;
-  snapshot: Accessor<FormSnapshot>;
+  /** One accessor per snapshot field, so a reader reruns only when its own field changes. */
+  state: { readonly [Field in keyof FormSnapshot]: Accessor<FormSnapshot[Field]> };
   hasChanges: Accessor<boolean>;
   setData: (field: string, value: unknown) => void;
 };
@@ -39,6 +40,17 @@ export function useFormController(
   });
   const [snapshot, setSnapshot] = createSignal(controller.getSnapshot());
   controller.subscribe(() => setSnapshot(controller.getSnapshot()));
+  const field = <Field extends keyof FormSnapshot>(name: Field) =>
+    createMemo(() => snapshot()[name]);
+  const state = {
+    errors: field('errors'),
+    error: field('error'),
+    pending: field('pending'),
+    wasSuccessful: field('wasSuccessful'),
+    recentlySuccessful: field('recentlySuccessful'),
+    result: field('result'),
+    defaults: field('defaults'),
+  };
   if (typeof pageErrors === 'function') {
     createComputed(on(pageErrors, (errors) => controller.syncPageErrors(errors), { defer: true }));
   }
@@ -46,8 +58,8 @@ export function useFormController(
   return {
     controller,
     data,
-    snapshot,
-    hasChanges: createMemo(() => formHasChanges(data, snapshot().defaults)),
+    state,
+    hasChanges: createMemo(() => formHasChanges(data, state.defaults())),
     setData(field, value) {
       // The store merges an object into the one it holds; the controller compares what it kept.
       setDataStore(field, value);

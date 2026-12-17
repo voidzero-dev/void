@@ -45,13 +45,14 @@ export function useFormController(
   if (pageErrors) {
     watch(pageErrors, (errors) => controller.syncPageErrors(errors));
   }
+  const currentErrors = computed(() => snapshot.value.errors);
   return {
     controller,
     snapshot,
     shared: {
       data,
       // Apps assign and delete keys of `errors`; the controller applies those edits.
-      errors: computed(() => editableFormErrors(snapshot.value.errors, controller)),
+      errors: computed(() => editableFormErrors(currentErrors.value, controller)),
       error: computed(() => snapshot.value.error),
       pending: computed(() => snapshot.value.pending),
       hasChanges: computed(() => formHasChanges(data, snapshot.value.defaults)),

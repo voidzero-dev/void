@@ -10,7 +10,11 @@ import type { FormController, FormSnapshot } from 'void/pages-client';
 type FormBinding = {
   readonly controller: FormController;
   readonly data: Record<string, unknown>;
-  readonly snapshot: FormSnapshot;
+  /** The snapshot fields the hooks return, each tracked on its own. */
+  readonly state: Pick<
+    FormSnapshot,
+    'error' | 'pending' | 'wasSuccessful' | 'recentlySuccessful' | 'result'
+  >;
   /** `snapshot.errors`, which apps can also assign and delete keys of. */
   readonly errors: Record<string, string>;
   readonly hasChanges: boolean;
@@ -53,15 +57,37 @@ export function useFormController(
     });
   }
 
-  const errors = $derived(editableFormErrors(snapshot.errors, controller));
-  const hasChanges = $derived(formHasChanges(data, snapshot.defaults));
+  // One derived value per field, so a reader reruns only when its own field changes.
+  const currentErrors = $derived(snapshot.errors);
+  const error = $derived(snapshot.error);
+  const pending = $derived(snapshot.pending);
+  const wasSuccessful = $derived(snapshot.wasSuccessful);
+  const recentlySuccessful = $derived(snapshot.recentlySuccessful);
+  const result = $derived(snapshot.result);
+  const currentDefaults = $derived(snapshot.defaults);
+  const errors = $derived(editableFormErrors(currentErrors, controller));
+  const hasChanges = $derived(formHasChanges(data, currentDefaults));
   return {
     controller,
     get data() {
       return data;
     },
-    get snapshot() {
-      return snapshot;
+    state: {
+      get error() {
+        return error;
+      },
+      get pending() {
+        return pending;
+      },
+      get wasSuccessful() {
+        return wasSuccessful;
+      },
+      get recentlySuccessful() {
+        return recentlySuccessful;
+      },
+      get result() {
+        return result;
+      },
     },
     get errors() {
       return errors;

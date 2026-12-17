@@ -66,22 +66,22 @@ export function useForm(
       return form.errors;
     },
     get error() {
-      return form.snapshot.error;
+      return form.state.error;
     },
     get pending() {
-      return form.snapshot.pending;
+      return form.state.pending;
     },
     get hasChanges() {
       return form.hasChanges;
     },
     get wasSuccessful() {
-      return form.snapshot.wasSuccessful;
+      return form.state.wasSuccessful;
     },
     get recentlySuccessful() {
-      return form.snapshot.recentlySuccessful;
+      return form.state.recentlySuccessful;
     },
     get result() {
-      return form.snapshot.result;
+      return form.state.result;
     },
     reset: controller.reset,
     setError: controller.setError,

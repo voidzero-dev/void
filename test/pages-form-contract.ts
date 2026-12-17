@@ -97,6 +97,31 @@ export function registerSharedFormTests({
     }
   });
 
+  it('useForm reruns a reader of one flag only when that flag changes', async ({ expect }) => {
+    const page = await newPage();
+    const runs = () => page.evaluate(() => document.body.dataset.flagRuns);
+    try {
+      await page.goto(BASE + '/form-contract/errors');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const before = await runs();
+      expect(before).toBeDefined();
+      // Errors change; wasSuccessful does not, so its reader stays idle.
+      await page.getByRole('button', { name: 'Set note error', exact: true }).click();
+      await expect
+        .poll(() => readJson(page.getByTestId('errors')))
+        .toEqual({ note: 'Set while saving' });
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(resolve);
+          }),
+      );
+      expect(await runs()).toBe(before);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('useIslandForm resets nested defaults after a nested edit', async ({ expect }) => {
     const page = await newPage();
     const errors: Array<string> = [];
@@ -135,10 +160,14 @@ export const action = defineHandler.withValidator({
 
 const FORM_CONTRACT_PAGES: Record<PagesFramework, Record<string, string>> = {
   react: {
-    'errors.tsx': `import { Form, useForm } from '@void/react';
+    'errors.tsx': `import { useEffect } from 'react';
+import { Form, useForm } from '@void/react';
 
 export default function FormContractErrors() {
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+  useEffect(() => {
+    document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
+  }, [form.wasSuccessful]);
   return (
     <Form form={form}>
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>
@@ -176,8 +205,13 @@ export default function NestedIslandForm() {
   },
   vue: {
     'errors.vue': `<script setup lang="ts">
+import { watchEffect } from 'vue';
 import { Form, useForm } from '@void/vue';
 const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+watchEffect(() => {
+  void form.wasSuccessful;
+  document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
+});
 </script>
 
 <template>
@@ -217,6 +251,10 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
     'errors.svelte': `<script lang="ts">
   import { Form, useForm } from '@void/svelte';
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+  $effect(() => {
+    void form.wasSuccessful;
+    document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
+  });
 </script>
 
 <Form {form}>
@@ -247,10 +285,15 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
 `,
   },
   solid: {
-    'errors.tsx': `import { Form, useForm } from '@void/solid';
+    'errors.tsx': `import { createEffect } from 'solid-js';
+import { Form, useForm } from '@void/solid';
 
 export default function FormContractErrors() {
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+  createEffect(() => {
+    void form.wasSuccessful;
+    document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
+  });
   return (
     <Form form={form}>
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>

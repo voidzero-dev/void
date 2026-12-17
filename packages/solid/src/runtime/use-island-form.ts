@@ -16,29 +16,29 @@ export function useIslandForm<T extends Record<string, unknown>>(defaults: T): I
 export function useIslandForm(
   defaults: Record<string, unknown>,
 ): IslandFormReturn<Record<string, unknown>> {
-  const { controller, data, snapshot, hasChanges, setData } = useFormController(defaults);
+  const { controller, data, state, hasChanges, setData } = useFormController(defaults);
   const submit = (url: RouteUrl, method: string) => submitIslandForm(controller, url, method);
 
   return {
     data,
     setData,
     get errors() {
-      return snapshot().errors;
+      return state.errors();
     },
     get error() {
-      return snapshot().error;
+      return state.error();
     },
     get pending() {
-      return snapshot().pending;
+      return state.pending();
     },
     get hasChanges() {
       return hasChanges();
     },
     get wasSuccessful() {
-      return snapshot().wasSuccessful;
+      return state.wasSuccessful();
     },
     get recentlySuccessful() {
-      return snapshot().recentlySuccessful;
+      return state.recentlySuccessful();
     },
     reset: controller.reset,
     clearErrors: controller.clearErrors,

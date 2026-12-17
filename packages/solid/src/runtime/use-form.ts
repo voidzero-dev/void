@@ -37,7 +37,7 @@ export function useForm(
   options?: { params?: Record<string, string>; resetOnSuccess?: boolean; throwOnError?: boolean },
 ): FormReturn<Record<string, unknown>, unknown> {
   const router = useContext(RouterContext);
-  const { controller, data, snapshot, hasChanges, setData } = useFormController(
+  const { controller, data, state, hasChanges, setData } = useFormController(
     defaults,
     useContext(ErrorsContext),
   );
@@ -66,25 +66,25 @@ export function useForm(
     data,
     setData,
     get errors() {
-      return snapshot().errors;
+      return state.errors();
     },
     get error() {
-      return snapshot().error;
+      return state.error();
     },
     get pending() {
-      return snapshot().pending;
+      return state.pending();
     },
     get hasChanges() {
       return hasChanges();
     },
     get wasSuccessful() {
-      return snapshot().wasSuccessful;
+      return state.wasSuccessful();
     },
     get recentlySuccessful() {
-      return snapshot().recentlySuccessful;
+      return state.recentlySuccessful();
     },
     get result() {
-      return snapshot().result;
+      return state.result();
     },
     reset: controller.reset,
     setError: controller.setError,
