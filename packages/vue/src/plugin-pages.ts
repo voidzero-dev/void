@@ -320,7 +320,7 @@ function generateRendererModule(
   appSetup: AppSetupModule | undefined,
 ): string {
   return `
-import { createSSRApp, h, reactive, provide } from "vue";
+import { createSSRApp, h, reactive, provide, shallowRef } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
 import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
@@ -342,6 +342,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
     setup() {
       provide("__void_shared", reactive(pageObj.shared || {}));
       provide("__void_params", reactive(pageObj.params || {}));
+      provide("__void_errors", shallowRef(pageObj.errors || {}));
       provide("__void_router", createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl, pageObj.query));
       provide("__void_navigation", idleNavigationState());
       return () => {
@@ -422,19 +423,21 @@ ${generateComponentManifest(scan, pagesDir)}
 
 const shared = reactive({});
 const params = reactive({});
+// Page-level validation errors from the last page response, read by useForm().
+const pageErrors = shallowRef({});
 const queryState = shallowRef({ values: {} });
 const query = createLivePageQuery(() => queryState.value.values);
 const currentComponent = shallowRef(null);
 const currentLayouts = shallowRef([]);
 const currentProps = shallowRef({});
-const currentPageKey = ref(0);
+const currentPageKey = ref("");
 const boundaryGeneration = ref(0);
 let currentPageId = "";
 // The current page's instance once it has mounted. A page whose setup failed still mounts
 // before its boundary replaces it, so check it is still there.
 let mountedPage = null;
 const pageOnScreen = () => !!mountedPage && !mountedPage.isUnmounted;
-const routeUrl = ref(window.location.pathname + window.location.search + window.location.hash);
+const routeUrl = ref("");
 const navigation = reactive(idleNavigationState());
 
 ${PATCH_PROPS_RUNTIME}
@@ -444,7 +447,7 @@ function replaceRecord(target, source) {
   Object.assign(target, source || {});
 }
 
-const { router, initialPageData, initialComponent, initialLayouts, start, commitInitialRender } =
+const { router, initialPageData, initialComponent, initialLayouts, initialPageKey, initialRouteUrl, start, commitInitialRender } =
   await createVoidRouter({
     adapter: {
       createDeferred: () => createDeferred(),
@@ -453,14 +456,16 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       isLoading: (ref) => ref.loading,
       applyUpdate(pageData, comp, layouts, options) {
         currentPageId = pageData.component;
+        routeUrl.value = options.url;
         boundaryGeneration.value++;
-        if (!options?.preserveState) {
-          currentPageKey.value++;
+        if (options.pageKey !== currentPageKey.value) {
+          currentPageKey.value = options.pageKey;
           // The next page renders as a new instance, which may wait in a Suspense before mounting.
           mountedPage = null;
         }
         replaceRecord(shared, pageData.shared || {});
         replaceRecord(params, pageData.params || {});
+        pageErrors.value = pageData.errors || {};
         queryState.value = { values: pageData.query || {} };
         currentProps.value = pageData.props;
         currentLayouts.value = layouts;
@@ -495,8 +500,11 @@ setActionRouter(reactiveRouter);
 
 Object.assign(shared, initialPageData.shared || {});
 replaceRecord(params, initialPageData.params || {});
+pageErrors.value = initialPageData.errors || {};
 queryState.value = { values: initialPageData.query || {} };
 currentPageId = initialPageData.component;
+currentPageKey.value = initialPageKey;
+routeUrl.value = initialRouteUrl;
 currentProps.value = initialPageData.props;
 currentComponent.value = initialComponent;
 currentLayouts.value = initialLayouts;
@@ -508,6 +516,7 @@ const app = createVoidApp({
   setup() {
     provide("__void_shared", shared);
     provide("__void_params", params);
+    provide("__void_errors", pageErrors);
     provide("__void_router", reactiveRouter);
     provide("__void_navigation", navigation);
     provide("__void_page_on_screen", pageOnScreen);

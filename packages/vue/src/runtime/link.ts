@@ -45,7 +45,8 @@ const linkPropOptions = {
   method: { type: String as PropType<LinkMethod>, default: 'GET' },
   data: { type: Object as PropType<Record<string, unknown>>, default: undefined },
   preserveScroll: { type: Boolean, default: false },
-  preserveState: { type: Boolean, default: false },
+  // Unset follows the page-identity rule; Vue would otherwise cast an absent Boolean to false.
+  preserveState: { type: Boolean, default: undefined },
   replace: { type: Boolean, default: false },
   reloadDocument: { type: Boolean, default: false },
   viewTransition: { type: Boolean, default: undefined },

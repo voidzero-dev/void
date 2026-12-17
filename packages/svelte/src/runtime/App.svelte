@@ -15,6 +15,7 @@
     pageProps: props.pageProps,
     shared: props.shared,
     params: props.params,
+    errors: props.errors,
     query: props.query,
     frontmatter: props.frontmatter,
     router: props.router,
@@ -22,6 +23,7 @@
     navigation: props.navigation,
     stores: props.stores,
     pageId: props.pageId,
+    pageKey: props.pageKey,
     boundaryManifest: props.boundaryManifest,
     components: props.components,
     server: props.server,
@@ -30,6 +32,8 @@
   // Local reactive state — initialized from props, updated by stores on client
   let currentPage = $state(init.page);
   let currentPageId = $state(init.pageId);
+  // A new key mounts a new page instance (see createPageInstanceKeys in void/pages-client).
+  let pageKey = $state(init.pageKey ?? "");
   let generation = $state(0);
   let boundaries = $derived(
     pageBoundarySlots(init.boundaryManifest, currentPageId, init.components || {}),
@@ -38,6 +42,8 @@
   let currentPageProps = $state(init.pageProps);
   let shared = $state(init.shared);
   let params = $state(init.params || {});
+  // Page-level validation errors from the last page response, read by useForm().
+  let pageErrors = $state.raw(init.errors || {});
   let query = $state.raw(init.query ?? (init.router ? readPageQuery(init.router) : {}));
   const liveQuery = createLivePageQuery(() => query);
   let routeUrl = $state(init.routeUrl || "/");
@@ -65,6 +71,9 @@
   setContext("__void_params", {
     get value() { return params; },
   });
+  setContext("__void_errors", {
+    get value() { return pageErrors; },
+  });
   setContext("__void_router", router);
   setContext("__void_navigation", {
     get value() { return navigation; },
@@ -85,6 +94,9 @@
       ...(init.stores.pageId
         ? [init.stores.pageId.subscribe((v) => { currentPageId = v; })]
         : []),
+      ...(init.stores.pageKey
+        ? [init.stores.pageKey.subscribe((v) => { pageKey = v; })]
+        : []),
       init.stores.page.subscribe((v) => { currentPage = v; }),
       init.stores.props.subscribe((v) => { currentPageProps = v; }),
       init.stores.layouts.subscribe((v) => { currentLayouts = v; }),
@@ -92,6 +104,9 @@
       init.stores.params.subscribe((v) => replaceInPlace(params, v)),
       ...(init.stores.query
         ? [init.stores.query.subscribe((v) => { query = v || {}; })]
+        : []),
+      ...(init.stores.errors
+        ? [init.stores.errors.subscribe((v) => { pageErrors = v || {}; })]
         : []),
       init.stores.route.subscribe((v) => { routeUrl = v; }),
       init.stores.navigation.subscribe((v) => { navigation = v; }),
@@ -131,6 +146,8 @@
       {@render boundaryChain(index + 1, 0)}
     </Layout>
   {:else}
-    <Page {...currentPageProps} />
+    {#key pageKey}
+      <Page {...currentPageProps} />
+    {/key}
   {/if}
 {/snippet}

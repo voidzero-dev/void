@@ -122,6 +122,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
       pageProps: pageObj.props,
       shared: pageObj.shared || {},
       params: pageObj.params || {},
+      errors: pageObj.errors || {},
       router: createSsrRouter(pageObj.url || "/", pageObj.params || {}, requestUrl, pageObj.query),
       routeUrl: pageObj.url || "/",
       navigation: idleNavigationState(),
@@ -174,31 +175,37 @@ ${generateComponentManifest(scan, pagesDir)}
 const pageStore = writable(null);
 const boundaryGenerationStore = writable(0);
 const pageIdStore = writable("");
+const pageKeyStore = writable("");
 const propsStore = writable({});
 const layoutsStore = writable([]);
 const sharedStore = writable({});
 const paramsStore = writable({});
+const errorsStore = writable({});
 const queryStore = writable({});
-let routeUrl = window.location.pathname + window.location.search + window.location.hash;
+let routeUrl = "";
 let routeParams = {};
 let routeQuery = {};
 const routeStore = writable(routeUrl);
 const navigationStore = writable(idleNavigationState());
 
-const { router, initialPageData, initialComponent, initialLayouts, start, commitInitialRender } =
+const { router, initialPageData, initialComponent, initialLayouts, initialPageKey, initialRouteUrl, start, commitInitialRender } =
   await createVoidRouter({
     adapter: {
       createDeferred: () => ({ value: null, loading: true, error: null }),
       resolveDeferred(ref, value) { return { value, loading: false, error: null }; },
       rejectDeferred(ref, error) { return { value: null, loading: false, error: new Error(error) }; },
       isLoading: (ref) => ref.loading,
-      applyUpdate(pageData, comp, layouts) {
+      applyUpdate(pageData, comp, layouts, options) {
         boundaryGenerationStore.update(n => n + 1);
         pageIdStore.set(pageData.component);
+        pageKeyStore.set(options.pageKey);
+        routeUrl = options.url;
+        routeStore.set(routeUrl);
         propsStore.set(pageData.props);
         sharedStore.set(pageData.shared || {});
         routeParams = pageData.params || {};
         paramsStore.set(routeParams);
+        errorsStore.set(pageData.errors || {});
         routeQuery = pageData.query || {};
         queryStore.set(routeQuery);
         layoutsStore.set(layouts);
@@ -232,12 +239,16 @@ const reactiveRouter = createRouterFacade(router, () => routeUrl, () => routePar
 setActionRouter(router);
 
 pageIdStore.set(initialPageData.component);
+pageKeyStore.set(initialPageKey);
+routeUrl = initialRouteUrl;
+routeStore.set(routeUrl);
 pageStore.set(initialComponent);
 propsStore.set(initialPageData.props);
 layoutsStore.set(initialLayouts);
 sharedStore.set(initialPageData.shared || {});
 routeParams = initialPageData.params || {};
 paramsStore.set(routeParams);
+errorsStore.set(initialPageData.errors || {});
 routeQuery = initialPageData.query || {};
 queryStore.set(routeQuery);
 
@@ -247,11 +258,12 @@ const appOptions = {
   target: appEl,
   props: {
     page: initialComponent,
-    pageId: initialPageData.component, boundaryManifest, components, dev: import.meta.env.DEV,
+    pageId: initialPageData.component, pageKey: initialPageKey, boundaryManifest, components, dev: import.meta.env.DEV,
     layouts: initialLayouts,
     pageProps: initialPageData.props,
     shared: initialPageData.shared || {},
     params: initialPageData.params || {},
+    errors: initialPageData.errors || {},
     query: initialPageData.query || {},
     router,
     routeUrl,
@@ -259,11 +271,13 @@ const appOptions = {
     stores: {
       page: pageStore,
       pageId: pageIdStore,
+      pageKey: pageKeyStore,
       boundaryGeneration: boundaryGenerationStore,
       props: propsStore,
       layouts: layoutsStore,
       shared: sharedStore,
       params: paramsStore,
+      errors: errorsStore,
       query: queryStore,
       route: routeStore,
       navigation: navigationStore,

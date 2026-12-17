@@ -87,6 +87,11 @@ export type VisitOptions = {
   method?: string | undefined;
   data?: unknown;
   preserveScroll?: boolean | undefined;
+  /**
+   * Whether the page component keeps its instance. Unset keeps it when the destination has the
+   * same page component and route params (the query and hash don't count), and mounts a new
+   * one otherwise. `true` keeps it across params; `false` always mounts a new one.
+   */
   preserveState?: boolean | undefined;
   replace?: boolean | undefined;
   viewTransition?: boolean | undefined;
@@ -2475,7 +2480,6 @@ export async function createPageNavigationEngine<Component>(
           return;
         }
         const options = {
-          preserveState: true,
           _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
         };

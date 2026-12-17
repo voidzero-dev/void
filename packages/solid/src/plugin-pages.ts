@@ -187,7 +187,7 @@ const params = createMutable({});
 const [pageQuery, setPageQuery] = createSignal({});
 const query = createLivePageQuery(pageQuery);
 const [errors, setErrors] = createSignal({});
-const [routeUrl, setRouteUrl] = createSignal(window.location.pathname + window.location.search + window.location.hash);
+const [routeUrl, setRouteUrl] = createSignal("");
 const [routeParams, setRouteParams] = createSignal({});
 const [navigation, setNavigation] = createSignal(idleNavigationState());
 
@@ -202,12 +202,7 @@ function replaceInPlace(target, next) {
   Object.assign(target, values);
 }
 
-function sameParams(a, b) {
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length && keys.every((key) => a[key] === b[key]);
-}
-
-const { router, initialPageData, initialComponent, initialLayouts, start, commitInitialRender } =
+const { router, initialPageData, initialComponent, initialLayouts, initialPageKey, initialRouteUrl, start, commitInitialRender } =
   await createVoidRouter({
     adapter: {
       createDeferred: () => ({ value: null, loading: true, error: null }),
@@ -216,13 +211,13 @@ const { router, initialPageData, initialComponent, initialLayouts, start, commit
       isLoading: (ref) => ref.loading,
       applyUpdate(pageData, comp, layoutComps, options) {
         const nextParams = pageData.params || {};
-        // Back/forward preserves state, but another route or another record
-        // still needs a new page so useForm() targets that route and record.
         const current = page();
-        const keep = options?.preserveState && current.id === pageData.component && current.component === comp && sameParams(routeParams(), nextParams);
+        // A hot update brings a new component under the same key.
+        const keep = current.key === options.pageKey && current.component === comp;
         batch(() => {
           setBoundaryGeneration(n => n + 1);
-          if (!keep) setPage({ component: comp, id: pageData.component });
+          setRouteUrl(options.url);
+          if (!keep) setPage({ component: comp, id: pageData.component, key: options.pageKey });
           setPageProps(pageData.props);
           setLayouts(layoutComps);
           replaceInPlace(shared, pageData.shared);
@@ -259,7 +254,8 @@ const reactiveRouter = createRouterFacade(router, () => routeUrl(), () => routeP
 setActionRouter(reactiveRouter);
 
 batch(() => {
-  setPage({ component: initialComponent, id: initialPageData.component });
+  setPage({ component: initialComponent, id: initialPageData.component, key: initialPageKey });
+  setRouteUrl(initialRouteUrl);
   setPageProps(initialPageData.props);
   setLayouts(initialLayouts);
   replaceInPlace(shared, initialPageData.shared);
