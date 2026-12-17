@@ -1,7 +1,7 @@
 import type { PGlite } from '@electric-sql/pglite';
 import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/platform/installer';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { createTestPostgres } from '../../../../test/postgres.ts';
+import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
 import {
   assertFlagsRollbackSafe,
   assertProjectLimitsRollbackSafe,
@@ -31,7 +31,7 @@ beforeEach(async () => {
       if (sql.includes('pg_advisory_unlock')) {
         return { rows: [{ pg_advisory_unlock: true }] };
       }
-      return database.query(sql, values);
+      return pgQueryConnection(database).query(sql, values);
     };
     return {
       connect: async () => ({ query, on: () => {}, release: () => {} }),
@@ -136,7 +136,7 @@ it('turns a dropped lifecycle lock connection into a clear failure instead of a 
     if (sql.includes('pg_try_advisory_lock')) {
       return { rows: [{ acquired: true }] };
     }
-    return database.query(sql, values);
+    return pgQueryConnection(database).query(sql, values);
   };
   mocks.pool.mockImplementation(function MockPool() {
     return Object.assign(pool, {

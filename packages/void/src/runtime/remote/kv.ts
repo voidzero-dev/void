@@ -2,11 +2,19 @@ import { bytesToBase64 } from '../../shared/base64.ts';
 import type { ProxyClient } from './client.ts';
 import { KV_METADATA_HEADER } from './kv-metadata.ts';
 
+/** How many single-key reads many-key `get` calls on one namespace send to the proxy at once. */
+export const PROXY_KV_READS_IN_FLIGHT = 10;
+
 /**
  * KVNamespace implementation backed by the remote proxy.
  * Used during local development when `remote: true` is set in void.config.ts.
  */
 export class ProxyKVNamespace {
+  /** Many-key reads in flight, shared by every batch the KV client splits a read into. */
+  private manyKeyReads = 0;
+  /** Reads waiting for one in flight to finish and hand over its slot. */
+  private waitingReads: Array<() => void> = [];
+
   constructor(
     private client: ProxyClient,
     private binding: string,
@@ -22,10 +30,54 @@ export class ProxyKVNamespace {
   async get(key: string, options: { type: 'arrayBuffer' }): Promise<ArrayBuffer | null>;
   async get(key: string, options: { type: 'stream' }): Promise<ReadableStream | null>;
   async get(
-    key: string,
+    keys: Array<string>,
+    options?: 'text' | { type: 'text' },
+  ): Promise<Map<string, string | null>>;
+  async get<T = unknown>(
+    keys: Array<string>,
+    options: 'json' | { type: 'json' },
+  ): Promise<Map<string, T | null>>;
+  async get(
+    key: string | Array<string>,
     options?: { type?: string } | string,
   ): Promise<string | ArrayBuffer | ReadableStream | unknown | null> {
     const type = typeof options === 'string' ? options : (options?.type ?? 'text');
+    if (typeof key === 'string') {
+      return this.readKey(key, type);
+    }
+    // The proxy reads one key per request, so a many-key read sends one request per distinct key.
+    const values = await Promise.all(
+      [...new Set(key)].map(async (k) => [k, await this.readKeyInTurn(k, type)] as const),
+    );
+    return new Map(values);
+  }
+
+  /**
+   * Read one key once fewer than PROXY_KV_READS_IN_FLIGHT many-key reads are in flight on this
+   * namespace. The KV client splits a large read into parallel 100-key batches, so the limit
+   * lives here rather than in one call.
+   */
+  private async readKeyInTurn(key: string, type: string): Promise<unknown> {
+    if (this.manyKeyReads < PROXY_KV_READS_IN_FLIGHT) {
+      this.manyKeyReads++;
+    } else {
+      await new Promise<void>((resolve) => {
+        this.waitingReads.push(resolve);
+      });
+    }
+    try {
+      return await this.readKey(key, type);
+    } finally {
+      const next = this.waitingReads.shift();
+      if (next) {
+        next();
+      } else {
+        this.manyKeyReads--;
+      }
+    }
+  }
+
+  private async readKey(key: string, type: string): Promise<unknown> {
     return readValue(
       await this.client.fetch('/kv/get', {
         binding: this.binding,

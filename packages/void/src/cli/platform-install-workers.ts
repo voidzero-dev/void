@@ -1,6 +1,7 @@
 import { recordInstallationStep } from '@void/platform';
 import type { createPlatformWorkerConfigs } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
+import { readWorkerLiveVersion, recordWorkerLiveVersion } from './platform-installer-cutover.ts';
 import { writePlatformTiming } from './platform-installer-process.ts';
 import {
   recordResource,
@@ -25,11 +26,55 @@ import {
   platformWorkerTrafficCallbacks,
   recordWorkerCutoverStage,
   recordWorkerUnsafeTraffic,
+  uploadPlatformWorkerLiveVersion,
 } from './platform-installer-workers.ts';
 import type { PlatformInstallPlan, PlatformInstallPlanAction } from './platform-plan.ts';
 import { writeInstallationManifest } from './platform-registry.ts';
 import type { platformManagedWorkerTraffic } from './platform-traffic.ts';
 import { recordPlatformWorkerTraffic } from './platform-traffic.ts';
+
+/** The other Workers a Worker binds. Cloudflare refuses its upload until they exist. */
+function platformWorkerBindingTargets(config: Record<string, unknown>): ReadonlyArray<string> {
+  const services = (config.services ?? []) as ReadonlyArray<{ service: string }>;
+  const tailConsumers = (config.tail_consumers ?? []) as ReadonlyArray<{ service: string }>;
+  const namespaces = (config.dispatch_namespaces ?? []) as ReadonlyArray<{
+    outbound?: { service: string };
+  }>;
+  return [
+    ...services.map((binding) => binding.service),
+    ...tailConsumers.map((binding) => binding.service),
+    ...namespaces.flatMap((binding) => (binding.outbound ? [binding.outbound.service] : [])),
+  ];
+}
+
+/**
+ * Order Workers so each comes after the Workers it binds, keeping the given
+ * order otherwise. New Workers deploy in this order, and activation follows it.
+ */
+export function orderPlatformWorkersByBindings(
+  keys: ReadonlyArray<PlatformWorkerKey>,
+  configs: ReturnType<typeof createPlatformWorkerConfigs>,
+): ReadonlyArray<PlatformWorkerKey> {
+  const keyByName = new Map(keys.map((key) => [String(configs[key].name), key]));
+  const bound = keys.map((key) =>
+    platformWorkerBindingTargets(configs[key]).flatMap((name) => {
+      const target = keyByName.get(name);
+      return target && target !== key ? [target] : [];
+    }),
+  );
+  const ordered: Array<PlatformWorkerKey> = [];
+  while (ordered.length < keys.length) {
+    const next = keys.find(
+      (key, index) =>
+        !ordered.includes(key) && bound[index].every((target) => ordered.includes(target)),
+    );
+    if (!next) {
+      throw new Error('platform: The platform Worker bindings form a cycle.');
+    }
+    ordered.push(next);
+  }
+  return ordered;
+}
 
 export function platformWorkerAction(
   workerActions: ReadonlyArray<PlatformInstallPlanAction>,
@@ -157,7 +202,6 @@ export function platformWorkerDeployCallbacks(input: {
 export async function uploadInstallationWorkers(input: {
   readonly state: PlatformInstallRunState;
   readonly dependencies: PlatformInstallerDependencies;
-  readonly requiresStagedCommit: boolean;
   readonly provisionsDurableObject?: boolean;
   readonly recoveringUnsafeTraffic: boolean;
   readonly workerActions: ReadonlyArray<PlatformInstallPlanAction>;
@@ -167,6 +211,11 @@ export async function uploadInstallationWorkers(input: {
   readonly now: () => string;
   readonly writeRemoteInstallationCheckpoint: InstallationCheckpointWriter;
   readonly configs: ReturnType<typeof createPlatformWorkerConfigs>;
+  /**
+   * The configs each Worker serves once traffic opens. With them, each Worker's
+   * live version uploads after its staged version deploys, for activation to promote.
+   */
+  readonly liveConfigs?: ReturnType<typeof createPlatformWorkerConfigs>;
   readonly previousConfigs: ReturnType<typeof createPlatformWorkerConfigs>;
   readonly cloudflareApiBaseUrl: string;
   readonly preserveDisabled: boolean;
@@ -179,7 +228,6 @@ export async function uploadInstallationWorkers(input: {
   const {
     state,
     dependencies,
-    requiresStagedCommit,
     recoveringUnsafeTraffic,
     workerActions,
     workerKeys,
@@ -188,6 +236,7 @@ export async function uploadInstallationWorkers(input: {
     now,
     writeRemoteInstallationCheckpoint,
     configs,
+    liveConfigs,
     previousConfigs,
     cloudflareApiBaseUrl,
     preserveDisabled,
@@ -199,13 +248,14 @@ export async function uploadInstallationWorkers(input: {
   } = input;
   const { plan, workerSecretUpdateIntent, workerCutoverGeneration, workerRollbacks } = state;
 
+  // Uploads overlap, two at a time. Updated Workers activate in order once every
+  // upload succeeded; a new Worker's create activates it, so it starts once the
+  // new Workers it binds exist.
   const parallelWorkerUploads =
     !dependencies.deployWorker &&
-    !requiresStagedCommit &&
     !workerSecretUpdateIntent &&
     !recoveringUnsafeTraffic &&
-    workerActions.length === workerKeys.length &&
-    workerActions.every((action) => action.action === 'update');
+    workerActions.length === workerKeys.length;
   let workerManifestQueue = Promise.resolve();
   let workerManifestFailed = false;
   let workerManifestFailure: unknown;
@@ -239,38 +289,67 @@ export async function uploadInstallationWorkers(input: {
     writeInstallationManifest(next);
     await writeRemoteInstallationCheckpoint(dependencies.client, plan, next);
   };
-  let availableUploadSlots = 2;
+  // The process runner lets two Worker uploads run together and any other
+  // Cloudflare command run only alone, and refuses the rest. Tasks overlap, so
+  // queue each command here until the runner can take it.
+  let uploadsRunning = 0;
+  let commandRunning = false;
   let uploadFailure: unknown;
-  const uploadWaiters: Array<{
-    resolve: () => void;
-    reject: (error: unknown) => void;
-  }> = [];
+  let providerWaiters: Array<() => void> = [];
+  // Claims run synchronously, so no other waiter can take the same opening.
+  const claimProvider = async (claim: () => boolean): Promise<void> => {
+    while (!claim()) {
+      await new Promise<void>((resolve) => {
+        providerWaiters.push(resolve);
+      });
+    }
+  };
+  const wakeProviderWaiters = () => {
+    const waiters = providerWaiters;
+    providerWaiters = [];
+    for (const wake of waiters) {
+      wake();
+    }
+  };
   const acquireUploadSlot = async (): Promise<(failure?: unknown) => void> => {
+    await claimProvider(() => {
+      if (uploadFailure !== undefined) {
+        return true;
+      }
+      if (commandRunning || uploadsRunning === 2) {
+        return false;
+      }
+      uploadsRunning++;
+      return true;
+    });
     if (uploadFailure !== undefined) {
       // oxlint-disable-next-line typescript/only-throw-error -- Forward the captured upload failure to the next waiter.
       throw uploadFailure;
     }
-    if (availableUploadSlots === 0) {
-      await new Promise<void>((resolve, reject) => {
-        uploadWaiters.push({ resolve, reject });
-      });
-    } else {
-      availableUploadSlots--;
-    }
     return (failure) => {
-      if (failure !== undefined && uploadFailure === undefined) {
-        uploadFailure = failure;
-        for (const waiter of uploadWaiters.splice(0)) {
-          waiter.reject(failure);
-        }
-      }
-      const next = uploadFailure === undefined ? uploadWaiters.shift() : undefined;
-      if (next) {
-        next.resolve();
-      } else {
-        availableUploadSlots++;
-      }
+      uploadFailure ??= failure;
+      uploadsRunning--;
+      wakeProviderWaiters();
     };
+  };
+  // Uploads already hold a slot; every other command waits to run alone.
+  const runAlongsideUploads: typeof runPlatformWrangler = async (operation, ...rest) => {
+    if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
+      return runParallelPinnedPlatformWrangler(operation, ...rest);
+    }
+    await claimProvider(() => {
+      if (commandRunning || uploadsRunning > 0) {
+        return false;
+      }
+      commandRunning = true;
+      return true;
+    });
+    try {
+      return await runParallelPinnedPlatformWrangler(operation, ...rest);
+    } finally {
+      commandRunning = false;
+      wakeProviderWaiters();
+    }
   };
   const workerReady = (parallelWorkerUploads ? workerKeys : []).map(() => {
     let resolve!: () => void;
@@ -285,11 +364,15 @@ export async function uploadInstallationWorkers(input: {
     () => ({ error: null }),
     (error: unknown) => ({ error }),
   );
+  const workerManagedRoutes = (workerName: string) =>
+    preserveDisabled
+      ? []
+      : managedRoutes.filter((route) => route.script === workerName).map((route) => route.pattern);
   const deployOneWorker = async (
     key: PlatformWorkerKey,
     waitForPriorWorker?: () => Promise<void>,
     onReadyForActivation?: () => Promise<void>,
-  ): Promise<void> => {
+  ): Promise<ReadonlyArray<unknown>> => {
     dependencies.onProgress?.(`Deploying the ${key} service`);
     let workerStepStarted = performance.now();
     const markWorkerStep = (step: string) => {
@@ -310,8 +393,6 @@ export async function uploadInstallationWorkers(input: {
         await writeManifest(intended);
       }
     });
-    await dependencies.revalidateBeforeWorkerDeploy(state.manifest, action);
-    markWorkerStep('revalidate');
     const preservedRoutes = dependencies.deployWorker
       ? []
       : action.action === 'create'
@@ -345,11 +426,7 @@ export async function uploadInstallationWorkers(input: {
           ...(parallelWorkerUploads
             ? { acquireUploadSlot, onReadyForActivation, waitForPriorWorker }
             : {}),
-          managedRoutes: preserveDisabled
-            ? []
-            : managedRoutes
-                .filter((route) => route.script === action.name)
-                .map((route) => route.pattern),
+          managedRoutes: workerManagedRoutes(action.name),
           preservedRoutes,
           previousConfig: previousWorkerConfig,
           provisionsDurableObject: input.provisionsDurableObject,
@@ -357,9 +434,7 @@ export async function uploadInstallationWorkers(input: {
           ...(dependencies.replaceOutsideChanges?.includes(action.name)
             ? { replaceOutsideChanges: true }
             : {}),
-          runner: parallelWorkerUploads
-            ? runParallelPinnedPlatformWrangler
-            : runPinnedPlatformWrangler,
+          runner: parallelWorkerUploads ? runAlongsideUploads : runPinnedPlatformWrangler,
           workerExisted: action.action !== 'create',
         });
     markWorkerStep('deploy');
@@ -377,32 +452,97 @@ export async function uploadInstallationWorkers(input: {
       }
     });
     markWorkerStep('record');
+    return preservedRoutes;
   };
+  const revalidationStarted = performance.now();
+  await dependencies.revalidateBeforeWorkerDeploy(
+    state.manifest,
+    workerKeys.map((key) => platformWorkerAction(workerActions, key)),
+  );
+  writePlatformTiming('workers revalidate', revalidationStarted);
   if (parallelWorkerUploads) {
-    const tasks: Array<Promise<void>> = [];
+    const tasks: Array<Promise<ReadonlyArray<unknown>>> = [];
+    // Workers created earlier in the order, by name, settled once each upload ends.
+    const createdWorkers = new Map<string, Promise<void>>();
     for (const [index, key] of workerKeys.entries()) {
       const priorWorker = tasks.at(-1);
       const ready = workerReady[index];
-      const task = deployOneWorker(key, priorWorker ? () => priorWorker : undefined, async () => {
-        ready.resolve();
-        const batch = await uploadBatch;
-        if (batch.error !== null) {
-          // oxlint-disable-next-line typescript/only-throw-error -- Forward the original rejection into the completion promise.
-          throw batch.error;
-        }
+      // Cloudflare refuses any upload that binds a Worker before it exists.
+      const boundWorkersCreated = platformWorkerBindingTargets(configs[key]).flatMap((name) => {
+        const created = createdWorkers.get(name);
+        return created ? [created] : [];
       });
+      if (platformWorkerAction(workerActions, key).action === 'create') {
+        createdWorkers.set(String(configs[key].name), ready.promise);
+      }
+      const task = Promise.all(boundWorkersCreated).then(() =>
+        deployOneWorker(
+          key,
+          priorWorker ? async () => void (await priorWorker) : undefined,
+          async () => {
+            ready.resolve();
+            const batch = await uploadBatch;
+            if (batch.error !== null) {
+              // oxlint-disable-next-line typescript/only-throw-error -- Forward the original rejection into the completion promise.
+              throw batch.error;
+            }
+          },
+        ),
+      );
       task.then(
         () => ready.resolve(),
         (error: unknown) => ready.reject(error),
       );
       tasks.push(task);
     }
-    const results = await Promise.allSettled(tasks);
-    const firstFailure = results.find(
+    const staged = await Promise.allSettled(tasks);
+    const stagedFailure = staged.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
     );
-    if (firstFailure) {
-      throw firstFailure.reason;
+    if (stagedFailure) {
+      throw stagedFailure.reason;
+    }
+    // Every task succeeded, so this resolves at once.
+    const preservedRoutes = await Promise.all(tasks);
+    if (liveConfigs) {
+      // Every staged version is active, so each live version can leave out the
+      // migrations its staged version ran, and every Worker it binds exists.
+      const live = await Promise.allSettled(
+        workerKeys.map(async (key, index) => {
+          const workerName = platformWorkerAction(workerActions, key).name;
+          const recorded = readWorkerLiveVersion(state.manifest, key);
+          const liveVersion = await uploadPlatformWorkerLiveVersion(
+            mergePlatformWorkerTrafficConfig(liveConfigs[key], preservedRoutes[index]),
+            {
+              acquireUploadSlot,
+              managedRoutes: workerManagedRoutes(workerName),
+              readCloudflare: (path) => dependencies.client.request(path),
+              recorded,
+              runner: runAlongsideUploads,
+            },
+          );
+          if (liveVersion && liveVersion !== recorded) {
+            await checkpointWorkerManifest(async () => {
+              await writeManifest(
+                recordWorkerLiveVersion(
+                  state.manifest,
+                  workerCutoverGeneration,
+                  key,
+                  liveVersion,
+                  workerName,
+                  now(),
+                ),
+              );
+            });
+          }
+        }),
+      );
+      const liveFailure = live.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      if (liveFailure) {
+        throw liveFailure.reason;
+      }
     }
   } else {
     for (const key of workerKeys) {

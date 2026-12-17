@@ -3139,6 +3139,30 @@ describe('platform installer', () => {
     expect(connection.queries).not.toContain('ROLLBACK');
   });
 
+  it('applies each migration in one round trip and records them together', async () => {
+    const database = readPlatformRuntimeManifest().database;
+    const connection = migrationConnection();
+
+    await preparePlatformDatabaseConnection(
+      connection,
+      getPlatformRuntimeDirectory(),
+      database,
+      null,
+      false,
+    );
+
+    const transaction = connection.queries.slice(
+      connection.queries.indexOf('BEGIN'),
+      connection.queries.indexOf('COMMIT') + 1,
+    );
+    // BEGIN, the history schema, its table, the recheck, one query per
+    // migration, the history insert and COMMIT.
+    expect(transaction).toHaveLength(database.migrations.length + 7);
+    expect(connection.rows.map((row) => row.hash)).toEqual(
+      database.migrations.map((migration) => migration.sha256),
+    );
+  });
+
   it.each([
     {
       sourceVersion: '0.22.0',
@@ -4448,8 +4472,9 @@ describe('platform installer', () => {
           deployedTrafficStates.push(
             (config.vars as Record<string, unknown>).PLATFORM_TRAFFIC_STATE,
           );
+          // The create carries the secrets; later versions keep them.
           if (String(config.name).endsWith('-api')) {
-            captured.apiSecrets = secrets;
+            captured.apiSecrets ??= secrets;
           }
         },
         prepareDatabase,
@@ -7267,8 +7292,10 @@ describe('platform installer', () => {
             action.key === 'api-worker' ? { ...action, action: 'reuse', id: action.name } : action,
           );
       },
-      revalidateBeforeWorkerDeploy: async (_manifest, action) => {
-        replannedActions.push(`${action.key}:${action.action}`);
+      revalidateBeforeWorkerDeploy: async (_manifest, actions) => {
+        for (const action of actions) {
+          replannedActions.push(`${action.key}:${action.action}`);
+        }
       },
       verifyHealth: async () => {},
     });
@@ -7331,7 +7358,13 @@ function migrationConnection(
       } else if (sql.includes('CREATE TABLE IF NOT EXISTS "drizzle"."__drizzle_migrations"')) {
         relationExists = true;
       } else if (sql.includes('INSERT INTO "drizzle"."__drizzle_migrations"')) {
-        rows.push({ created_at: values?.[1], hash: values?.[0], id: rows.length + 1 });
+        for (let index = 0; index < (values?.length ?? 0); index += 2) {
+          rows.push({
+            created_at: values?.[index + 1],
+            hash: values?.[index],
+            id: rows.length + 1,
+          });
+        }
       } else if (failSql && sql.includes(failSql)) {
         throw new Error('migration failed');
       }

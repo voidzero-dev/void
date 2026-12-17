@@ -65,7 +65,40 @@ function withoutD1PreviewIds(raw: JsonObject) {
   };
 }
 
+// cf applies this at deployment time. Its Worker build format has no field for it.
+export function codeUpdateStrategy(
+  raw: JsonObject,
+): { mode: 'immediate' | 'deferred'; max_delay?: number } | undefined {
+  const value = record(raw.durable_objects)?.code_update_strategy;
+  if (value === undefined) {
+    return undefined;
+  }
+  const strategy = record(value);
+  if (strategy?.mode === 'immediate') {
+    return { mode: 'immediate' };
+  }
+  const delay = strategy?.max_delay;
+  if (
+    strategy?.mode !== 'deferred' ||
+    (delay !== undefined &&
+      (typeof delay !== 'number' ||
+        !Number.isFinite(delay) ||
+        delay < 0 ||
+        delay > 86_400 ||
+        Number(delay.toFixed(3)) !== delay))
+  ) {
+    throw new Error(
+      'durable_objects.code_update_strategy requires immediate or deferred mode and an optional max_delay of 0–86400 seconds with millisecond precision.',
+    );
+  }
+  return { mode: 'deferred', max_delay: delay };
+}
+
 function normalizeBindings(raw: JsonObject) {
+  if (codeUpdateStrategy(raw)) {
+    const { code_update_strategy: _strategy, ...objects } = record(raw.durable_objects) ?? {};
+    raw = { ...raw, durable_objects: objects };
+  }
   return withoutD1PreviewIds(normalizeQueueConcurrency(raw));
 }
 

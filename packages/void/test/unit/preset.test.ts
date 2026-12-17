@@ -372,6 +372,17 @@ describe('findBackendSources', () => {
     ]);
   });
 
+  it('deploys a Worker for an RPC-only app with a custom source directory', () => {
+    const root = setupProject({
+      files: {
+        'void.config.ts': 'export default { sourceDir: "src" }',
+        'src/worker.exports.mts': 'export class Greeting {}',
+      },
+    });
+    expect(findBackendSources(root)).toEqual(['src/worker.exports.mts']);
+    expect(resolveCloudflareStaticPreset(root, { sourceDir: 'src' }, {})).toBeNull();
+  });
+
   // `email/` compiles to the worker's `email()` export. A static deploy uploads
   // no worker, so leaving it out here drops every inbound handler silently.
   it('counts email/ as a backend, and agrees with hasBackendFiles', () => {

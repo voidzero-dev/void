@@ -274,9 +274,11 @@ Docs: `installation/domains.md`.
   headers (`platform/packages/dispatch/src/index.ts:961-976`); the preview path strips `x-void-*`
   and `cf-access-*`. Phase 16 strips every other client `x-void-*` too, a prefix
   `Void-Access-*` does not match. `cf-access-*` stays with the token replay record. No exploit is
-  known. Status: draft [#1300](https://github.com/voidzero-dev/void/pull/1300) strips every
-  `Void-*`, asserted and `X-Void-Auth-*` request header at dispatch, but protocol `X-Void-*`
-  headers such as `X-Void-Pages` still pass, so this part is only partly covered.
+  known. Status: replaced by [record 0103](./0103-void-http-headers.md), which strips by trust
+  level. Dispatch strips every `Void-*` header in both directions, and a Void Worker strips them
+  itself when no stripping dispatch is in front. Credentials are stripped after their reader takes
+  them. Framework Workers on native Cloudflare aren't covered, since Void has no entry on each of
+  their requests. Protocol `X-Void-*` headers such as `X-VoidPages` pass by design.
 - **Code fix**: deleting a project loses its history. Deployments are deleted
   (`api/src/db/resources.ts:176`), `project_access_events` cascade (`api/src/schema.ts:579-581`),
   and secret writes (`api/src/db/secrets.ts`) record no actor. Add `project_audit_events`, with no
@@ -311,7 +313,7 @@ has a PR names it.
 | 13  | ~~Recent login for operator sessions~~ (dropped; see item 6)             | Dropped               |
 | 14  | Outbound Worker and deny list (landed, #1275; Sandbox open)              | New operator setting  |
 | 15  | `__Host-` cookies and installer warning (being built, #1286)             | Code fix              |
-| 16  | Audit log (landed, #1296); header stripping (partly, #1300)              | Code fix              |
+| 16  | Audit log (landed, #1296); header stripping (record 0103)                | Code fix              |
 
 ## Already restricted
 

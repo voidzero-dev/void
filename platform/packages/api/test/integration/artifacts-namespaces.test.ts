@@ -9,6 +9,13 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import {
+  readPendingProjectCleanupConnection,
+  readPlatformProjectSlugsConnection,
+} from '../../../../../packages/void/src/cli/platform-installer-database.ts';
+import { assertPlatformProjectsGone } from '../../../../../packages/void/src/cli/platform-teardown.ts';
+import type { QueryConnection } from '../../../../../packages/void/src/cli/platform-zero-trust-uninstall.ts';
+import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 import { resources } from '../../src/schema.ts';
 import {
@@ -42,6 +49,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 function withArtifacts(artifacts: boolean): TestEnv {
@@ -432,6 +440,32 @@ describe('Artifacts namespaces when a project is deleted', () => {
     expect(await pendingJobs(project.id)).toEqual([]);
   });
 
+  it('keeps an uninstall right after the last project from deleting the platform until the namespace is gone', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'repos-last');
+    const namespace = await addNamespace(project.id, 'ARTIFACTS');
+    const artifacts = fakeArtifactsApi();
+    artifacts.seed(namespace, 'notes', ['tok_notes']);
+    artifacts.install();
+    expect((await deleteProject(project, user)).status).toBe(200);
+    // The checks void platform uninstall --purge-resources runs before any change.
+    const connection = (env.db as unknown as { $client: QueryConnection }).$client;
+    const uninstallPreflight = () =>
+      assertPlatformProjectsGone(
+        () => readPlatformProjectSlugsConnection(connection),
+        () => readPendingProjectCleanupConnection(connection),
+      );
+
+    await expect(uninstallPreflight()).rejects.toThrow(
+      'platform: Refusing --purge-resources while the platform is still deleting resources of deleted projects:\n  artifacts-namespace: 1 job\n',
+    );
+
+    await runArtifactsJobs(artifacts, project.id, () => artifacts.settle());
+
+    expect(artifacts.namespaces.has(namespace)).toBe(false);
+    await expect(uninstallPreflight()).resolves.toBeUndefined();
+  });
+
   it('treats a namespace that never got a repository as already deleted', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'repos-unused');
@@ -557,6 +591,43 @@ describe('Artifacts tokens when a project changes owner', () => {
 
     expect(tokenStates(artifacts, namespace)).toEqual({ revoked: 121 });
   });
+
+  it('keeps the two-minute tier running until a large revocation finishes', async () => {
+    // Fake only the clock, so the two-minute marker ages as runs go by.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+    const admin = await createTestUser(env.db, 'scale-admin', 'github', undefined, 'free', 'admin');
+    const operatorToken = await createOperatorToken(env.db, admin);
+    const owner = await createTestUser(env.db, 'scale-owner');
+    const target = await createTestUser(env.db, 'scale-target');
+    const project = await createTestProject(env.db, owner.id, 'repos-scale');
+    const namespace = await addNamespace(project.id, 'ARTIFACTS');
+    const artifacts = fakeArtifactsApi();
+    for (let index = 0; index < 1000; index++) {
+      artifacts.seed(namespace, `notebook-${index}`, [`tok_${index}`]);
+    }
+    artifacts.install();
+    // The transfer request arms the two-minute tier.
+    await transfer(project.id, target.id, operatorToken);
+
+    let ticks = 0;
+    while ((await pendingJobs(project.id)).length > 0 && ticks < 60) {
+      // Routing KV drops the marker 30 minutes after it was last written.
+      const armedAt = await env.ROUTING.get(FAST_MAINTENANCE_KEY);
+      if (armedAt !== null && Date.now() - Date.parse(armedAt) >= 30 * 60_000) {
+        await env.ROUTING.delete(FAST_MAINTENANCE_KEY);
+      }
+      await runScheduledCleanup();
+      ticks++;
+      vi.setSystemTime(Date.now() + 2 * 60_000);
+    }
+
+    expect(tokenStates(artifacts, namespace)).toEqual({ revoked: 1000 });
+    // Well past the marker's 30 minutes, without waiting for the hourly cron.
+    expect(ticks).toBeGreaterThan(15);
+    expect(ticks).toBeLessThan(60);
+    // Dozens of scheduled runs over 1,000 repositories.
+  }, 30_000);
 
   it('queues nothing for a project without Artifacts', async () => {
     const admin = await createTestUser(env.db, 'plain-admin', 'github', undefined, 'free', 'admin');

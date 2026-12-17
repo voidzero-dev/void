@@ -22,6 +22,8 @@ export type ControlRequest = ConnectRequest & {
   operations: Array<LiveControlOperation>;
   /** When the Worker started checking these operations, before any onSubscribe. */
   authorizedAt?: number;
+  /** The stream the client sent these operations for. Clients from before it send none. */
+  generation?: number;
 };
 
 export type SubscriberRow = {
