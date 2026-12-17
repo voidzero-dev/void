@@ -291,6 +291,7 @@ const config = defineConfig({
     },
     ignorePatterns: [
       '.svelte-kit/**',
+      'packages/deploy-cloudflare/src/api/__generated__/**',
       'packages/void/docs/**',
       'packages/void/skills/void/docs/**',
       'platform/packages/api/src/admin/fate/client.generated.ts',
@@ -308,6 +309,7 @@ const config = defineConfig({
     ],
   },
   lint: {
+    ignorePatterns: ['packages/deploy-cloudflare/src/api/__generated__/**'],
     extends: [cloudflare],
     env: cloudflare.env,
     jsPlugins: [
