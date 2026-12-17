@@ -6455,6 +6455,39 @@ describe('platform installer', () => {
       rollBack({ ...current, manifest: withoutProjectLimits, manifestSha256: 'f'.repeat(64) }),
     ).rejects.toThrow('saved project limits');
     expect(guard).toHaveBeenCalledOnce();
+    expect(guard.mock.calls[0][0]).toContain('projectLimits');
+    expect(deployWorker).not.toHaveBeenCalled();
+  });
+
+  it('checks saved Sandbox snapshot limits before a runtime with only project limits replaces this one', async () => {
+    const { secrets, upgradedPlan, upgradeClient, upgraded } = await upgradedPlatform();
+    const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
+    // The last activated runtime reads snapshot limits; the target, like 1.17, reads
+    // only project limits.
+    const installed = {
+      ...upgraded.manifest,
+      projectLimits: 1 as const,
+      sandboxSnapshotLimits: 1 as const,
+    };
+    const { sandboxSnapshotLimits: _protocol, ...withoutSnapshotLimits } = current.manifest;
+    const guard = vi.fn().mockRejectedValue(new Error('saved Sandbox snapshot limits'));
+    const deployWorker = vi.fn();
+    await expect(
+      installPlatform(upgradedPlan, secrets, installed, {
+        acquireDatabaseLifecycleLock: async () =>
+          Object.assign(async () => {}, { assertProjectLimitsRollbackSafe: guard }),
+        claimDatabase,
+        client: upgradeClient,
+        deployWorker,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime: {
+          ...current,
+          manifest: { ...withoutSnapshotLimits, projectLimits: 1 },
+          manifestSha256: 'f'.repeat(64),
+        },
+      }),
+    ).rejects.toThrow('saved Sandbox snapshot limits');
+    expect(guard).toHaveBeenCalledExactlyOnceWith(['sandboxSnapshotLimits']);
     expect(deployWorker).not.toHaveBeenCalled();
   });
 

@@ -830,6 +830,7 @@ export async function clearTables(db: Db): Promise<void> {
     // Kept after a project is deleted.
     schema.projectAuditEvents,
     sandboxDrainCheckpoints,
+    schema.sandboxSnapshots,
     domains,
     resources,
     projectSecrets,

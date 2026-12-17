@@ -11,6 +11,7 @@ import type {
 } from '@void/platform/installer';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
 import { missingPlanLimitDefaults } from '@void/platform/plans';
+import type { PlanLimits } from '@void/platform/plans';
 import type { Pool } from 'pg';
 import { projectPlatformAiLoggingConnection } from './platform-ai-logging-projection.ts';
 import { verifyPlatformDatabaseArtifacts } from './platform-installer-runtime.ts';
@@ -783,7 +784,8 @@ export async function acquirePlatformDatabaseLifecycleLockConnection(
     preparePlatformSandboxDrainConnection(client, requiredAdmissionProtocol);
   release.assertFlagsRollbackSafe = () => assertFlagsRollbackSafe(client);
   release.assertWorkflowRollbackSafe = () => assertWorkflowRollbackSafe(client);
-  release.assertProjectLimitsRollbackSafe = () => assertProjectLimitsRollbackSafe(client);
+  release.assertProjectLimitsRollbackSafe = (flags) =>
+    assertProjectLimitsRollbackSafe(client, flags);
   release.verifyDatabase = (runtimeDirectory, database) =>
     verifyPlatformDatabaseConnection(client, runtimeDirectory, database);
   return release;
@@ -1146,16 +1148,35 @@ export async function assertFlagsRollbackSafe(client: QueryConnection): Promise<
   }
 }
 
-/** Plan limits that runtimes without `projectLimits` reject in a saved catalog. */
-const ROLLBACK_BLOCKING_LIMITS = ['maxProjects', 'resourcesPerProject'] as const;
+/** Runtime manifest flags whose plan limits block a rollback to a runtime without them. */
+export type PlanLimitRuntimeFlag = 'projectLimits' | 'sandboxSnapshotLimits';
+export const PLAN_LIMIT_RUNTIME_FLAGS: ReadonlyArray<PlanLimitRuntimeFlag> = [
+  'projectLimits',
+  'sandboxSnapshotLimits',
+];
+
+/**
+ * The plan limits each runtime manifest flag adds. A runtime without the flag rejects
+ * a saved catalog that contains one of its limits.
+ */
+const ROLLBACK_BLOCKING_LIMITS: Readonly<
+  Record<PlanLimitRuntimeFlag, ReadonlyArray<keyof PlanLimits>>
+> = {
+  projectLimits: ['maxProjects', 'resourcesPerProject'],
+  sandboxSnapshotLimits: ['sandboxMaxSnapshots', 'sandboxMaxSnapshotBytes'],
+};
 
 /**
  * Older runtimes require exactly their own plan limit keys, so a catalog that saves a
- * project or resource limit makes every plan read fail there. The catalog omits a
- * limit at its plan's default, so only limits an operator changed block the rollback,
- * and the error names each one with the default that clears it.
+ * limit added under one of `flags` makes every plan read fail there. The catalog omits
+ * a limit at its plan's default, so only limits an operator changed block the
+ * rollback, and the error names each one with the default that clears it.
  */
-export async function assertProjectLimitsRollbackSafe(client: QueryConnection): Promise<void> {
+export async function assertProjectLimitsRollbackSafe(
+  client: QueryConnection,
+  flags: ReadonlyArray<PlanLimitRuntimeFlag>,
+): Promise<void> {
+  const blocking = flags.flatMap((flag) => ROLLBACK_BLOCKING_LIMITS[flag]);
   const result = await client.query<{
     id: string;
     builtin: boolean;
@@ -1166,7 +1187,7 @@ export async function assertProjectLimitsRollbackSafe(client: QueryConnection): 
      FROM platform_settings, LATERAL jsonb_array_elements(value->'plans') plan
      WHERE key='plans:catalog' AND (plan->'limits') ?| $1::text[]
      ORDER BY plan->>'id'`,
-    [[...ROLLBACK_BLOCKING_LIMITS]],
+    [blocking],
   );
   if (result.rows.length === 0) {
     return;
@@ -1176,7 +1197,7 @@ export async function assertProjectLimitsRollbackSafe(client: QueryConnection): 
       id: plan.id,
       ...(plan.builtin && { builtin: true }),
     });
-    const limits = ROLLBACK_BLOCKING_LIMITS.flatMap((key) =>
+    const limits = blocking.flatMap((key) =>
       Object.hasOwn(plan.limits, key)
         ? [`${key} is ${String(plan.limits[key])}, default ${defaults[key]}`]
         : [],
@@ -1184,7 +1205,7 @@ export async function assertProjectLimitsRollbackSafe(client: QueryConnection): 
     return `${plan.id} (${limits.join('; ')})`;
   });
   throw new Error(
-    `platform: The rollback runtime cannot read the project or resource limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
+    `platform: The rollback runtime cannot read the project, resource or Sandbox snapshot limits saved on these plans: ${plans.join(', ')}. Choose a rollback runtime that supports them, or first set each limit back to its default with \`void platform config plans set <plan-id> --file <file>\`, or reset a built-in plan with \`void platform config plans reset <plan-id>\`.`,
   );
 }
 

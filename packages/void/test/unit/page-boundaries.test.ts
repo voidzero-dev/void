@@ -5,8 +5,6 @@ import { Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
-import { createActionErrorFromResponse } from '../../src/pages/action-result.ts';
-import { clientPageError } from '../../src/pages/boundary-client.ts';
 import { createBoundaryManifest } from '../../src/pages/boundary-plans.ts';
 import { renderHeadToString } from '../../src/pages/head.ts';
 import type { HeadConfig } from '../../src/pages/head.ts';
@@ -34,36 +32,6 @@ afterEach(() => {
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
-});
-
-describe('client boundary errors', () => {
-  it.each([
-    [401, 'Unauthorized', 'Please sign in', 'Please sign in'],
-    [403, 'Forbidden', 'Access denied', 'Access denied'],
-    [
-      503,
-      'Service Unavailable',
-      'SECRET_SERVER_DETAILS',
-      'Action failed with 503 Service Unavailable',
-    ],
-  ] as const)(
-    'preserves the public action error for HTTP %s',
-    async (status, statusText, body, message) => {
-      const error = await createActionErrorFromResponse(
-        new Response(body, { status, statusText, headers: { 'Content-Type': 'text/plain' } }),
-        '/settings',
-      );
-      expect(clientPageError(error)).toEqual({ status, message });
-      // oxlint-disable-next-line typescript/no-misused-spread -- Exercise classification after the error loses its prototype.
-      expect(clientPageError({ ...error, message: error.message })).toEqual({ status, message });
-    },
-  );
-
-  it('keeps unexpected production errors private', () => {
-    const error = new Error('SECRET_COMPONENT_DETAILS');
-    expect(clientPageError(error)).toEqual({ status: 500, message: 'Internal Server Error' });
-    expect(clientPageError(error, true)).toEqual({ status: 500, message: error.message });
-  });
 });
 
 describe('Pages boundary inventory', () => {
@@ -253,7 +221,9 @@ describe('Pages loader boundary protocol', () => {
         } else {
           expect(response.headers.get('Content-Type')).toContain('text/html');
           expect(body).toContain('data-component="items-error"');
-          expect(body).toContain(JSON.stringify({ error: { status, message } }));
+          expect(JSON.parse(/<main[^>]*>(.*)<\/main>/.exec(body)![1])).toMatchObject({
+            error: { status, message, origin: 'server' },
+          });
         }
         expect(response.headers.get('Retry-After')).toBe('120');
         expect(response.headers.get('Cache-Control')).toBe('no-store');
@@ -768,7 +738,10 @@ describe.each([false, true])('boundary head companions (Pages: %s)', (pages) => 
       seen.push(typeof (c as { req?: unknown }).req, props.error);
       return undefined;
     }, 500);
-    expect(seen).toEqual(['object', { status: 500, message: 'Internal Server Error' }]);
+    expect(seen).toEqual([
+      'object',
+      { status: 500, message: 'Internal Server Error', id: expect.any(String), origin: 'server' },
+    ]);
   });
   it('applies the middleware title template and keeps the other head fields', async () => {
     const result = await request(

@@ -692,6 +692,12 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     return capabilityUnavailable(context, 'images');
   }
   if (
+    incomingManifest.bindings.artifacts !== undefined &&
+    !getPlatformCapabilities(context.env).artifacts
+  ) {
+    return capabilityUnavailable(context, 'artifacts');
+  }
+  if (
     incomingManifest.bindings.workersAi !== undefined &&
     !getPlatformCapabilities(context.env).ai
   ) {

@@ -181,6 +181,25 @@ describe('platform credential setup links', () => {
       'Change the zone policy from All Domains to Specified Domains → the zone for api.company.net.',
     );
   });
+  it('asks for Artifacts Write on the runtime token only when Artifacts is on', () => {
+    const artifactsWrite = { key: 'f9e1ba803b8d4d52b4d4184825b07a28', type: 'edit' };
+    const off = plan();
+    expect(permissionGroupKeys(platformSetupPages(off).runtime.url)).not.toContainEqual(
+      artifactsWrite,
+    );
+    const on = {
+      ...off,
+      deployment: {
+        ...off.deployment,
+        capabilities: { ...off.deployment.capabilities, artifacts: true },
+      },
+    };
+    expect(permissionGroupKeys(platformSetupPages(on).runtime.url)).toContainEqual(artifactsWrite);
+    expect(
+      permissionGroupKeys(platformManagementSetupPage(on, { access: false }).url),
+    ).not.toContainEqual(artifactsWrite);
+  });
+
   it('cannot preselect a zone in the account token link, so it names the dashboard change', () => {
     // Account token template links accept only permissionGroupKeys and name.
     const url = new URL(platformManagementSetupPage(plan('example.com'), { access: false }).url);

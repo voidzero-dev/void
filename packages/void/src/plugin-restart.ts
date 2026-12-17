@@ -3,7 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import type { Plugin } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
-import { TERMINAL_PAGE_ERROR_ATTRIBUTE } from './pages/boundary-client.ts';
+import { PAGE_FALLBACK_ATTRIBUTE } from './pages/page-fallback/index.ts';
 import { safeJsonStringify } from './pages/protocol.ts';
 
 const BINDING_HINT_VIRTUAL = 'virtual:void/binding-hint';
@@ -142,11 +142,11 @@ function isSameOriginNavigation(req: IncomingMessage): boolean {
  */
 const clientModule = (token: string): string => `if (import.meta.hot) {
   const token = ${JSON.stringify(token)};
-  // The Pages terminal error screen replaced the framework root, so updates have nothing to
+  // The Pages fallback screen replaced the framework root, so updates have nothing to
   // patch. Reload on the next saved file to render the page again. Vite sends nothing when a
   // module that never loaded is fixed, so Void also forwards every module change.
   const reloadTerminalError = () => {
-    if (document.querySelector("[${TERMINAL_PAGE_ERROR_ATTRIBUTE}]")) location.reload();
+    if (document.querySelector("[${PAGE_FALLBACK_ATTRIBUTE}]")) location.reload();
   };
   import.meta.hot.on("vite:beforeUpdate", reloadTerminalError);
   import.meta.hot.on("${FILE_CHANGE_EVENT}", reloadTerminalError);

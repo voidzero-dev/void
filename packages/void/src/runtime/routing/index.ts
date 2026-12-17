@@ -21,6 +21,7 @@ import {
   searchWithoutActionKey,
   searchWithoutPreservedQuery,
 } from '../../pages/action-key.ts';
+import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
 import {
@@ -110,7 +111,7 @@ const defaultDirectoryError: ErrorHandler = (error, c) => {
     const response = error.getResponse();
     return c.newResponse(response.body, response);
   }
-  console.error(error);
+  logPageError(c.req.raw, 500, error);
   return c.text('Internal Server Error', 500);
 };
 

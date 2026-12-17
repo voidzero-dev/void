@@ -769,7 +769,7 @@ export async function publishWorkerDeployment(input: {
                 const oldContainerAppName = perDeployContainerApplicationName(
                   projectId,
                   old.id,
-                  oldManifest.sandbox.containerName ?? 'void-sandbox',
+                  oldManifest.sandbox.containerName,
                 );
                 const existing = await findContainerApplication(
                   context.env.CF_ACCOUNT_ID,

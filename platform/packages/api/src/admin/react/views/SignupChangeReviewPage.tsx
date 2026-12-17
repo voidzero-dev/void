@@ -19,6 +19,7 @@ import { SectionStack } from './SectionStack.tsx';
 /** Shown before an Access change that existing accounts would no longer pass at sign-in. */
 export function SignupChangeReviewPage({
   change,
+  changed,
   refused,
   action,
   returnTo,
@@ -27,6 +28,7 @@ export function SignupChangeReviewPage({
   username,
 }: {
   change: string;
+  changed: boolean;
   refused: RefusedAccounts;
   action: string;
   returnTo: string;
@@ -39,6 +41,7 @@ export function SignupChangeReviewPage({
     <Layout platformName={platformName} title="Review access change" username={username}>
       <SectionStack>
         <h1>Review access change</h1>
+        {changed && <p>The affected accounts changed. Review the updated list before saving.</p>}
         <Banner
           status="warning"
           title={`${refused.total} existing ${refused.total === 1 ? 'account' : 'accounts'} will lose access`}
@@ -72,7 +75,6 @@ export function SignupChangeReviewPage({
           {fields.map(([name, value], index) => (
             <input key={`${name}:${index}`} type="hidden" name={name} defaultValue={value} />
           ))}
-          <input type="hidden" name="confirm" defaultValue="true" />
           <Button type="submit" label="Save anyway" variant="destructive" />
           <Button href={returnTo} label="Cancel" variant="secondary" />
         </form>

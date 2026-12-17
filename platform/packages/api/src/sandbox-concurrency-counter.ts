@@ -20,9 +20,18 @@ export type SandboxUsageAttribution = Readonly<{
   slug: string;
 }>;
 
+/** What the platform answers a Sandbox controller: admission and snapshot checks alike. */
 export type SandboxControlResult =
   | { ok: true }
-  | { ok: false; reason: 'concurrency' | 'runtime_budget' | 'unavailable' };
+  | {
+      ok: false;
+      reason:
+        | 'concurrency'
+        | 'runtime_budget'
+        | 'unavailable'
+        | 'snapshots'
+        | 'snapshot_unavailable';
+    };
 
 type Entry = {
   generation: string;
@@ -70,6 +79,18 @@ const sweepTime = (day: number) => (day + 2) * DAY_MS;
  *   Its methods use only their own `cf-read-*` keys, never set an alarm and
  *   never touch the `controlled-*` keys.
  */
+/** Entries of one controller's runs, whose ids start with its project and deployment. */
+function deploymentEntryIds(entries: EntriesMap, projectId: string, deploymentId: string) {
+  return Object.keys(entries).filter((id) => {
+    try {
+      const identity = JSON.parse(id) as unknown;
+      return Array.isArray(identity) && identity[0] === projectId && identity[1] === deploymentId;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']> {
   private entries: EntriesMap | null = null;
   private operationTail: Promise<void> = Promise.resolve();
@@ -336,21 +357,15 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     });
   }
 
-  /** Called only after the API confirms every container for a deployment is gone. */
+  /**
+   * Called only after the API confirms every container for a deployment is
+   * gone, or before it rebinds the deployment's controller to another owner.
+   */
   async revokeDeployment(projectId: string, deploymentId: string): Promise<void> {
     const stoppedAt = Date.now();
     return this.serialize(async () => {
       const entries = await this.getEntries();
-      const matching = Object.keys(entries).filter((id) => {
-        try {
-          const identity = JSON.parse(id) as unknown;
-          return (
-            Array.isArray(identity) && identity[0] === projectId && identity[1] === deploymentId
-          );
-        } catch {
-          return false;
-        }
-      });
+      const matching = deploymentEntryIds(entries, projectId, deploymentId);
       if (matching.length === 0) {
         return;
       }

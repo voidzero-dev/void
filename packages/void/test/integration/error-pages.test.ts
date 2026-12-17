@@ -24,7 +24,7 @@ describe('default error page actions', () => {
     ['grid', 0.4],
     ['fold', 0.8],
   ] as const)(
-    'renders the %s layout for both statuses without fetching assets',
+    'renders the %s layout for the 404 page without fetching assets',
     async (design, random) => {
       const page = await browser.newPage();
       const failures: Array<string> = [];
@@ -35,21 +35,20 @@ describe('default error page actions', () => {
         Math.random = () => value;
       }, random);
       await page.route('https://app.test/**', async (route) => {
-        const status = new URL(route.request().url()).pathname === '/404' ? 404 : 500;
-        const response = errors.createResponse(new Request(route.request().url()), status, 'Error');
-        return route.fulfill({ status, contentType: 'text/html', body: await response.text() });
+        const response = errors.createResponse(new Request(route.request().url()), 404, 'Error');
+        return route.fulfill({
+          status: 404,
+          contentType: 'text/html',
+          body: await response.text(),
+        });
       });
       try {
-        for (const status of [404, 500]) {
-          await page.goto(`https://app.test/${status}`);
-          expect(await page.locator('html').getAttribute('data-design')).toBe(design);
-          expect(await page.getByRole('heading', { level: 1 }).count()).toBe(1);
-          expect(await page.getByRole('heading', { level: 1 }).innerText()).toContain(
-            String(status),
-          );
-          expect(await page.evaluate(() => document.fonts.size)).toBe(0);
-        }
-        expect(requests).toEqual(['https://app.test/404', 'https://app.test/500']);
+        await page.goto('https://app.test/404');
+        expect(await page.locator('html').getAttribute('data-design')).toBe(design);
+        expect(await page.getByRole('heading', { level: 1 }).count()).toBe(1);
+        expect(await page.getByRole('heading', { level: 1 }).innerText()).toContain('404');
+        expect(await page.evaluate(() => document.fonts.size)).toBe(0);
+        expect(requests).toEqual(['https://app.test/404']);
         expect(failures).toEqual([]);
       } finally {
         await page.close();
@@ -88,6 +87,29 @@ describe('default error page actions', () => {
     }
   });
 
+  it('renders the 500 fallback screen without fetching assets', async () => {
+    const page = await browser.newPage();
+    const failures: Array<string> = [];
+    const requests: Array<string> = [];
+    page.on('pageerror', (error) => failures.push(error.message));
+    page.on('request', (request) => requests.push(request.url()));
+    await page.route('https://app.test/**', async (route) => {
+      const response = errors.createResponse(new Request(route.request().url()), 500, 'Error');
+      return route.fulfill({ status: 500, contentType: 'text/html', body: await response.text() });
+    });
+    try {
+      await page.goto('https://app.test/500');
+      expect(await page.getByRole('heading', { level: 1 }).innerText()).toBe(
+        "This page couldn't load",
+      );
+      expect(await page.evaluate(() => document.fonts.size)).toBe(0);
+      expect(requests).toEqual(['https://app.test/500']);
+      expect(failures).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('retries the current URL including its query without JavaScript or extra assets', async () => {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
@@ -108,7 +130,7 @@ describe('default error page actions', () => {
     });
     try {
       await page.goto(url);
-      await page.getByRole('link', { name: 'Reload page' }).click();
+      await page.getByRole('link', { name: 'Try again' }).click();
       await page.getByRole('heading', { name: 'Recovered' }).waitFor();
       expect(requests).toEqual([url, url]);
     } finally {

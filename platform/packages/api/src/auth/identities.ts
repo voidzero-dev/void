@@ -101,10 +101,11 @@ export type AdmissionState = Readonly<{
 export async function readAdmissionState(
   db: Db,
   env: Pick<ApiEnv['Bindings'], 'ROUTING'>,
+  entries?: SignupAllowlist,
 ): Promise<AdmissionState | null> {
   const [settings, allowlist, connections] = await Promise.all([
     readAuthSettings(db),
-    getAllowlist(env.ROUTING),
+    entries ?? getAllowlist(env.ROUTING),
     readEnabledLoginConnections(db),
   ]);
   return settings
@@ -184,9 +185,13 @@ export function accountAdmissions(
   };
 }
 
-const REFUSED_ACCOUNTS_SHOWN = 100;
+export const REFUSED_ACCOUNTS_SHOWN = 100;
 
-/** Accounts admission will refuse at their next sign-in; `accounts` holds the first 100 by login. */
+export type SignupReview = {
+  check: (refused: RefusedAccounts | undefined) => Promise<void>;
+};
+
+/** Accounts admission will refuse at their next sign-in; `accounts` defaults to the first 100 by login. */
 export type RefusedAccounts = Readonly<{
   total: number;
   accounts: ReadonlyArray<Readonly<{ id: string; login: string; email: string | null }>>;
@@ -200,6 +205,7 @@ export async function accountsRefusedAtNextSignIn(
   db: Db,
   proposed: AdmissionState,
   current?: AdmissionState,
+  limit = REFUSED_ACCOUNTS_SHOWN,
 ): Promise<RefusedAccounts> {
   if (proposed.admission.mode === 'public') {
     return { total: 0, accounts: [] };
@@ -217,7 +223,7 @@ export async function accountsRefusedAtNextSignIn(
       })
       .from(users)
       .where(ne(users.role, 'admin'))
-      .orderBy(users.login),
+      .orderBy(users.login, users.id),
     db
       .select({
         user_id: platformLoginIdentities.user_id,
@@ -241,9 +247,7 @@ export async function accountsRefusedAtNextSignIn(
   );
   return {
     total: refused.length,
-    accounts: refused
-      .slice(0, REFUSED_ACCOUNTS_SHOWN)
-      .map(({ id, login, email }) => ({ id, login, email })),
+    accounts: refused.slice(0, limit).map(({ id, login, email }) => ({ id, login, email })),
   };
 }
 

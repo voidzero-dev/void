@@ -24,7 +24,10 @@ import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError } from '../project-access.ts';
 import { finishAfterHostMoves, moveDurableObjectHosts } from '../provisioning/durable-objects.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
-import { deleteSandboxController } from '../provisioning/sandbox-controller.ts';
+import {
+  deleteSandboxController,
+  restoreLiveProjectSandboxController,
+} from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
 import {
   enqueueSecurityScanForLiveDeployment,
@@ -159,6 +162,7 @@ export async function recoverFailedDeployment(input: {
 
   const cleanupSandboxController = async (): Promise<void> => {
     if (sandboxControllerAttempted && manifest.sandbox) {
+      const db = context.get('db');
       await deleteSandboxController(
         context.env.CF_ACCOUNT_ID,
         context.env.CF_API_TOKEN,
@@ -166,9 +170,21 @@ export async function recoverFailedDeployment(input: {
         deployment.id,
         manifest.sandbox,
         context.env.SANDBOX_CONCURRENCY_COUNTER,
-        context.get('db'),
+        db,
       ).catch((error: unknown) =>
         logger.error('catch', 'sandbox_controller_cleanup_failed', error, {
+          deploymentId: deployment.id,
+        }),
+      );
+      // This deploy may have moved the project's controller to its image.
+      // Move it back to the live deployment's.
+      await (async () => {
+        const current = await getProject(db, projectId);
+        if (current && current.active_deployment_id !== deployment.id) {
+          await restoreLiveProjectSandboxController(context.env, db, current);
+        }
+      })().catch((error: unknown) =>
+        logger.error('catch', 'sandbox_controller_restore_failed', error, {
           deploymentId: deployment.id,
         }),
       );
