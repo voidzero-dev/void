@@ -42,7 +42,13 @@ async function withinStepTimeout<T>(
       step(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(async () => {
-          const details = report ? `\n${await report()}` : '';
+          let details: string;
+          try {
+            details = report ? `\n${await report()}` : '';
+          } catch (error) {
+            // Still fail with the timeout: a failed report must not leave the step hanging.
+            details = `\nThe step report failed: ${String(error)}`;
+          }
           reject(new Error(`${name} did not finish in ${STEP_TIMEOUT_MS} ms.${details}`));
         }, STEP_TIMEOUT_MS);
       }),

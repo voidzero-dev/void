@@ -3,6 +3,7 @@
 // Docker (CI sets it). Asserts the seeded finding, only scan tools offered, planted agent
 // config never sent, /etc/passwd refused and no credential sent.
 
+import { setTimeout as delay } from 'node:timers/promises';
 import { rootCertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, test } from 'vite-plus/test';
@@ -133,7 +134,7 @@ async function recordedRun(image: string, engine: string, model: string) {
     ) {
       break;
     }
-    await spawnAsync('sleep', ['0.2']);
+    await delay(200);
   }
   const runner = `node /opt/void-scanner/runner.mjs --stdin-tar --model-base-url http://127.0.0.1:${PORT}`;
   const run = await docker(
