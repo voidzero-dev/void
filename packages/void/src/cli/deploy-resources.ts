@@ -8,7 +8,7 @@ import { basename, join } from 'pathslash';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { analyzeApplication, completeApplicationAnalysis } from '../application-routing.ts';
 import { MATERIALIZED_CLOUDFLARE_FILE } from '../cloudflare-config.ts';
-import type { DatabaseDialect, VoidConfig } from '../config.ts';
+import type { CloudflareConfig, DatabaseDialect, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
 import { scopedCloudflareQueueName } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
@@ -208,6 +208,7 @@ export async function computeDesiredCloudflareResources(
   analysis: ApplicationAnalysis;
   /** Cron schedules the build emits into `triggers.crons`. */
   expectedCrons: Array<string>;
+  expectedQueues?: CloudflareConfig['queues'];
   /** Inbound `email/` handlers or an outbound `void/email` import. */
   needsEmail: boolean;
   emailHandlers: EmailHandlersScan;
@@ -330,7 +331,8 @@ export async function computeDesiredCloudflareResources(
 
   assertDistinctKvNamespaces(desired.kvNamespaces, config, configPath);
 
-  const expectedCrons = usesWorkerEntry(analysis)
+  const standalone = usesWorkerEntry(analysis);
+  const expectedCrons = standalone
     ? (voidConfig.cloudflare?.triggers?.crons ?? [])
     : [...new Set(analysis.jobs.flatMap((job) => job.crons))];
   const emailHandlers = analysis.email;
@@ -350,6 +352,7 @@ export async function computeDesiredCloudflareResources(
         ? (bindingNames?.browser ?? 'BROWSER')
         : undefined,
     expectedCrons,
+    expectedQueues: standalone ? voidConfig.cloudflare?.queues : undefined,
     needsEmail: bindings.needsEmail === true || hasEmailHandlers(emailHandlers),
     emailHandlers,
     needsSandbox: bindings.needsSandbox,

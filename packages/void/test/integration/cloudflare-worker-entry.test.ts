@@ -30,6 +30,9 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     account_id: 'a'.repeat(32),
     main: 'worker.ts',
     compatibility_date: '2026-02-24',
+    queues: {
+      producers: [{ binding: 'OUT', queue: 'outgoing' }],
+    },
     triggers: { crons: ['* * * * *'] },
     r2_buckets: [{ binding: 'ASSETS', bucket_name: 'files' }],
     durable_objects: {
@@ -70,7 +73,8 @@ it('deploys an existing module Worker with its own handlers, bindings and module
         }
         return Response.json([env.MESSAGE, css, await ctx.exports.Greeting.hello(), font instanceof ArrayBuffer, ...new Uint8Array(font), typeof env.ASSETS.get]);
       },
-      scheduled() {}
+      scheduled() {},
+      queue() {}
     };`,
   );
   const config = readConfig(root);
@@ -89,14 +93,22 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     migrations: cloudflare.migrations,
     triggers: cloudflare.triggers,
   });
+  expect(emitted.queues).toEqual(cloudflare.queues);
   expect(emitted.assets?.binding).toBeUndefined();
+  const expected = {
+    accountId: cloudflare.account_id,
+    workerName: cloudflare.name,
+    desired: source?.desired,
+    expectedCrons: source?.expectedCrons,
+    expectedQueues: source?.expectedQueues,
+  };
+  expect(verifyGeneratedDeployConfig(root, expected)).toMatchObject({ ok: true });
   expect(
     verifyGeneratedDeployConfig(root, {
-      accountId: cloudflare.account_id,
-      workerName: cloudflare.name,
-      expectedCrons: source?.expectedCrons,
+      ...expected,
+      expectedQueues: { ...cloudflare.queues, consumers: [{ queue: 'incoming' }] },
     }),
-  ).toMatchObject({ ok: true });
+  ).toMatchObject({ ok: false, reason: expect.stringContaining('queue') });
   const { output } = await prepareNativeWorkerDeploy(
     root,
     join(root, 'dist/ssr/wrangler.json'),
