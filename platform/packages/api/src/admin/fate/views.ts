@@ -1,4 +1,4 @@
-import { defer, view } from 'react-fate';
+import { defer, errorBoundary, view } from 'react-fate';
 import type {
   AdminUsersPage,
   AdminProjectsPage,
@@ -151,7 +151,7 @@ export const ProjectDetailView = view<AdminProjectDetail>()({
   domains: true,
   builds: true,
   zeroTrust: true,
-  security: true,
+  security: errorBoundary(true),
   aiLogging: true,
   cfAccountId: true,
   deployUrl: true,

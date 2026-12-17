@@ -180,13 +180,20 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
 
       <ProjectZeroTrustSection projectId={project.id} zeroTrust={zeroTrust} />
 
-      {security && (
-        <ProjectSecuritySection
-          projectId={project.id}
-          security={security}
-          gate={zeroTrust.gate}
-          tz={tz}
-        />
+      {!security.ok ? (
+        <SectionStack id="security">
+          <h2>Security</h2>
+          <p role="status">Security details are unavailable.</p>
+        </SectionStack>
+      ) : (
+        security.value && (
+          <ProjectSecuritySection
+            projectId={project.id}
+            security={security.value}
+            gate={zeroTrust.gate}
+            tz={tz}
+          />
+        )
       )}
 
       <ProjectTeamSection

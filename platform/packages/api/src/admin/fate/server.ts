@@ -207,6 +207,7 @@ export const Root = {
 
 export const fateServer = createFateServer({
   // The largest nested list is the ten projects on the dashboard.
+  fieldErrors: true,
   maxOperations: 32,
   maxPageSize: 32,
   complexity: { depth: 8, breadth: 256, complexity: 1000 },

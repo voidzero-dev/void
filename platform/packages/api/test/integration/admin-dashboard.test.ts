@@ -19,6 +19,8 @@ import {
   deploymentDetailRequest,
   userSuggestionsRequest,
 } from '../../src/admin/fate/views.ts';
+// oxlint-disable-next-line import/no-namespace -- Simulate an unavailable optional project section.
+import * as securityData from '../../src/admin/security-data.ts';
 import { PLAN_AI_LOGGING_SETTING } from '../../src/ai-logging-policy.ts';
 import { setProjectAiLogging } from '../../src/ai-logging.ts';
 import { createResource, respondToProjectInvitation } from '../../src/db.ts';
@@ -457,6 +459,31 @@ describe('auth middleware', () => {
     expect(navigation.headers.get('Vary')).toBe('X-VoidPages');
     expect(navigation.headers.get('Cache-Control')).toBe('private, no-store');
     expect((await navigation.json<{ component: string }>()).component).toBe('users');
+  });
+
+  test('keeps the project usable if only its security section fails', async () => {
+    const admin = await createTestUser(
+      env.db,
+      'project-admin',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const project = await createTestProject(env.db, admin.id, 'partial-project');
+    const path = `/admin/projects/${project.id}`;
+    const security = vi
+      .spyOn(securityData, 'loadProjectSecurity')
+      .mockRejectedValue(new Error('internal failure'));
+    const response = await req(path, admin.adminJwt);
+    const html = await response.text();
+    expect(response.status).toBe(200);
+    expect(visibleMarkup(html)).toContain(project.slug);
+    expect(visibleMarkup(html)).toContain('Security details are unavailable.');
+    expect(html).not.toContain('internal failure');
+    expect(security).toHaveBeenCalledTimes(1);
+    await req('/admin/fate', admin.adminJwt, fateQuery('projectDetail', path, ['id', 'project']));
+    expect(security).toHaveBeenCalledTimes(1);
   });
 
   test('keeps runtime-log client fields when navigating away and back', async () => {
