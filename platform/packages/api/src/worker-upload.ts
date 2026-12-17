@@ -9,6 +9,8 @@
  * overlaps the send instead of adding up module by module.
  */
 import { createHash } from 'node:crypto';
+import { readBytes, within } from '@void/deploy-core/async';
+import { InvocationBudget } from './invocation-budget.ts';
 
 /** One Worker module, opened only when its bytes are needed. */
 export type WorkerModule = Readonly<{
@@ -55,23 +57,21 @@ export const DURABLE_OBJECT_UPLOAD_OUT_OF_TIME =
   'The deployment ran out of time before the custom Durable Object upload could start. Deploy again.';
 
 /**
- * When an upload must end (epoch ms): `WORKER_UPLOAD_BUDGET_MS` from now, or
- * `runDeadline`, the end of the deployment run, if that comes first. Throws
- * `outOfTime` when the run leaves less than one attempt, rather than start an
- * upload that cannot finish.
+ * The time an upload may take: `WORKER_UPLOAD_BUDGET_MS`, or what is left of
+ * `run`, the deployment run, if that is less. Throws `outOfTime` when the run
+ * leaves less than one attempt, rather than start an upload that cannot finish.
  */
-export function workerUploadDeadline(
-  runDeadline: number | undefined,
+export function workerUploadBudget(
+  run: InvocationBudget | undefined,
   outOfTime = WORKER_UPLOAD_OUT_OF_TIME,
-): number {
-  const now = Date.now();
-  if (runDeadline === undefined) {
-    return now + WORKER_UPLOAD_BUDGET_MS;
+): InvocationBudget {
+  if (run === undefined) {
+    return new InvocationBudget(WORKER_UPLOAD_BUDGET_MS);
   }
-  if (runDeadline - now < WORKER_UPLOAD_MIN_ATTEMPT_MS) {
+  if (run.remainingMs() < WORKER_UPLOAD_MIN_ATTEMPT_MS) {
     throw new Error(outOfTime);
   }
-  return Math.min(now + WORKER_UPLOAD_BUDGET_MS, runDeadline);
+  return run.share(WORKER_UPLOAD_BUDGET_MS);
 }
 
 /**
@@ -82,33 +82,30 @@ export function workerUploadDeadline(
  */
 export const DURABLE_SNAPSHOT_BUDGET_MS = 240_000;
 
-/** When a release snapshot must end (epoch ms), and the error it then fails with. */
-export type SnapshotLimit = Readonly<{ deadline: number; timeout: Error }>;
-
 /**
- * When the release snapshot must end (epoch ms), and the error that ends it:
- * `DURABLE_SNAPSHOT_BUDGET_MS` from now, or, in a deployment run, early enough
+ * The time the release snapshot may take, and the error that ends it:
+ * `DURABLE_SNAPSHOT_BUDGET_MS`, or, in a deployment run, until early enough
  * to leave the Worker upload one attempt (`WORKER_UPLOAD_MIN_ATTEMPT_MS`). A
  * snapshot that finishes therefore never leaves the upload too little time to start.
  */
-export function durableSnapshotDeadline(runDeadline: number | undefined): SnapshotLimit {
-  const budgetEndsAt = Date.now() + DURABLE_SNAPSHOT_BUDGET_MS;
-  const runEndsAt =
-    runDeadline === undefined ? Infinity : runDeadline - WORKER_UPLOAD_MIN_ATTEMPT_MS;
-  if (runEndsAt < budgetEndsAt) {
-    return {
-      deadline: runEndsAt,
-      timeout: new Error(
-        'The deployment reached its time limit while saving the release snapshot. Deploy again.',
-      ),
-    };
+export function durableSnapshotBudget(run: InvocationBudget | undefined): InvocationBudget {
+  const runLeftMs = run === undefined ? Infinity : run.remainingMs() - WORKER_UPLOAD_MIN_ATTEMPT_MS;
+  if (run !== undefined && runLeftMs < DURABLE_SNAPSHOT_BUDGET_MS) {
+    return run.share(
+      runLeftMs,
+      () =>
+        new Error(
+          'The deployment reached its time limit while saving the release snapshot. Deploy again.',
+        ),
+    );
   }
-  return {
-    deadline: budgetEndsAt,
-    timeout: new Error(
-      `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
-    ),
-  };
+  return new InvocationBudget(DURABLE_SNAPSHOT_BUDGET_MS, {
+    parent: run,
+    reason: () =>
+      new Error(
+        `Saving the release snapshot did not finish within ${DURABLE_SNAPSHOT_BUDGET_MS / 60_000} minutes. Deploy again.`,
+      ),
+  });
 }
 
 /** How far a tracked stream has got. Counts and times only. */
@@ -264,18 +261,11 @@ export async function getR2Object(
   if (!signal) {
     return pending;
   }
-  let stop = noop;
-  const aborted = new Promise<never>((_resolve, reject) => {
-    stop = () => reject(signal.reason);
-    signal.addEventListener('abort', stop, { once: true });
-  });
   try {
-    return await Promise.race([pending, aborted]);
+    return await within(signal, () => pending);
   } catch (error) {
     pending.then((late) => late?.body.cancel()).catch(noop);
     throw error;
-  } finally {
-    signal.removeEventListener('abort', stop);
   }
 }
 
@@ -293,13 +283,11 @@ export async function readR2Bytes(
   if (!object) {
     return null;
   }
-  const bytes = new Uint8Array(object.size);
-  let offset = 0;
-  await consumeStream(object.body as ReadableStream<Uint8Array>, signal, (chunk) => {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, {
+    limit: object.size,
+    signal,
   });
-  if (offset !== bytes.length) {
+  if (bytes.length !== object.size) {
     throw new Error(`The R2 object ${key} ended before its recorded size.`);
   }
   return bytes;
@@ -341,26 +329,6 @@ export async function consumeStream(
     signal?.removeEventListener('abort', cancel);
     reader.releaseLock();
   }
-}
-
-/** The bytes of `stream` to its end. Once `signal` aborts, the stream is cancelled. */
-export async function readStreamBytes(
-  stream: ReadableStream<Uint8Array>,
-  signal: AbortSignal | undefined,
-): Promise<Uint8Array> {
-  const chunks: Array<Uint8Array> = [];
-  let size = 0;
-  await consumeStream(stream, signal, (chunk) => {
-    chunks.push(chunk);
-    size += chunk.byteLength;
-  });
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return bytes;
 }
 
 /**
@@ -638,52 +606,73 @@ export type UploadWatchdog = Readonly<{
 /**
  * Abort an upload that stops moving, rather than one that is merely large.
  * While the body is sent, the signal aborts `idleMs` after the last chunk;
- * once it has been sent, `responseMs` after its end; and in any case at
- * `deadline` (epoch ms). One timer is re-armed for the nearest of these.
+ * once it has been sent, `responseMs` after its end; and in any case once
+ * `deadline` aborts, or `sendBy` aborts before the body has been sent.
  * Progress is counted per chunk, so a single chunk that takes longer than
  * `idleMs` to send looks idle; storage chunks are small enough for this.
  */
 export function uploadWatchdog(
   progress: () => UploadProgress,
-  /** `deadline` may move later while the upload runs; it is read at each check. */
-  limits: Readonly<{ idleMs: number; responseMs: number; deadline: number | (() => number) }>,
+  limits: Readonly<{
+    idleMs: number;
+    responseMs: number;
+    deadline: AbortSignal;
+    sendBy?: AbortSignal | undefined;
+  }>,
 ): UploadWatchdog {
   const controller = new AbortController();
   let fired: UploadTimeout | undefined;
   let stalledOn: UploadStall | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const fire = (kind: UploadTimeout) => {
+    dispose();
+    fired = kind;
+    controller.abort(new DOMException(`The upload reached its ${kind} limit.`, 'TimeoutError'));
+  };
+  const onDeadline = () => fire('deadline');
+  const onSendBy = () => {
+    if (!progress().done) {
+      fire('deadline');
+    }
+  };
   const check = () => {
     timer = undefined;
     const state = progress();
-    let kind: UploadTimeout = 'deadline';
-    let at = typeof limits.deadline === 'function' ? limits.deadline() : limits.deadline;
-    const limit: [UploadTimeout, number] =
+    const [kind, at]: [UploadTimeout, number] =
       state.done && state.doneAt !== undefined
         ? ['response', state.doneAt + limits.responseMs]
         : ['idle', state.lastProgressAt + limits.idleMs];
-    if (limit[1] < at) {
-      [kind, at] = limit;
-    }
     const now = Date.now();
     if (at > now) {
       timer = setTimeout(check, at - now);
       return;
     }
-    fired = kind;
     if (kind === 'idle') {
       stalledOn = state.pulling ? 'storage' : 'cloudflare';
     }
-    controller.abort(new DOMException(`The upload reached its ${kind} limit.`, 'TimeoutError'));
+    fire(kind);
   };
-  check();
+  const dispose = () => {
+    clearTimeout(timer);
+    timer = undefined;
+    limits.deadline.removeEventListener('abort', onDeadline);
+    limits.sendBy?.removeEventListener('abort', onSendBy);
+  };
+  if (limits.deadline.aborted) {
+    onDeadline();
+  } else if (limits.sendBy?.aborted) {
+    onSendBy();
+  }
+  if (!fired) {
+    limits.deadline.addEventListener('abort', onDeadline, { once: true });
+    limits.sendBy?.addEventListener('abort', onSendBy, { once: true });
+    check();
+  }
   return {
     signal: controller.signal,
     fired: () => fired,
     stalledOn: () => stalledOn,
-    dispose() {
-      clearTimeout(timer);
-      timer = undefined;
-    },
+    dispose,
   };
 }
 

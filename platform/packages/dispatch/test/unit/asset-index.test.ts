@@ -259,7 +259,7 @@ describe('static deployment with a sharded index', () => {
     expect(kvReads).toEqual([]);
   });
 
-  it('still serves a legacy deployment, reading its map on every request', async () => {
+  it('still serves a legacy deployment, reading its map once per isolate', async () => {
     const store = createAssetStore();
     const id = deploymentId('legacy');
     writeLegacyDeployment(store, PROJECT, id, SITE);
@@ -270,7 +270,7 @@ describe('static deployment with a sharded index', () => {
       expect(response.status).toBe(200);
       expect(await response.text()).toBe(SITE['/about.html']);
     }
-    expect(kvReads.map((read) => read.key)).toEqual([`manifest:${id}`, `manifest:${id}`]);
+    expect(kvReads.map((read) => read.key)).toEqual([`manifest:${id}`]);
     expect(r2Reads.map((read) => [read.key, read.range])).toEqual([
       [`assets/${PROJECT}/${fakeAssetHash(SITE['/about.html'])}`, undefined],
       [`assets/${PROJECT}/${fakeAssetHash(SITE['/about.html'])}`, undefined],

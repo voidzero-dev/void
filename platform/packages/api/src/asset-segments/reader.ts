@@ -3,7 +3,8 @@
  * asset bytes goes through here: the Worker asset upload, the Durable Object
  * host restore, approved-asset checks, the security scan input.
  */
-import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
+import { mapPool } from '@void/deploy-core/async';
+import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { StaticAssetDisappearedError } from '../deploy/serving-assets.ts';
 import { consumeStream, getR2Object } from '../worker-upload.ts';
 
@@ -62,7 +63,7 @@ export function mergeAssetRanges(
 
 /**
  * Read the bytes of `hashes`, one ranged GET per merged range,
- * `R2_CONCURRENCY` at a time. Each result is a view of its range's buffer.
+ * `R2_CALLS_AWAITING_HEADERS` at a time. Each result is a view of its range's buffer.
  */
 export async function readAssetBytes(
   bucket: Pick<R2Bucket, 'get'>,
@@ -72,9 +73,8 @@ export async function readAssetBytes(
 ): Promise<Map<string, Uint8Array>> {
   const bytes = new Map<string, Uint8Array>();
   const ranges = mergeAssetRanges(locations, hashes);
-  await uploadPool(
+  await mapPool(
     ranges,
-    R2_CONCURRENCY,
     async (range, _index, reads) => {
       const length = range.end - range.offset;
       const buffer = new Uint8Array(length);
@@ -98,7 +98,7 @@ export async function readAssetBytes(
         bytes.set(hash, buffer.subarray(offset - range.offset, offset - range.offset + size));
       }
     },
-    signal,
+    { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
   );
   return bytes;
 }

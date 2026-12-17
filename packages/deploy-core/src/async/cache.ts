@@ -1,9 +1,15 @@
 /** Size and freshness bounds for an {@link isolateCache}. */
-export type IsolateCacheBounds = {
+export type IsolateCacheBounds<V> = {
   /** Most entries kept; the least recently used goes first. */
   max: number;
   /** How long an entry stays fresh. Without it an entry stays until evicted. */
   ttlMs?: number | undefined;
+  /**
+   * A second budget, such as memory: kept entries' `of(value)` together stay
+   * within `max`. A value heavier than `max` on its own is returned but not
+   * kept, so `of` returning Infinity keeps a value out of the cache.
+   */
+  weight?: { of: (value: V) => number; max: number } | undefined;
 };
 
 /** A per-isolate cache of loaded values. */
@@ -25,8 +31,13 @@ export type IsolateCache<K, V> = {
  * (https://developers.cloudflare.com/workers/observability/errors/#cannot-perform-io-on-behalf-of-a-different-request).
  * Values must not hold request-bound I/O objects such as a Response or stream.
  */
-export function isolateCache<K, V>(bounds: IsolateCacheBounds): IsolateCache<K, V> {
-  const entries = new Map<K, { value: V; expires: number }>();
+export function isolateCache<K, V>(bounds: IsolateCacheBounds<V>): IsolateCache<K, V> {
+  const entries = new Map<K, { value: V; expires: number; weight: number }>();
+  let held = 0;
+  const forget = (key: K) => {
+    held -= entries.get(key)?.weight ?? 0;
+    entries.delete(key);
+  };
   return {
     async get(key, load) {
       const entry = entries.get(key);
@@ -37,19 +48,26 @@ export function isolateCache<K, V>(bounds: IsolateCacheBounds): IsolateCache<K, 
         return entry.value;
       }
       const value = await load();
-      entries.delete(key);
-      entries.set(key, { value, expires: Date.now() + (bounds.ttlMs ?? Number.POSITIVE_INFINITY) });
+      forget(key);
+      const weight = bounds.weight ? bounds.weight.of(value) : 0;
+      if (bounds.weight && !(weight <= bounds.weight.max)) {
+        return value;
+      }
+      entries.set(key, {
+        value,
+        weight,
+        expires: Date.now() + (bounds.ttlMs ?? Number.POSITIVE_INFINITY),
+      });
+      held += weight;
       for (const oldest of entries.keys()) {
-        if (entries.size <= bounds.max) {
+        if (entries.size <= bounds.max && (!bounds.weight || held <= bounds.weight.max)) {
           break;
         }
-        entries.delete(oldest);
+        forget(oldest);
       }
       return value;
     },
-    delete(key) {
-      entries.delete(key);
-    },
+    delete: forget,
   };
 }
 

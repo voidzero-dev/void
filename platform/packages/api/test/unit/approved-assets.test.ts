@@ -4,6 +4,7 @@ import {
   APPROVED_ASSETS_OUT_OF_TIME,
   verifyApprovedAssets,
 } from '../../src/deploy/approved-assets.ts';
+import { InvocationBudget } from '../../src/invocation-budget.ts';
 
 /** Each asset alone in its own object, as uploads from older CLIs are stored. */
 function legacyLocations(...assets: Array<[string, number]>): Map<string, AssetLocation> {
@@ -23,7 +24,7 @@ describe('verifyApprovedAssets', () => {
           '/b.html': { hash: 'b'.repeat(32), size: 1 },
         },
         locations: legacyLocations(['a'.repeat(32), 1], ['b'.repeat(32), 1]),
-        deadline: Date.now() + 20,
+        budget: new InvocationBudget(20),
       }),
     ).rejects.toThrow(APPROVED_ASSETS_OUT_OF_TIME);
     expect(get).toHaveBeenCalledTimes(2);
@@ -43,7 +44,7 @@ describe('verifyApprovedAssets', () => {
       },
       locations: legacyLocations(['a'.repeat(32), 1], ['b'.repeat(32), 1]),
       // Far enough that only a pool still waiting on the hung read reaches it.
-      deadline: Date.now() + 50,
+      budget: new InvocationBudget(50),
     });
     await expect(verified).rejects.toEqual(new Error('Approved asset is missing.'));
     expect(get).toHaveBeenCalledTimes(2);
@@ -68,7 +69,7 @@ describe('verifyApprovedAssets', () => {
         bucket: { get } as unknown as R2Bucket,
         manifest: { '/a.html': { hash: 'a'.repeat(32), size: 2 } },
         locations: legacyLocations(['a'.repeat(32), 2]),
-        deadline: Date.now() + 20,
+        budget: new InvocationBudget(20),
       }),
     ).rejects.toThrow(APPROVED_ASSETS_OUT_OF_TIME);
     expect(canceled).toHaveLength(1);

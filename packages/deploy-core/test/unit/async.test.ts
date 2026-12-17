@@ -66,6 +66,25 @@ describe('deadline', () => {
     expect(signal.reason).toMatchObject({ name: 'TimeoutError' });
   });
 
+  it('runs on setTimeout, so fake timers drive it, and clears its timer when the parent aborts', () => {
+    vi.useFakeTimers();
+    try {
+      const signal = deadline(1000);
+      vi.advanceTimersByTime(999);
+      expect(signal.aborted).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(signal.reason).toMatchObject({ name: 'TimeoutError' });
+
+      const parent = new AbortController();
+      deadline(60_000, { parent: parent.signal });
+      expect(vi.getTimerCount()).toBe(1);
+      parent.abort(new Error('done'));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('follows its parent', () => {
     const parent = new AbortController();
     const signal = deadline(60_000, { parent: parent.signal });
@@ -394,6 +413,31 @@ describe('isolateCache', () => {
     } finally {
       now.mockRestore();
     }
+  });
+});
+
+describe('isolateCache weight', () => {
+  it('keeps total weight within its budget and never keeps a value heavier than it', async () => {
+    const cache = isolateCache<string, number>({
+      max: 10,
+      weight: { of: (size) => size, max: 10 },
+    });
+    const load = vi.fn(async (size: number) => size);
+    await cache.get('a', () => load(6));
+    await cache.get('b', () => load(3));
+    // c pushes the total to 13, so a, the least recently used, goes.
+    await cache.get('c', () => load(4));
+    await cache.get('b', () => load(3));
+    await cache.get('c', () => load(4));
+    expect(load).toHaveBeenCalledTimes(3);
+    await cache.get('a', () => load(6));
+    expect(load).toHaveBeenCalledTimes(4);
+
+    expect(await cache.get('huge', () => load(11))).toBe(11);
+    expect(await cache.get('huge', () => load(11))).toBe(11);
+    expect(load).toHaveBeenCalledTimes(6);
+    await cache.get('missing', async () => Number.POSITIVE_INFINITY);
+    expect(await cache.get('missing', async () => 1)).toBe(1);
   });
 });
 

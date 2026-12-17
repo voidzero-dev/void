@@ -513,7 +513,7 @@ export async function runDeploymentPipeline(input: {
           bucket: context.env.STATIC_ASSETS_R2,
           locations: admission.locations,
           manifest: incomingAssetManifest,
-          deadline: execution?.deadline,
+          budget: execution?.budget.uploads,
         });
         if (!verified) {
           emit({
@@ -741,7 +741,7 @@ export async function runDeploymentPipeline(input: {
           // serving manifest under `manifest:{deploymentId}` and the
           // routing entry under `project.slug`.
           return await publishStaticDeployment({
-            deadline: execution?.deadline,
+            budget: execution?.budget.uploads,
             get currentStep() {
               return currentStep;
             },
@@ -872,7 +872,7 @@ export async function runDeploymentPipeline(input: {
           set workerUploaded(value: boolean) {
             workerUploaded = value;
           },
-          deadline: execution?.deadline,
+          budget: execution?.budget.uploads,
         });
         const workerBindings = uploadDeploymentWorkerResult.workerBindings;
         const assetConfig = uploadDeploymentWorkerResult.assetConfig;
@@ -903,7 +903,7 @@ export async function runDeploymentPipeline(input: {
           workerName,
           actor,
           planLimits,
-          deadline: execution?.deadline,
+          budget: execution?.budget.uploads,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
 
@@ -989,7 +989,7 @@ export async function runDeploymentPipeline(input: {
           originalSources,
           migrationsApplied,
           finishOrphanSweep,
-          deadline: execution?.deadline,
+          budget: execution?.budget,
         });
       } catch (err) {
         return await recoverFailedDeployment({
@@ -1030,7 +1030,7 @@ export async function runDeploymentPipeline(input: {
           owner,
           securityScanModules: workerFiles,
           securityScanOriginalSources: originalSources,
-          runDeadline: execution?.deadline,
+          cutover: execution?.budget.cutover,
         });
       }
     } catch (err) {

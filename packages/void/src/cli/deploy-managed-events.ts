@@ -29,6 +29,7 @@ import { uploadAssetsToR2 } from './direct-r2-upload.ts';
 import type { DirectR2PutItem } from './direct-r2-upload.ts';
 import type { GitDeployMetadata } from './git-metadata.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './headers.ts';
+import { catchInterrupt } from './interrupt.ts';
 import type { CliLogger } from './log-file.ts';
 import { formatCount, formatWait, highlightCommands } from './output.ts';
 import type { AssetManifestEntry } from './package.ts';
@@ -256,7 +257,8 @@ export async function streamDeployEvents(
     process.exit(130);
   };
 
-  process.once('SIGINT', onSigint);
+  using interrupt = catchInterrupt();
+  interrupt.signal.addEventListener('abort', onSigint);
 
   try {
     for await (const event of events) {
@@ -390,7 +392,6 @@ export async function streamDeployEvents(
     throw formatStreamDeployError(err, deploymentId, cliLog?.path ?? null);
   } finally {
     clearInterval(silenceCheck);
-    process.removeListener('SIGINT', onSigint);
   }
 
   cliLog?.warn('stream_no_terminal_event', { deploymentId });

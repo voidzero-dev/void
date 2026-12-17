@@ -273,6 +273,39 @@ describe('uploadAssetsToR2', () => {
     expect(maxInFlight).toBe(3);
   });
 
+  it('cancels the other open PUTs when one fails', async () => {
+    const siblingSignals: Array<AbortSignal | null | undefined> = [];
+    const fetchMock = vi.fn().mockImplementation((url: string, init: RequestInit) => {
+      if (url === 'https://r2/h-bad') {
+        return Promise.resolve(new Response('SignatureMismatch', { status: 403 }));
+      }
+      const signal = init.signal;
+      siblingSignals.push(signal);
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(new Response(null, { status: 200 })), 200);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(signal.reason);
+        });
+      });
+    });
+    const items = [makeItem('/slow.js', 'h-slow'), makeItem('/bad.js', 'h-bad')];
+    const onAfterPut = vi.fn();
+
+    await expect(uploadAssetsToR2(items, cliLog, fetchMock, onAfterPut)).rejects.toMatchObject({
+      name: 'DirectR2PutError',
+      status: 403,
+      path: '/bad.js',
+    });
+
+    expect(siblingSignals).toHaveLength(1);
+    expect(siblingSignals[0]?.aborted).toBe(true);
+    // The cancelled PUT neither retries nor reports itself uploaded.
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onAfterPut).not.toHaveBeenCalled();
+    expect(items[0].body).toBeDefined();
+  });
+
   it('returns immediately when items is empty', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     await uploadAssetsToR2([], cliLog, fetchMock);

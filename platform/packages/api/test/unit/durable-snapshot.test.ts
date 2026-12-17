@@ -1,8 +1,8 @@
+import { sha256Hex } from '@void/deploy-core/async';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import {
   putDurableSnapshotModule,
   putDurableSnapshotObject,
-  snapshotDigest,
 } from '../../src/provisioning/durable-snapshot.ts';
 import { r2WorkerModule } from '../../src/worker-upload.ts';
 const value = new TextEncoder().encode('immutable release');
@@ -46,7 +46,7 @@ it('accepts a landed write whose acknowledgement was lost without writing it aga
 });
 
 it('retries a failed write only after confirming that the object is absent', async () => {
-  const digest = await snapshotDigest(value);
+  const digest = await sha256Hex(value);
   vi.useFakeTimers();
   const f = fixture();
   f.put.mockRejectedValueOnce(Error('put: internal error (10001)'));
@@ -77,7 +77,7 @@ it('does not retry when inspection fails after an ambiguous write', async () => 
 });
 
 it('bounds persistent failures after three inspected attempts', async () => {
-  const digest = await snapshotDigest(value);
+  const digest = await sha256Hex(value);
   vi.useFakeTimers();
   const f = fixture();
   f.put.mockRejectedValue(Error('put failed'));
@@ -91,7 +91,7 @@ it('bounds persistent failures after three inspected attempts', async () => {
 });
 
 it('stops without retrying when a streamed module fails its integrity check', async () => {
-  const digest = await snapshotDigest(value);
+  const digest = await sha256Hex(value);
   const source = {
     get: async () => ({ body: new Blob(['changed']).stream() }),
   } as unknown as Pick<R2Bucket, 'get'>;
@@ -132,7 +132,7 @@ it('accepts an identical existing object after its conditional write is rejected
 });
 
 it('stops waiting for a module write when the snapshot is aborted, and ends its body', async () => {
-  const digest = await snapshotDigest(value);
+  const digest = await sha256Hex(value);
   const module = {
     name: 'index.js',
     type: 'application/javascript+module',

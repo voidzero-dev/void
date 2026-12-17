@@ -1,7 +1,17 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { precompressAssets } from '../../src/precompress-assets.ts';
@@ -72,6 +82,34 @@ describe('precompressAssets', () => {
     expect(existsSync(output)).toBe(false);
     expect(readFileSync(join(dir, 'small.js.gz'), 'utf8')).toBe('authored');
   });
+
+  // chmod cannot make a file unreadable on Windows or to root.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'stops compressing once a file fails, before it rejects',
+    async () => {
+      const dir = tempDir();
+      const output = tempDir();
+      // Root entries are listed before nested ones, so the unreadable file fails early.
+      writeFileSync(join(dir, 'broken.js'), 'x'.repeat(4096));
+      chmodSync(join(dir, 'broken.js'), 0o000);
+      mkdirSync(join(dir, 'nested'));
+      for (let i = 0; i < 100; i++) {
+        writeFileSync(
+          join(dir, 'nested', `${i}.js`),
+          Array.from({ length: 1000 }, (_, row) => `export const v${row} = ${row * i};`).join('\n'),
+        );
+      }
+      const written = () =>
+        existsSync(output) ? readdirSync(output, { recursive: true }).length : 0;
+
+      await expect(precompressAssets(dir, output)).rejects.toMatchObject({ code: 'EACCES' });
+      const atRejection = written();
+      await delay(1000);
+
+      // Nothing keeps writing into the output after the build has moved on.
+      expect(written()).toBe(atRejection);
+    },
+  );
 
   it('accepts a missing directory', async () => {
     await expect(precompressAssets(join(tempDir(), 'assets'), tempDir())).resolves.toBeUndefined();

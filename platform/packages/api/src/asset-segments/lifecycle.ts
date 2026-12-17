@@ -3,10 +3,11 @@
  * objects once per project, admitting a deployment's assets, and collecting
  * segments no protected deployment reads.
  */
+import { mapPool } from '@void/deploy-core/async';
 import { eq, sql } from 'drizzle-orm';
 import { persistedR2AssetSizes, findR2Assets } from '../asset-inventory.ts';
 import { R2_DELETE_BATCH } from '../assets.ts';
-import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import type { Db, DbOrTx } from '../db/client.ts';
 import { generateId } from '../id.ts';
 import type { DeployLogger } from '../observability/logger.ts';
@@ -188,12 +189,16 @@ export async function admitDeploymentAssets(
       verified.push(segment.id);
     }
   }
-  await uploadPool(segments, R2_CONCURRENCY, async ([key, segment]) => {
-    const object = await env.STATIC_ASSETS_R2.head(key);
-    if (object?.size === segment.size) {
-      verified.push(segment.id);
-    }
-  });
+  await mapPool(
+    segments,
+    async ([key, segment]) => {
+      const object = await env.STATIC_ASSETS_R2.head(key);
+      if (object?.size === segment.size) {
+        verified.push(segment.id);
+      }
+    },
+    { concurrency: R2_CALLS_AWAITING_HEADERS },
+  );
 
   return await db.transaction(async (tx) => {
     await lockProject(tx, projectId);

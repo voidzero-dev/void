@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { R2_CONCURRENCY } from '../../src/concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../../src/concurrency.ts';
 import { prepareDeploymentInput } from '../../src/deployment-execution.ts';
 
 type Put = { key: string; release: (error?: Error) => void };
@@ -126,7 +126,7 @@ describe('prepareDeploymentInput', () => {
 
   it('stages modules with bounded concurrency, in input order, and writes the receipt last', async () => {
     const r2 = new GatedR2();
-    const count = R2_CONCURRENCY * 3 + 1;
+    const count = R2_CALLS_AWAITING_HEADERS * 3 + 1;
     const modules = files(count);
     const staging = prepareDeploymentInput(
       r2 as unknown as R2Bucket,
@@ -137,14 +137,16 @@ describe('prepareDeploymentInput', () => {
     );
     // Keep the pool full, and release puts out of start order: newest first.
     for (let released = 0; released < count; released++) {
-      await waitFor(() => r2.pending.length === Math.min(R2_CONCURRENCY, count - released));
+      await waitFor(
+        () => r2.pending.length === Math.min(R2_CALLS_AWAITING_HEADERS, count - released),
+      );
       expect(r2.started.some((key) => key.includes('/receipt'))).toBe(false);
       r2.pending.pop()!.release();
     }
     expect(await r2.releaseNext()).toMatch(/receipt-void-platform-worker$/);
     const { input, prefix, digest } = await staging;
 
-    expect(r2.maxInFlight).toBe(R2_CONCURRENCY);
+    expect(r2.maxInFlight).toBe(R2_CALLS_AWAITING_HEADERS);
     expect(r2.started).toHaveLength(count + 1);
     expect(r2.started.at(-1)).toBe(`${prefix}receipt-void-platform-worker`);
     expect(input.body).not.toHaveProperty('workerFiles');
@@ -178,7 +180,7 @@ describe('prepareDeploymentInput', () => {
 
   it('rejects on the first failed put, starts no further puts, and cleans up after in-flight puts settle', async () => {
     const r2 = new GatedR2();
-    const count = R2_CONCURRENCY * 4;
+    const count = R2_CALLS_AWAITING_HEADERS * 4;
     const staging = prepareDeploymentInput(
       r2 as unknown as R2Bucket,
       'prj_test',
@@ -190,12 +192,12 @@ describe('prepareDeploymentInput', () => {
       () => null,
       (error: unknown) => error,
     );
-    await waitFor(() => r2.pending.length === R2_CONCURRENCY);
+    await waitFor(() => r2.pending.length === R2_CALLS_AWAITING_HEADERS);
     await r2.releaseNext();
-    await waitFor(() => r2.pending.length === R2_CONCURRENCY);
+    await waitFor(() => r2.pending.length === R2_CALLS_AWAITING_HEADERS);
     await r2.releaseNext(new Error('R2 put failed'));
     const startedAtFailure = r2.started.length;
-    expect(startedAtFailure).toBe(R2_CONCURRENCY + 1);
+    expect(startedAtFailure).toBe(R2_CALLS_AWAITING_HEADERS + 1);
     // Settle the puts that were already running when the failure happened.
     while (r2.pending.length > 0) {
       r2.pending.shift()!.release();

@@ -5,6 +5,7 @@
  * shards dispatch reads are derived from it, and a Durable Object snapshot
  * binds the digest.
  */
+import { mapPool } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import {
   assetIndexShardCount,
@@ -14,7 +15,6 @@ import {
   readAssetIndexHeader,
 } from '../asset-index-records.ts';
 import type { AssetIndexShardFile } from '../asset-index-records.ts';
-import { uploadPool } from '../concurrency.ts';
 import type { DbOrTx } from '../db/client.ts';
 import { StaticAssetDisappearedError } from '../deploy/serving-assets.ts';
 import { deployments } from '../schema.ts';
@@ -159,7 +159,9 @@ export async function publishDeploymentAssetIndex(
     httpMetadata: { contentType: 'application/json' },
   });
   const [header, ...shards] = assetIndexKvEntries(deploymentId, index);
-  await uploadPool(shards, KV_WRITE_CONCURRENCY, ([key, value]) => env.ROUTING.put(key, value));
+  await mapPool(shards, ([key, value]) => env.ROUTING.put(key, value), {
+    concurrency: KV_WRITE_CONCURRENCY,
+  });
   await env.ROUTING.put(header[0], header[1]);
   let bytesTotal = 0;
   for (const file of index.files) {
@@ -179,7 +181,9 @@ export async function republishAssetIndexKv(
   index: DeploymentAssetIndex,
 ): Promise<void> {
   const [header, ...shards] = assetIndexKvEntries(deploymentId, index);
-  await uploadPool(shards, KV_WRITE_CONCURRENCY, ([key, value]) => routing.put(key, value));
+  await mapPool(shards, ([key, value]) => routing.put(key, value), {
+    concurrency: KV_WRITE_CONCURRENCY,
+  });
   await routing.put(header[0], header[1]);
 }
 
@@ -197,12 +201,12 @@ export async function deleteDeploymentAssetIndex(
     await env.ROUTING.get(assetManifestKey(deploymentId), 'json').catch(() => null),
   );
   if (header) {
-    await uploadPool(
+    await mapPool(
       Array.from({ length: header.shards }, (_, number) =>
         assetIndexShardKey(deploymentId, number),
       ),
-      KV_WRITE_CONCURRENCY,
       (key) => env.ROUTING.delete(key),
+      { concurrency: KV_WRITE_CONCURRENCY },
     );
   }
   await env.ROUTING.delete(assetManifestKey(deploymentId));

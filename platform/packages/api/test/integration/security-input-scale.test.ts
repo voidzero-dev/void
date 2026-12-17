@@ -1,13 +1,13 @@
 /**
  * The scan input of a Worker with many modules: a real app deploys 1,303, about half of
- * them source maps. Reads and copies run `R2_CONCURRENCY` at a time, keep the snapshot in
+ * them source maps. Reads and copies run `R2_CALLS_AWAITING_HEADERS` at a time, keep the snapshot in
  * module order, and stop when the caller's deadline passes. A large app's first review
  * runs in batches until nothing is left.
  */
 import { setTimeout as sleep } from 'node:timers/promises';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { R2_CONCURRENCY } from '../../src/concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../../src/concurrency.ts';
 import { deployments, securityScans } from '../../src/schema.ts';
 import { securityScanInputPrefix } from '../../src/security/enqueue.ts';
 import { ingestSecurityScanResult } from '../../src/security/ingest.ts';
@@ -196,7 +196,7 @@ describe('scan input of maps built without their text', () => {
 });
 
 describe('scan input of a Worker with many modules', () => {
-  it(`copies ${MODULE_COUNT} modules ${R2_CONCURRENCY} at a time, in module order`, async () => {
+  it(`copies ${MODULE_COUNT} modules ${R2_CALLS_AWAITING_HEADERS} at a time, in module order`, async () => {
     const modules = manyModules(MODULE_COUNT);
     const { projectId, deploymentId } = await stagedScan(modules);
     const { bucket, stats } = trackedR2(env.STATIC_ASSETS_R2, 1);
@@ -204,7 +204,7 @@ describe('scan input of a Worker with many modules', () => {
 
     expect(await prepareSecurityScanInput(scanEnv, env.db, 'ss_many', 1)).not.toBeNull();
 
-    expect(stats.peak).toBe(R2_CONCURRENCY);
+    expect(stats.peak).toBe(R2_CALLS_AWAITING_HEADERS);
     const snapshot = `security-scans/${projectId}/${deploymentId}/`;
     const stored = await env.STATIC_ASSETS_R2.get(`${snapshot}modules.json`);
     const listed = (JSON.parse(await stored!.text()) as { modules: Array<Record<string, unknown>> })

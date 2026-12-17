@@ -131,7 +131,8 @@ export function createAssetStoreEnv(
         ? stored.slice(options.range.offset, options.range.offset + options.range.length)
         : stored;
       return {
-        body,
+        // A stream, as R2 returns, which a `Response` and `readText` both take.
+        body: new Response(body).body,
         size: stored.length,
         httpEtag: '"r2-etag"',
         httpMetadata: {},

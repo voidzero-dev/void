@@ -2,13 +2,14 @@
  * A deployment's asset index: which files it has and where their bytes are.
  *
  * Deployments from before asset segments keep one path → hash map at
- * `manifest:{deploymentId}`, which can reach megabytes, so it is read and
- * parsed per request and never held. Newer deployments split the index into
- * KV shards (design doc 0107) whose keys never change, so parsed shards are
- * kept per isolate and a request parses at most the few shards its candidate
- * paths fall in.
+ * `manifest:{deploymentId}`, which can reach megabytes, so an isolate keeps
+ * only as many as fit a character budget. Newer deployments split the index
+ * into KV shards (design doc 0107) whose keys never change, so parsed shards
+ * are kept per isolate and a request parses at most the few shards its
+ * candidate paths fall in.
  */
 import { isolateCache } from '@void/deploy-core/async';
+import type { IsolateCache } from '@void/deploy-core/async';
 import {
   assetIndexShardKey,
   assetIndexShardOf,
@@ -69,15 +70,47 @@ export interface DeploymentAssetIndex {
 }
 
 /**
- * How each deployment stores its index: a shard count, or 'legacy' for the
- * single map, which is read per request and never held. Neither changes once
- * written, so only those are kept; a missing index is read again next time.
+ * What a deployment's `manifest:{id}` key holds: a sharded index's shard
+ * count, or a legacy map. Neither changes once routing points at it (an
+ * operator asset migration keeps a legacy map's files), so both are kept.
  */
-const assetIndexKinds = isolateCache<string, number | 'legacy'>({
-  max: ASSET_INDEX_HEADER_ENTRIES,
-});
-// Parsed shards by `${deploymentId}:${n}`.
-const assetIndexShards = isolateCache<string, AssetIndexShard>({ max: ASSET_INDEX_SHARD_ENTRIES });
+type AssetIndexHead =
+  | Readonly<{ shards: number }>
+  | Readonly<{ manifest: Record<string, string>; length: number }>;
+
+// A parsed legacy map takes about 1.7 bytes of heap per character of JSON
+// (around 100 bytes per asset), so legacy maps together keep at most this many
+// characters, about 28 MB of a 128 MB isolate.
+const LEGACY_MANIFEST_CACHE_CHARACTERS = 16 * 1024 * 1024;
+
+/** Per ROUTING binding, so each environment reads its own keys. */
+const assetIndexCaches = new WeakMap<
+  KVNamespace,
+  Readonly<{
+    heads: IsolateCache<string, AssetIndexHead>;
+    // Parsed shards by `${deploymentId}:${n}`.
+    shards: IsolateCache<string, AssetIndexShard>;
+  }>
+>();
+
+function assetIndexCachesFor(routing: KVNamespace) {
+  let caches = assetIndexCaches.get(routing);
+  if (!caches) {
+    caches = {
+      heads: isolateCache({
+        max: ASSET_INDEX_HEADER_ENTRIES,
+        ttlMs: ASSET_INDEX_SHARD_CACHE_TTL * 1000,
+        weight: {
+          of: (head) => ('length' in head ? head.length : 0),
+          max: LEGACY_MANIFEST_CACHE_CHARACTERS,
+        },
+      }),
+      shards: isolateCache({ max: ASSET_INDEX_SHARD_ENTRIES }),
+    };
+    assetIndexCaches.set(routing, caches);
+  }
+  return caches;
+}
 
 /** Thrown inside a cache load so a deployment without an index is not cached. */
 class MissingAssetIndex extends Error {}
@@ -126,6 +159,9 @@ async function readAssetIndexKey<T>(
     });
     return parse(raw);
   } catch (error) {
+    if (error instanceof MissingAssetIndex) {
+      throw error;
+    }
     console.error(
       JSON.stringify({
         event:
@@ -248,24 +284,26 @@ class ShardedAssetIndex implements DeploymentAssetIndex {
         if (this.#shards.has(index)) {
           return;
         }
-        const shard = await assetIndexShards.get(`${deploymentId}:${index}`, () =>
-          readAssetIndexKey(
-            this.#reader,
-            assetIndexShardKey(deploymentId, index),
-            ASSET_INDEX_SHARD_CACHE_TTL,
-            (raw) => {
-              // The header is written after every shard, so a missing shard is
-              // a storage failure, not a file the deployment lacks.
-              if (raw === null) {
-                throw new Error('Missing asset index shard');
-              }
-              const parsed = readAssetIndexShard(raw);
-              if (!parsed) {
-                throw new Error('Invalid persisted asset index shard');
-              }
-              return parsed;
-            },
-          ),
+        const shard = await assetIndexCachesFor(this.#reader.env.ROUTING).shards.get(
+          `${deploymentId}:${index}`,
+          () =>
+            readAssetIndexKey(
+              this.#reader,
+              assetIndexShardKey(deploymentId, index),
+              ASSET_INDEX_SHARD_CACHE_TTL,
+              (raw) => {
+                // The header is written after every shard, so a missing shard is
+                // a storage failure, not a file the deployment lacks.
+                if (raw === null) {
+                  throw new Error('Missing asset index shard');
+                }
+                const parsed = readAssetIndexShard(raw);
+                if (!parsed) {
+                  throw new Error('Invalid persisted asset index shard');
+                }
+                return parsed;
+              },
+            ),
         );
         this.#shards.set(index, shard);
       }),
@@ -296,45 +334,34 @@ export async function openDeploymentAssetIndex(
     startedAt: Date.now(),
     timeoutMs,
   };
-  let legacy: Record<string, string> | null = null;
-  const read = () =>
-    readAssetIndexKey(reader, assetManifestKey(deploymentId), cacheTtl, (raw) => {
-      if (raw === null) {
-        return null;
-      }
-      legacy = readServingAssetManifest(raw);
-      if (legacy) {
-        return 'legacy' as const;
-      }
-      const header = parseAssetIndexHeader(raw);
-      if (!header) {
-        throw new Error('Invalid persisted serving manifest');
-      }
-      return header.shards;
-    });
-  let kind: number | 'legacy';
+  let head: AssetIndexHead;
   try {
-    kind = await assetIndexKinds.get(deploymentId, async () => {
-      const found = await read();
-      if (found === null) {
-        throw new MissingAssetIndex();
-      }
-      return found;
-    });
+    head = await assetIndexCachesFor(env.ROUTING).heads.get(deploymentId, () =>
+      readAssetIndexKey(reader, assetManifestKey(deploymentId), cacheTtl, (raw) => {
+        // A missing key may be a write that has not reached this location yet.
+        if (raw === null) {
+          throw new MissingAssetIndex();
+        }
+        const manifest = readServingAssetManifest(raw);
+        if (manifest) {
+          return { manifest, length: raw.length };
+        }
+        const header = parseAssetIndexHeader(raw);
+        if (!header) {
+          throw new Error('Invalid persisted serving manifest');
+        }
+        return { shards: header.shards };
+      }),
+    );
   } catch (error) {
     if (error instanceof MissingAssetIndex) {
       return null;
     }
     throw error;
   }
-  if (kind !== 'legacy') {
-    return new ShardedAssetIndex(reader, kind);
-  }
-  // A cached 'legacy' reads its map again; a fresh read already holds it.
-  if (!legacy && (await read()) === null) {
-    return null;
-  }
-  return legacy ? new LegacyAssetIndex(legacy) : null;
+  return 'shards' in head
+    ? new ShardedAssetIndex(reader, head.shards)
+    : new LegacyAssetIndex(head.manifest);
 }
 
 function parseAssetIndexHeader(raw: string): AssetIndexHeader | null {

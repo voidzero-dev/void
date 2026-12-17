@@ -1,3 +1,4 @@
+import { mapPool } from '@void/deploy-core/async';
 import {
   sql as drizzleSql,
   and,
@@ -292,31 +293,32 @@ async function executeCleanupJob(
   }
 }
 
+/** Cleanup jobs run at once, by a deletion and by the scheduled retry runner. */
+const CLEANUP_JOBS_AT_ONCE = 5;
+
 async function runCleanupBatch(
   env: ApiEnv['Bindings'],
   jobs: ReadonlyArray<ProjectCleanupJobInput>,
 ): Promise<{ warnings: Array<string>; failed: Array<ProjectCleanupJobInput> }> {
   const warnings: Array<string> = [];
   const failed: Array<ProjectCleanupJobInput> = [];
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(5, jobs.length) }, async () => {
-      while (next < jobs.length) {
-        const job = jobs[next++];
-        // Left for the scheduled runner, which the caller's job record hands it to.
-        if (steppedCleanupJobKinds.has(job.kind)) {
-          failed.push(job);
-          continue;
-        }
-        try {
-          await executeCleanupJob(env, job);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          warnings.push(`Failed to delete ${job.target}: ${message}`);
-          failed.push(job);
-        }
+  await mapPool(
+    jobs,
+    async (job) => {
+      // Left for the scheduled runner, which the caller's job record hands it to.
+      if (steppedCleanupJobKinds.has(job.kind)) {
+        failed.push(job);
+        return;
       }
-    }),
+      try {
+        await executeCleanupJob(env, job);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        warnings.push(`Failed to delete ${job.target}: ${message}`);
+        failed.push(job);
+      }
+    },
+    { concurrency: CLEANUP_JOBS_AT_ONCE },
   );
   return { warnings, failed };
 }
@@ -1028,57 +1030,55 @@ export async function reconcileProjectCleanupJobs(
     .limit(1);
   due.push(...steps);
   let continues = false;
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(5, due.length) }, async () => {
-      while (next < due.length) {
-        const job = due[next++];
-        // A later invocation can observe the same due snapshot. Claim without
-        // holding a database transaction open across provider I/O.
-        const claimed = await db
-          .update(projectCleanupJobs)
-          .set({
-            attempts: drizzleSql`${projectCleanupJobs.attempts} + 1`,
-            next_attempt_at: new Date(Date.now() + 15 * 60_000).toISOString(),
-          })
-          .where(
-            and(
-              eq(projectCleanupJobs.target, job.target),
-              lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
-            ),
-          )
-          .returning({ target: projectCleanupJobs.target });
-        if (claimed.length === 0) {
-          continue;
-        }
-        try {
-          const unfinished = await executeCleanupJob(env, job);
-          if (unfinished) {
-            await db
-              .update(projectCleanupJobs)
-              .set({
-                payload: unfinished.payload,
-                last_error: null,
-                // The database clock, as the due query compares against.
-                next_attempt_at: drizzleSql`now() + make_interval(secs => ${unfinished.retryInSeconds})`,
-              })
-              .where(eq(projectCleanupJobs.target, job.target));
-            continues ||= unfinished.retryInSeconds === 0;
-            continue;
-          }
-          await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
-        } catch (error) {
-          const message = (error instanceof Error ? error.message : String(error))
-            .replaceAll(env.CF_API_TOKEN, '[redacted]')
-            .slice(0, 500);
+  await mapPool(
+    due,
+    async (job) => {
+      // A later invocation can observe the same due snapshot. Claim without
+      // holding a database transaction open across provider I/O.
+      const claimed = await db
+        .update(projectCleanupJobs)
+        .set({
+          attempts: drizzleSql`${projectCleanupJobs.attempts} + 1`,
+          next_attempt_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+        })
+        .where(
+          and(
+            eq(projectCleanupJobs.target, job.target),
+            lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
+          ),
+        )
+        .returning({ target: projectCleanupJobs.target });
+      if (claimed.length === 0) {
+        return;
+      }
+      try {
+        const unfinished = await executeCleanupJob(env, job);
+        if (unfinished) {
           await db
             .update(projectCleanupJobs)
-            .set({ last_error: message })
+            .set({
+              payload: unfinished.payload,
+              last_error: null,
+              // The database clock, as the due query compares against.
+              next_attempt_at: drizzleSql`now() + make_interval(secs => ${unfinished.retryInSeconds})`,
+            })
             .where(eq(projectCleanupJobs.target, job.target));
-          console.warn(`[project-cleanup] retry failed for ${job.target}: ${message}`);
+          continues ||= unfinished.retryInSeconds === 0;
+          return;
         }
+        await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
+      } catch (error) {
+        const message = (error instanceof Error ? error.message : String(error))
+          .replaceAll(env.CF_API_TOKEN, '[redacted]')
+          .slice(0, 500);
+        await db
+          .update(projectCleanupJobs)
+          .set({ last_error: message })
+          .where(eq(projectCleanupJobs.target, job.target));
+        console.warn(`[project-cleanup] retry failed for ${job.target}: ${message}`);
       }
-    }),
+    },
+    { concurrency: CLEANUP_JOBS_AT_ONCE },
   );
   return continues;
 }

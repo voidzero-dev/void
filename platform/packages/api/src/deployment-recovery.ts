@@ -12,6 +12,7 @@ import {
 import type { Db } from './db.ts';
 import { deploymentAssetCount } from './deploy/serving-assets.ts';
 import { projectPublicUrls } from './deploy/shared.ts';
+import type { DeploymentRunBudget } from './deployment-execution.ts';
 import type { ApiEnv } from './env.ts';
 import { deleteSandboxController } from './provisioning/sandbox-controller.ts';
 import { settleDeploymentForSandboxDrain } from './routes/deploy.ts';
@@ -46,13 +47,13 @@ async function committedEvent(
  * Reconcile an execution only after its runner's hard lifetime has expired.
  * The caller owns a persisted recovery claim and keeps admission blocked until
  * this returns terminal. This never replays provisioning or application SQL.
- * `runDeadline` is the upload deadline of the queued run doing this.
+ * `budget` is what the queued run doing this has left.
  */
 export async function settleExpiredDeployment(
   env: ApiEnv['Bindings'],
   db: Db,
   deploymentId: string,
-  runDeadline?: number,
+  budget?: DeploymentRunBudget,
 ): Promise<Settlement> {
   const progress = (step: string) =>
     console.info('[deployment-execution] recovery progress', { deploymentId, step });
@@ -69,7 +70,7 @@ export async function settleExpiredDeployment(
     const protectedResult = await settleDeploymentForSandboxDrain(env, db, deploymentId, {
       expiredInvocation: true,
       reason: INTERRUPTED_MESSAGE,
-      runDeadline,
+      cutover: budget?.cutover,
     });
     if (protectedResult.state !== 'terminal') {
       return { terminal: false };

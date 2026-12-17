@@ -49,6 +49,10 @@ export type VoidAuthConfigContext = {
   defaults: BetterAuthOptions;
   env: Record<string, unknown>;
   dialect: 'sqlite' | 'postgresql' | 'mysql';
+  /**
+   * The request the Better Auth instance is built for. Void builds one instance for each origin
+   * and reuses it for later requests, so read per-request values in hooks, such as `ctx.request`.
+   */
   request: Request;
 };
 
@@ -82,7 +86,7 @@ export function getSession(): AuthState | null {
   return readAuthState()?.state ?? null;
 }
 
-/** Returns the instance created by Void's auth middleware for this request. */
+/** Returns the Better Auth instance serving this request. Void reuses one for each origin. */
 export function getAuth(c: Context): AuthInstance {
   const auth = c.get('__voidAuth') as AuthInstance | undefined;
   if (!auth) {

@@ -77,4 +77,22 @@ describe('usage envelopes', () => {
       verifyUsageEnvelope({ ...envelope, event: { ...envelope.event, requests: -1 } }, 'key'),
     ).resolves.toBeNull();
   });
+
+  it('imports the signing key once per isolate, not once per event', async () => {
+    const importKey = vi.spyOn(crypto.subtle, 'importKey');
+    const key = 'usage-key-imported-once';
+    try {
+      const envelopes = [];
+      for (let index = 0; index < 100; index++) {
+        envelopes.push(await signUsageEvent(key, 'dispatch', `event-${index}`, { index }));
+      }
+      for (const envelope of envelopes) {
+        expect(await verifyUsageEnvelope(envelope, key)).not.toBeNull();
+      }
+      // One key to sign and one to verify.
+      expect(importKey).toHaveBeenCalledTimes(2);
+    } finally {
+      importKey.mockRestore();
+    }
+  });
 });

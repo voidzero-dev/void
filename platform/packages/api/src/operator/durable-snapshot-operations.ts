@@ -1,8 +1,9 @@
 import { PLATFORM_API_SUBREQUEST_LIMIT } from '@void/platform';
 import { and, asc, eq, gt, gte } from 'drizzle-orm';
-import { R2_CONCURRENCY, R2CallBudget, R2CallBudgetExhausted } from '../concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS, R2CallBudget, R2CallBudgetExhausted } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { InvocationBudget } from '../invocation-budget.ts';
 import {
   copyDurableSnapshotModules,
   planDurableSnapshotMaterialize,
@@ -48,10 +49,9 @@ export async function materializeDurableSnapshots(
     subrequestLimit = PLATFORM_API_SUBREQUEST_LIMIT,
   }: { dryRun?: boolean; cursor?: string; budgetMs?: number; subrequestLimit?: number } = {},
 ) {
-  const deadline = Date.now() + budgetMs;
   // Count R2 calls so a call stops before Cloudflare refuses a subrequest.
-  const budget = new R2CallBudget(subrequestLimit);
-  const counted = { ...env, STATIC_ASSETS_R2: budget.bucket(env.STATIC_ASSETS_R2) };
+  const budget = new InvocationBudget(budgetMs, { r2: new R2CallBudget(subrequestLimit) });
+  const counted = { ...env, STATIC_ASSETS_R2: budget.r2.bucket(env.STATIC_ASSETS_R2) };
   const releases: Array<Release> = [];
   // The first release this call did not finish, if any.
   let resumeAt: string | undefined;
@@ -73,11 +73,11 @@ export async function materializeDurableSnapshots(
         ),
       )
       .orderBy(asc(deployments.id))
-      .limit(R2_CONCURRENCY);
+      .limit(R2_CALLS_AWAITING_HEADERS);
     if (batch.length === 0) {
       break;
     }
-    if (releases.length > 0 && Date.now() >= deadline) {
+    if (releases.length > 0 && budget.signal.aborted) {
       resumeAt = batch[0].id;
       break;
     }
@@ -101,7 +101,7 @@ export async function materializeDurableSnapshots(
     const copies = planned.flatMap((entry) => ('plan' in entry ? entry.plan.pending : []));
     const result = dryRun
       ? undefined
-      : await copyDurableSnapshotModules(counted.STATIC_ASSETS_R2, copies, { deadline, budget });
+      : await copyDurableSnapshotModules(counted.STATIC_ASSETS_R2, copies, budget);
     for (const entry of planned) {
       const { release } = entry;
       if ('error' in entry || result?.errors.has(release.id)) {

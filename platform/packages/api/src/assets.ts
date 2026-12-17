@@ -1,8 +1,9 @@
 import { extname } from 'node:path/posix';
+import { deadline, mapPool, within } from '@void/deploy-core/async';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { retryWithBackoff } from './cf-api.ts';
-import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
@@ -340,9 +341,8 @@ export async function uploadAssetBuckets(
       try {
         reads.signal.throwIfAborted();
         const readStartedAt = Date.now();
-        parts ??= await abortable(
+        parts ??= await within(reads.signal, () =>
           resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
-          reads.signal,
         );
         const postStartedAt = Date.now();
         const upload = createBase64MultipartBody(parts);
@@ -532,12 +532,11 @@ async function resolveAssetUploadParts(
   signal: AbortSignal,
 ): Promise<ReadonlyArray<AssetUploadPart>> {
   const parts: Array<AssetUploadPart> = [];
-  await uploadPool(
+  await mapPool(
     bucket,
-    R2_CONCURRENCY,
     async (hash, index, reads) => {
       // A load that ignores its signal is not waited on once the pool stops.
-      const entry = await abortable(load(hash, reads), reads);
+      const entry = await within(reads, () => load(hash, reads));
       if (!entry) {
         throw new AssetHashMissError(
           `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
@@ -547,7 +546,7 @@ async function resolveAssetUploadParts(
       }
       parts[index] = { hash, entry };
     },
-    signal,
+    { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
   );
   return parts;
 }
@@ -669,11 +668,10 @@ export async function computeAssetStreamHashes(
   );
   let tail = new Uint8Array(0);
   let size = 0;
-  const timeout = new AbortController();
-  const timer = setTimeout(
-    () => timeout.abort(new Error('Asset verification exceeded its two-minute deadline.')),
-    2 * 60_000,
-  );
+  const timeout = deadline(2 * 60_000, {
+    parent: signal,
+    reason: () => new Error('Asset verification exceeded its two-minute deadline.'),
+  });
   const update = (bytes: Uint8Array) => {
     for (const encoded of base64Chunks(bytes)) {
       for (const hasher of hashers.values()) {
@@ -681,40 +679,32 @@ export async function computeAssetStreamHashes(
       }
     }
   };
-  try {
-    await consumeStream(
-      body,
-      signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
-      (value) => {
-        size += value.byteLength;
-        if (size > maxBytes) {
-          throw new Error('Asset body exceeded its recorded size.');
-        }
-        // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
-        let offset = 0;
-        if (tail.length > 0) {
-          const count = Math.min(3 - tail.length, value.length);
-          const joined = new Uint8Array(tail.length + count);
-          joined.set(tail);
-          joined.set(value.subarray(0, count), tail.length);
-          offset = count;
-          if (joined.length < 3) {
-            tail = joined;
-            return;
-          }
-          update(joined);
-          tail = new Uint8Array(0);
-        }
-        const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
-        update(value.subarray(offset, aligned));
-        tail = value.slice(aligned);
-      },
-    );
-    if (tail.length > 0) {
-      update(tail);
+  await consumeStream(body, timeout, (value) => {
+    size += value.byteLength;
+    if (size > maxBytes) {
+      throw new Error('Asset body exceeded its recorded size.');
     }
-  } finally {
-    clearTimeout(timer);
+    // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
+    let offset = 0;
+    if (tail.length > 0) {
+      const count = Math.min(3 - tail.length, value.length);
+      const joined = new Uint8Array(tail.length + count);
+      joined.set(tail);
+      joined.set(value.subarray(0, count), tail.length);
+      offset = count;
+      if (joined.length < 3) {
+        tail = joined;
+        return;
+      }
+      update(joined);
+      tail = new Uint8Array(0);
+    }
+    const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
+    update(value.subarray(offset, aligned));
+    tail = value.slice(aligned);
+  });
+  if (tail.length > 0) {
+    update(tail);
   }
   return {
     size,

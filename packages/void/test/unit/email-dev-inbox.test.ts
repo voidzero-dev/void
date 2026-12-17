@@ -586,6 +586,28 @@ describe('dev inbox auth (dev-trigger token on every route)', () => {
     }
   });
 
+  it('cancels a capture POST the dev server never answers', async () => {
+    vi.useFakeTimers();
+    const seen: { signal?: AbortSignal | null } = {};
+    const wedged = {
+      fetch(_input: Request | string, init?: RequestInit) {
+        seen.signal = init?.signal;
+        return new Promise<Response>(() => {});
+      },
+    };
+    const pending = withRuntimeEnv(devEnv(wedged), () =>
+      sendEmail({ from: 'a@x.dev', to: 'b@y.dev', subject: 'wedged', text: 't' }),
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (!result.ok && 'error' in result) {
+      expect(result.error.code).toBe('UPSTREAM_ERROR');
+      expect(result.error.message).toContain('no response within 5000ms');
+    }
+    expect(seen.signal?.aborted).toBe(true);
+  });
+
   it('prints the inbox URL with the token once the dev server is listening', async () => {
     const httpServer = new EventEmitter() as EventEmitter & { address: () => { port: number } };
     httpServer.address = () => ({ port: 5173 });

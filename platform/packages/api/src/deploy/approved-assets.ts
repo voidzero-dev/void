@@ -2,6 +2,7 @@ import { readAssetBytes } from '../asset-segments/reader.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import { computeAssetStreamHashes } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import { StaticAssetDisappearedError } from './serving-assets.ts';
 
 export const APPROVED_ASSETS_OUT_OF_TIME =
@@ -13,14 +14,14 @@ const APPROVED_ASSET_BATCH_BYTES = 32 * 1024 * 1024;
 /**
  * Hashes every uploaded asset with BLAKE3 and compares it with the digest the
  * approved artifact declared. Returns false when any asset differs; throws when
- * one is missing or `deadline` passes. Admission has already matched every
+ * one is missing or `budget` runs out. Admission has already matched every
  * location's size to the manifest.
  */
 export async function verifyApprovedAssets(input: {
   readonly bucket: R2Bucket;
   readonly locations: ReadonlyMap<string, AssetLocation>;
   readonly manifest: Readonly<Record<string, AssetManifestEntry>>;
-  readonly deadline: number | undefined;
+  readonly budget: InvocationBudget | undefined;
 }): Promise<boolean> {
   const assets = new Map<string, { location: AssetLocation; paths: Array<string> }>();
   for (const [path, entry] of Object.entries(input.manifest)) {
@@ -38,10 +39,7 @@ export async function verifyApprovedAssets(input: {
   const ordered = [...assets].sort(([, { location: left }], [, { location: right }]) =>
     left.key === right.key ? left.offset - right.offset : left.key < right.key ? -1 : 1,
   );
-  const signal =
-    input.deadline === undefined
-      ? undefined
-      : AbortSignal.timeout(Math.max(0, input.deadline - Date.now()));
+  const signal = input.budget?.signal;
   try {
     let start = 0;
     while (start < ordered.length) {
