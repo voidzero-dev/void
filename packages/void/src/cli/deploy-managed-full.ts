@@ -296,6 +296,7 @@ export async function runFullDeploy(
     if (
       allPrerenderable &&
       !nonPageBackend &&
+      !paths.workerExports &&
       analysis.durableObjects.length === 0 &&
       analysis.workflows.length === 0 &&
       schedules.length === 0 &&

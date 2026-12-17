@@ -176,6 +176,34 @@ describe('routingPlugin', () => {
     expect(readFileSync(typesPath)).toEqual(prepared);
   });
 
+  it.each([
+    ['export default {};', /default Worker export/],
+    ['export { App as default } from "./app";', /default Worker export/],
+    ['export * from "./app";', /list each named export/],
+  ])('rejects ambiguous Worker exports in %s', (source, message) => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'worker.exports.js'), source);
+    expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(message);
+  });
+
+  it('names both files if the Worker exports convention is ambiguous', () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'worker.exports.ts'), 'export class A {}');
+    writeFileSync(join(root, 'worker.exports.mjs'), 'export class B {}');
+    expect(() => createRoutingPlugin(root, { isAuthEnabled: () => false })).toThrow(
+      /worker.exports.ts.*worker.exports.mjs/,
+    );
+  });
+
+  it('rejects a Worker export that a generated class would shadow', async () => {
+    const root = createTempRoot();
+    writeFileSync(join(root, 'routes/chat.ws.ts'), 'export default {};');
+    writeFileSync(join(root, 'worker.exports.ts'), 'export class ChatWs {}');
+    const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+    resolveConfig(plugin, 'build');
+    await expect(runBuildStart(plugin)).rejects.toThrow('Void already exports ChatWs');
+  });
+
   it('preserves an entry another process scans during initial config resolution', async () => {
     const root = createTempRoot();
     writeFileSync(join(root, 'routes', 'chat.ws.ts'), 'export default {};');
