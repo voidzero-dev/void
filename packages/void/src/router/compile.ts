@@ -963,8 +963,9 @@ export function compileRouteTable(
       lines.push('function __voidGetMigrationEnv() { return __getRawEnv(); }');
     }
     lines.push(
+      // Answers with the verdict the runtime's entry recorded for this request.
       'function __voidCreateMigrationRequestHandler(includeAuthMigrations, includePlanBundle) {',
-      '  return __createMigrationHandler(',
+      '  const handler = __createMigrationHandler(',
       '    __voidGetMigrationEnv(),',
       '    __migrations,',
     );
@@ -978,39 +979,40 @@ export function compileRouteTable(
     lines.push(
       '    includePlanBundle ? __migrationPlanBundle : undefined,',
       '  );',
+      '  return (request) => handler(request, __hasRuntimeCredential("project"));',
       '}',
       'export async function __voidHandleInternalRoute(request, pathname) {',
       '  if (request.method === "POST" && pathname === "/__void/migrate") {',
-      `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(request, __hasRuntimeCredential("project"));`,
+      `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(request);`,
       '  }',
       '  if (request.method === "GET" && pathname === "/__void/migrate/capabilities") {',
-      `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(request, __hasRuntimeCredential("project"));`,
+      `    return __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(request);`,
       '  }',
       '  if (request.method === "POST" && pathname === "/__void/migrate/app") {',
-      '    return __voidCreateMigrationRequestHandler(false, true)(request, __hasRuntimeCredential("project"));',
+      '    return __voidCreateMigrationRequestHandler(false, true)(request);',
       '  }',
       '  if (request.method === "GET" && pathname.startsWith("/__void/migrate/app/attempt/")) {',
-      '    return __voidCreateMigrationRequestHandler(false, true)(request, __hasRuntimeCredential("project"));',
+      '    return __voidCreateMigrationRequestHandler(false, true)(request);',
       '  }',
     );
     if (auth) {
       lines.push(
         '  if (request.method === "POST" && pathname === "/__void/migrate/auth") {',
-        '    return __voidCreateMigrationRequestHandler(true, true)(request, __hasRuntimeCredential("project"));',
+        '    return __voidCreateMigrationRequestHandler(true, true)(request);',
         '  }',
       );
     }
     lines.push(
       ...internalFallback,
       '}',
-      `app.post("/__void/migrate", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(c.req.raw, __hasRuntimeCredential("project"))));`,
-      `app.get("/__void/migrate/capabilities", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(c.req.raw, __hasRuntimeCredential("project"))));`,
-      'app.post("/__void/migrate/app", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw, __hasRuntimeCredential("project"))));',
-      'app.get("/__void/migrate/app/attempt/:attemptId", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw, __hasRuntimeCredential("project"))));',
+      `app.post("/__void/migrate", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, false)(c.req.raw)));`,
+      `app.get("/__void/migrate/capabilities", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(${auth ? 'true' : 'false'}, true)(c.req.raw)));`,
+      'app.post("/__void/migrate/app", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw)));',
+      'app.get("/__void/migrate/app/attempt/:attemptId", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(false, true)(c.req.raw)));',
     );
     if (auth) {
       lines.push(
-        'app.post("/__void/migrate/auth", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(true, true)(c.req.raw, __hasRuntimeCredential("project"))));',
+        'app.post("/__void/migrate/auth", __markRouteHandler((c) => __voidCreateMigrationRequestHandler(true, true)(c.req.raw)));',
       );
     }
     lines.push('');

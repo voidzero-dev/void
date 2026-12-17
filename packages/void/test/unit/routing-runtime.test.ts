@@ -21,7 +21,9 @@ import {
   createHttpRouteHandler,
   createModuleLoader,
   createRoutingRuntime,
+  hasRuntimeCredential,
   isDirectoryDenial,
+  serveNodeRequest,
 } from '../../src/runtime/routing/index.ts';
 import type {
   RoutingContext,
@@ -736,6 +738,33 @@ describe('Void header boundary', () => {
       context,
     );
     expect(response.headers.get('X-Void-No-Match')).toBe('1');
+  });
+
+  it('takes the dev token on the Node server and hides every credential from app code', async () => {
+    const app = new Hono();
+    app.get('/app', (c) =>
+      c.json({
+        headers: [...c.req.raw.headers.keys()].filter((name) => name in lowercased),
+        dev: hasRuntimeCredential('dev'),
+        project: hasRuntimeCredential('project'),
+      }),
+    );
+    const credentials = {
+      'x-void-internal': 'project',
+      'x-void-dev-trigger': 'dev',
+      'X-Void-Auth-Project': 'project',
+      'X-Void-Platform-Probe': 'probe',
+    };
+    const lowercased = Object.fromEntries(
+      Object.keys(credentials).map((name) => [name.toLowerCase(), true]),
+    );
+    const response = await serveNodeRequest(
+      app,
+      new Request('http://localhost/app', { headers: credentials }),
+      { __VOID_PROXY_TOKEN: 'project' },
+      'dev',
+    );
+    expect(await response.json()).toEqual({ headers: [], dev: true, project: true });
   });
 });
 
