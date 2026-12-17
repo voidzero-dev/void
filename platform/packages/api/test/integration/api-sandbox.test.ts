@@ -11,6 +11,7 @@ import {
 } from 'vite-plus/test';
 import app from '../../src/index.ts';
 import {
+  provisionSandboxController,
   retrySandboxControllerCleanup,
   sandboxControllerWorkerName,
 } from '../../src/provisioning/sandbox-controller.ts';
@@ -1025,6 +1026,49 @@ describe('per-deploy sandbox integration', () => {
 // deployments keep their own controllers until eviction, and rollback to them
 // still works.
 describe('project Sandbox controller', () => {
+  it("waits for the previous owner's runs to stop before binding the controller to a new owner", async () => {
+    const owner = await createTestUser(env.db, 'sb-transfer-old');
+    const next = await createTestUser(env.db, 'sb-transfer-new');
+    const project = await createTestProject(env.db, owner.id, 'sb-transfer');
+    const cf = mockCfApi();
+    // Live runs per account counter, as `SandboxConcurrencyCounter` holds them.
+    const live = new Map<string, number>();
+    const counters = {
+      idFromName: (name: string) => name,
+      get: (name: string) => ({
+        liveDeploymentRuns: async (projectId: string, deploymentId: string) =>
+          live.get(`${name}/${projectId}/${deploymentId}`) ?? 0,
+      }),
+    } as never;
+    const provision = (userId: string) =>
+      provisionSandboxController({
+        accountId: env.CF_ACCOUNT_ID,
+        apiToken: env.CF_API_TOKEN,
+        apiService: 'void-api',
+        counters,
+        identity: { projectId: project.id, deploymentId: 'dep_owned', userId, slug: project.slug },
+        sandbox: {
+          bindingName: 'SANDBOX',
+          className: 'Sandbox',
+          containerName: 'void-sandbox',
+          image: 'registry.cloudflare.com/account/sandbox@sha256:' + 'a'.repeat(64),
+        },
+      });
+    const boundUser = () =>
+      cf.state.hostScripts
+        .get(sandboxControllerWorkerName(project.id, 'dep_owned'))
+        ?.bindings.find((binding) => binding.name === '__VOID_USER_ID')?.text;
+
+    await provision(owner.id);
+    live.set(`account:${owner.id}/${project.id}/dep_owned`, 1);
+    await expect(provision(next.id)).rejects.toThrow('previous owner still has Sandboxes stopping');
+    expect(boundUser()).toBe(owner.id);
+
+    live.clear();
+    await provision(next.id);
+    expect(boundUser()).toBe(next.id);
+  });
+
   const rollback = (projectId: string, jwt: string, deploymentId: string) =>
     app.fetch(
       new Request(`http://localhost/projects/${projectId}/rollback`, {

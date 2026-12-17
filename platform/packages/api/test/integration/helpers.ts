@@ -150,6 +150,7 @@ function createMockDoNamespace(): DurableObjectNamespace {
     idFromName: (name: string) => ({ toString: () => name }),
     get: (_id: unknown) => ({
       revokeDeployment: async () => {},
+      liveDeploymentRuns: async () => 0,
       // The shared Cloudflare read budget always grants and caches nothing.
       beginCloudflareRead: async (): Promise<BeginReadResult> => ({ status: 'granted' }),
       recordCloudflareRateLimit: async (retryAfterSeconds: number): Promise<RateLimitResult> => ({

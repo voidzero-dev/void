@@ -624,6 +624,7 @@ export async function uploadDeploymentWorker(input: {
       accountId: context.env.CF_ACCOUNT_ID,
       apiToken: context.env.CF_API_TOKEN,
       apiService: context.env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
+      counters: context.env.SANDBOX_CONCURRENCY_COUNTER,
       db: context.get('db'),
       projectId,
       deploymentId: deployment.id,

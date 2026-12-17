@@ -147,6 +147,7 @@ export async function provisionProjectSandboxController(input: {
   accountId: string;
   apiToken: string;
   apiService: string;
+  counters: SandboxCounterNamespace;
   db: Db;
   projectId: string;
   deploymentId: string;
@@ -169,6 +170,7 @@ export async function provisionProjectSandboxController(input: {
     accountId: input.accountId,
     apiToken: input.apiToken,
     apiService: input.apiService,
+    counters: input.counters,
     identity: {
       projectId: input.projectId,
       deploymentId: controller,
@@ -186,7 +188,10 @@ export async function provisionProjectSandboxController(input: {
  * Returns false for a deployment that has its own, older controller.
  */
 export async function restoreProjectSandboxController(
-  env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE'>,
+  env: Pick<
+    ApiEnv['Bindings'],
+    'CF_ACCOUNT_ID' | 'CF_API_TOKEN' | 'SANDBOX_CONTROL_SERVICE' | 'SANDBOX_CONCURRENCY_COUNTER'
+  >,
   db: Db,
   project: Readonly<{
     id: string;
@@ -208,6 +213,7 @@ export async function restoreProjectSandboxController(
     accountId: env.CF_ACCOUNT_ID,
     apiToken: env.CF_API_TOKEN,
     apiService: env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
+    counters: env.SANDBOX_CONCURRENCY_COUNTER,
     db,
     projectId: project.id,
     deploymentId: deployment.id,
@@ -331,10 +337,11 @@ export async function provisionSandboxController(input: {
   accountId: string;
   apiToken: string;
   apiService: string;
+  counters: SandboxCounterNamespace;
   identity: SandboxControllerIdentity;
   sandbox: NonNullable<DeployManifest['sandbox']>;
 }): Promise<void> {
-  const { accountId, apiToken, apiService, identity, sandbox } = input;
+  const { accountId, apiToken, apiService, counters, identity, sandbox } = input;
   const workerName = sandboxControllerWorkerName(identity.projectId, identity.deploymentId);
   const source = getSandboxControllerSource();
   const digest = Array.from(
@@ -361,6 +368,9 @@ export async function provisionSandboxController(input: {
   // image, instance type or owner updates it in place; Durable Objects keep
   // their storage, and running containers restart.
   if (!settings || !configurationMatches(settings, apiService, expectedText)) {
+    if (settings) {
+      await assertPreviousOwnerStopped(counters, settings, identity);
+    }
     await prepareContainerImage(accountId, apiToken, sandbox.image);
     const create = !settings;
     const form = new FormData();
@@ -447,6 +457,31 @@ export async function provisionSandboxController(input: {
     created ?? (await findContainerApplication(accountId, apiToken, applicationName));
   if (!application || application.durable_objects?.namespace_id !== namespace) {
     throw new Error('Sandbox container application does not belong to this controller namespace.');
+  }
+}
+
+/**
+ * A run's stop releases its slot in the counter of the account the controller
+ * was bound to when it started. Rebinding the controller to a new owner, as
+ * after an ownership transfer, while the previous owner's runs are live would
+ * send their stops to the new owner's counter and hold the old slots forever.
+ * The previous owner's runs are denied at their next heartbeat, so this only
+ * waits out that window.
+ */
+async function assertPreviousOwnerStopped(
+  counters: SandboxCounterNamespace,
+  settings: WorkerSettings,
+  identity: SandboxControllerIdentity,
+): Promise<void> {
+  const previous = plainTextBinding(settings, '__VOID_USER_ID');
+  if (!previous || previous === identity.userId) {
+    return;
+  }
+  const counter = counters.get(counters.idFromName(`account:${previous}`));
+  if ((await counter.liveDeploymentRuns(identity.projectId, identity.deploymentId)) > 0) {
+    throw new Error(
+      "The project's previous owner still has Sandboxes stopping. Retry the deployment in a minute.",
+    );
   }
 }
 

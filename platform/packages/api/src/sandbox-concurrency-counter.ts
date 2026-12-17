@@ -70,6 +70,18 @@ const sweepTime = (day: number) => (day + 2) * DAY_MS;
  *   Its methods use only their own `cf-read-*` keys, never set an alarm and
  *   never touch the `controlled-*` keys.
  */
+/** Entries of one controller's runs, whose ids start with its project and deployment. */
+function deploymentEntryIds(entries: EntriesMap, projectId: string, deploymentId: string) {
+  return Object.keys(entries).filter((id) => {
+    try {
+      const identity = JSON.parse(id) as unknown;
+      return Array.isArray(identity) && identity[0] === projectId && identity[1] === deploymentId;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']> {
   private entries: EntriesMap | null = null;
   private operationTail: Promise<void> = Promise.resolve();
@@ -336,21 +348,26 @@ export class SandboxConcurrencyCounter extends DurableObject<ApiEnv['Bindings']>
     });
   }
 
+  /**
+   * Runs of a controller that haven't stopped. Their stop reaches the counter
+   * of the account the controller's binding names, so the API checks this
+   * before it binds the controller to another account.
+   */
+  async liveDeploymentRuns(projectId: string, deploymentId: string): Promise<number> {
+    return this.serialize(async () => {
+      const entries = await this.getEntries();
+      return deploymentEntryIds(entries, projectId, deploymentId).filter(
+        (id) => entries[id].stoppedAt === undefined,
+      ).length;
+    });
+  }
+
   /** Called only after the API confirms every container for a deployment is gone. */
   async revokeDeployment(projectId: string, deploymentId: string): Promise<void> {
     const stoppedAt = Date.now();
     return this.serialize(async () => {
       const entries = await this.getEntries();
-      const matching = Object.keys(entries).filter((id) => {
-        try {
-          const identity = JSON.parse(id) as unknown;
-          return (
-            Array.isArray(identity) && identity[0] === projectId && identity[1] === deploymentId
-          );
-        } catch {
-          return false;
-        }
-      });
+      const matching = deploymentEntryIds(entries, projectId, deploymentId);
       if (matching.length === 0) {
         return;
       }
