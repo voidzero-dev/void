@@ -983,6 +983,29 @@ describe('operator asset migration inventory', () => {
     },
   );
 
+  test('leaves out a deployment with an asset index and refuses to migrate it', async () => {
+    const legacy = await fixture([asset('/index.html', 'Legacy KV app', 'kv')]);
+    // Deployments since asset segments record an index and no asset_hashes.
+    const indexed = await fixture([]);
+    await env.db
+      .update(deployments)
+      .set({ asset_hashes: null, asset_index: 'a'.repeat(64), asset_count: 1, asset_bytes: 13 })
+      .where(eq(deployments.id, indexed.deployment.id));
+
+    const response = await inventory();
+    expect(response.status, await response.clone().text()).toBe(200);
+    const body = await response.json<{
+      deployments: Array<{ id: string }>;
+      pagination: { total: number };
+    }>();
+    expect(body.deployments.map(({ id }) => id)).toEqual([legacy.deployment.id]);
+    expect(body.pagination.total).toBe(1);
+
+    const refused = await request(indexed.deployment.id, { dryRun: true });
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toMatchObject({ error: 'already_migrated' });
+  });
+
   test('reports a missing serving route even when durable R2 placement was already marked', async () => {
     const entry = asset('/index.html', 'The serving route still needs restoring', 'r2');
     const { deployment } = await fixture([entry], { serving: false });

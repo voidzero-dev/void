@@ -38,6 +38,7 @@ import {
   cfSuccess,
   readAllEvents,
   retryAssetUploadsAtOnce,
+  stageUploadedAsset,
   trackHeldAssetBytes,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -86,24 +87,6 @@ const MD5 = HASH;
 /** Cloudflare's asset hash, which the upload checks every asset against. */
 const ASSET_HASH = (bytes: Uint8Array, path: string): string =>
   computeAssetHash(bytes.slice().buffer, path);
-
-/**
- * Pre-stage asset bytes in R2 under the direct-to-R2 storage key. Mirrors
- * what the CLI does after receiving presigned URLs from
- * `POST /deploy/upload-urls`.
- */
-async function stageAssetInR2(
-  bucket: R2Bucket,
-  projectId: string,
-  blake3: string,
-  bytes: Uint8Array,
-): Promise<void> {
-  await bucket.put(
-    `assets/${projectId}/${blake3}`,
-    // R2's `put` accepts ArrayBuffer.
-    bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
-  );
-}
 
 type DeployEventBase = {
   event: string;
@@ -344,13 +327,27 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     };
   }
 
-  it('reuses scoped R2 bytes for Workers, including renamed files and resumed uploads', async () => {
+  it('reuses stored scoped R2 bytes for Workers, including renamed files', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-reuse');
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, HASH(1), new Uint8Array(12));
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, HASH(2), new Uint8Array(7));
-    await stageAssetInR2(env.STATIC_ASSETS_R2, 'other-project', HASH(3), new Uint8Array(12));
+    const other = await createTestProject(env.db, user.id, 'worker-reuse-other');
+    await stageUploadedAsset(env, project.id, HASH(1), new Uint8Array(12));
+    await stageUploadedAsset(env, project.id, HASH(2), new Uint8Array(7));
+    await stageUploadedAsset(env, other.id, HASH(3), new Uint8Array(12));
     await env.STATIC_ASSETS.put(`assets/${project.id}/${HASH(4)}`, new Uint8Array(12).buffer);
+    // A live deployment admitted the first two uploads, so they are stored.
+    const live = await createTestDeployment(env.db, project.id, 'live');
+    await env.db
+      .update(deployments)
+      .set({
+        asset_hashes: JSON.stringify({
+          '/app.js': { hash: HASH(1), size: 12, store: 'r2', scope: 'project' },
+          '/small.js': { hash: HASH(2), size: 7, store: 'r2', scope: 'project' },
+        }),
+      })
+      .where(eq(deployments.id, live.id));
+    // An upload no deployment has admitted yet is asked for again.
+    await stageUploadedAsset(env, project.id, HASH(5), new Uint8Array(12));
     const res = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
         method: 'POST',
@@ -363,6 +360,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
             '/wrong-size.js': { hash: HASH(2), size: 12 },
             '/foreign.js': { hash: HASH(3), size: 12 },
             '/legacy-kv.js': { hash: HASH(4), size: 12 },
+            '/resumed.js': { hash: HASH(5), size: 12 },
           },
         }),
       }),
@@ -370,20 +368,22 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     );
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
-      needed: ['/wrong-size.js', '/foreign.js', '/legacy-kv.js'],
-      total: 5,
+      needed: ['/wrong-size.js', '/foreign.js', '/legacy-kv.js', '/resumed.js'],
+      total: 6,
       skipped: 2,
     });
   });
 
   it.each([false, true])(
-    'skips scoped R2 inventory for unchanged assets with hasWorker=%s',
+    'skips stored assets without reading R2 with hasWorker=%s',
     async (hasWorker) => {
       const user = await createTestUser(env.db);
       const project = await createTestProject(env.db, user.id, 'worker-active-reuse');
       const reusedHash = HASH(0x41);
       const missingHash = HASH(0x42);
-      await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, reusedHash, new Uint8Array(12));
+      const resizedHash = HASH(0x43);
+      await stageUploadedAsset(env, project.id, reusedHash, new Uint8Array(12));
+      await stageUploadedAsset(env, project.id, resizedHash, new Uint8Array(12));
       const liveId = 'dpl_worker_active_reuse';
       await env.db.insert(deployments).values({
         id: liveId,
@@ -392,6 +392,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         manifest: JSON.stringify(v2Manifest({ type: 'void' })),
         asset_hashes: JSON.stringify({
           '/app.js': { hash: reusedHash, size: 12, store: 'r2', scope: 'project' },
+          '/resized.js': { hash: resizedHash, size: 12, store: 'r2', scope: 'project' },
         }),
         created_at: sql`now()`,
         deployed_at: sql`now()`,
@@ -412,7 +413,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
             assetManifest: {
               '/app.js': { hash: reusedHash, size: 12 },
               '/renamed.js': { hash: reusedHash, size: 12 },
-              '/wrong-size.js': { hash: reusedHash, size: 13 },
+              '/wrong-size.js': { hash: resizedHash, size: 13 },
               '/missing.js': { hash: missingHash, size: 5 },
             },
           }),
@@ -425,11 +426,9 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         total: 4,
         skipped: 2,
       });
-      expect(head.mock.calls).toEqual([
-        [`assets/${project.id}/${reusedHash}`],
-        [`assets/${project.id}/${missingHash}`],
-      ]);
-      // Only the removed-asset markers are listed, never the asset prefix.
+      // The database knows where every asset is, so nothing is read from R2.
+      expect(head).not.toHaveBeenCalled();
+      // Only the first preflight's backfill lists the removed-asset markers.
       expect(list.mock.calls).toEqual([[{ prefix: `revoked-assets/${project.id}/` }]]);
     },
   );
@@ -438,7 +437,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-finalize-reuse');
     const hash = ASSET_HASH(new Uint8Array(12), '/app.js');
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, new Uint8Array(12));
+    await stageUploadedAsset(env, project.id, hash, new Uint8Array(12));
     const liveId = 'dpl_worker_finalize_reuse';
     await env.db.insert(deployments).values({
       id: liveId,
@@ -457,18 +456,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       .where(eq(projects.id, project.id));
     mockCfApi();
     const head = vi.spyOn(env.STATIC_ASSETS_R2, 'head');
-    const originalList = env.STATIC_ASSETS_R2.list.bind(env.STATIC_ASSETS_R2);
-    let releaseList: (() => void) | undefined;
     const assetPrefix = `assets/${project.id}/`;
-    const list = vi.spyOn(env.STATIC_ASSETS_R2, 'list').mockImplementation(async (options) => {
-      // Only asset GC is deferred; ISR cleanup uses the same bucket.
-      if (options?.prefix === assetPrefix) {
-        await new Promise<void>((resolve) => {
-          releaseList = resolve;
-        });
-      }
-      return originalList(options);
-    });
+    const list = vi.spyOn(env.STATIC_ASSETS_R2, 'list');
     const pending: Array<Promise<unknown>> = [];
     const executionCtx = {
       waitUntil: (work: Promise<unknown>) => pending.push(work),
@@ -498,40 +487,36 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       const events = await readAllEvents(res);
       expect(events.find((event) => isEvent(event, 'error'))).toBeUndefined();
       expect(events.find((event) => isEvent(event, 'done'))).toBeDefined();
+      await Promise.allSettled(pending);
+      // Admission and segment GC both read PostgreSQL: no HEAD, and the
+      // asset prefix is never listed, during the deploy or after it.
       expect(head).not.toHaveBeenCalled();
-      expect(pending).toHaveLength(1);
-      await vi.waitFor(() =>
-        expect(list.mock.calls.filter(([options]) => options?.prefix === assetPrefix)).toHaveLength(
-          1,
-        ),
-      );
+      expect(list.mock.calls.filter(([options]) => options?.prefix === assetPrefix)).toEqual([]);
     } finally {
-      releaseList?.();
       await Promise.allSettled(pending);
       env.DISPATCH = originalDispatch;
     }
   });
 
-  it('protects reused Worker assets from GC before verifying their presence', async () => {
+  it('protects an uploaded Worker asset from GC while admission verifies it, then binds it', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-reuse-protected');
     const hash = ASSET_HASH(new Uint8Array(12), '/app.js');
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, new Uint8Array(12));
+    const key = `assets/${project.id}/${hash}`;
+    await stageUploadedAsset(env, project.id, hash, new Uint8Array(12));
     mockCfApi();
     const head = env.STATIC_ASSETS_R2.head.bind(env.STATIC_ASSETS_R2);
     let sawProtected = false;
-    vi.spyOn(env.STATIC_ASSETS_R2, 'head').mockImplementation(async (key) => {
-      if (key === `assets/${project.id}/${hash}` && !sawProtected) {
-        const rows = await env.db
-          .select()
-          .from(deployments)
-          .where(eq(deployments.project_id, project.id));
-        const admitted = rows.find((row) => row.status === 'pending' && row.manifest === null);
-        expect(admitted).toBeDefined();
-        expect(JSON.parse(admitted!.asset_hashes!)).toEqual({ '/app.js': { hash, size: 12 } });
+    vi.spyOn(env.STATIC_ASSETS_R2, 'head').mockImplementation(async (headKey) => {
+      if (headKey === key && !sawProtected) {
+        // Until admission stores it, the upload's unexpired presign keeps
+        // GC away from it.
+        const { rows } = await env.db.execute<{ state: string; protected: boolean }>(sql`
+          SELECT state, expires_at > now() AS protected FROM asset_segments WHERE key = ${key}`);
+        expect(rows).toEqual([{ state: 'pending', protected: true }]);
         sawProtected = true;
       }
-      return head(key);
+      return head(headKey);
     });
     const originalDispatch = env.DISPATCH;
     env.DISPATCH = {
@@ -555,18 +540,26 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       );
       const events = await readAllEvents(res);
       expect(events.find((event) => isEvent(event, 'error'))).toBeUndefined();
-      expect(events.find((event) => isEvent(event, 'done'))).toBeDefined();
+      const done = events.find((event) => isEvent(event, 'done')) as
+        | { deployment: string }
+        | undefined;
+      expect(done).toBeDefined();
       expect(sawProtected).toBe(true);
+      // Admission stored the segment and bound it to the deployment that reads it.
+      const { rows } = await env.db.execute<{ state: string; deployment_id: string }>(sql`
+        SELECT s.state, ds.deployment_id FROM asset_segments s
+        JOIN deployment_segments ds ON ds.segment_id = s.id WHERE s.key = ${key}`);
+      expect(rows).toEqual([{ state: 'stored', deployment_id: done!.deployment }]);
     } finally {
       env.DISPATCH = originalDispatch;
     }
   });
 
-  it('rejects a stale reuse decision before uploading a Worker and releases the claim', async () => {
+  it('rejects an upload that never reached R2 before uploading a Worker and releases the claim', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'worker-reuse-missing');
     const hash = HASH(9);
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, new Uint8Array(12));
+    await stageUploadedAsset(env, project.id, hash, new Uint8Array(12));
     const preflight = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/deploy/preflight`, {
         method: 'POST',
@@ -575,7 +568,9 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       }),
       env,
     );
-    expect(await preflight.json()).toMatchObject({ needed: [], skipped: 1 });
+    // A presigned upload is not proof of the bytes, so preflight asks for it.
+    expect(await preflight.json()).toMatchObject({ needed: ['/app.js'], skipped: 0 });
+    // The CLI's PUT never lands.
     await env.STATIC_ASSETS_R2.delete(`assets/${project.id}/${hash}`);
     const cf = mockCfApi();
     const res = await app.fetch(
@@ -624,8 +619,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     const cssBytes = new TextEncoder().encode('body { color: red }');
     const indexHash = HASH(0x10_10);
     const cssHash = HASH(0x20_20);
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, indexHash, indexBytes);
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, cssHash, cssBytes);
+    await stageUploadedAsset(env, project.id, indexHash, indexBytes);
+    await stageUploadedAsset(env, project.id, cssHash, cssBytes);
 
     const res = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/deploy`, {
@@ -679,15 +674,19 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     expect(dpl?.status).toBe('live');
     expect(dpl?.cli_version).toBe('0.8.3');
 
-    // Serving manifest: each path → `!{hash}` (direct-to-R2 always lands
-    // in R2)
-    const serving = await env.ROUTING.get<Record<string, string> | null>(
-      `manifest:${(doneEvt as unknown as { deployment: string }).deployment}`,
-      'json',
-    );
-    expect(serving).toEqual({
-      '/index.html': `!${indexHash}`,
-      '/assets/style.css': `!${cssHash}`,
+    // Dispatch's index: a header naming one shard, and the shard locating
+    // each path in the object it was uploaded to.
+    expect(await env.ROUTING.get(`manifest:${doneEvt.deployment}`, 'json')).toEqual({
+      v: 2,
+      shards: 1,
+    });
+    expect(await env.ROUTING.get(`manifest:${doneEvt.deployment}:0`, 'json')).toEqual({
+      v: 1,
+      segments: [`assets/${project.id}/${cssHash}`, `assets/${project.id}/${indexHash}`],
+      files: {
+        '/assets/style.css': [0, 0, cssBytes.byteLength, cssHash],
+        '/index.html': [1, 0, indexBytes.byteLength, indexHash],
+      },
     });
   });
 
@@ -699,15 +698,38 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     mockCfApi();
     const count = DEPLOY_UPLOAD_URLS_BATCH_LIMIT + 1;
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
+    const bytesByHash = new Map<string, Uint8Array>();
     for (let index = 0; index < count; index++) {
       const bytes = new TextEncoder().encode(`<svg id="${index}"/>`);
       const blake3 = HASH(0x10_00_00 + index);
-      await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, blake3, bytes);
+      bytesByHash.set(blake3, bytes);
       assetManifest[`/icons/${index}.svg`] = {
         blake3,
         md5: MD5(0x20_00_00 + index),
         size: bytes.byteLength,
       };
+    }
+    // What the CLI does: presign in batches, then PUT each object.
+    const entries = Object.values(assetManifest);
+    for (let start = 0; start < entries.length; start += DEPLOY_UPLOAD_URLS_BATCH_LIMIT) {
+      const batch = entries.slice(start, start + DEPLOY_UPLOAD_URLS_BATCH_LIMIT);
+      const presign = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy/upload-urls`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            assets: batch.map((entry) => ({ ...entry, contentType: 'image/svg+xml' })),
+          }),
+        }),
+        env,
+      );
+      expect(presign.status).toBe(200);
+      for (const entry of batch) {
+        await env.STATIC_ASSETS_R2.put(
+          `assets/${project.id}/${entry.blake3}`,
+          bytesByHash.get(entry.blake3)!,
+        );
+      }
     }
 
     const res = await app.fetch(
@@ -731,43 +753,38 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     expect(done.assets).toBe(count);
   });
 
-  // Regression: a successful static deploy must opportunistically sweep
-  // orphan blobs uploaded via direct-to-R2 presigned PUTs that never made
-  // it into a finalized manifest. Without this, abandoned upload-urls
-  // bytes accumulate forever (the eviction loop only walks evicted
-  // deployments' `asset_hashes`, never the raw R2 keyspace).
+  // Regression: a successful static deploy must collect uploads made via
+  // direct-to-R2 presigned PUTs that never made it into a finalized
+  // manifest. Without this, abandoned upload-urls bytes accumulate forever.
   //
-  // Orphans uploaded within `PENDING_UPLOAD_PROTECTION_SECONDS` (2× presign
-  // TTL = 3600s) are preserved by the sweep — they may be in-flight uploads
-  // for a not-yet-finalized deploy. The companion test below pins down that
-  // protection-window behaviour. Here we age the orphan past the window so
-  // the sweep is allowed to delete it.
-  it('static deploy sweeps R2 assets/{projectId}/* orphans that were uploaded but never referenced', async () => {
+  // An upload stays pending until its presign expires (2× presign TTL =
+  // 3600s), and collection skips it until then: it may be in flight for a
+  // not-yet-finalized deploy. The companion test below pins down that
+  // protection-window behaviour. Here the orphan's protection has expired.
+  it('static deploy collects expired uploads that no deployment references', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'jm-orphan-sweep');
     mockCfApi();
 
     const indexBytes = new TextEncoder().encode('<h1>kept</h1>');
     const indexHash = HASH(0x4a_4a);
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, indexHash, indexBytes);
+    await stageUploadedAsset(env, project.id, indexHash, indexBytes);
 
     // Orphan: uploaded via upload-urls but never referenced by a manifest.
     const orphanHash = HASH(0xde_ad);
     const orphanKey = `assets/${project.id}/${orphanHash}`;
-    await stageAssetInR2(
-      env.STATIC_ASSETS_R2,
+    await stageUploadedAsset(
+      env,
       project.id,
       orphanHash,
       new TextEncoder().encode('orphaned bytes'),
     );
-    // Age the orphan past the pending-upload protection window so the sweep
-    // is allowed to evict it. Using 2 hours leaves headroom over the 3600s
-    // window and survives small clock jitter.
-    (
-      env.STATIC_ASSETS_R2 as unknown as { setUploadedAt: (k: string, d: Date) => void }
-    ).setUploadedAt(orphanKey, new Date(Date.now() - 2 * 3600 * 1000));
+    // The orphan's presign has expired; the index upload's has not.
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 second' WHERE key = ${orphanKey}`,
+    );
 
-    // Other-project orphan: must NOT be touched by this project's sweep.
+    // An object of another project: must NOT be touched by this project's GC.
     const otherKey = 'assets/proj_other/cccccccccccccccccccccccccccccccc';
     await env.STATIC_ASSETS_R2.put(otherKey, new Uint8Array([9, 9, 9]).buffer);
 
@@ -799,8 +816,12 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
 
     // Manifest-referenced bytes survive.
     expect(await env.STATIC_ASSETS_R2.head(`assets/${project.id}/${indexHash}`)).not.toBeNull();
-    // Orphaned bytes for THIS project are gone.
+    // Orphaned bytes for THIS project are gone, and so is their row.
     expect(await env.STATIC_ASSETS_R2.head(orphanKey)).toBeNull();
+    const { rows } = await env.db.execute(
+      sql`SELECT 1 FROM asset_segments WHERE key = ${orphanKey}`,
+    );
+    expect(rows).toEqual([]);
     // Other-project bytes untouched.
     expect(await env.STATIC_ASSETS_R2.head(otherKey)).not.toBeNull();
   });
@@ -820,16 +841,10 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       const oldHash = HASH(0x4a_50);
       const oldKey = `assets/${project.id}/${oldHash}`;
       const bundleKey = `worker-bundles/${project.id}/${storedId}/index.js`;
-      await stageAssetInR2(
-        env.STATIC_ASSETS_R2,
-        project.id,
-        oldHash,
-        new TextEncoder().encode('migrated history'),
-      );
+      // An object from before asset segments: the deploy's backfill
+      // registers it from the stored deployment's asset_hashes.
+      await env.STATIC_ASSETS_R2.put(oldKey, new TextEncoder().encode('migrated history'));
       await env.STATIC_ASSETS_R2.put(bundleKey, 'export default {};');
-      (
-        env.STATIC_ASSETS_R2 as unknown as { setUploadedAt: (key: string, value: Date) => void }
-      ).setUploadedAt(oldKey, new Date(Date.now() - 2 * 3600 * 1000));
       await env.db.insert(deployments).values({
         id: storedId,
         project_id: project.id,
@@ -896,7 +911,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       }
       const bytes = new TextEncoder().encode('current asset');
       const newHash = ASSET_HASH(bytes, '/index.html');
-      await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, newHash, bytes);
+      await stageUploadedAsset(env, project.id, newHash, bytes);
       const originalDispatch = env.DISPATCH;
       env.DISPATCH = {
         get: () => ({ fetch: async () => Response.json({ ready: true }) }),
@@ -935,28 +950,27 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     },
   );
 
-  // Regression: orphans uploaded inside the pending-upload protection
-  // window MUST be preserved by the retention sweep — those bytes may be
-  // in-flight uploads for a not-yet-finalized deploy on the same project.
-  // Deleting them would race a concurrent `upload-urls`-then-finalize flow
-  // and break the second deploy with a missing-asset error. See
-  // `scanProjectAssetOrphanCandidates` in `assets.ts` for the rationale.
-  it('static deploy preserves recently-uploaded R2 orphans within the pending-upload protection window', async () => {
+  // Regression: uploads whose presign has not expired MUST be preserved by
+  // segment collection — those bytes may be in-flight uploads for a
+  // not-yet-finalized deploy on the same project. Deleting them would race
+  // a concurrent `upload-urls`-then-finalize flow and break the second
+  // deploy with a missing-asset error.
+  it('static deploy preserves pending uploads within the pending-upload protection window', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'jm-orphan-recent');
     mockCfApi();
 
     const indexBytes = new TextEncoder().encode('<h1>kept</h1>');
     const indexHash = HASH(0x4b_4b);
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, indexHash, indexBytes);
+    await stageUploadedAsset(env, project.id, indexHash, indexBytes);
 
     // Orphan uploaded "just now" — simulates a concurrent upload-urls flow
-    // for a future deploy that hasn't finalized yet. MemoryR2Bucket stamps
-    // `uploaded = new Date()` on put, so no override is needed.
+    // for a future deploy that hasn't finalized yet. Its presign has not
+    // expired, so its segment is still pending and protected.
     const recentOrphanHash = HASH(0xbe_ef);
     const recentOrphanKey = `assets/${project.id}/${recentOrphanHash}`;
-    await stageAssetInR2(
-      env.STATIC_ASSETS_R2,
+    await stageUploadedAsset(
+      env,
       project.id,
       recentOrphanHash,
       new TextEncoder().encode('in-flight bytes'),
@@ -990,8 +1004,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
 
     // Manifest-referenced bytes survive.
     expect(await env.STATIC_ASSETS_R2.head(`assets/${project.id}/${indexHash}`)).not.toBeNull();
-    // Recently-uploaded orphan must STILL exist — the sweep skipped it
-    // because it falls inside the protection window.
+    // Recently-uploaded orphan must STILL exist — collection skipped it
+    // because its pending segment has not expired.
     expect(await env.STATIC_ASSETS_R2.head(recentOrphanKey)).not.toBeNull();
   });
 
@@ -1001,12 +1015,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     mockCfApi();
 
     const presentHash = HASH(0xa0_a0);
-    await stageAssetInR2(
-      env.STATIC_ASSETS_R2,
-      project.id,
-      presentHash,
-      new TextEncoder().encode('present'),
-    );
+    await stageUploadedAsset(env, project.id, presentHash, new TextEncoder().encode('present'));
     const missingHash = HASH(0xde_ad);
 
     const res = await app.fetch(
@@ -1054,7 +1063,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
 
     const assetBytes = new TextEncoder().encode('export const helper = 1;');
     const assetHash = ASSET_HASH(assetBytes, '/static/helper.js');
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, assetHash, assetBytes);
+    await stageUploadedAsset(env, project.id, assetHash, assetBytes);
     await env.STATIC_ASSETS_R2.put(`assets/${assetHash}`, new TextEncoder().encode('legacy bytes'));
     const r2Get = vi.spyOn(env.STATIC_ASSETS_R2, 'get');
     const kvGet = vi.spyOn(env.STATIC_ASSETS, 'get');
@@ -1111,8 +1120,12 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         | undefined;
       expect(done).toBeDefined();
       expect(done!.workers).toBe(1);
+      // One ranged read of the project-scoped object, never the global legacy key.
       expect(r2Get.mock.calls.filter(([key]) => key.startsWith('assets/'))).toEqual([
-        [`assets/${project.id}/${assetHash}`],
+        [
+          `assets/${project.id}/${assetHash}`,
+          { range: { offset: 0, length: assetBytes.byteLength } },
+        ],
       ]);
       expect(kvGet).not.toHaveBeenCalled();
       const [dpl] = await env.db
@@ -1200,7 +1213,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       for (let index = 0; index < 10; index++) {
         const bytes = new Uint8Array(assetSize).fill(index);
         const hash = ASSET_HASH(bytes, `/static/asset-${index}.js`);
-        await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, hash, bytes);
+        await stageUploadedAsset(env, project.id, hash, bytes);
         assetManifest[`/static/asset-${index}.js`] = {
           blake3: hash,
           md5: MD5(index),
@@ -1251,13 +1264,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
 
     const indexBytes = new TextEncoder().encode('<h1>same</h1>');
     const indexHash = HASH(0xc1_c1);
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, indexHash, indexBytes);
+    await stageUploadedAsset(env, project.id, indexHash, indexBytes);
 
-    // Pre-seed a live deployment whose manifest matches what we'll send.
-    // The dedupe compare is against the FULL enriched manifest stored on
-    // the live deployment row; we mirror that exactly by JSON-stringifying
-    // the manifest after enrichment is a no-op (no websocket / no sandbox).
-    const liveId = 'dpl_live_jm_dedupe';
     const liveManifest = {
       version: 3,
       assetManifestVersion: 2,
@@ -1265,51 +1273,36 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       bindings: {},
       assetConfig: { not_found_handling: 'single-page-application' },
     };
-    const liveAssetManifest = {
-      '/index.html': {
-        hash: indexHash,
-        size: indexBytes.byteLength,
-        store: 'r2',
-        scope: 'project',
-      },
-    };
-    await env.db.insert(deployments).values({
-      id: liveId,
-      project_id: project.id,
-      status: 'live',
-      manifest: JSON.stringify(liveManifest),
-      asset_hashes: JSON.stringify(liveAssetManifest),
-      created_at: sql`now()`,
-      deployed_at: sql`now()`,
-    });
-    await env.db
-      .update(projects)
-      .set({ active_deployment_id: liveId })
-      .where(eq(projects.id, project.id));
-
-    const res = await app.fetch(
-      new Request(`http://localhost/projects/${project.id}/deploy`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${user.jwt}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          manifest: liveManifest,
-          assetManifest: {
-            '/index.html': {
-              blake3: indexHash,
-              md5: MD5(0xc1_c2),
-              size: indexBytes.byteLength,
-            },
+    const deploy = () =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}/deploy`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${user.jwt}`,
+            'Content-Type': 'application/json',
           },
-          source: null,
-          commit: null,
-          preflight: null,
+          body: JSON.stringify({
+            manifest: liveManifest,
+            assetManifest: {
+              '/index.html': {
+                blake3: indexHash,
+                md5: MD5(0xc1_c2),
+                size: indexBytes.byteLength,
+              },
+            },
+            source: null,
+            commit: null,
+            preflight: null,
+          }),
         }),
-      }),
-      env,
-    );
+        env,
+      );
+    // A real first deploy, so the live row records an asset index like any deploy today.
+    const first = await readAllEvents(await deploy());
+    const liveId = (first.find((e) => isEvent(e, 'done')) as unknown as { deployment: string })
+      .deployment;
+
+    const res = await deploy();
     expect(res.status).toBe(200);
     const events = await readAllEvents(res);
     // Dedupe short-circuit: only `start` + `done` for the live deployment.
@@ -1328,7 +1321,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
 
     const bytes = new TextEncoder().encode('<h1>cancel me</h1>');
     const indexHash = HASH(0xca_01);
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, indexHash, bytes);
+    await stageUploadedAsset(env, project.id, indexHash, bytes);
 
     // Patch ROUTING.put to cancel mid-flight on the slug write — same trick
     // multipart cancellation tests use to slip the cancel between the
@@ -1671,7 +1664,12 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     };
     const liveAssetManifest = {
       '/index.html': { hash: kvHash, size: kvBytes.byteLength, store: 'kv' },
-      '/style.css': { hash: newR2Hash, size: newR2Bytes.byteLength, store: 'r2' },
+      '/style.css': {
+        hash: newR2Hash,
+        size: newR2Bytes.byteLength,
+        store: 'r2',
+        scope: 'project',
+      },
     };
     await env.db.insert(deployments).values({
       id: liveId,
@@ -1700,8 +1698,9 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
     const oldServingManifest = { '/index.html': kvHash, '/style.css': `!${newR2Hash}` };
     await env.ROUTING.put(`manifest:${liveId}`, JSON.stringify(oldServingManifest));
 
-    // The unchanged redeploy initially has only its CSS in scoped R2.
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, newR2Hash, newR2Bytes);
+    // The unchanged redeploy initially has only its CSS in scoped R2, where
+    // the live deployment put it; the first preflight registers it.
+    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${newR2Hash}`, newR2Bytes);
 
     // Sanity-check: kvHash is NOT in R2.
     const headBefore = await env.STATIC_ASSETS_R2.head(`assets/${project.id}/${kvHash}`);
@@ -1748,7 +1747,7 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
         ?.active_deployment_id,
     ).toBe(liveId);
 
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, kvHash, kvBytes);
+    await stageUploadedAsset(env, project.id, kvHash, kvBytes);
     const res = await app.fetch(request(), env);
     expect(res.status).toBe(200);
     const events = await readAllEvents(res);
@@ -1762,20 +1761,25 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
 
     expect(done!.deployment).not.toBe(liveId);
     // New serving placement is uniformly scoped R2; historical state stays usable.
-    const serving = await env.ROUTING.get<Record<string, string> | null>(
-      `manifest:${done!.deployment}`,
-      'json',
-    );
-    expect(serving).toEqual({
-      '/index.html': `!${kvHash}`, // redeploy writes only scoped R2 placement
-      '/style.css': `!${newR2Hash}`, // new this deploy, R2-prefixed
+    expect(await env.ROUTING.get(`manifest:${done!.deployment}`, 'json')).toEqual({
+      v: 2,
+      shards: 1,
+    });
+    expect(await env.ROUTING.get(`manifest:${done!.deployment}:0`, 'json')).toEqual({
+      v: 1,
+      segments: [`assets/${project.id}/${kvHash}`, `assets/${project.id}/${newR2Hash}`],
+      files: {
+        '/index.html': [0, 0, kvBytes.byteLength, kvHash],
+        '/style.css': [1, 0, newR2Bytes.byteLength, newR2Hash],
+      },
     });
     const fresh = (
       await env.db.select().from(deployments).where(eq(deployments.id, done!.deployment))
     )[0];
-    expect(JSON.parse(fresh.asset_hashes!)).toEqual({
-      '/index.html': { hash: kvHash, size: kvBytes.byteLength, store: 'r2', scope: 'project' },
-      '/style.css': { hash: newR2Hash, size: newR2Bytes.byteLength, store: 'r2', scope: 'project' },
+    expect(fresh).toMatchObject({
+      asset_hashes: null,
+      asset_count: 2,
+      asset_bytes: kvBytes.byteLength + newR2Bytes.byteLength,
     });
     expect(await env.ROUTING.get(`manifest:${liveId}`, 'json')).toEqual(oldServingManifest);
     expect(await env.STATIC_ASSETS.get(`assets/${project.id}/${kvHash}`, 'arrayBuffer')).toEqual(
@@ -1950,7 +1954,7 @@ describe('CF asset-upload-session body never carries v2 manifest extras', () => 
 
     const assetBytes = new TextEncoder().encode('export const x = 1;');
     const assetHash = ASSET_HASH(assetBytes, '/static/x.js');
-    await stageAssetInR2(env.STATIC_ASSETS_R2, project.id, assetHash, assetBytes);
+    await stageUploadedAsset(env, project.id, assetHash, assetBytes);
 
     const originalDispatch = env.DISPATCH;
     env.DISPATCH = {

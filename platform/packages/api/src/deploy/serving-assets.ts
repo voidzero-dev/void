@@ -42,27 +42,6 @@ export function parseAssetManifest(raw: string | null): Record<string, AssetMani
   }
 }
 
-export function equalAssetManifests(
-  a: Record<string, AssetManifestEntry> | null,
-  b: Record<string, AssetManifestEntry> | null,
-): boolean {
-  if (!a || !b) {
-    return false;
-  }
-  const aEntries = Object.entries(a);
-  const bEntries = Object.entries(b);
-  if (aEntries.length !== bEntries.length) {
-    return false;
-  }
-  for (const [path, entry] of aEntries) {
-    const other = b[path];
-    if (!other || other.hash !== entry.hash || other.size !== entry.size) {
-      return false;
-    }
-  }
-  return true;
-}
-
 export class StaticAssetDisappearedError extends Error {
   constructor(hashes: ReadonlyArray<string>) {
     super(`static assets disappeared before cutover: ${hashes.slice(0, 10).join(', ')}`);

@@ -74,7 +74,6 @@ import { readPreviousDeployManifest } from './persisted-manifest.ts';
 import { publishStaticDeployment } from './publish-static.ts';
 import { publishWorkerDeployment } from './publish-worker.ts';
 import { requireActiveDeployAccess, cutoverIntentKey, parseCutoverMarker } from './recovery.ts';
-import { equalAssetManifests, parseAssetManifest } from './serving-assets.ts';
 import { UPLOAD_URL_TTL_SECONDS, projectPublicUrls } from './shared.ts';
 import { uploadDeploymentWorker } from './upload-worker.ts';
 
@@ -596,15 +595,14 @@ export async function runDeploymentPipeline(input: {
       if (!hasWorkerFiles && currentLiveDeployment && currentLiveDeployment.status === 'live') {
         const sameManifest = currentLiveDeployment.manifest === finalManifestRaw;
         // Admission found every asset stored, so equal indexes serve equal bytes.
-        const sameAssets = currentLiveDeployment.asset_index
-          ? currentLiveDeployment.asset_index ===
+        // A deployment from before segments may serve assets from KV or an
+        // unscoped store, so redeploying it always writes a new index.
+        const sameAssets =
+          currentLiveDeployment.asset_index !== null &&
+          currentLiveDeployment.asset_index ===
             (await encodeDeploymentAssetIndex(
               buildDeploymentAssetIndex(incomingAssetManifest, admission.locations),
-            ).then(({ digest }) => digest))
-          : equalAssetManifests(
-              incomingAssetManifest,
-              parseAssetManifest(currentLiveDeployment.asset_hashes),
-            );
+            ).then(({ digest }) => digest));
         if (sameManifest && sameAssets) {
           projectDomains ??= await getDomainsByProjectId(context.get('db'), projectId);
           const urls = projectPublicUrls(context.env, project, projectDomains);

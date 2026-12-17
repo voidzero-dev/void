@@ -28,6 +28,7 @@ import {
   mockCfApi,
   skipOrphanSweepDelay,
   readAllEvents,
+  stageUploadedAsset,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -329,14 +330,14 @@ describe('per-deploy sandbox integration', () => {
     const project = await createTestProject(env.db, user.id, 'sb-static');
     mockCfApi();
 
-    // Pre-upload the asset to R2 — direct-to-R2 deploys verify R2 has the
-    // declared bytes before flipping routing.
+    // Upload the asset as the CLI does — direct-to-R2 deploys admit only
+    // uploads the platform registered.
     const indexBytes = new TextEncoder().encode('<html>hello</html>');
     const indexHash = (await import('../../src/assets.ts')).computeAssetHash(
       indexBytes.buffer.slice(indexBytes.byteOffset, indexBytes.byteOffset + indexBytes.byteLength),
       '/index.html',
     );
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${indexHash}`, indexBytes);
+    await stageUploadedAsset(env, project.id, indexHash, indexBytes);
 
     const res = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/deploy`, {

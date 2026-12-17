@@ -6,6 +6,7 @@ import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
 import { drizzle } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import { vi } from 'vite-plus/test';
+import { legacyAssetKey, registerPendingSegments } from '../../src/asset-segments/store.ts';
 // oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload retry delay.
 import * as assets from '../../src/assets.ts';
 import { signJwt } from '../../src/auth/jwt.ts';
@@ -1115,6 +1116,26 @@ export async function createTestDeployment(
     await db.update(projects).set({ active_deployment_id: id }).where(eq(projects.id, projectId));
   }
   return { id };
+}
+
+/**
+ * What a CLI upload leaves behind: `POST /deploy/upload-urls` registers the
+ * asset as a pending one-asset segment, then the CLI PUTs its bytes to
+ * `assets/{projectId}/{hash}`. Admission only accepts assets the database
+ * knows about, so an object put straight into R2 is reported missing.
+ */
+export async function stageUploadedAsset(
+  env: Pick<TestEnv, 'db' | 'STATIC_ASSETS_R2'>,
+  projectId: string,
+  hash: string,
+  bytes: string | Uint8Array | ArrayBuffer,
+): Promise<void> {
+  const body = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
+  const size = body.byteLength;
+  await registerPendingSegments(env.db, projectId, [
+    { key: legacyAssetKey(projectId, hash), size, assets: [{ hash, size }] },
+  ]);
+  await env.STATIC_ASSETS_R2.put(legacyAssetKey(projectId, hash), body);
 }
 
 export async function createTestProjectSecret(
