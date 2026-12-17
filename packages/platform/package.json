@@ -29,6 +29,10 @@
       "types": "./dist/email-protocol.d.mts",
       "import": "./dist/email-protocol.mjs"
     },
+    "./platform-key": {
+      "types": "./dist/platform-key.d.mts",
+      "import": "./dist/platform-key.mjs"
+    },
     "./plans": {
       "types": "./dist/plans.d.mts",
       "import": "./dist/plans.mjs"
