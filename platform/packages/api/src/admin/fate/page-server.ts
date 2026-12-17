@@ -1,9 +1,13 @@
-import { dataView, FateRequestError, resolveSourceById } from '@nkzw/fate/server';
-import type { Entity, SourceDefinition, SourceRegistry } from '@nkzw/fate/server';
+import { dataView, FateRequestError, resolver, resolveSourceById } from '@nkzw/fate/server';
+import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkzw/fate/server';
 import type { Context } from 'hono';
 import type { ApiEnv } from '../../env.ts';
 import { OperatorError } from '../../operator/common.ts';
-import { loadSecurityAdminPage as loadSecurityPage } from '../security-data.ts';
+import {
+  loadProjectGate,
+  loadProjectSecurity,
+  loadSecurityAdminPage as loadSecurityPage,
+} from '../security-data.ts';
 import {
   loadPlansPage,
   loadBuildDetailPage,
@@ -103,8 +107,16 @@ const projectDetailDataView = dataView<ProjectDetailRecord>('AdminProjectDetail'
   pendingTeamInvitations: true,
   domains: true,
   builds: true,
-  zeroTrust: true,
-  security: true,
+  zeroTrust: resolver({
+    resolve: async (page: ProjectDetailRecord, ctx: AdminContext) => ({
+      ...page.zeroTrust,
+      gate: await loadProjectGate(ctx, page.project),
+    }),
+  }),
+  security: resolver({
+    resolve: (page: ProjectDetailRecord, ctx: AdminContext) =>
+      loadProjectSecurity(ctx, page.project),
+  }),
   aiLogging: true,
   cfAccountId: true,
   deployUrl: true,
@@ -401,19 +413,11 @@ export const PageRoot = {
 
 function pageQuery(source: SourceDefinition) {
   return {
-    resolve: ({
-      ctx,
-      input,
-      select,
-    }: {
-      ctx: AdminContext;
-      input: { args?: Record<string, unknown> };
-      select: Array<string>;
-    }) =>
+    resolve: ({ ctx, input }: { ctx: AdminContext; input: SourceInput }) =>
       resolveSourceById({
         ctx,
         id: pagePath(input),
-        input: { select },
+        input,
         registry: pageRegistry,
         source,
       }),

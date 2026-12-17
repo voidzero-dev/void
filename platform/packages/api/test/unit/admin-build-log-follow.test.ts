@@ -15,6 +15,7 @@ const { effects, states, fate } = vi.hoisted(() => ({
 vi.mock('react', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react')>()),
   useEffect: (effect: () => (() => void) | void) => effects.push(effect),
+  useEffectEvent: (callback: unknown) => callback,
   useRef: () => ({ current: null }),
   useState: (initial: unknown) => {
     const state = { value: initial };
@@ -28,9 +29,10 @@ vi.mock('react', async (importOriginal) => ({
     ];
   },
 }));
-vi.mock('react-fate', () => ({ useFateClient: () => fate }));
+vi.mock('react-fate', () => ({ useFateClient: () => fate, useRefetch: () => vi.fn() }));
 vi.mock('../../src/admin/fate/views.ts', () => ({
   BuildLogsView: {},
+  buildDetailRequest: (path: string) => ({ path }),
   buildLogsRequest: (id: string, since: number) => ({ id, since }),
 }));
 
@@ -49,7 +51,7 @@ afterEach(() => {
 });
 
 async function mount() {
-  BuildLogs({ build: { id: 'build', status: 'complete' } as Build });
+  BuildLogs({ build: { id: 'build', status: 'complete' } as Build, path: '/admin/builds/build' });
   cleanup = effects[0]();
   await vi.advanceTimersByTimeAsync(0);
 }

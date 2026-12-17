@@ -1,4 +1,4 @@
-import { defer, view } from 'react-fate';
+import { defer, errorBoundary, view } from 'react-fate';
 import type {
   AdminUsersPage,
   AdminProjectsPage,
@@ -26,6 +26,15 @@ import type {
   AdminBuildLogs,
   AdminDeploymentLogs,
 } from './server.ts';
+
+// Reuse recent reads on navigation. Access settings still revalidate on every visit.
+export const pageMode = {
+  activity: { staleAfter: 5000 },
+  dashboard: { staleAfter: 10_000 },
+  detail: { staleAfter: 15_000 },
+  directory: { staleAfter: 30_000 },
+  catalog: { staleAfter: 60_000 },
+} as const;
 
 export const TopProjectView = view<AdminTopProject>()({
   id: true,
@@ -65,6 +74,7 @@ export const BuildLogsView = view<AdminBuildLogs>()({
   id: true,
   lines: true,
   lastSeq: true,
+  status: true,
   terminal: true,
   logsComplete: true,
 });
@@ -142,7 +152,7 @@ export const ProjectDetailView = view<AdminProjectDetail>()({
   domains: true,
   builds: true,
   zeroTrust: true,
-  security: true,
+  security: errorBoundary(true),
   aiLogging: true,
   cfAccountId: true,
   deployUrl: true,

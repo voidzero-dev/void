@@ -446,7 +446,7 @@ describe('administrator plan dashboard', () => {
           method: 'POST',
           headers: { Cookie: cookie, Origin: origin, 'Content-Type': 'application/json' },
           body: JSON.stringify({
-            version: 1,
+            version: 4,
             operations: [
               {
                 id: 'plans',

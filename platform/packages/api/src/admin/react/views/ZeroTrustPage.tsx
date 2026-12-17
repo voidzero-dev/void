@@ -69,9 +69,7 @@ function liveLabel(
 }
 
 export function ZeroTrustPage({ path, platformName, username }: AdminPageProps) {
-  const { zeroTrust: ref } = useRequest(zeroTrustRequest(path), {
-    mode: 'stale-while-revalidate',
-  });
+  const { zeroTrust: ref } = useRequest(zeroTrustRequest(path));
   const pageData = useView(ZeroTrustView, ref);
   if (!pageData) {
     throw new Error('Zero Trust settings are unavailable.');

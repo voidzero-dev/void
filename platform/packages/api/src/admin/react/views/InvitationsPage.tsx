@@ -31,9 +31,7 @@ function StatusBadge({ status }: { status: Invitation['status'] }) {
 }
 
 export function InvitationsPage({ path, platformName, username }: AdminPageProps) {
-  const { invitations: ref } = useRequest(invitationsRequest(path), {
-    mode: 'stale-while-revalidate',
-  });
+  const { invitations: ref } = useRequest(invitationsRequest(path));
   const pageData = useView(InvitationsView, ref);
   if (!pageData) {
     throw new Error('Invitations are unavailable.');

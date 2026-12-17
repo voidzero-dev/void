@@ -4,7 +4,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { Table, TableBody, TableCell, TableHeaderCell, TableRow } from '@astryxdesign/core/Table';
 import { Link } from '@void/react';
 import { useRequest, useView } from 'react-fate';
-import { DeploymentDetailView, deploymentDetailRequest } from '../../fate/views.ts';
+import { DeploymentDetailView, deploymentDetailRequest, pageMode } from '../../fate/views.ts';
 import type { AdminPageProps } from '../page-utils.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { DeploymentLogs } from './DeploymentLogs.tsx';
@@ -16,7 +16,7 @@ import { SectionStack } from './SectionStack.tsx';
 
 export function DeploymentDetailPage({ path, platformName, username }: AdminPageProps) {
   const { deploymentDetail: ref } = useRequest(deploymentDetailRequest(path), {
-    mode: 'stale-while-revalidate',
+    mode: pageMode.activity,
   });
   const pageData = useView(DeploymentDetailView, ref);
   if (!pageData || !ref) {
@@ -111,7 +111,7 @@ export function DeploymentDetailPage({ path, platformName, username }: AdminPage
       {manifest && <DeploymentManifestCard manifest={manifest} manifestJson={manifestJson} />}
 
       {deployment.status === 'live' && project && (
-        <DeploymentLogs deploymentId={deployment.id} deploymentRef={ref} />
+        <DeploymentLogs key={deployment.id} deploymentId={deployment.id} deploymentRef={ref} />
       )}
     </Layout>
   );

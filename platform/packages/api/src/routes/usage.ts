@@ -495,7 +495,7 @@ async function queryTopProjectTraffic(
   since: Date,
   limit: number,
   budget?: ReadBudget,
-): Promise<ReadonlyArray<TopProjectTrafficEntry>> {
+): Promise<ReadonlyArray<TopProjectTrafficEntry> | null> {
   if (limit <= 0) {
     return [];
   }
@@ -519,7 +519,7 @@ async function queryTopProjectTraffic(
   const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
 
   if (!response.ok) {
-    return [];
+    return null;
   }
 
   const json = await response.json<{ data: ReadonlyArray<TopProjectTrafficRow> }>();

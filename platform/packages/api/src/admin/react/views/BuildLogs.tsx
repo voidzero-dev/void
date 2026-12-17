@@ -1,20 +1,33 @@
 /** @jsxImportSource react */
 
-import { useEffect, useRef, useState } from 'react';
-import { useFateClient } from 'react-fate';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
+import { useFateClient, useRefetch } from 'react-fate';
+import { isTerminalBuildStatus } from '../../../build-status.ts';
 import type { Build } from '../../../types.ts';
-import { BuildLogsView, buildLogsRequest } from '../../fate/views.ts';
+import { buildDetailRequest, BuildLogsView, buildLogsRequest } from '../../fate/views.ts';
 import { SectionStack } from './SectionStack.tsx';
 
 type LogLine = { seq: number; line: string; stream: string };
-export function BuildLogs({ build }: { build: Build }) {
+export function BuildLogs({ build, path }: { build: Build; path: string }) {
   const fate = useFateClient();
   const [lines, setLines] = useState<Array<LogLine> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const pre = useRef<HTMLPreElement>(null);
 
+  const refetch = useRefetch(buildDetailRequest(path));
+  // Keep the current cursor and final log tail while Fate updates the build above.
+  const syncBuild = useEffectEvent((status: string, terminal: boolean, signal: AbortSignal) => {
+    if (!isTerminalBuildStatus(build.status) && (terminal || status !== build.status)) {
+      void refetch().catch(() => {
+        if (terminal && !signal.aborted) {
+          setError('Build details could not be refreshed. Reload to see the final status.');
+        }
+      });
+    }
+  });
+
   useEffect(() => {
-    let active = true;
+    const controller = new AbortController();
     let cursor = 0;
     let polling = false;
     let terminalSince: number | null = null;
@@ -30,14 +43,16 @@ export function BuildLogs({ build }: { build: Build }) {
       try {
         const { buildLogs: ref } = await fate.request(buildLogsRequest(build.id, cursor), {
           mode: 'network-only',
+          signal: controller.signal,
         });
         if (!ref) {
           return;
         }
         const { data } = await fate.readView(BuildLogsView, ref);
-        if (!active) {
+        if (controller.signal.aborted) {
           return;
         }
+        syncBuild(data.status, data.terminal, controller.signal);
         cursor = Math.max(cursor, data.lastSeq);
         setLines((current) => [...(current ?? []), ...data.lines]);
         return data;
@@ -80,10 +95,10 @@ export function BuildLogs({ build }: { build: Build }) {
     const timer = setInterval(() => void poll(), 2000);
     void poll();
     return () => {
-      active = false;
+      controller.abort();
       clearInterval(timer);
     };
-  }, [build.id, build.status, fate]);
+  }, [build.id, fate]);
 
   useEffect(() => {
     const element = pre.current;
