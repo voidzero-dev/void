@@ -417,6 +417,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
           compatibility_flags: ['nodejs_als'],
           browser: { binding: 'BROWSER' },
           images: { binding: 'IMAGES' },
+          artifacts: [{ binding: 'ARTIFACTS', namespace: 'default' }],
           d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
           kv_namespaces: [{ binding: 'KV', id: 'local' }],
           r2_buckets: [{ binding: 'FILES', bucket_name: 'default' }],
@@ -464,6 +465,15 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   // A static manifest has no Worker to carry the binding, so the platform has nothing to bind.
   it.each([
     [{ images: { binding: 'IMAGES' } }, 'cloudflare.images binding IMAGES'],
+    [
+      {
+        artifacts: [
+          { binding: 'ARTIFACTS', namespace: 'default' },
+          { binding: 'TEMPLATES', namespace: 'templates' },
+        ],
+      },
+      'cloudflare.artifacts binding ARTIFACTS, cloudflare.artifacts binding TEMPLATES',
+    ],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
     [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
     [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],

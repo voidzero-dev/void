@@ -86,6 +86,16 @@ Before enabling production email, verify the native and platform paths with live
 - Exercise scoped tokens, routing and Sending permissions, plan refusals, real MIME and recipient limits, and original-event failure behavior against Cloudflare.
 - Confirm native Workers Free routing and verified sends, plus the paid Sending opt-in. Apps without email must emit no paid binding or entitlement probe.
 
+## Artifacts
+
+Before advertising Artifacts on a release that changes it, verify on a disposable platform with `void platform upgrade --artifacts`:
+
+- Deploy an app with two `cloudflare.artifacts` bindings into the dispatch namespace. This is the first live proof that a dispatch-namespace upload accepts an `artifacts` binding to a namespace that does not exist yet; the unit and integration suites only check the upload metadata.
+- From the deployed app, create, fork and delete a repository, mint read and write tokens, clone and push with Git, and revoke a token. Confirm a second project cannot see the first project's repositories.
+- Transfer the project to another owner and confirm every token issued before the transfer stops working after the cleanup job runs.
+- Delete the project. Confirm its repositories and namespaces are gone, and that the cleanup job retried until Cloudflare finished deleting the repositories.
+- Confirm an app without Artifacts gets no binding, and that a runtime token without Artifacts Write fails the upgrade preflight with the permission named.
+
 ## AI Gateway logging
 
 On a disposable gateway with logging enabled, send identifiable test requests through a linked project after its logging policy has propagated.

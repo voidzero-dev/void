@@ -836,6 +836,8 @@ export const projectCleanupJobs = pgTable(
         | 'custom-hostname'
         | 'project-ingress'
         | 'proxy-token-rotation'
+        | 'artifacts-namespace'
+        | 'artifacts-tokens'
       >(),
     payload: jsonb('payload').notNull().$type<Record<string, string>>(),
     attempts: integer('attempts').notNull().default(0),
@@ -916,6 +918,7 @@ export const resources = pgTable(
         | 'durable-object'
         | 'workflow'
         | 'flagship'
+        | 'artifacts'
       >(),
     cf_id: text('cf_id').notNull(),
     binding_name: text('binding_name').notNull(),

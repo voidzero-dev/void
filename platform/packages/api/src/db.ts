@@ -112,6 +112,7 @@ export {
   cleanupJobsForResource,
   enqueueProjectCleanupJobs,
   deleteProjectCascade,
+  requestArtifactsTokenRevocation,
 } from './db/resources.ts';
 
 export {
