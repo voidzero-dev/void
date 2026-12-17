@@ -42,9 +42,7 @@ const CREDENTIAL_HEADERS = {
 
 /** Every credential a test below sends, lowercased as `Headers` lists them. */
 const SENT_CREDENTIALS = new Set(
-  ['x-void-internal', 'X-Agent-Token', ...Object.keys(CREDENTIAL_HEADERS)].map((name) =>
-    name.toLowerCase(),
-  ),
+  ['x-void-internal', ...Object.keys(CREDENTIAL_HEADERS)].map((name) => name.toLowerCase()),
 );
 
 /** The sent credentials app code still saw, from the header names the code below reports. */
@@ -282,6 +280,8 @@ describe('the runtime entry takes credentials before app middleware', () => {
     });
     expect(await response.text()).toBe('ok');
     expect(seen(response)).toEqual([]);
+    // Only the API reads `X-Agent-Token`, so an app may use the name for its own callers.
+    expect(response.headers.get('x-seen')?.split(',')).toContain('x-agent-token');
   });
 
   it('accepts only the dev trigger token on the dev server, and hides it from app middleware', async () => {
@@ -298,50 +298,56 @@ describe('the runtime entry takes credentials before app middleware', () => {
   });
 });
 
-describe('the framework wrapper takes credentials before the framework', () => {
-  let framework: Miniflare;
-  const bindings = (extra: Record<string, string>) =>
-    convertV4MiniflareOptions({
-      compatibilityDate: '2026-07-01',
-      compatibilityFlags: ['nodejs_compat'],
-      modulesRoot: join(directory, 'framework', 'worker'),
-      // Every module the deploy uploads, the wrapper first.
-      modules: readdirSync(join(directory, 'framework', 'worker'))
-        .filter((file) => file.endsWith('.mjs'))
-        .sort((x, y) => Number(y === 'index.mjs') - Number(x === 'index.mjs'))
-        .map((file) => ({
-          type: 'ESModule' as const,
-          path: join(directory, 'framework', 'worker', file),
-        })),
-      kvNamespaces: ['EVENTS'],
-      bindings: extra,
-    });
+/** Workerd options for a wrapped framework Worker in `<name>/worker`: every module, the wrapper first. */
+function frameworkOptions(name: string, bindings: Record<string, string>) {
+  const workerDir = join(directory, name, 'worker');
+  return convertV4MiniflareOptions({
+    compatibilityDate: '2026-07-01',
+    compatibilityFlags: ['nodejs_compat'],
+    modulesRoot: workerDir,
+    modules: readdirSync(workerDir)
+      .filter((file) => file.endsWith('.mjs'))
+      .sort((x, y) => Number(y === 'index.mjs') - Number(x === 'index.mjs'))
+      .map((file) => ({ type: 'ESModule' as const, path: join(workerDir, file) })),
+    kvNamespaces: ['EVENTS'],
+    bindings,
+  });
+}
 
-  beforeAll(async () => {
-    const root = join(directory, 'framework');
-    // A framework's own Worker: answers every request with the headers it received.
-    write(
-      'framework/worker/index.mjs',
-      `export default {
+/** Writes a framework's own Worker, which answers every request with the headers it received. */
+function writeFrameworkWorker(name: string): string {
+  const root = join(directory, name);
+  write(
+    `${name}/worker/index.mjs`,
+    `export default {
   fetch(request) {
     const names = [...request.headers.keys()];
     return new Response('framework', { headers: { 'x-seen': names.join(',') } });
   },
 };
 `,
-    );
+  );
+  mkdirSync(join(root, 'node_modules'), { recursive: true });
+  symlinkSync(
+    join(import.meta.dirname, '..', '..'),
+    join(root, 'node_modules', 'void'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  return root;
+}
+
+describe('the framework wrapper takes credentials before the framework', () => {
+  let framework: Miniflare;
+  const bindings = (extra: Record<string, string>) => frameworkOptions('framework', extra);
+
+  beforeAll(async () => {
+    const root = writeFrameworkWorker('framework');
     write(
       'framework/crons/sync.ts',
       `export default async function (controller, env) {
   await env.EVENTS.put('cron', controller.cron);
 }
 `,
-    );
-    mkdirSync(join(root, 'node_modules'), { recursive: true });
-    symlinkSync(
-      join(import.meta.dirname, '..', '..'),
-      join(root, 'node_modules', 'void'),
-      process.platform === 'win32' ? 'junction' : 'dir',
     );
     await generateWrapper(join(root, 'worker'), 'index.mjs', root, {
       crons: [{ name: 'sync', filePath: 'sync.ts', crons: ['0 * * * *'] }],
@@ -376,4 +382,27 @@ describe('the framework wrapper takes credentials before the framework', () => {
     expect((await scheduled(CRON_SECRET)).status).toBe(401);
     expect((await scheduled(PROJECT_TOKEN)).status).toBe(200);
   });
+});
+
+describe('a platform framework Worker with no jobs, queues or migrations', () => {
+  it('hides the project token on a proxy binding call from the framework', async () => {
+    const root = writeFrameworkWorker('framework-plain');
+    // What both managed framework deploys pass for such an app.
+    await generateWrapper(join(root, 'worker'), 'index.mjs', root, {
+      crons: [],
+      queues: [],
+      readiness: true,
+    });
+    const framework = new Miniflare(
+      frameworkOptions('framework-plain', { __VOID_PROXY_TOKEN: PROJECT_TOKEN }),
+    );
+    runtimes.push(framework);
+    // The proxy sends a binding operation to the project's Worker with the project token.
+    const response = await framework.dispatchFetch(
+      'https://worker/__void/kv/get',
+      post({ 'x-void-internal': PROJECT_TOKEN }, { binding: 'EVENTS', key: 'k' }),
+    );
+    expect(await response.text()).toBe('framework');
+    expect(seen(response)).toEqual([]);
+  }, 120_000);
 });
