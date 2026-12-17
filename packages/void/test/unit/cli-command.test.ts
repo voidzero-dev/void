@@ -65,6 +65,15 @@ describe('parseCliArgs', () => {
     );
   });
 
+  it('reports --json on a command without JSON output after the input’s own mistakes', () => {
+    expect(() => parse('copy', 'a', '--mode', 'slow', '--json')).toThrow(
+      'copy: --mode must be fast or safe.',
+    );
+    expect(() => parse('copy', '--json')).toThrow('copy: Usage: void copy <from> [to] [options].');
+    expect(() => parse('copy', 'a', '--json')).toThrow("copy: Unknown option '--json'.");
+    expect(parse('copy', 'a', '--', '--json').args).toEqual({ from: 'a', to: '--json' });
+  });
+
   it('refuses a repeated option unless it is repeatable', () => {
     expect(() => parse('copy', 'a', '--mode', 'slow', '--mode', 'fast')).toThrow(
       'copy: --mode can only be specified once.',

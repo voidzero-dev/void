@@ -253,6 +253,11 @@ export function parseCliInput(
 ): CliInput {
   const prefix = path[0] ?? 'cli';
   const options = command.options ?? {};
+  // `--json` picks the error format everywhere, so on a command without JSON output it is
+  // reported only after the input's own mistakes, which a script needs to see first.
+  const end = rest.includes('--') ? rest.indexOf('--') : rest.length;
+  const strayJson = !options.json && rest.slice(0, end).includes('--json');
+  const input = strayJson ? rest.filter((arg, index) => index >= end || arg !== '--json') : rest;
   let parsed: {
     values: Record<string, string | boolean | Array<string> | undefined>;
     positionals: Array<string>;
@@ -261,7 +266,7 @@ export function parseCliInput(
   try {
     parsed = parseArgs({
       // parseArgs reads `-2.7` as short options; a negative number is a value.
-      args: rest.map((arg) => (/^-\d/.test(arg) ? `${NEGATIVE_NUMBER}${arg}` : arg)),
+      args: input.map((arg) => (/^-\d/.test(arg) ? `${NEGATIVE_NUMBER}${arg}` : arg)),
       options: Object.fromEntries(
         Object.entries(options).map(([name, option]) => [
           name,
@@ -328,6 +333,9 @@ export function parseCliInput(
   }
   if (!specs.some((spec) => spec.includes('...')) && positionals.length > specs.length) {
     throw new Error(`${prefix}: Unexpected argument '${positionals[specs.length]}'.`);
+  }
+  if (strayJson) {
+    throw new Error(`${prefix}: Unknown option '--json'.`);
   }
   return {
     root: context.root,
