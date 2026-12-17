@@ -413,7 +413,7 @@ export function resolvePathTtl(
 }
 
 /** One ordered page-route entry in the shared ISR TTL policy. */
-export type IsrPageTtl = Readonly<{ pattern: string; revalidate?: number }>;
+export type IsrPageTtl = Readonly<{ pattern: string; revalidate?: number | undefined }>;
 
 /**
  * Resolve ISR TTL from the framework's ordered page table.

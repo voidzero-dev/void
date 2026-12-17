@@ -42,7 +42,7 @@ There is no `'unsafe-inline'` for scripts or styles, no `'unsafe-eval'` and no `
 
 ## Allow a host
 
-Each report names the directive to change. To allow GitHub avatars, add the host to `imgSrc`, keeping `'self'`: a directive you list replaces the default one.
+Each report names the directive to change. To allow GitHub avatars, add the host to `imgSrc`, keeping `'self'`: a directive you list replaces the default one. A directive set to `undefined` keeps the default.
 
 ```ts
 // void.config.ts

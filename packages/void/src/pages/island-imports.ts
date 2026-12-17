@@ -129,9 +129,9 @@ export function editIslandSource(
   code: string,
   edits: ReadonlyArray<IslandSourceEdit>,
   options?: {
-    prepend?: string;
-    append?: string;
-    insert?: ReadonlyArray<{ offset: number; text: string }>;
+    prepend?: string | undefined;
+    append?: string | undefined;
+    insert?: ReadonlyArray<{ offset: number; text: string }> | undefined;
   },
 ): EditedIslandSource {
   const ms = new MagicString(code);

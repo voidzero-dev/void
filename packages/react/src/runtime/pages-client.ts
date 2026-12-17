@@ -16,7 +16,9 @@ import type { ComponentType } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import {
   createRouterFacade,
+  createHrefCache,
   createRouterPageReader,
+  currentRouterUrl,
   createPageNavigationEngine,
   idleNavigationState,
   isAbortError,
@@ -41,16 +43,10 @@ import type { CacheForResult, LinkPrefetchValue } from 'void/pages-prefetch';
 import type { PageObject } from 'void/pages-protocol';
 import type { RouteUrlInput } from 'void/routes';
 import { setActionRouter } from './action.ts';
-import {
-  ErrorsContext,
-  NavigationContext,
-  RouterNavigationContext,
-  ParamsContext,
-  RouterContext,
-  SharedContext,
-} from './context.ts';
+import { ErrorsContext, ParamsContext, RouterContext, SharedContext } from './context.ts';
 import { DEFERRED_SHELL_DIGEST } from './deferred-shell.ts';
 import { PageErrorBoundary } from './PageErrorBoundary.tsx';
+import { RouterNavigationProvider } from './use-navigation.ts';
 
 // oxlint-disable-next-line no-explicit-any -- component props are narrowed by generated route types
 type ComponentModule = { default: ComponentType<any> };
@@ -58,28 +54,35 @@ type ReactPageData = PageObject;
 type ReactComponent = ComponentModule['default'];
 
 export type ReactPagesConfig = Readonly<{
-  boundaryManifest?: BoundaryManifest;
-  dev?: boolean;
-  hotPageModule?: (id: string) => ComponentModule | undefined;
+  boundaryManifest?: BoundaryManifest | undefined;
+  dev?: boolean | undefined;
+  hotPageModule?: ((id: string) => ComponentModule | undefined) | undefined;
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  routeMeta: Record<string, { island?: boolean; prerender?: boolean; clientProps?: boolean }>;
+  routeMeta: Record<
+    string,
+    {
+      island?: boolean | undefined;
+      prerender?: boolean | undefined;
+      clientProps?: boolean | undefined;
+    }
+  >;
   /** Page id for a decoded pathname. */
   matchRoute(path: string): string | null;
   /** Like `matchRoute`, with the page's params. */
   /** Loads the prefetch context modules whose factories build each page's `prefetch` context. */
-  prefetchContext?: () => Promise<ReadonlyArray<{ default?: unknown }>>;
-  routingRules?: ReadonlyArray<ClientRoutingRule>;
+  prefetchContext?: (() => Promise<ReadonlyArray<{ default?: unknown }>>) | undefined;
+  routingRules?: ReadonlyArray<ClientRoutingRule> | undefined;
   staticPageData: boolean;
   staticPageDataFastPath: boolean;
   viewTransitions: boolean;
   prefetchHoverDelay: number;
   prefetchDefaultCacheFor: CacheForResult;
-  prefetchDefaultStrategy?: LinkPrefetchValue;
-  cacheVisitedPageData?: boolean;
-  scrollRestoration?: boolean;
+  prefetchDefaultStrategy?: LinkPrefetchValue | undefined;
+  cacheVisitedPageData?: boolean | undefined;
+  scrollRestoration?: boolean | undefined;
   /** Show this fallback for client visits whose destination remains pending at the next paint. */
-  navigationFallback?: ComponentType<{ initialPageData: PageObject }>;
+  navigationFallback?: ComponentType<{ initialPageData: PageObject }> | undefined;
 }>;
 
 export type ReactPagesClient = Readonly<{
@@ -315,12 +318,16 @@ function appReducer(state: AppState, action: AppAction): AppState {
 
 function createRouter(engine: PageNavigationEngine<ReactComponent>): VoidRouter {
   const readPage = createRouterPageReader();
+  const resolveHref = createHrefCache();
   const router: VoidRouter = {
     prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
     _prefetchDefaultStrategy: engine._prefetchDefaultStrategy,
     get url() {
       return new URL(currentUrl(), window.location.origin);
+    },
+    _currentHref() {
+      return resolveHref(currentUrl(), window.location.origin);
     },
     get path() {
       return this.url.pathname;
@@ -395,7 +402,7 @@ const RouteResource = React.memo(function RouteResource({
     return createRouterFacade(
       outerRouter,
       () => {
-        const outerUrl = outerRouter.url;
+        const outerUrl = currentRouterUrl(outerRouter);
         const outerPath = outerUrl.pathname + outerUrl.search;
         if (outerPath === pageUrl) {
           return outerPath + outerUrl.hash;
@@ -843,26 +850,22 @@ function App({
     RouterContext.Provider,
     { value: routerValue },
     React.createElement(
-      NavigationContext.Provider,
+      RouterNavigationProvider,
       { value: navigationValue },
       React.createElement(
-        RouterNavigationContext.Provider,
-        { value: navigationValue },
-        React.createElement(
-          Suspense,
-          {
-            fallback:
-              NavigationFallback && state.pendingId !== null
-                ? React.createElement(NavigationFallback, { initialPageData })
-                : null,
-          },
-          React.createElement(RouteResource, {
-            resource: state.resource,
-            onCommit: finishNavigation,
-            config,
-            onFailure: onRouteFailure,
-          }),
-        ),
+        Suspense,
+        {
+          fallback:
+            NavigationFallback && state.pendingId !== null
+              ? React.createElement(NavigationFallback, { initialPageData })
+              : null,
+        },
+        React.createElement(RouteResource, {
+          resource: state.resource,
+          onCommit: finishNavigation,
+          config,
+          onFailure: onRouteFailure,
+        }),
       ),
     ),
   );

@@ -70,12 +70,12 @@ type FormReturn<TData, TResult = undefined> = FormState<TData, 'setters', TResul
   }>;
 
 type FormOptions = {
-  params?: Record<string, string>;
-  resetOnSuccess?: boolean;
-  throwOnError?: boolean;
-  preserveScroll?: boolean;
-  onSuccess?: (result?: unknown) => void | Promise<void>;
-  onError?: (error: Record<string, string> | VoidActionError) => void | Promise<void>;
+  params?: Record<string, string> | undefined;
+  resetOnSuccess?: boolean | undefined;
+  throwOnError?: boolean | undefined;
+  preserveScroll?: boolean | undefined;
+  onSuccess?: ((result?: unknown) => void | Promise<void>) | undefined;
+  onError?: ((error: Record<string, string> | VoidActionError) => void | Promise<void>) | undefined;
 };
 
 /**
@@ -93,7 +93,7 @@ export function useForm<U extends ActionUrl & string>(
   defaults: ResolveActionBody<U>,
   options?: ActionFormOptions<U> &
     Pick<FormOptions, 'onError' | 'preserveScroll'> &
-    Readonly<{ onSuccess?: ActionSuccessCallback<U> }>,
+    Readonly<{ onSuccess?: ActionSuccessCallback<U> | undefined }>,
 ): FormReturn<ResolveActionBody<U>, ResolveActionResult<U>>;
 
 export function useForm(

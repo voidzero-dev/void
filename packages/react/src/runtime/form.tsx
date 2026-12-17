@@ -8,8 +8,8 @@ type FormProps = Omit<
   'action' | 'onSubmit' | 'method' | 'onError'
 > & {
   form: FormModel<[FormData]>;
-  method?: FormMethod;
-  renderError?: (error: VoidActionError) => ReactNode;
+  method?: FormMethod | undefined;
+  renderError?: ((error: VoidActionError) => ReactNode) | undefined;
 };
 
 export function Form({

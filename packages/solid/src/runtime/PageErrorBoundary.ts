@@ -4,13 +4,13 @@ import { reportPageError, showTerminalPageError } from 'void/pages-client';
 import type { ClientPageBoundary, ErrorPageProps } from 'void/pages-client';
 
 type Props = {
-  boundaries?: Array<ClientPageBoundary>;
-  terminal?: boolean;
-  url?: string;
-  server?: boolean;
+  boundaries?: Array<ClientPageBoundary> | undefined;
+  terminal?: boolean | undefined;
+  url?: string | undefined;
+  server?: boolean | undefined;
   generation: number;
   onFailure: () => void;
-  dev?: boolean;
+  dev?: boolean | undefined;
   children?: JSX.Element;
 };
 function noop(): void {}

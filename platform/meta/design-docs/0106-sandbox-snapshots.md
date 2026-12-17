@@ -10,10 +10,9 @@ Background: [managed Sandbox restoration](./0082-managed-sandbox-restoration.md)
 [Sandbox guide](../../../docs/guide/sandboxes.md). `api/src/` means `platform/packages/api/src/`,
 and `sandbox/` means `packages/void/src/runtime/sandbox/`.
 
-Phase 1 is built with the managed Sandbox work. [As built](#as-built) lists where the
-implementation differs from the proposal below. This record stays proposed until the live check in
-[Verification](#verification) passes in release acceptance. Snapshot before an idle stop is a later
-phase, in a follow-up change.
+Phases 1 and 2 are built. [As built](#as-built) lists where the implementation differs from the
+proposal below. This record stays proposed, and `snapshotOnIdle` experimental, until the live check
+in [Verification](#verification) passes in release acceptance.
 
 ## Problem
 
@@ -172,7 +171,7 @@ out of scope until there's a price.
     - `409 SNAPSHOT_HAS_CHILDREN`: delete the listed children first, if this project owns them.
 - **The 30-day TTL bounds every leak.** If cleanup fails, or an older platform doesn't know about snapshots, nothing outlives 30 days after its last restore.
 
-### Snapshot before an idle stop (later phase)
+### Snapshot before an idle stop (phase 2)
 
 `getSandbox(id, { snapshotOnIdle: true })` takes a snapshot in `alarm()` just before the idle stop.
 The next start of the same Sandbox id restores it automatically, which makes files survive idle
@@ -182,7 +181,7 @@ stops.
   - Only the idle stop snapshots. `destroy()`, crashes, admission denials and budget stops don't.
   - Each Sandbox id keeps one automatic snapshot. The new one replaces the old one after it succeeds.
   - `destroy()` discards the automatic snapshot: an app destroys a sandbox to drop its files.
-  - The automatic snapshot wins over an explicit `snapshot` option, since it descends from it. The explicit one seeds only the first start, and is the fallback when the automatic one can't be restored.
+  - The automatic snapshot wins over an explicit `snapshot` option, since it descends from it. The explicit one seeds only the first start, and is the fallback when the automatic one can't be restored or descends from another `snapshot`.
 - **Opt-in.** It's off by default, because it changes what an idle stop means and uses quota.
 - **Cost.**
   - The container keeps running, and billing, while the snapshot is taken, which can take a while for a large filesystem.
@@ -204,7 +203,7 @@ It ships after explicit snapshots are proven in live acceptance.
 
 | Today                                                                                        | With snapshots                                                                                                  |
 | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Files are lost on every idle stop, crash and restart. The guide says to save them elsewhere. | A Sandbox can start from a saved filesystem. With the later phase, idle stops keep files.                       |
+| Files are lost on every idle stop, crash and restart. The guide says to save them elsewhere. | A Sandbox can start from a saved filesystem. With phase 2, idle stops keep files.                               |
 | Apps tar directories into R2 themselves, then download and unpack them after each start.     | One call to save, one option to restore. Cloudflare stores the data, outside the app's R2 quota.                |
 | Restoring means a cold start, then the restore, then reinstalling dependencies.              | The container boots from the restored filesystem. Dependencies installed before the snapshot are already there. |
 | Nothing for a platform to track or clean up.                                                 | A table, two plan limits and a sweeper.                                                                         |
@@ -236,11 +235,11 @@ Approved as listed:
 3. `deleteSandboxSnapshot()` throws on native Cloudflare instead of needing an API token.
 4. The new persisted data: the `sandbox_snapshots` table, and the plan limits `sandboxMaxSnapshots` (default 10 per project) and `sandboxMaxSnapshotBytes` (default 20 GB per project).
 5. `SandboxLimitError` gains the reason `snapshots`.
-6. Snapshot-before-idle as an opt-in `snapshotOnIdle` option, not a lifecycle hook. It ships only if the live check shows a snapshot fits the alarm's time budget. It moved to a follow-up change, out of the first one.
+6. Snapshot-before-idle as an opt-in `snapshotOnIdle` option, not a lifecycle hook. It ships only if the live check shows a snapshot fits the alarm's time budget.
 
 ## As built
 
-Phase 1 is built. Snapshot before an idle stop comes in a follow-up change. Where the code differs from the proposal:
+Both phases were built together. Where the code differs from the proposal:
 
 - **Table keys.** `id` is the reservation id, and Cloudflare's id is a unique `snapshot_id` column, filled in on commit. A reservation exists before Cloudflare has an id, so the id can't be the key. `image` is the deployment's `__VOID_SANDBOX_IMAGE`: the digest-pinned image for a Dockerfile build, or `cloudflare/debian-trixie`. Rows have no foreign key to `projects`, so they outlive project deletion until the sweep deletes their snapshots.
 - **Repeated commits.** A controller whose commit times out retries it once. The platform answers a repeated commit of the same reservation with the first one's outcome, so a snapshot it already recorded isn't lost or orphaned against the limits.
@@ -258,11 +257,13 @@ Phase 1 is built. Snapshot before an idle stop comes in a follow-up change. Wher
   - it drops `deleting` rows past `expires_at`, which Cloudflare has removed by then.
 - **`deleteSandboxSnapshot()` resolves once the platform accepts the delete.** The row is `deleting` and can't be restored. If Cloudflare answers `409`, the sweep finishes the delete later.
 - **`snapshot` is a sandbox option**, so every container start of that sandbox restores it, not only the next one. It's stored with the other options and compared by `getSandbox()` like them.
+- **Idle snapshots** are stored in the sandbox's Durable Object storage. Only the newest is kept. The controller names the previous one when it reserves and commits the new one, so the previous one counts toward neither limit and is marked `deleting` in the commit's transaction. Reservations and commits take the same per-project advisory lock, so concurrent commits can't pass the storage limit. An idle snapshot is stored with the `snapshot` option its container started from, and wins over that option while the option is unchanged. The option can change while the container runs, and `getSandbox()` replaces every option on each call, so a start skips an idle snapshot of another `snapshot` but keeps it: the next idle stop replaces it, and a call site that passes other options in between loses nothing. One the platform refuses for now, as after an image change, is skipped and kept the same way, so the next idle stop names it as replaced and it stops counting. When the container doesn't come up from it, the sandbox starts from the `snapshot` option or the image instead, and discards the idle snapshot only once that start succeeds: a start that fails without it too, as in an outage, says nothing about the snapshot. Any other start failure, such as initialization timing out, keeps it for the next start to retry. `destroy()` discards it, including when the app destroys the sandbox while the alarm is taking it. Turning `snapshotOnIdle` off keeps it, for the same reason a call without `snapshot` does; `destroy()` still discards it. The replaced idle snapshot is deleted by the platform's commit, not by the controller, so its delete never races the container still running from it. A discard that fails is retried at the next idle stop or destroy. Use during the snapshot cancels the stop and keeps the snapshot.
 - **A requested snapshot that doesn't boot** rejects with `SandboxUnavailableError` instead of starting an empty sandbox. Cloudflare's docs allow a restore from another Durable Object but don't say whether another container application can restore it, so the platform keeps project ownership and fails clearly when one can't.
+- **`snapshotOnIdle` is experimental** until [release acceptance](../release-acceptance.md#sandbox-acceptance) times large snapshots against the alarm.
 - **Managed platforms serve each project's sandboxes from one controller**, so a managed sandbox normally restores in the container application that took its snapshot. See [0082](./0082-managed-sandbox-restoration.md#one-controller-per-project). A native app has one container application per Worker already.
 - **Rollback.** The two plan limits come with a runtime manifest flag, `sandboxSnapshotLimits`. The CLI refuses a rollback to a runtime without it while a plan saves a non-default snapshot limit. Releases 1.16 and 1.17 already have `projectLimits` and reject unknown limit keys, so the new limits can't share that flag. The schema digest in `compatibility.json` is recorded at release, as for every additive table.
-- **Older platforms.** The SDK maps every refusal an older controller can give to `SandboxUnavailableError` with "Upgrade it and redeploy": the unsupported `snapshot` operation, the unsupported `snapshot` option, and the missing `deleteSnapshot` RPC method.
-- **Native.** The generated `VoidPlatformSandbox` needed no change: the shared `SandboxContainer` base snapshots and restores. The managed controller overrides `takeSnapshot` and `allowSnapshot` to go through `SandboxControl`.
+- **Older platforms.** The SDK maps every refusal an older controller can give to `SandboxUnavailableError` with "Upgrade it and redeploy": the unsupported `snapshot` operation, the unsupported `snapshot` and `snapshotOnIdle` options, and the missing `deleteSnapshot` RPC method.
+- **Native.** The generated `VoidPlatformSandbox` needed no change: the shared `SandboxContainer` base snapshots and restores. The managed controller overrides `takeSnapshot`, `allowSnapshot` and `discardSnapshot` to go through `SandboxControl`; the base's private `#startSnapshot` picks what a start restores. A native Worker has no API token, so its `discardSnapshot` does nothing and a replaced idle snapshot expires.
 
 Tests:
 
@@ -273,9 +274,10 @@ Tests:
   - a failed snapshot giving back its reservation;
   - delete;
   - a commit whose reply was lost;
+  - `snapshotOnIdle` resuming and replacing its snapshot, naming the replaced one to the platform, including in a commit whose reply was lost, starting fresh once it's refused, and discarding it on `destroy()`;
   - an older platform.
 - `api/test/integration/sandbox-snapshots.test.ts` covers the store against Postgres:
-  - count and storage limits, including concurrent reservations and commits, and repeated commits;
+  - count and storage limits, including concurrent reservations and commits, repeated commits, and a replaced idle snapshot left out of both;
   - project and image matching;
   - renewal on restore;
   - delete retries;

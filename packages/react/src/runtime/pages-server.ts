@@ -1,13 +1,18 @@
 import React from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import { renderToReadableStream, version as reactDomVersion } from 'react-dom/server';
-import { createSsrRouter, idleNavigationState } from 'void/pages-client';
+import {
+  createSsrRouter,
+  createStaticNavigationStore,
+  idleNavigationState,
+} from 'void/pages-client';
 import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
 import type { PageObject } from 'void/pages-protocol';
 import { logPageError, serializePageData } from 'void/pages-server';
 import {
   ErrorsContext,
   NavigationContext,
+  NavigationStoreContext,
   ParamsContext,
   RouterContext,
   SharedContext,
@@ -45,17 +50,17 @@ export type ReactPagesServerConfig = Readonly<{
     css: string;
     preloads: string;
     body: string;
-    nonce?: string;
-    renderedCss?: (stopped?: Promise<unknown>) => Promise<string>;
+    nonce?: string | undefined;
+    renderedCss?: ((stopped?: Promise<unknown>) => Promise<string>) | undefined;
   };
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  requestUrl?: string;
+  requestUrl?: string | undefined;
   /** The request being rendered, for the id in error logs. */
   request: Request;
-  preambleScript?: string;
+  preambleScript?: string | undefined;
   /** React's `progressiveChunkSize`. Defaults to keeping every finished boundary inline. */
-  progressiveChunkSize?: number;
+  progressiveChunkSize?: number | undefined;
 }>;
 
 function createPendingDeferred(): Promise<never> {
@@ -114,15 +119,20 @@ export async function renderReactPage({
       NavigationContext.Provider,
       { value: idleNavigationState() },
       React.createElement(
-        React.Suspense,
-        { fallback: null },
+        NavigationStoreContext.Provider,
+        // Links follow the router's store on the client, so the server renders them from it too.
+        { value: createStaticNavigationStore(idleNavigationState()) },
         React.createElement(
-          SharedContext.Provider,
-          { value: pageObj.shared || {} },
+          React.Suspense,
+          { fallback: null },
           React.createElement(
-            ParamsContext.Provider,
-            { value: pageObj.params ?? {} },
-            React.createElement(ErrorsContext.Provider, { value: pageObj.errors || {} }, element),
+            SharedContext.Provider,
+            { value: pageObj.shared || {} },
+            React.createElement(
+              ParamsContext.Provider,
+              { value: pageObj.params ?? {} },
+              React.createElement(ErrorsContext.Provider, { value: pageObj.errors || {} }, element),
+            ),
           ),
         ),
       ),

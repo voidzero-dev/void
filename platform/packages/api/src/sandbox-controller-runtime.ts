@@ -283,9 +283,12 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
   get #snapshotImage(): string {
     return this.env.__VOID_SANDBOX_IMAGE ?? this.image;
   }
-  protected override async takeSnapshot(options: SandboxSnapshotOptions): Promise<SandboxSnapshot> {
+  protected override async takeSnapshot(
+    options: SandboxSnapshotOptions,
+    replaces?: string,
+  ): Promise<SandboxSnapshot> {
     const control = this.env.__VOID_SANDBOX_CONTROL;
-    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage));
+    const reserved = await bounded(control.reserveSnapshot(this.#snapshotImage, replaces));
     if (!reserved.ok) {
       throw denied(reserved.reason);
     }
@@ -299,7 +302,7 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
     // A commit can time out after the platform recorded it. A repeated commit
     // returns the first one's outcome, so retry once rather than lose a
     // snapshot that exists and counts toward the project's limits.
-    const commit = () => bounded(control.commitSnapshot(reserved.reservation, snapshot));
+    const commit = () => bounded(control.commitSnapshot(reserved.reservation, snapshot, replaces));
     const committed = await commit().catch(commit);
     if (!committed.ok) {
       throw denied(committed.reason);
@@ -311,6 +314,9 @@ export class SandboxController extends SandboxContainer<ControllerEnv> {
       this.env.__VOID_SANDBOX_CONTROL.authorizeSnapshot(id, this.#snapshotImage),
     );
     return result.ok;
+  }
+  protected override async discardSnapshot(id: string): Promise<void> {
+    await bounded(this.env.__VOID_SANDBOX_CONTROL.deleteSnapshot(id));
   }
   /**
    * The platform keeps one verified copy of the helper. An older platform

@@ -11,8 +11,8 @@ import { getRawRuntimeEnv } from '../env/raw.ts';
 
 export type RevalidateOptions = {
   /** Paths to purge. Checked against the app's routes when `routing.typedRoutes` is on. */
-  paths?: Array<RouteUrl>;
-  all?: boolean;
+  paths?: Array<RouteUrl> | undefined;
+  all?: boolean | undefined;
 };
 
 /**

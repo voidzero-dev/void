@@ -109,9 +109,9 @@ export type TerminalPageErrorOptions = {
   /** The failure that left no boundary able to render. */
   error?: unknown;
   /** Show the failure's message and stack on the page. */
-  dev?: boolean;
+  dev?: boolean | undefined;
   /** Completes the dev panel's "<file> ..." line. Defaults to a render failure. */
-  stage?: string;
+  stage?: string | undefined;
 };
 
 /** Terminal recovery cannot depend on the failed adapter, imports, or component tree. */

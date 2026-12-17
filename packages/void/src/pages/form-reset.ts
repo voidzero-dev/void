@@ -1,4 +1,4 @@
-export type FormResetOptions = { initial?: boolean };
+export type FormResetOptions = { initial?: boolean | undefined };
 
 export function isFormResetOptions(value: unknown): value is FormResetOptions {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

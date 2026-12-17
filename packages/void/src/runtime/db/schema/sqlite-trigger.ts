@@ -29,10 +29,16 @@ export type SQLiteTriggerRows<
 type SQLiteTriggerCallbacks<TTable extends SQLiteTable, TEvent extends SQLiteTriggerEvent> = {
   event: TEvent;
   /** Fire only when this condition holds (`WHEN`). */
-  when?(rows: SQLiteTriggerRows<TTable, TEvent>): SQL;
+  when?: SQLiteTriggerWhen<TTable, TEvent> | undefined;
   /** The statements the trigger runs, between `BEGIN` and `END`. */
   run(rows: SQLiteTriggerRows<TTable, TEvent>): SQL | Array<SQL>;
 };
+
+// An optional method can't also accept `undefined`, so `when` is a property whose type is taken
+// from a method, which keeps the bivariant check.
+type SQLiteTriggerWhen<TTable extends SQLiteTable, TEvent extends SQLiteTriggerEvent> = {
+  when(rows: SQLiteTriggerRows<TTable, TEvent>): SQL;
+}['when'];
 
 /** A column of the watched table. */
 type SQLiteTriggerColumn<TTable extends SQLiteTable> =
@@ -45,10 +51,10 @@ export type SQLiteTriggerConfig<TTable extends SQLiteTable> = {
 } & (
   | (SQLiteTriggerCallbacks<TTable, 'update'> & {
       /** Fire only when one of these columns of the watched table changes (`UPDATE OF`). */
-      of?: Array<SQLiteTriggerColumn<TTable>>;
+      of?: Array<SQLiteTriggerColumn<TTable>> | undefined;
     })
-  | (SQLiteTriggerCallbacks<TTable, 'insert'> & { of?: never })
-  | (SQLiteTriggerCallbacks<TTable, 'delete'> & { of?: never })
+  | (SQLiteTriggerCallbacks<TTable, 'insert'> & { of?: undefined })
+  | (SQLiteTriggerCallbacks<TTable, 'delete'> & { of?: undefined })
 );
 
 /**
