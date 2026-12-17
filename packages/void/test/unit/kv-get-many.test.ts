@@ -69,16 +69,17 @@ describe('kv.get(keys) against Miniflare KV', () => {
     const keys = Array.from({ length: 250 }, (_, i) => `n${i}`);
     const values = await t.run(async () => {
       const numbers = kv.map<number>('numbers');
-      await Promise.all(keys.slice(0, 200).map((key, i) => numbers.put(key, i)));
+      // One stored key in each 100-key read.
+      await Promise.all([numbers.put('n0', 0), numbers.put('n150', 150), numbers.put('n249', 249)]);
       return numbers.get(keys);
     });
 
     expect([...values.keys()]).toEqual(keys);
     expect(values.get('n0')).toBe(0);
     expect(values.get('n150')).toBe(150);
-    expect(values.get('n199')).toBe(199);
+    expect(values.get('n249')).toBe(249);
+    expect(values.get('n1')).toBeNull();
     expect(values.get('n200')).toBeNull();
-    expect(values.get('n249')).toBeNull();
   });
 
   it('returns an empty map for no keys', async () => {
