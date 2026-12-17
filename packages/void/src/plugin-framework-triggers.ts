@@ -1,5 +1,7 @@
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import type { IncomingMessage } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { isVoidCredentialHeader } from '@void/edge/void-header-strip';
 import { dirname, join, resolve, toSlash } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { Environment, Plugin } from 'vite';
@@ -23,6 +25,29 @@ const DISPATCH_FILE_MODE = 0o600;
 const RUNTIME_ENTRY_PATH = toSlash(
   fileURLToPath(import.meta.resolve('#self/runtime/void-header-boundary')),
 );
+
+/**
+ * Deletes every Void credential from a request no trigger route answers, so the framework never
+ * sees one (record 0103). The trigger routes take the dev token themselves in `handleDevTrigger`,
+ * and the inbox and restart routes answer before this runs.
+ */
+function stripDevCredentials(req: IncomingMessage): void {
+  const { pathname } = new URL(req.url ?? '/', 'http://localhost');
+  if (req.method === 'POST' && DEV_TRIGGER_PATHS.has(pathname)) {
+    return;
+  }
+  for (const name of Object.keys(req.headers)) {
+    if (isVoidCredentialHeader(name)) {
+      delete req.headers[name];
+    }
+  }
+  // Adapters that build a `Request` from the raw name and value pairs must not see them either.
+  for (let index = req.rawHeaders.length - 2; index >= 0; index -= 2) {
+    if (isVoidCredentialHeader(req.rawHeaders[index] ?? '')) {
+      req.rawHeaders.splice(index, 2);
+    }
+  }
+}
 
 /** Absolute path of the generated dispatch file. Stable across the dev process. */
 export function frameworkTriggersDispatchPath(root: string): string {
@@ -118,6 +143,11 @@ export function frameworkTriggersPlugin(root: string, options: FrameworkTriggers
       server.watcher.on('add', onChange);
       server.watcher.on('change', onChange);
       server.watcher.on('unlink', onChange);
+      // Ahead of the framework's own middleware, which Vite adds after the plugins'.
+      server.middlewares.use((req, _res, next) => {
+        stripDevCredentials(req);
+        next();
+      });
     },
   };
 }
@@ -417,6 +447,13 @@ const ANALOG_TRIGGERS = [
   { user: 'scheduled', file: 'cron-trigger' },
   { user: 'queue', file: 'queue-trigger' },
 ] as const;
+
+/** The paths that answer a dev trigger, including the Nitro routes Analog proxies them to. */
+const DEV_TRIGGER_PATHS: ReadonlySet<string> = new Set([
+  '/__void/scheduled',
+  '/__void/queue',
+  ...ANALOG_TRIGGERS.map((trigger) => `/api/__void/${trigger.file}`),
+]);
 
 function analogRouteSource(dispatchPath: string, userTrigger: 'scheduled' | 'queue'): string {
   // Nitro-discovered route inside Nitro's full pipeline, so
