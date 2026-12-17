@@ -490,6 +490,9 @@ function* backendSources(root: string): Generator<string> {
       yield relative(root, dir) + '/';
     }
   }
+  if (paths.workerExports) {
+    yield relative(root, paths.workerExports);
+  }
   const ssrEntry = getSsrServerEntryPath(root, paths);
   if (ssrEntry) {
     yield relative(root, ssrEntry);
