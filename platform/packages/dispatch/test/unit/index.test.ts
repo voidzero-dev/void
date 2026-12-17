@@ -5924,7 +5924,7 @@ describe('rewrite rules', () => {
 
   // Record 0103 phase 3: no legitimate caller sends a credential through public dispatch; the
   // platform calls a project through the namespace binding.
-  it('strips every client credential before the tenant sees it', async () => {
+  it('strips every Void credential before the tenant sees it, and keeps other app headers', async () => {
     const { env, workerFetch } = createEnv({
       routing: { workerName: 'test-worker', projectId: 'proj-1' },
       workerResponse: new Response('ok'),
@@ -5947,7 +5947,9 @@ describe('rewrite rules', () => {
 
     expect(response.status).toBe(200);
     const forwarded: Request = workerFetch.mock.calls[0][0];
+    // `X-Agent-Token` is only the API's credential, so an app may use the name for its own.
     expect([...forwarded.headers.keys()].filter((name) => name.startsWith('x-'))).toEqual([
+      'x-agent-token',
       'x-voidpages',
     ]);
   });

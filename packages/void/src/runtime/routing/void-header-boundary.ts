@@ -1,9 +1,9 @@
 import { ACCESS_IDENTITY_BINDING, ACCESS_IDENTITY_HEADER_PREFIX, VoidHeader } from '@void/edge';
 import {
+  checkVoidCredential,
   isAssertedVoidHeader,
   isVoidCredentialHeader,
   stripAtVoidEdge,
-  takeVoidCredentials,
 } from '@void/edge/void-header-strip';
 import { currentRequestResources } from '../request-local.ts';
 
@@ -18,12 +18,6 @@ const ORIGINAL_URL = VoidHeader.OriginalUrl.name.toLowerCase();
 
 /** A credential the runtime reads: the project token, the cron secret or the dev trigger token. */
 export type RuntimeCredential = 'project' | 'cron' | 'dev';
-
-const RUNTIME_CREDENTIALS = [
-  ['project', VoidHeader.ProjectAuth],
-  ['cron', VoidHeader.CronAuth],
-  ['dev', VoidHeader.DevAuth],
-] as const;
 
 /** What the runtime's entry found, and the request it passes on. */
 export type VoidRuntimeEntry = {
@@ -74,19 +68,25 @@ export function enterVoidRuntime(
   if (forged.length === 0 && credentialNames.length === 0) {
     return { request, credentials: NO_CREDENTIALS };
   }
+  const credentials = new Set<RuntimeCredential>();
+  if (
+    checkVoidCredential(
+      request.headers,
+      VoidHeader.ProjectAuth,
+      configuredSecret(env.__VOID_PROXY_TOKEN),
+    )
+  ) {
+    credentials.add('project');
+  }
+  if (
+    checkVoidCredential(request.headers, VoidHeader.CronAuth, configuredSecret(env.CRON_SECRET))
+  ) {
+    credentials.add('cron');
+  }
+  if (checkVoidCredential(request.headers, VoidHeader.DevAuth, options.devAuth)) {
+    credentials.add('dev');
+  }
   const headers = new Headers(request.headers);
-  const secrets: Record<RuntimeCredential, string | undefined> = {
-    project: configuredSecret(env.__VOID_PROXY_TOKEN),
-    cron: configuredSecret(env.CRON_SECRET),
-    dev: options.devAuth,
-  };
-  const proven = takeVoidCredentials(
-    headers,
-    RUNTIME_CREDENTIALS.map(([key, spec]) => [spec, secrets[key]] as const),
-  );
-  const credentials = new Set(
-    RUNTIME_CREDENTIALS.flatMap(([key, spec]) => (proven.has(spec) ? [key] : [])),
-  );
   for (const name of [...forged, ...credentialNames]) {
     headers.delete(name);
   }

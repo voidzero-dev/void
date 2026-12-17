@@ -8,9 +8,9 @@
  *   deletes the prefix and every name an asserted header has had, at dispatch and, where no dispatch
  *   stands in front, at the Void runtime's entry and exit.
  * - `credential` (`X-Void-Auth-*`): carries a secret, which each component in `readBy` checks.
- *   Each reader takes it (`takeVoidCredentials`: compare in constant time, then delete) before
- *   `stripAtVoidEdge` deletes the prefix and every credential name on a hop to app code, so app code
- *   never sees it.
+ *   Each reader checks it (`checkVoidCredential`, in constant time) before `stripAtVoidEdge`
+ *   deletes the prefix and every credential name under `x-void-` on a hop to app code, so app code
+ *   never sees it. `X-Agent-Token`, which only the API reads, may be an app's own header and passes.
  * - `protocol` (`X-Void-*`, and the existing `X-VoidPages*` and `X-ISR-Cache`): sent by anyone,
  *   including Void's own browser code and CLI. Passed through and never trusted on its own.
  * - `standard`: a header Void didn't name, recorded for the rule Void applies to it.
@@ -190,7 +190,7 @@ export const VoidHeader = {
     next: 'X-Void-Auth-Project',
     level: 'credential',
     direction: 'request',
-    readBy: ['runtime', 'api'],
+    readBy: ['runtime', 'proxy', 'api'],
     public: false,
   },
   /** `CRON_SECRET`, which a scheduler sends to a native framework Worker's `/__void/scheduled`. */
@@ -382,10 +382,15 @@ export const VoidHeader = {
 } as const;
 
 /**
- * The lowercase prefix each stripped level owns. Internal to `@void/edge`: `stripAtVoidEdge`
- * deletes every header under these, registered or not.
+ * The lowercase prefix of each level's names. Internal to `@void/edge`: `stripAtVoidEdge` deletes
+ * every header under the asserted and credential prefixes, registered or not. Today's credential
+ * names sit under the protocol prefix until record 0103 renames them.
  */
-export const VOID_HEADER_PREFIX = { asserted: 'void-', credential: 'x-void-auth-' } as const;
+export const VOID_HEADER_PREFIX = {
+  asserted: 'void-',
+  credential: 'x-void-auth-',
+  protocol: 'x-void-',
+} as const;
 
 /** A credential's registry entry. */
 export type VoidCredentialSpec = Extract<VoidHeaderSpec, { level: 'credential' }>;

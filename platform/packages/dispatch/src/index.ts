@@ -9,9 +9,9 @@ import {
 } from '@void/edge';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import {
+  checkVoidCredential,
   isStrippedAtVoidEdge,
   stripAtVoidEdge,
-  takeVoidCredentials,
 } from '@void/edge/void-header-strip';
 import {
   clientRevalidateResponse,
@@ -783,15 +783,16 @@ const dispatcher = {
     privatePreview = false,
   ): Promise<Response> {
     env = await resolvePlatformApplicationEnvironment(env);
-    // Record 0103: dispatch takes the one credential it reads, then strips every credential and
+    // Record 0103: dispatch checks the one credential it reads, then strips every credential and
     // every header a Void hop asserts. Dispatch sets its own after this, so app code only sees the
     // copies dispatch verified and never a secret.
-    let installerProbe = false;
+    const installerProbe = checkVoidCredential(
+      request.headers,
+      PlatformHeader.ProbeAuth,
+      env.PLATFORM_HEALTH_PROBE_TOKEN,
+    );
     if ([...request.headers.keys()].some((name) => isStrippedAtVoidEdge(name, 'request'))) {
       request = rebuildRequest(request, request.url, (headers) => {
-        installerProbe = takeVoidCredentials(headers, [
-          [PlatformHeader.ProbeAuth, env.PLATFORM_HEALTH_PROBE_TOKEN],
-        ]).has(PlatformHeader.ProbeAuth);
         stripAtVoidEdge(headers, 'request');
       });
     }

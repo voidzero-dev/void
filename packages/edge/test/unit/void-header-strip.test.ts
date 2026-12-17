@@ -4,7 +4,6 @@ import {
   checkVoidCredential,
   readVoidHeader,
   stripAtVoidEdge,
-  takeVoidCredentials,
 } from '../../src/void-header-strip.ts';
 import { VoidHeader } from '../../src/void-headers.ts';
 
@@ -29,24 +28,17 @@ describe('checkVoidCredential', () => {
     expect(checkVoidCredential(headers, VoidHeader.ProjectAuth, '')).toBe(false);
     expect(checkVoidCredential(new Headers(), VoidHeader.ProjectAuth, 'secret')).toBe(false);
   });
-});
 
-describe('takeVoidCredentials', () => {
-  it('checks credentials that share a wire name before it deletes any', () => {
-    const headers = new Headers({ 'x-void-internal': 'cron', 'x-void-dev-trigger': 'dev' });
-    const proven = takeVoidCredentials(headers, [
-      [VoidHeader.ProjectAuth, 'project'],
-      [VoidHeader.CronAuth, 'cron'],
-      [VoidHeader.DevAuth, 'dev'],
-    ]);
-    expect(proven).toEqual(new Set([VoidHeader.CronAuth, VoidHeader.DevAuth]));
-    expect([...headers.keys()]).toEqual([]);
-  });
-
-  it('deletes the planned name too', () => {
-    const headers = new Headers({ 'X-Void-Auth-Project': 'x', accept: 'text/html' });
-    takeVoidCredentials(headers, [[VoidHeader.ProjectAuth, 'x']]);
-    expect([...headers.keys()]).toEqual(['accept']);
+  it('rejects a prefix, an extension and an empty value of the secret', () => {
+    const check = (presented: string) =>
+      checkVoidCredential(
+        new Headers({ 'x-void-internal': presented }),
+        VoidHeader.CronAuth,
+        'abcabc',
+      );
+    // Wrapping around the secret must not let a repetition of it match.
+    expect(['abc', 'abcabcabc', 'abcab', ''].map(check)).toEqual([false, false, false, false]);
+    expect(check('abcabc')).toBe(true);
   });
 });
 
@@ -59,7 +51,6 @@ describe('stripAtVoidEdge', () => {
       'X-Void-Platform-Probe': 'd',
       'X-Void-Auth-Setup': 'e',
       'X-Void-Auth-Future': 'f',
-      'X-Agent-Token': 'g',
     };
     const request = new Headers({ ...credentials, 'x-void-cli-version': '1', 'Void-Future': 'h' });
     expect(stripAtVoidEdge(request, 'request')).toBe(true);
@@ -70,11 +61,10 @@ describe('stripAtVoidEdge', () => {
     expect([...response.keys()]).toHaveLength(Object.keys(credentials).length);
   });
 
-  it('leaves a platform credential for a reader that takes it first', () => {
-    const headers = new Headers({ 'X-Void-Platform-Probe': 'probe' });
-    expect(takeVoidCredentials(headers, [[PlatformHeader.ProbeAuth, 'probe']])).toEqual(
-      new Set([PlatformHeader.ProbeAuth]),
-    );
+  it('leaves a credential under another prefix, which an app may use as its own header', () => {
+    // Only the API reads `X-Agent-Token`, and no app edge stands in front of the API.
+    const headers = new Headers({ [PlatformHeader.AgentToken.name]: 'app' });
     expect(stripAtVoidEdge(headers, 'request')).toBe(false);
+    expect(headers.get(PlatformHeader.AgentToken.name)).toBe('app');
   });
 });

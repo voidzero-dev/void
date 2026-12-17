@@ -33,8 +33,14 @@ function assertedNames(direction: 'request' | 'response'): ReadonlySet<string> {
 
 const ASSERTED_NAMES = { request: assertedNames('request'), response: assertedNames('response') };
 
+// Only names under `x-void-`: a credential under another name, such as the API's `X-Agent-Token`,
+// may also be an app's own header, and no app edge reads it.
 const CREDENTIAL_NAMES: ReadonlySet<string> = new Set(
-  VOID_HEADER_SPECS.flatMap((spec) => (spec.level === 'credential' ? namesOf(spec) : [])),
+  VOID_HEADER_SPECS.flatMap((spec) =>
+    spec.level === 'credential'
+      ? namesOf(spec).filter((name) => name.startsWith(VOID_HEADER_PREFIX.protocol))
+      : [],
+  ),
 );
 
 /**
@@ -46,7 +52,10 @@ export function isAssertedVoidHeader(name: string, direction: 'request' | 'respo
   return lower.startsWith(VOID_HEADER_PREFIX.asserted) || ASSERTED_NAMES[direction].has(lower);
 }
 
-/** Whether a header carries a Void secret: any `X-Void-Auth-*` name, or a registered credential. */
+/**
+ * Whether a header carries a Void secret that app code must not see: any `X-Void-Auth-*` name, or
+ * a registered credential name under `x-void-`.
+ */
 export function isVoidCredentialHeader(name: string): boolean {
   const lower = name.toLowerCase();
   return lower.startsWith(VOID_HEADER_PREFIX.credential) || CREDENTIAL_NAMES.has(lower);
@@ -64,7 +73,7 @@ export function isStrippedAtVoidEdge(name: string, direction: 'request' | 'respo
  * Deletes what a hop must not pass on: every asserted header from a request entering Void or a
  * response leaving it, and every credential from a request. A client can't forge what a Void hop
  * states, an app's own `Void-*` headers don't leave the platform, and app code never sees a secret.
- * A hop takes the credentials it reads with `takeVoidCredentials` first. `headers` must be
+ * A hop checks the credentials it reads with `checkVoidCredential` first. `headers` must be
  * writable. Returns whether it deleted anything.
  */
 export function stripAtVoidEdge(headers: Headers, direction: 'request' | 'response'): boolean {
@@ -89,8 +98,8 @@ export function readVoidHeader(headers: Headers, spec: VoidHeaderSpec): string |
 
 /**
  * Whether a request presents `expected` in this credential, compared in constant time. An unset or
- * empty `expected` never matches. For a hop that only reads; a hop that forwards the request uses
- * `takeVoidCredentials`.
+ * empty `expected` never matches. The time depends only on the presented value's length, so it
+ * reveals nothing about a secret the operator chose, such as `CRON_SECRET`, not even its length.
  */
 export function checkVoidCredential(
   headers: Headers,
@@ -98,39 +107,13 @@ export function checkVoidCredential(
   expected: string | undefined,
 ): boolean {
   const presented = readVoidHeader(headers, spec);
-  // Lengths are not secret, so they are compared first.
-  if (!expected || presented === null || presented.length !== expected.length) {
+  if (!expected || presented === null) {
     return false;
   }
-  let difference = 0;
-  for (let index = 0; index < expected.length; index++) {
-    difference |= presented.charCodeAt(index) ^ expected.charCodeAt(index);
+  // Walks the presented value, wrapping around `expected`, and folds a length mismatch in.
+  let difference = presented.length ^ expected.length;
+  for (let index = 0; index < presented.length; index++) {
+    difference |= presented.charCodeAt(index) ^ expected.charCodeAt(index % expected.length);
   }
   return difference === 0;
-}
-
-/** A credential and the secret it must carry, or `undefined` when this hop has none set. */
-export type VoidCredentialCheck = readonly [spec: VoidCredentialSpec, expected: string | undefined];
-
-/**
- * Checks each credential with `checkVoidCredential`, then deletes every name each has had, and
- * returns the credentials the request proved. All are checked before any is deleted, because
- * credentials share a wire name (`x-void-internal`) until record 0103 renames them.
- * `headers` must be writable.
- */
-export function takeVoidCredentials(
-  headers: Headers,
-  checks: ReadonlyArray<VoidCredentialCheck>,
-): ReadonlySet<VoidCredentialSpec> {
-  const proven = new Set(
-    checks.flatMap(([spec, expected]) =>
-      checkVoidCredential(headers, spec, expected) ? [spec] : [],
-    ),
-  );
-  for (const [spec] of checks) {
-    for (const name of namesOf(spec)) {
-      headers.delete(name);
-    }
-  }
-  return proven;
 }
