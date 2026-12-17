@@ -1002,7 +1002,7 @@ describe('platform lifecycle management', () => {
         { cloudflareApiToken: '', workerSecretUpdates: {} },
         { enablingArtifacts: true },
       ),
-    ).toThrow('Account → Artifacts → Edit');
+    ).toThrow('Account → Artifacts → Write');
   });
 
   it('prompts for an installation when a lifecycle selector is omitted', async () => {

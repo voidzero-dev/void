@@ -1178,7 +1178,7 @@ export function resolvePlatformRuntimeTokenToPreflight(
   if (options.enablingArtifacts) {
     if (!secrets.cloudflareApiToken) {
       throw new Error(
-        'platform: Before enabling Cloudflare Artifacts, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Account → Artifacts → Edit so Void can check its access.',
+        'platform: Before enabling Cloudflare Artifacts, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Account → Artifacts → Write so Void can check its access.',
       );
     }
     return secrets.cloudflareApiToken;

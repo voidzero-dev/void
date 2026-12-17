@@ -726,7 +726,7 @@ describe('platform Cloudflare client', () => {
       customDomains: false,
       zoneId: null,
     }).catch(String);
-    expect(failure).toContain('Account → Artifacts → Edit');
+    expect(failure).toContain('Account → Artifacts → Write');
   });
 
   it.each([401, 403, 404, 429, 500, 503])(

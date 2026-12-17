@@ -265,7 +265,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
   // A read cannot prove Edit access, but it finds a token without the Artifacts permission
   // before project deletion and transfers need it.
   if (input.artifacts) {
-    await check('Account → Artifacts → Edit', () =>
+    await check('Account → Artifacts → Write', () =>
       client.request(
         `/accounts/${encodeURIComponent(input.accountId)}/artifacts/namespaces?limit=1`,
       ),
