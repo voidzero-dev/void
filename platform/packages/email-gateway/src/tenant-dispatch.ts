@@ -1,3 +1,4 @@
+import { deadline, within } from '@void/deploy-core/async';
 import {
   EMAIL_PROTOCOL_VERSION,
   EMAIL_RECEIPT_PATH,
@@ -34,8 +35,10 @@ export async function dispatchBoundedEmailToTenant(
     throw new Error('email project concurrency exceeded');
   }
   active.set(input.projectId, count + 1);
-  const deadline = Date.now() + TENANT_DISPATCH_DEADLINE_MS;
-  const controller = new AbortController();
+  const expiresAt = Date.now() + TENANT_DISPATCH_DEADLINE_MS;
+  const signal = deadline(TENANT_DISPATCH_DEADLINE_MS, {
+    reason: () => new Error('email tenant request timeout'),
+  });
   let response: Response | undefined;
   try {
     const receipt = await signEmailReceipt(
@@ -49,35 +52,18 @@ export async function dispatchBoundedEmailToTenant(
       },
       env.EMAIL_SIGNING_SECRET,
     );
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new Error('email tenant request timeout');
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      response = await Promise.race([
-        stub.fetch(`https://worker${EMAIL_RECEIPT_PATH}`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/vnd.void.email-envelope; version=1',
-            'x-void-email-receipt': receipt,
-            'x-void-email-recipient': input.envelope.to,
-          },
-          body: encodeEmailEnvelope(input.envelope),
-          signal: controller.signal,
-        }),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error('email tenant request timeout'));
-          }, remaining);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-    }
+    response = await within(signal, (signal) =>
+      stub.fetch(`https://worker${EMAIL_RECEIPT_PATH}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/vnd.void.email-envelope; version=1',
+          'x-void-email-receipt': receipt,
+          'x-void-email-recipient': input.envelope.to,
+        },
+        body: encodeEmailEnvelope(input.envelope),
+        signal,
+      }),
+    );
     if (
       !response.ok ||
       response.headers.get('content-encoding') ||
@@ -87,7 +73,7 @@ export async function dispatchBoundedEmailToTenant(
     ) {
       throw new Error(`invalid email tenant response (${response.status})`);
     }
-    const responseDeadline = Math.min(TENANT_RESPONSE_DEADLINE_MS, deadline - Date.now());
+    const responseDeadline = Math.min(TENANT_RESPONSE_DEADLINE_MS, expiresAt - Date.now());
     if (responseDeadline <= 0) {
       throw new Error('email tenant request timeout');
     }
@@ -98,7 +84,6 @@ export async function dispatchBoundedEmailToTenant(
     );
     return { actions, receiptId };
   } finally {
-    controller.abort();
     void response?.body?.cancel().catch(() => {});
     const remaining = (active.get(input.projectId) ?? 1) - 1;
     if (remaining === 0) {
