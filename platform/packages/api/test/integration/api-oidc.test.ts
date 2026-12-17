@@ -37,13 +37,12 @@ import {
   projects,
   users,
 } from '../../src/schema.ts';
-import { verifyDeployToken } from '../helpers/project-token.ts';
 import {
-  createTestBuild,
-  JWT_SECRET,
   clearTables,
+  createTestBuild,
   createTestProject,
   createTestUser,
+  readTestCredential,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -621,15 +620,16 @@ describe('POST /auth/github-oidc', () => {
     expect(json.buildId).toBeTruthy();
 
     // The minted token is a project-scoped deploy token.
-    const payload = await verifyDeployToken(json.token, JWT_SECRET);
-    expect(payload).not.toBeNull();
-    expect(payload!.aud).toBe('deploy');
-    expect(payload!.sub).toBe(user.id);
-    expect(payload!.project).toBe(project.id);
-    expect(payload!.login).toBe('octo-user');
+    expect(json.token).toMatch(/^void_p_/);
     // The token is bound to the created build so the deploy endpoint can reject
     // it once that build is superseded/cancelled by a newer run.
-    expect(payload!.build).toBe(json.buildId);
+    expect(await readTestCredential(env.db, json.token)).toMatchObject({
+      kind: 'build',
+      scopes: ['deploy'],
+      issued_by: user.id,
+      project_id: project.id,
+      build_id: json.buildId,
+    });
 
     // A building actions build row was created with the OIDC run metadata.
     const projectBuilds = await getProjectBuilds(env.db, project.id);
@@ -807,10 +807,10 @@ describe('POST /auth/github-oidc', () => {
     expect(res.status).toBe(200);
 
     const json = await res.json<{ token: string }>();
-    const payload = await verifyDeployToken(json.token, JWT_SECRET);
-    expect(payload).not.toBeNull();
-    // exp - iat is the token TTL. sponsored = 20*60 + 300 margin = 1500s.
-    const ttl = payload!.exp - payload!.iat;
+    const credential = await readTestCredential(env.db, json.token);
+    // The token TTL. sponsored = 20*60 + 300 margin = 1500s.
+    const ttl =
+      (Date.parse(credential?.expires_at ?? '') - Date.parse(credential?.created_at ?? '')) / 1000;
     expect(ttl).toBeGreaterThan(15 * 60); // strictly longer than the old default
     // A few seconds of slack for any clock rounding across the mint.
     expect(Math.abs(ttl - (20 * 60 + 5 * 60))).toBeLessThanOrEqual(5);
@@ -856,8 +856,10 @@ describe('POST /auth/github-oidc', () => {
     });
     expect(response.status).toBe(200);
     const { token } = await response.json<{ token: string }>();
-    const payload = await verifyDeployToken(token, JWT_SECRET);
-    expect(payload!.exp - payload!.iat).toBe(20 * 60 + 5 * 60);
+    const credential = await readTestCredential(env.db, token);
+    const ttl =
+      (Date.parse(credential?.expires_at ?? '') - Date.parse(credential?.created_at ?? '')) / 1000;
+    expect(Math.abs(ttl - (20 * 60 + 5 * 60))).toBeLessThanOrEqual(5);
   });
 
   it('accepts the exchange when no project slug is supplied in the body', async () => {

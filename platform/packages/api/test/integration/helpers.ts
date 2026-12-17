@@ -8,7 +8,18 @@ import pg from 'pg';
 import { vi } from 'vite-plus/test';
 // oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload retry delay.
 import * as assets from '../../src/assets.ts';
-import { signJwt } from '../../src/auth/jwt.ts';
+import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
+import type {
+  ProjectCredential,
+  ProjectCredentialScope,
+} from '../../src/auth/project-credentials.ts';
+import { hashLoginProof } from '../../src/auth/proofs.ts';
+import {
+  createChildSession,
+  createHumanSession,
+  issueSessionToken,
+} from '../../src/auth/sessions.ts';
+import type { PlatformHumanSession } from '../../src/auth/sessions.ts';
 import {
   beginRead,
   recordRateLimit,
@@ -39,7 +50,6 @@ import {
   invitations,
   oauthNonces,
   authCodes,
-  operatorSessions,
   operatorEvents,
   platformSettings,
   sandboxDrainCheckpoints,
@@ -53,6 +63,7 @@ import {
 import type { SecurityScanScheduler } from '../../src/security/scheduler.ts';
 import type { PlanId } from '../../src/tiers.ts';
 import type { Build, GitHubInstallationMember } from '../../src/types.ts';
+import { signLegacyJwt } from '../helpers/legacy-jwt.ts';
 import { loadPGliteTemplateBundle } from './db-template.ts';
 import { setTestDb, clearTestDb } from './setup.ts';
 
@@ -849,7 +860,6 @@ export async function clearTables(db: Db): Promise<void> {
     users,
     oauthNonces,
     authCodes,
-    operatorSessions,
     operatorEvents,
     schema.platformAuthAttempts,
     schema.platformAuthBootstrap,
@@ -913,21 +923,136 @@ export function skipOrphanSweepDelay(): void {
   );
 }
 
-/** Establish a real revocable operator session for integration requests. */
-export async function createOperatorToken(
+/** The login connection test sessions belong to, created on first use. */
+export const TEST_LOGIN_CONNECTION_ID = 'test-login';
+
+/**
+ * Start a real session for `user` and return its bearer, exactly as a sign-in would leave it. Admin
+ * sessions carry the account's current role grant, so a later role change ends them.
+ */
+export async function createTestSession(
   db: Db,
-  user: { id: string; login: string },
-  origin = 'http://localhost',
-): Promise<string> {
-  const id = crypto.randomUUID();
+  user: { id: string },
+  audience: 'api' | 'admin' = 'api',
+): Promise<{ token: string; session: PlatformHumanSession }> {
   await db
-    .insert(operatorSessions)
-    .values({ id, user_id: user.id, expires_at: new Date(Date.now() + 3_600_000).toISOString() });
-  return signJwt(
-    { sub: user.id, login: user.login, aud: 'operator', jti: id, operatorOrigin: origin },
-    JWT_SECRET,
-    { ttlSeconds: 3600 },
+    .insert(schema.platformLoginConnections)
+    .values({ id: TEST_LOGIN_CONNECTION_ID, kind: 'github', enabled: true, active_revision: 1 })
+    .onConflictDoNothing();
+  const [account] = await db
+    .select({ adminSessionGeneration: users.admin_session_generation })
+    .from(users)
+    .where(eq(users.id, user.id));
+  const [session] = await db
+    .insert(schema.platformHumanSessions)
+    .values({
+      id: crypto.randomUUID(),
+      user_id: user.id,
+      connection_id: TEST_LOGIN_CONNECTION_ID,
+      generation: 1,
+      audience,
+      admin_session_generation: account?.adminSessionGeneration ?? null,
+      expires_at: new Date(Date.now() + 30 * 24 * 3_600_000).toISOString(),
+    })
+    .returning();
+  if (!session) {
+    throw new Error('The test session was not created.');
+  }
+  const token = await issueSessionToken(db, session.id);
+  if (!token) {
+    throw new Error('The test session bearer was not issued.');
+  }
+  return { token, session };
+}
+
+/**
+ * Sign in through `createHumanSession` as a completed login would, issuing the bearer at once.
+ * `linkToken` is the account-link cookie a browser keeps after that sign-in.
+ */
+export async function startTestSession(
+  db: Db,
+  input: Parameters<typeof createHumanSession>[1],
+): Promise<{ session: PlatformHumanSession; token: string; linkToken: string }> {
+  const { session } = await createHumanSession(db, input);
+  const token = await issueSessionToken(db, session.id);
+  if (!token) {
+    throw new Error('The test session bearer was not issued.');
+  }
+  const link = await createChildSession(db, session, 'link', 600, null);
+  return { session, token, linkToken: link.token };
+}
+
+/** Establish a real revocable operator session, a child of a fresh sign-in, for integration requests. */
+export async function createOperatorToken(db: Db, user: { id: string }): Promise<string> {
+  const { session } = await createTestSession(db, user);
+  const [account] = await db
+    .select({ adminSessionGeneration: users.admin_session_generation })
+    .from(users)
+    .where(eq(users.id, user.id));
+  const { token } = await createChildSession(
+    db,
+    session,
+    'operator',
+    3600,
+    account?.adminSessionGeneration ?? null,
   );
+  return token;
+}
+
+/** Sign an HS256 bearer under the test root key, as platforms before opaque tokens did. */
+export function signLegacyTestJwt(
+  claims: Readonly<Record<string, unknown>>,
+  ttlSeconds = 3600,
+): Promise<string> {
+  return signLegacyJwt(claims, JWT_SECRET, { ttlSeconds });
+}
+
+/** A build's deploy credential, as the build executor receives it. */
+export async function createTestBuildCredential(
+  db: Db,
+  input: Readonly<{ projectId: string; userId: string; buildId: string; ttlSeconds?: number }>,
+): Promise<string> {
+  const { token } = await issueProjectCredential(db, {
+    projectId: input.projectId,
+    issuedBy: input.userId,
+    binding: { kind: 'build', buildId: input.buildId },
+    expiresAt: new Date(Date.now() + (input.ttlSeconds ?? 900) * 1000),
+  });
+  return token;
+}
+
+/** A named CI credential, as `void project token create` issues it. */
+export async function createTestCiCredential(
+  db: Db,
+  input: Readonly<{
+    projectId: string;
+    userId: string;
+    name?: string;
+    expiresAt?: Date;
+    scopes?: ReadonlyArray<ProjectCredentialScope>;
+    id?: string;
+  }>,
+): Promise<{ token: string; credential: ProjectCredential }> {
+  return issueProjectCredential(db, {
+    projectId: input.projectId,
+    issuedBy: input.userId,
+    binding: { kind: 'ci', name: input.name ?? 'ci' },
+    expiresAt: input.expiresAt ?? new Date(Date.now() + 7 * 24 * 3_600_000),
+    ...(input.scopes ? { scopes: input.scopes } : {}),
+    ...(input.id ? { id: input.id } : {}),
+  });
+}
+
+/** The credential row a bearer names, or `undefined`. */
+export async function readTestCredential(
+  db: Db,
+  token: string,
+): Promise<ProjectCredential | undefined> {
+  const [credential] = await db
+    .select()
+    .from(schema.projectCredentials)
+    .where(eq(schema.projectCredentials.token_hash, await hashLoginProof(token)));
+  return credential;
 }
 
 export async function seedOAuthNonce(db: Db, nonce: string): Promise<void> {
@@ -973,8 +1098,9 @@ export async function createTestUser(
     provider,
     provider_id: pid,
   });
-  const jwt = await signJwt({ sub: id, login, aud: 'api' }, JWT_SECRET);
-  const adminJwt = await signJwt({ sub: id, login, aud: 'admin' }, JWT_SECRET);
+  // Each field holds a real session bearer; the names predate opaque tokens.
+  const { token: jwt } = await createTestSession(db, { id });
+  const { token: adminJwt } = await createTestSession(db, { id }, 'admin');
   return { id, login, jwt, adminJwt };
 }
 

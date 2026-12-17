@@ -271,28 +271,12 @@ vi.mock('../../src/db.ts', () => ({
   ),
 }));
 
-// Token mints — deterministic fakes so startBuild can be exercised offline.
+// Credential issue — a deterministic fake so startBuild can be exercised offline.
 // The mock is declared inline in the factory (vi.mock is hoisted, so it can't
-// close over an outer variable); its call args (incl. the optional opts) are
-// inspected later via `vi.mocked(signDeployToken)` for the TTL sizing.
-vi.mock('../../src/auth/deploy-token.ts', () => ({
-  signDeployToken: vi.fn(
-    async (
-      _ident: { projectId: string; userId: string; login: string; buildId?: string },
-      _secret: string,
-      _opts?: { ttlSeconds?: number },
-    ) => 'deploy-token',
-  ),
-  // Hard ceiling on the build's wall-clock timeout (and deploy-token life) —
-  // mirrors the real constant so the always-armed timeout cap holds.
-  DEPLOY_TOKEN_HARD_MAX_MINUTES: 60,
-  // Real (pure) TTL formula — the manager calls this to size the token. Mirror
-  // the implementation in deploy-token.ts so the sizing assertions hold.
-  deployTokenTtlSecondsForBuildMinutes: (timeoutMinutes: number) => {
-    const buildMinutes = timeoutMinutes > 0 ? timeoutMinutes : Infinity;
-    const cappedMinutes = Math.min(buildMinutes, 60);
-    return cappedMinutes * 60 + 5 * 60;
-  },
+// close over an outer variable); its call args are inspected later via
+// `vi.mocked(issueProjectCredential)` for the binding and TTL sizing.
+vi.mock('../../src/auth/project-credentials.ts', () => ({
+  issueProjectCredential: vi.fn(async () => ({ token: 'deploy-token', credential: {} })),
 }));
 vi.mock('../../src/github/installation-token.ts', () => ({
   // Real constants (the module is mocked wholesale): the log-tail suite routes
@@ -363,7 +347,8 @@ import {
   startControlServer,
   waitForLogDrain,
 } from '../../container/build-agent.mjs';
-import { signDeployToken } from '../../src/auth/deploy-token.ts';
+import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
+import type { ProjectCredential } from '../../src/auth/project-credentials.ts';
 import {
   BuildManager,
   CHECK_RUN_LOG_TAIL_LINES,
@@ -763,6 +748,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The lifetime, in whole seconds, of the build credential the manager issued first. */
+function issuedTtlSeconds(): number {
+  const expiresAt = vi.mocked(issueProjectCredential).mock.calls[0]?.[1].expiresAt;
+  return Math.round(((expiresAt?.getTime() ?? 0) - Date.now()) / 1000);
+}
+
 describe('BuildManager.startBuild', () => {
   it('persists config, sets env vars, starts the container, arms timeout — and does NOT write starting', async () => {
     const ctx = makeStubCtx();
@@ -806,9 +797,9 @@ describe('BuildManager.startBuild', () => {
     ]);
     // The deploy token is bound to THIS build so the deploy endpoint can reject
     // it once the build is no longer active (superseded/cancelled by a newer push).
-    const ident = vi.mocked(signDeployToken).mock.calls[0]?.[0];
-    expect(ident?.buildId).toBe('b1');
-    expect(ident?.projectId).toBe('p1');
+    const issued = vi.mocked(issueProjectCredential).mock.calls[0]?.[1];
+    expect(issued?.binding).toEqual({ kind: 'build', buildId: 'b1' });
+    expect(issued?.projectId).toBe('p1');
     // startBuild must NOT write `starting` to Postgres: the scheduler's claim
     // (`claimBuildForStartWithinLimit`) already set it. A redundant post-start
     // `starting` write could downgrade a row a fast onStart/onStop already moved
@@ -938,10 +929,10 @@ describe('BuildManager.startBuild', () => {
     // sponsored plan: 20-min build timeout. Token must outlive it.
     await m.startBuild(makeConfig({ timeoutMinutes: 20 }));
 
-    const opts = vi.mocked(signDeployToken).mock.calls[0]?.[2];
-    expect(opts?.ttlSeconds).toBe(20 * 60 + 5 * 60); // 25 min
+    const ttlSeconds = issuedTtlSeconds();
+    expect(ttlSeconds).toBe(20 * 60 + 5 * 60); // 25 min
     // Strictly longer than a fixed 15-min TTL.
-    expect(opts?.ttlSeconds).toBeGreaterThan(15 * 60);
+    expect(ttlSeconds).toBeGreaterThan(15 * 60);
   });
 
   // The plan budget bounds build EXECUTION. The agent's exit-time drain barrier runs
@@ -977,7 +968,7 @@ describe('BuildManager.startBuild', () => {
     // importing DEPLOY_TOKEN_MARGIN_SECONDS, which the deploy-token mock does not
     // re-export (it would be undefined).
     const armed = scheduledTasks(m).find((t) => t.callback === 'enforceTimeout');
-    const ttlSeconds = vi.mocked(signDeployToken).mock.calls[0]?.[2]?.ttlSeconds;
+    const ttlSeconds = issuedTtlSeconds();
     expect(ttlSeconds).toBeGreaterThan(0);
     expect(armed?.whenSeconds).toBeLessThan(ttlSeconds ?? 0);
   });
@@ -1016,9 +1007,8 @@ describe('BuildManager.startBuild', () => {
     // custom plan: 0 = unlimited wall-clock. The token must still be bounded.
     await m.startBuild(makeConfig({ timeoutMinutes: 0 }));
 
-    const opts = vi.mocked(signDeployToken).mock.calls[0]?.[2];
     // HARD_MAX (60 min) + margin (5 min) = 65 min, and never unbounded.
-    expect(opts?.ttlSeconds).toBe(60 * 60 + 5 * 60);
+    expect(issuedTtlSeconds()).toBe(60 * 60 + 5 * 60);
   });
 
   it('fails the build (freeing the concurrency slot) when start-up throws before the timeout alarm is armed', async () => {
@@ -1344,7 +1334,7 @@ describe('BuildManager.startBuild', () => {
     await m.startBuild(makeConfig());
 
     // NO deploy token minted and NO container started.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     expect(containerCalls.stopped).toBe(0);
     // The row was NOT re-terminalized (the canceller already wrote it); status
@@ -1388,12 +1378,13 @@ describe('BuildManager.startBuild', () => {
     expect(env.BUILD_SCHEDULER.get).toHaveBeenCalled();
   });
 
-  it('does not mint a source token when cancellation finishes during deploy-token signing', async () => {
+  it('does not mint a source token when cancellation finishes during credential issue', async () => {
     const signing = createDeferred<void>();
     const releaseToken = createDeferred<string>();
-    vi.mocked(signDeployToken).mockImplementationOnce(async () => {
+    vi.mocked(issueProjectCredential).mockImplementationOnce(async () => {
       signing.resolve(undefined);
-      return releaseToken.promise;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The manager reads only the token.
+      return { token: await releaseToken.promise, credential: {} as ProjectCredential };
     });
     const ctx = makeStubCtx();
     const m = makeManager(ctx, makeEnv());
@@ -1700,7 +1691,7 @@ describe('BuildManager.startBuild freshness recheck', () => {
       expect(cancelled?.opts?.error).toMatch(/no longer the branch head/);
       expect(dbState.status.get('b1')).toBe('cancelled');
       // NO deploy token was minted and NO container was started.
-      expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+      expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
       expect(containerCalls.started).toBe(0);
       expect(containerCalls.stopped).toBe(0);
       // The scheduler was poked so the freed slot is reclaimed.
@@ -1725,7 +1716,7 @@ describe('BuildManager.startBuild freshness recheck', () => {
     expect(lastWrite('failed')).toBeUndefined();
     expect(lastWrite('cancelled')).toBeUndefined();
     // NO mint, NO start.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     // Scheduler poked so the alarm retries.
     expect(env.BUILD_SCHEDULER.get).toHaveBeenCalled();
@@ -1751,7 +1742,7 @@ describe('BuildManager.startBuild freshness recheck', () => {
     // Not requeued — it was terminalized instead.
     expect(dbState.requeued).toEqual([]);
     // NO mint, NO start.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     expect(env.BUILD_SCHEDULER.get).toHaveBeenCalled();
   });
@@ -1783,7 +1774,7 @@ describe('BuildManager.startBuild installation coverage recheck (TOCTOU)', () =>
     expect(cancelled?.opts?.error).toMatch(/reconnect the repository/i);
     expect(dbState.status.get('b1')).toBe('cancelled');
     // NO deploy token minted and NO container started.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     expect(containerCalls.stopped).toBe(0);
     // The coverage helper was consulted with this build's installation + repo id.
@@ -1810,7 +1801,7 @@ describe('BuildManager.startBuild installation coverage recheck (TOCTOU)', () =>
 
     expect(dbState.status.get('b1')).toBe('cancelled');
     expect(lastWrite('cancelled')?.opts?.error).toMatch(/reconnect the repository/i);
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
   });
 
@@ -1829,7 +1820,7 @@ describe('BuildManager.startBuild installation coverage recheck (TOCTOU)', () =>
       'inst1',
       'repo1',
     );
-    expect(vi.mocked(signDeployToken)).toHaveBeenCalledOnce();
+    expect(vi.mocked(issueProjectCredential)).toHaveBeenCalledOnce();
     expect(containerCalls.started).toBe(1);
     expect(scheduledTasks(m)).toContainEqual({
       whenSeconds: 10 * 60 + LOG_DRAIN_GRACE_SECONDS,

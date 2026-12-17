@@ -129,7 +129,8 @@ it('requires a current administrator identity during maintenance', async () => {
   expect(anonymous.status).toBe(302);
   expect(anonymous.headers.get('Location')).toBe('/admin/login');
   const regular = await createTestUser(env.db, 'status-member');
-  expect((await request('/admin/status.json', regular.adminJwt)).status).toBe(403);
+  // An admin session held by someone who isn't an administrator is no session.
+  expect((await request('/admin/status.json', regular.adminJwt)).status).toBe(302);
   await env.db.update(users).set({ suspended_reason: 'admin' }).where(eq(users.id, admin.id));
   expect((await request('/admin/status.json')).status).toBe(403);
 });

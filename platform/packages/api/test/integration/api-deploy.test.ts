@@ -5,6 +5,7 @@ import {
 } from '@void/deploy-core';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   describe,
@@ -2235,7 +2236,7 @@ describe('POST /projects/:id/deploy', () => {
       workerName: expect.stringMatching(/^user-queue-kv-app-dpl_/),
       projectId: project.id,
       queueName: 'emails',
-      proxyToken: await deriveProxyToken(JWT_SECRET, project.id, 1),
+      proxyToken: await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1),
       // The relay applies the plan's limits, as fetch does from the project's route.
       limits: { cpuMs: 10, subRequests: 50 },
     });
@@ -2298,7 +2299,7 @@ describe('POST /projects/:id/deploy', () => {
     expect(res.status).toBe(200);
     await res.text();
 
-    const expected = await deriveProxyToken(JWT_SECRET, project.id, 1);
+    const expected = await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1);
     const uploadCall = fetchMock.mock.calls.find((call: Array<unknown>) => {
       const url = typeof call[0] === 'string' ? call[0] : String(call[0]);
       return url.includes('/workers/dispatch/') && (call[1] as RequestInit)?.method === 'PUT';

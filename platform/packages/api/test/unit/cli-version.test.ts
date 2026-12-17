@@ -160,7 +160,7 @@ describe('checkCliVersionOrRespond', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-void-cli-version': '0.7.0-rc.1',
+        'x-void-cli-version': '0.7.10-rc.1',
       },
       body: '{}',
     });

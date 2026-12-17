@@ -107,7 +107,7 @@ async function start(provider = 'github', bindings: TestEnv = env): Promise<Logi
 }
 
 /** The provider returns the browser to the platform callback. */
-function callback(flow: LoginFlow, options: LoginOptions = {}): Promise<Response> {
+async function callback(flow: LoginFlow, options: LoginOptions = {}): Promise<Response> {
   return app.fetch(
     new Request(`${origin}/auth/callback?code=provider-code&state=${flow.state}`, {
       headers: {

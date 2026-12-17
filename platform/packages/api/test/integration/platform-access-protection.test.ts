@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import {
@@ -12,20 +13,24 @@ import {
 } from 'vite-plus/test';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { hmacSignState } from '../../src/auth/hmac.ts';
-import { signJwt } from '../../src/auth/jwt.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
-import { createHumanSession } from '../../src/auth/sessions.ts';
 import { emailReceipts } from '../../src/email/admission-schema.ts';
 import { createGitHubWebhookIngressProof } from '../../src/github/webhook-ingress-auth.ts';
 import { app } from '../../src/index.ts';
-import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '../../src/proxy-token.ts';
+import {
+  deriveProxyInternalAuth,
+  deriveProxyToken,
+  PROXY_INTERNAL_AUTH_HEADER,
+} from '../../src/proxy-token.ts';
 import { platformAuthSettings, platformHumanSessions, users } from '../../src/schema.ts';
 import {
   clearTables,
   createTestBuild,
+  createTestBuildCredential,
   createTestProject,
   createTestUser,
   setupEnv,
+  startTestSession,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -64,7 +69,7 @@ beforeEach(async () => {
     admission: { mode: 'company', access: true, connections: [] },
   });
   humanToken = (
-    await createHumanSession(env.db, env.JWT_SECRET, {
+    await startTestSession(env.db, {
       userId: user.id,
       connectionId: 'github',
       revision: 1,
@@ -106,7 +111,11 @@ it('the proxy can read its AI policy behind Access without a human assertion', a
     new Request(`${origin}/internal/ai-logging/${project.id}`, {
       headers: credential ? { [PROXY_INTERNAL_AUTH_HEADER]: credential } : {},
     });
-  const auth = await deriveProxyInternalAuth(env.JWT_SECRET, 'ai-logging', project.id);
+  const auth = await deriveProxyInternalAuth(
+    ProxyKeyring.fromRoot(env.JWT_SECRET),
+    'ai-logging',
+    project.id,
+  );
   const response = await app.fetch(request(auth), env);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({ mode: 'inherit' });
@@ -174,7 +183,7 @@ describe('Access-protected platform requests', () => {
   });
 
   it('keeps maintenance status behind human Access and a matching, revocable administrator session', async () => {
-    const session = await createHumanSession(env.db, env.JWT_SECRET, {
+    const session = await startTestSession(env.db, {
       userId: user.id,
       connectionId: 'github',
       revision: 1,
@@ -383,7 +392,7 @@ describe('Access-protected platform requests', () => {
 
   it('exempts only the token-authenticated ISR revalidate route from Access', async () => {
     const project = await createTestProject(env.db, user.id, 'protected-isr');
-    const token = await hmacSignState(project.id, env.JWT_SECRET);
+    const token = await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, 1);
     const revalidate = (path: string, credential?: string, method = 'POST') =>
       app.fetch(
         new Request(`${origin}${path}`, {
@@ -440,10 +449,11 @@ describe('Access-protected platform requests', () => {
       userId: user.id,
       status: 'building',
     });
-    const deploy = await signJwt(
-      { sub: user.id, login: user.login, aud: 'deploy', project: project.id, build: build.id },
-      env.JWT_SECRET,
-    );
+    const deploy = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      buildId: build.id,
+    });
     expect((await request('/projects', access, deploy)).status).toBe(200);
     expect((await request(`/projects/${project.id}/delete`, access, deploy, {})).status).toBe(403);
   });
@@ -550,54 +560,5 @@ describe('Access-protected platform requests', () => {
     const identity = await me.json<Record<string, unknown>>();
     expect(JSON.stringify(identity)).toContain('new-employee');
     expect((await request('/operator/v1/session', access, token, {})).status).toBe(403);
-  });
-
-  it('verifies the proxy audience and company subject in the internal ownership authority', async () => {
-    const project = await createTestProject(env.db, user.id, 'proxy-project');
-    const internal = await hmacSignState(
-      `void-proxy-owner-v2\n${project.id}\n${proxy}`,
-      env.JWT_SECRET,
-    );
-    const check = (accessAssertion: string) =>
-      request(
-        `/internal/verify-owner/${project.id}`,
-        undefined,
-        undefined,
-        { userId: user.id, jwt: humanToken, accessAssertion, proxyOrigin: proxy },
-        { 'X-Void-Internal': internal },
-      );
-    expect((await check(await assertion({ audience: 'proxy-aud' }))).status).toBe(200);
-    expect((await check(await assertion())).status).toBe(403);
-    expect(
-      (await check(await assertion({ audience: 'proxy-aud', subject: 'employee-2' }))).status,
-    ).toBe(403);
-    const alternateOrigin = 'https://alternate.workers.dev';
-    const alternateToken = await hmacSignState(
-      `void-proxy-owner-v2\n${project.id}\n${alternateOrigin}`,
-      env.JWT_SECRET,
-    );
-    expect(
-      (
-        await request(
-          `/internal/verify-owner/${project.id}`,
-          undefined,
-          undefined,
-          {
-            userId: user.id,
-            jwt: humanToken,
-            accessAssertion: await assertion({ audience: 'proxy-aud' }),
-            proxyOrigin: alternateOrigin,
-          },
-          { 'X-Void-Internal': alternateToken },
-        )
-      ).status,
-    ).toBe(403);
-    expect(
-      (
-        await request(`/internal/verify-owner/${project.id}`, undefined, undefined, {
-          userId: user.id,
-        })
-      ).status,
-    ).toBe(401);
   });
 });

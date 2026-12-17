@@ -2,7 +2,6 @@ import { createDefaultPlanCatalog } from '@void/platform/plans';
 import type { PlatformPlanCatalog } from '@void/platform/plans';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { signDeployToken } from '../../src/auth/deploy-token.ts';
 import {
   claimBuildForStartWithinLimit,
   createUser,
@@ -12,12 +11,13 @@ import {
 import app from '../../src/index.ts';
 import { writePlanCatalog } from '../../src/plans.ts';
 import { builds } from '../../src/schema.ts';
-import { verifyDeployToken, verifyPrerenderToken } from '../helpers/project-token.ts';
 import {
-  createTestBuild,
   clearTables,
-  createTestUser,
+  createTestBuild,
+  createTestBuildCredential,
   createTestProject,
+  createTestUser,
+  readTestCredential,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -171,11 +171,12 @@ describe('dynamic plan enforcement', () => {
       userId: user.id,
       status: 'building',
     });
-    const token = await signDeployToken(
-      { projectId: project.id, userId: user.id, login: user.login, buildId: build.id },
-      env.JWT_SECRET,
-      { ttlSeconds: 50 * 60 },
-    );
+    const token = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      buildId: build.id,
+      ttlSeconds: 50 * 60,
+    });
     const catalog = studioCatalog();
     await writePlanCatalog(
       env.db,
@@ -198,10 +199,13 @@ describe('dynamic plan enforcement', () => {
     );
     expect(response.status, await response.clone().text()).toBe(200);
     const body = await response.json<{ token: string }>();
-    const parent = await verifyDeployToken(token, env.JWT_SECRET);
-    const derived = await verifyPrerenderToken(body.token, env.JWT_SECRET);
-    expect(derived!.exp).toBeLessThanOrEqual(parent!.exp);
-    expect(derived!.exp).toBeGreaterThanOrEqual(parent!.exp - 1);
+    const parent = await readTestCredential(env.db, token);
+    const derived = await readTestCredential(env.db, body.token);
+    expect(derived).toMatchObject({ kind: 'prerender', parent_credential_id: parent?.id });
+    const parentExpiry = Date.parse(parent?.expires_at ?? '');
+    const derivedExpiry = Date.parse(derived?.expires_at ?? '');
+    expect(derivedExpiry).toBeLessThanOrEqual(parentExpiry);
+    expect(derivedExpiry).toBeGreaterThanOrEqual(parentExpiry - 1000);
   });
 
   it('uses dynamic concurrency and captures admitted timeout while preserving running builds', async () => {

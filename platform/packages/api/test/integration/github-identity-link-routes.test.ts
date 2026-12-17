@@ -1,3 +1,4 @@
+import { PlatformKey } from '@void/platform/platform-key';
 import { and, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import {
@@ -10,7 +11,6 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { hmacSignState } from '../../src/auth/hmac.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
 import type { Db } from '../../src/db.ts';
 import {
@@ -142,7 +142,7 @@ async function mintState(payload: {
       exp: payload.exp,
     }),
   );
-  const signature = await hmacSignState(encoded, JWT_SECRET);
+  const signature = await PlatformKey.sign(JWT_SECRET, 'github-link', encoded);
   return `${encoded}.${signature}`;
 }
 
@@ -532,13 +532,14 @@ describe('POST /github/link/complete', () => {
     // Mint an already-expired link_code directly with the same signer scheme.
     const encoded = btoa(
       JSON.stringify({
+        purpose: 'link-code',
         providerId,
         codeChallenge: challenge,
         codeChallengeMethod: 'S256',
         exp: Date.now() - 1000,
       }),
     );
-    const signature = await hmacSignState(encoded, JWT_SECRET);
+    const signature = await PlatformKey.sign(JWT_SECRET, 'github-link', encoded);
     const expiredLinkCode = `${encoded}.${signature}`;
 
     const res = await app.fetch(

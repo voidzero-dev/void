@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import {
   afterAll,
@@ -439,7 +440,11 @@ it.each([false, true])(
 it('the flag resource resolver distinguishes no app from unknown or unauthorized bindings', async () => {
   const { project } = await fixture();
   const { project: other } = await fixture();
-  const auth = await deriveProxyInternalAuth(env.JWT_SECRET, 'resolve-resource', project.id);
+  const auth = await deriveProxyInternalAuth(
+    ProxyKeyring.fromRoot(env.JWT_SECRET),
+    'resolve-resource',
+    project.id,
+  );
   const resolve = (type: string, binding: string, projectId = project.id) =>
     app.fetch(
       new Request('http://localhost/internal/resolve-resource/' + projectId, {

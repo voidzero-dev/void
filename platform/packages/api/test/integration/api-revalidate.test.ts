@@ -1,5 +1,6 @@
 import { hashOriginalUrl } from '@void/isr';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import {
   describe,
@@ -11,9 +12,9 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { hmacSignState } from '../../src/auth/hmac.ts';
 import app from '../../src/index.ts';
 import { createIsrStore } from '../../src/isr-store.ts';
+import { deriveProxyToken } from '../../src/proxy-token.ts';
 import { domains, projectMembers } from '../../src/schema.ts';
 import {
   setupEnv,
@@ -170,7 +171,7 @@ describe('POST /projects/:id/revalidate', () => {
     const fetchMock = mockCfApi();
 
     // Preview projects are revalidated by their tenant through the proxy.
-    const token = await hmacSignState(project.id, env.JWT_SECRET);
+    const token = await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, 1);
     const response = await app.fetch(
       new Request(`http://localhost/internal/revalidate/${project.id}`, {
         method: 'POST',
@@ -1488,7 +1489,7 @@ describe('POST /internal/revalidate/:id', () => {
     );
     await env.ISR_CACHE.put(isrKey(project.id, oldDeployment.id, 'example.com', 'about'), 'old');
 
-    const token = await hmacSignState(project.id, env.JWT_SECRET);
+    const token = await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, 1);
     const res = await app.fetch(
       new Request(`http://localhost/internal/revalidate/${project.id}`, {
         method: 'POST',
