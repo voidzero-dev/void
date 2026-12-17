@@ -20,6 +20,8 @@ export default defineAuth(({ defaults }) => ({
 }));
 ```
 
+The function receives `defaults`, `env`, `dialect` and `request`. It runs once for each origin, when Void builds that origin's Better Auth instance, so `request` is the first request to the origin. Read per-request values in hooks.
+
 **Signature:**
 
 ```ts
@@ -60,7 +62,7 @@ function getSession(): AuthState | null;
 
 ## `getAuth(c)` {#getauth-c}
 
-Returns the Better Auth instance for the current request, including plugin APIs inferred from `auth.ts`. Use it with Better Auth plugin helpers or to forward requests to `auth.handler`.
+Returns the Better Auth instance serving the current request, including plugin APIs inferred from `auth.ts`. Void builds one instance for each origin and reuses it for later requests. Use it with Better Auth plugin helpers or to forward requests to `auth.handler`.
 
 ```ts
 import { defineHandler } from 'void';

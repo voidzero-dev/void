@@ -127,7 +127,7 @@ import { getSession, getUser, requireAuth } from 'void/auth';
 - `getSession()` returns `{ user, session } | null`
 - `requireAuth(c)` returns the authenticated user or throws `401`
 - `requireAuth(c, { throwRedirect: '/login' })` returns the user or throws a login redirect
-- [`getAuth(c)`](../reference/api/auth.md#getauth-c) returns the request's Better Auth instance, including plugin APIs inferred from `auth.ts`.
+- [`getAuth(c)`](../reference/api/auth.md#getauth-c) returns the Better Auth instance serving the request, including plugin APIs inferred from `auth.ts`.
 
 Import `AuthUser` and `AuthSession` from `void/auth` for type annotations. They include the fields your Better Auth plugins and `user.additionalFields` add, such as `role` from `admin()`. See their fields in the [API reference](../reference/api/auth.md#authuser).
 
@@ -262,6 +262,8 @@ export default defineAuth(({ defaults }) => ({
 ```
 
 `defaults` already includes Void's conventions. Extend it explicitly instead of expecting a deep merge.
+
+Void builds one Better Auth instance for each origin your app serves and reuses it for later requests. The function runs when that instance is built, so its `request` is the first request to that origin. Read per-request values in hooks, for example from `ctx.request` or `ctx.headers`.
 
 If an auth hook uses a helper that imports `@auth-schema`, load that helper inside the hook with `await import('./server/users')`. The generated schema does not exist yet on a fresh clone. This also applies to helpers that import your own tables when those tables reference the auth schema.
 

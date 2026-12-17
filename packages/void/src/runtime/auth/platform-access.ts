@@ -34,7 +34,7 @@ function devAccessIdentity(bound: VoidAuthRequest): CloudflareAccessIdentity | n
  * `VOID_DEV_ACCESS_EMAIL` makes every request a protected one from that person.
  */
 function platformAccessPlugin(bound: VoidAuthRequest): BetterAuthPlugin | null {
-  if (readDispatchAccess(bound.request.headers) !== undefined) {
+  if (dispatchManagesAccess(bound)) {
     return accessSessionPlugin({
       id: PLATFORM_ACCESS_PLUGIN_ID,
       // A rewrite can look the session up again with the new request's headers; dispatch's
@@ -59,6 +59,21 @@ function platformAccessPlugin(bound: VoidAuthRequest): BetterAuthPlugin | null {
     });
   }
   return null;
+}
+
+function dispatchManagesAccess(bound: VoidAuthRequest): boolean {
+  return readDispatchAccess(bound.request.headers) !== undefined;
+}
+
+/**
+ * What `withPlatformAccess` adds for this request, as a string. Requests with the same key get the
+ * same plugins, so they can share one auth instance.
+ */
+export function platformAccessKey(bound: VoidAuthRequest): string {
+  const signIn = dispatchManagesAccess(bound)
+    ? 'dispatch'
+    : (devAccessIdentity(bound)?.email ?? '');
+  return `${signIn}:${hasPlatformAccess()}`;
 }
 
 const TAKEOVER_GUARD_PLUGIN_ID = 'void-access-takeover-guard';

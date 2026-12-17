@@ -1,4 +1,7 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
+import { isolateCache } from '@void/deploy-core/async';
+import type { IsolateCache } from '@void/deploy-core/async';
 import { hasAccessIdentityHeaders } from '@void/edge';
 import { betterAuth } from 'better-auth';
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
@@ -24,8 +27,9 @@ import {
 } from '../routing/cache-policy-source.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
-import { withPlatformAccess } from './platform-access.ts';
+import { platformAccessKey, withPlatformAccess } from './platform-access.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
+import type { VoidAuthRequest } from './request-plugins.ts';
 import {
   SHARED_CACHE_HEADERS,
   authDependentRequests,
@@ -516,44 +520,51 @@ function resolveUserConfig(
   return mergeEmailAndPasswordDefaults({ ...defaults, ...userConfig });
 }
 
-type CookieForwarder = {
-  plugin: BetterAuthPlugin;
-  start(): void;
-  cookies(): Array<string>;
-};
+/**
+ * The request one auth middleware pass, `/api/auth` call or WebSocket session lookup serves.
+ * Auth instances are shared, so their plugins read it from here. `cookies` collects what
+ * `auth.api.*` calls set during the pass's route, once the middleware starts collecting.
+ * Its own storage rather than a request local, so a rewrite's inner pass ends with its route.
+ */
+type VoidAuthPass = { request: Request; cookies: Array<string> | null };
+
+const authPasses = new AsyncLocalStorage<VoidAuthPass>();
 
 /**
- * Collects cookies that `auth.api.*` calls set while a request runs. Router
- * calls (`auth.handler`) return their cookies on their own response. Better
- * Auth runs plugin `after` hooks in array order, so the plugin goes last to
- * see cookies set by earlier hooks.
+ * Collects the cookies `auth.api.*` calls set for the current pass. Router calls
+ * (`auth.handler`) return their cookies on their own response. Better Auth runs
+ * plugin `after` hooks in array order, so the plugin goes last to see cookies set
+ * by earlier hooks.
  */
-function createCookieForwarder(): CookieForwarder {
-  let collecting = false;
-  const cookies: Array<string> = [];
-  const plugin: BetterAuthPlugin = {
-    id: 'void-cookies',
-    hooks: {
-      after: [
-        {
-          matcher: (ctx) => collecting && !('_flag' in ctx && ctx._flag === 'router'),
-          handler: createAuthMiddleware(async (ctx) => {
-            const headers = ctx.context.responseHeaders;
-            if (headers instanceof Headers) {
-              cookies.push(...headers.getSetCookie());
-            }
-          }),
-        },
-      ],
-    },
-  };
-  return {
-    plugin,
-    start() {
-      collecting = true;
-    },
-    cookies: () => cookies,
-  };
+const cookieForwarder: BetterAuthPlugin = {
+  id: 'void-cookies',
+  hooks: {
+    after: [
+      {
+        matcher: (ctx) =>
+          !!authPasses.getStore()?.cookies && !('_flag' in ctx && ctx._flag === 'router'),
+        handler: createAuthMiddleware(async (ctx) => {
+          const headers = ctx.context.responseHeaders;
+          if (headers instanceof Headers) {
+            authPasses.getStore()?.cookies?.push(...headers.getSetCookie());
+          }
+        }),
+      },
+    ],
+  },
+};
+
+// Instances are keyed by the identity of the objects they are built from.
+const objectIds = new WeakMap<object, number>();
+let nextObjectId = 0;
+
+function objectId(value: object): number {
+  let id = objectIds.get(value);
+  if (id === undefined) {
+    id = nextObjectId++;
+    objectIds.set(value, id);
+  }
+  return id;
 }
 
 /**
@@ -706,6 +717,11 @@ function applyCloudflareRateLimitDefaults(options: BetterAuthOptions): BetterAut
   };
 }
 
+/** An app with auth of its own: an `auth.ts`, or `auth.providers` in `void.config.ts`. */
+function hasOwnAuth(runtime: VoidAuthRuntimeOptions): boolean {
+  return runtime.userConfig !== undefined || (runtime.providers?.length ?? 0) > 0;
+}
+
 export function createVoidAuthRuntime(
   dialect: VoidAuthDialect,
   applyMigrations: ApplyMigrations,
@@ -739,13 +755,18 @@ export function createVoidAuthRuntime(
       trustedOrigins: [origin],
     };
 
-    const bound = { request, dev: runtime.dev === true };
+    const bound: VoidAuthRequest = {
+      // The instance serves later requests too (see createVoidAuth).
+      get request() {
+        return authPasses.getStore()?.request ?? request;
+      },
+      dev: runtime.dev === true,
+    };
     const options = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
-    // An app with auth of its own (an `auth.ts`, or `auth.providers` in `void.config.ts`) keeps it
-    // whatever the project's protection; it opts in to Access with `cloudflareAccess()`.
-    const ownAuth = runtime.userConfig !== undefined || (runtime.providers?.length ?? 0) > 0;
+    // An app with auth of its own keeps it whatever the project's protection; it opts in to
+    // Access with `cloudflareAccess()`.
     const resolved = bindVoidAuthRequest(
-      ownAuth ? options : withPlatformAccess(options, bound),
+      hasOwnAuth(runtime) ? options : withPlatformAccess(options, bound),
       bound,
     );
     assertSocialProviderSettings(resolved, runtime.providers);
@@ -754,20 +775,44 @@ export function createVoidAuthRuntime(
       : resolved;
   }
 
+  // Under the env first: a host that passes a new env with each request, as the Node server
+  // does, then keeps no instances.
+  const instancesByEnv = new WeakMap<object, IsolateCache<string, ReturnType<typeof betterAuth>>>();
+
+  /**
+   * The Better Auth instance for `request`, built once per isolate for each origin, app config,
+   * database and env. Everything else it uses from a request comes from the current pass: its
+   * plugins read `VoidAuthRequest.request`, and `database` reaches the request's connection
+   * itself. An `auth.ts` function runs when the instance is built.
+   */
   async function createVoidAuth(
     request: Request,
     env: VoidAuthEnv,
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
-    plugins: Array<BetterAuthPlugin> = [],
   ): Promise<ReturnType<typeof betterAuth>> {
-    const options = await resolveVoidAuthOptions(request, env, runtime, database);
-    if (plugins.length === 0) {
-      return betterAuth(options);
+    let instances = instancesByEnv.get(env);
+    if (!instances) {
+      instances = isolateCache({ max: 16 });
+      instancesByEnv.set(env, instances);
     }
-    return betterAuth<BetterAuthOptions>({
-      ...options,
-      plugins: [...(options.plugins ?? []), ...plugins],
+    const key = [
+      objectId(runtime),
+      // oxlint-disable-next-line typescript/no-unsafe-argument -- The package typecheck resolves Better Auth's database options.
+      objectId(database),
+      new URL(request.url).origin,
+      hasOwnAuth(runtime) ? '' : platformAccessKey({ request, dev: runtime.dev === true }),
+      runtime.dev !== true && cloudflareClientIp(request) !== null,
+    ].join('\n');
+    return instances.get(key, async () => {
+      const options = await resolveVoidAuthOptions(request, env, runtime, database);
+      const auth = betterAuth<BetterAuthOptions>({
+        ...options,
+        plugins: [...(options.plugins ?? []), cookieForwarder],
+      });
+      // Cache only a settled context: another request must not wait on this one's.
+      await auth.$context;
+      return auth;
     });
   }
 
@@ -777,14 +822,15 @@ export function createVoidAuthRuntime(
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
   ): Promise<AuthState | null> {
-    const auth = await createVoidAuth(request, env, runtime, database);
-    const result = await auth.api.getSession({
-      headers: await sessionHeaders(request, auth),
-      asResponse: false,
-      returnHeaders: true,
+    return authPasses.run({ request, cookies: null }, async () => {
+      const auth = await createVoidAuth(request, env, runtime, database);
+      const result = await auth.api.getSession({
+        headers: await sessionHeaders(request, auth),
+        asResponse: false,
+        returnHeaders: true,
+      });
+      return result.response ?? null;
     });
-
-    return result.response ?? null;
   }
 
   async function runVoidAuthMiddleware(
@@ -802,11 +848,19 @@ export function createVoidAuthRuntime(
       return next();
     }
 
+    const pass: VoidAuthPass = { request: c.req.raw, cookies: null };
+    return authPasses.run(pass, () => runAuthPass(c, next, runtime, database, pass));
+  }
+
+  async function runAuthPass(
+    c: Context,
+    next: () => Promise<void>,
+    runtime: VoidAuthRuntimeOptions,
+    database: AuthDatabase,
+    pass: VoidAuthPass,
+  ): Promise<void> {
     const requestUrl = c.originalUrl?.()?.href ?? c.req.raw.url;
-    const forwarder = createCookieForwarder();
-    const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database, [
-      forwarder.plugin,
-    ]);
+    const auth = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
     c.set('__voidAuth', auth);
 
     const result = await auth.api.getSession({
@@ -837,12 +891,13 @@ export function createVoidAuthRuntime(
     }
 
     // The session lookup's own cookies are already in `result.headers`.
-    forwarder.start();
+    const forwardedCookies: Array<string> = [];
+    pass.cookies = forwardedCookies;
     await withAuthState({ user: state?.user ?? null, state }, next);
 
     // `auth.api.*` calls skip Better Auth's origin check, so a cross-site form
     // post must not sign the browser in or out through an app route.
-    let forwarded = forwarder.cookies();
+    let forwarded = forwardedCookies;
     if (
       forwarded.length > 0 &&
       !(await isTrustedRequestOrigin(c.req.raw, auth.options, auth.$context))
@@ -880,10 +935,15 @@ export function createVoidAuthRuntime(
     runtime: VoidAuthRuntimeOptions,
     database: AuthDatabase,
   ): Promise<Response> {
-    const auth =
-      (c.get('__voidAuth') as ReturnType<typeof betterAuth> | undefined) ??
-      (await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database));
-    return auth.handler(c.req.raw);
+    // Inside the middleware's pass, unless the middleware didn't run.
+    const auth = c.get('__voidAuth') as ReturnType<typeof betterAuth> | undefined;
+    if (auth) {
+      return auth.handler(c.req.raw);
+    }
+    return authPasses.run({ request: c.req.raw, cookies: null }, async () => {
+      const created = await createVoidAuth(c.req.raw, c.env as VoidAuthEnv, runtime, database);
+      return created.handler(c.req.raw);
+    });
   }
 
   async function runVoidAuthMigrations(
