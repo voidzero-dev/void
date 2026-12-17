@@ -15,9 +15,9 @@ import type {
   SandboxSnapshot,
   SandboxSnapshotOptions,
 } from 'void/_sandbox-container';
+import type { SandboxControlResult as Admission } from './sandbox-concurrency-counter.ts';
 import { downloadSandboxHelper } from './sandbox-helper.ts';
-
-type Admission = { ok: true } | { ok: false; reason: string };
+import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
 type Control = {
   reserve(instanceId: string, generation: string): Promise<Admission>;
   /** `reused` says `reserve` was admitted within the reuse window. */
@@ -29,10 +29,7 @@ type Control = {
    * Checks the project's snapshot quota and reserves a record. The snapshot
    * a new idle snapshot `replaces` doesn't count.
    */
-  reserveSnapshot(
-    image: string,
-    replaces?: string,
-  ): Promise<{ ok: true; reservation: string } | { ok: false; reason: string }>;
+  reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation>;
   /**
    * Records a taken snapshot, or drops the reservation when `snapshot` is
    * null. Recording it marks the snapshot it `replaces` for deletion.

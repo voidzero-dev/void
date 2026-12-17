@@ -12,7 +12,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../../src/sandbox-snapshots.ts', () => ({
   reserveSandboxSnapshot: mocks.reserveSnapshot,
   deleteSandboxSnapshot: mocks.deleteSnapshot,
-  isSandboxSnapshotHandle: () => true,
+  isSandboxSnapshot: () => true,
 }));
 vi.mock('../../src/sandbox-helper.ts', () => ({
   SANDBOX_HELPER_LAYER: 'layer',

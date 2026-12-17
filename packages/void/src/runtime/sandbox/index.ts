@@ -79,11 +79,8 @@ const SNAPSHOTS_UNSUPPORTED =
 
 function rethrowSandboxError(error: unknown): never {
   const message = error instanceof Error ? error.message : String(error);
-  // An older controller rejects the operation, the options or the method.
-  if (
-    /Unsupported Sandbox (operation|option): snapshot/.test(message) ||
-    message.includes('"deleteSnapshot"')
-  ) {
+  // An older controller rejects the operation or the options.
+  if (/Unsupported Sandbox (operation|option): snapshot/.test(message)) {
     throw new SandboxUnavailableError(SNAPSHOTS_UNSUPPORTED);
   }
   for (const reason of ['concurrency', 'runtime_budget', 'snapshots'] as const) {
@@ -328,6 +325,11 @@ export async function deleteSandboxSnapshot(id: string): Promise<void> {
   try {
     await service.deleteSnapshot(id);
   } catch (error) {
+    // The id is valid, so a TypeError here is the RPC's own: an older
+    // platform's service has no `deleteSnapshot` method.
+    if (error instanceof TypeError) {
+      throw new SandboxUnavailableError(SNAPSHOTS_UNSUPPORTED);
+    }
     rethrowSandboxError(error);
   }
 }

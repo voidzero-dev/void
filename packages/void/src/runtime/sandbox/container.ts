@@ -262,6 +262,37 @@ const OUTPUT_IS_ACTIVITY = false;
 
 type SandboxRun = { failure?: Error };
 
+/** Calls `done` once the body is read to the end, fails or is cancelled. */
+function untilBodyEnds(response: Response & { body: ReadableStream }, done: () => void): Response {
+  const reader = response.body.getReader();
+  return new Response(
+    new ReadableStream(
+      {
+        pull: async (controller) => {
+          try {
+            const chunk = await reader.read();
+            if (chunk.done) {
+              done();
+              controller.close();
+            } else {
+              controller.enqueue(chunk.value);
+            }
+          } catch (error) {
+            done();
+            controller.error(error);
+          }
+        },
+        cancel: async (reason) => {
+          done();
+          await reader.cancel(reason);
+        },
+      },
+      { highWaterMark: 0 },
+    ),
+    response,
+  );
+}
+
 /**
  * Shared Sandbox lifecycle, used by native Workers and the platform controller.
  *
@@ -397,36 +428,6 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     return this.#holds === 0 && Date.now() >= this.#lastActivity + this.inactivityTimeoutMs;
   }
 
-  /** Holds until the body is read to the end, fails or is cancelled. */
-  #holdBody(response: Response & { body: ReadableStream }, release: () => void): Response {
-    const reader = response.body.getReader();
-    return new Response(
-      new ReadableStream(
-        {
-          pull: async (controller) => {
-            try {
-              const chunk = await reader.read();
-              if (chunk.done) {
-                release();
-                controller.close();
-              } else {
-                controller.enqueue(chunk.value);
-              }
-            } catch (error) {
-              release();
-              controller.error(error);
-            }
-          },
-          cancel: async (reason) => {
-            release();
-            await reader.cancel(reason);
-          },
-        },
-        { highWaterMark: 0 },
-      ),
-      response,
-    );
-  }
   /** Holds while each stdin write, close or abort is pending. */
   #holdWrites(stream: WritableStream): WritableStream {
     const writer = stream.getWriter();
@@ -533,7 +534,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
       release();
       return response;
     }
-    return this.#holdBody(response as Response & { body: ReadableStream }, release);
+    return untilBodyEnds(response as Response & { body: ReadableStream }, release);
   }
 
   /** Native abort listeners must be detached as soon as a process exits. */
@@ -794,7 +795,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
     try {
       const result = await this.#operate(operation, args);
       if (result instanceof Response && result.body) {
-        return this.#holdBody(result as Response & { body: ReadableStream }, release);
+        return untilBodyEnds(result as Response & { body: ReadableStream }, release);
       }
       release();
       return result;
@@ -826,30 +827,7 @@ export class SandboxContainer<Env = unknown> extends DurableObject<Env> {
         ) => Promise<unknown>;
         const result = await target.apply(files, parameters);
         if (result instanceof Response && result.body) {
-          const reader = result.body.getReader();
-          return new Response(
-            new ReadableStream({
-              async pull(controller) {
-                try {
-                  const chunk = await reader.read();
-                  if (chunk.done) {
-                    finish();
-                    controller.close();
-                  } else {
-                    controller.enqueue(chunk.value);
-                  }
-                } catch (error) {
-                  finish();
-                  controller.error(error);
-                }
-              },
-              async cancel(reason) {
-                finish();
-                await reader.cancel(reason);
-              },
-            }),
-            result,
-          );
+          return untilBodyEnds(result as Response & { body: ReadableStream }, finish);
         }
         finish();
         return result;

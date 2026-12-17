@@ -20,9 +20,18 @@ export type SandboxUsageAttribution = Readonly<{
   slug: string;
 }>;
 
+/** What the platform answers a Sandbox controller: admission and snapshot checks alike. */
 export type SandboxControlResult =
   | { ok: true }
-  | { ok: false; reason: 'concurrency' | 'runtime_budget' | 'unavailable' };
+  | {
+      ok: false;
+      reason:
+        | 'concurrency'
+        | 'runtime_budget'
+        | 'unavailable'
+        | 'snapshots'
+        | 'snapshot_unavailable';
+    };
 
 type Entry = {
   generation: string;

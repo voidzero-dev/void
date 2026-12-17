@@ -1,17 +1,20 @@
 import { and, asc, eq, inArray, lt, sql } from 'drizzle-orm';
+import type { SandboxSnapshot } from 'void/_sandbox-container';
 import type { Db } from './db/client.ts';
 import type { ApiEnv } from './env.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './provisioning/cloudflare-api.ts';
+import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
+import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
 import { sandboxSnapshots } from './schema.ts';
 
 /** Who is asking: the identity a controller's binding props carry. */
-export type SandboxSnapshotOwner = Readonly<{
-  projectId: string;
-  deploymentId: string;
-  userId: string;
-}>;
-export type SandboxSnapshotHandle = Readonly<{ id: string; size: number; name?: string }>;
-export type SandboxSnapshotResult = { ok: true } | { ok: false; reason: string };
+export type SandboxSnapshotOwner = Pick<
+  SandboxControllerIdentity,
+  'projectId' | 'deploymentId' | 'userId'
+>;
+export type SandboxSnapshotReservation =
+  | { ok: true; reservation: string }
+  | Extract<SandboxControlResult, { ok: false }>;
 type CloudflareCredentials = Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>;
 
 /** Cloudflare expires a snapshot this long after it's taken or last restored. */
@@ -20,12 +23,14 @@ const SNAPSHOT_TTL = sql`interval '30 days'`;
 const PENDING_TTL = sql`interval '1 hour'`;
 const SWEEP_BATCH = 25;
 
-export function isSandboxSnapshotHandle(value: unknown): value is SandboxSnapshotHandle {
-  const handle = value as Partial<SandboxSnapshotHandle> | null;
+/** Checks a snapshot a controller reports, as Cloudflare returned it to the controller. */
+export function isSandboxSnapshot(value: unknown): value is SandboxSnapshot {
+  const handle = value as Partial<SandboxSnapshot> | null;
   return (
     !!handle &&
     typeof handle.id === 'string' &&
-    /^[\w.:-]{1,128}$/.test(handle.id) &&
+    handle.id.length > 0 &&
+    handle.id.length <= 128 &&
     typeof handle.size === 'number' &&
     Number.isSafeInteger(handle.size) &&
     handle.size >= 0 &&
@@ -81,7 +86,7 @@ export async function reserveSandboxSnapshot(
   image: string,
   maxSnapshots: number,
   replaces?: string,
-): Promise<{ ok: true; reservation: string } | { ok: false; reason: 'snapshots' }> {
+): Promise<SandboxSnapshotReservation> {
   return db.transaction(async (tx) => {
     await lockProjectSnapshots(tx, owner.projectId);
     const [{ count }] = await tx
@@ -121,10 +126,10 @@ export async function commitSandboxSnapshot(
   env: CloudflareCredentials,
   owner: SandboxSnapshotOwner,
   reservation: string,
-  snapshot: SandboxSnapshotHandle | null,
+  snapshot: SandboxSnapshot | null,
   maxBytes: number,
   replaces?: string,
-): Promise<SandboxSnapshotResult> {
+): Promise<SandboxControlResult> {
   const reserved = and(
     eq(sandboxSnapshots.id, reservation),
     eq(sandboxSnapshots.project_id, owner.projectId),
@@ -192,7 +197,7 @@ export async function authorizeSandboxSnapshot(
   owner: SandboxSnapshotOwner,
   id: string,
   image: string,
-): Promise<SandboxSnapshotResult> {
+): Promise<SandboxControlResult> {
   const [row] = await db
     .update(sandboxSnapshots)
     .set({ expires_at: sql`now() + ${SNAPSHOT_TTL}` })
@@ -215,7 +220,7 @@ export async function deleteSandboxSnapshot(
   env: CloudflareCredentials,
   owner: SandboxSnapshotOwner,
   id: string,
-): Promise<SandboxSnapshotResult> {
+): Promise<SandboxControlResult> {
   const [row] = await db
     .update(sandboxSnapshots)
     .set({ state: 'deleting' })

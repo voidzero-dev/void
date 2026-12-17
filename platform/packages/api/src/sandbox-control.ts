@@ -2,10 +2,12 @@ import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import type { PlanLimits } from '@void/platform/plans';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { and, eq, sql } from 'drizzle-orm';
+import type { SandboxSnapshot } from 'void/_sandbox-container';
 import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
+import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
 import { readSandboxDrainCheckpoint } from './sandbox-drain.ts';
@@ -18,19 +20,12 @@ import {
   authorizeSandboxSnapshot,
   commitSandboxSnapshot,
   deleteSandboxSnapshot,
-  isSandboxSnapshotHandle,
+  isSandboxSnapshot,
   reserveSandboxSnapshot,
 } from './sandbox-snapshots.ts';
-import type { SandboxSnapshotHandle, SandboxSnapshotResult } from './sandbox-snapshots.ts';
+import type { SandboxSnapshotReservation } from './sandbox-snapshots.ts';
 import { deployments, projects, users } from './schema.ts';
 import { REASON_SANDBOX_RUNTIME_EXCEEDED } from './suspension.ts';
-
-type SandboxControllerIdentity = Readonly<{
-  projectId: string;
-  deploymentId: string;
-  userId: string;
-  slug: string;
-}>;
 
 const unavailable: SandboxControlResult = { ok: false, reason: 'unavailable' };
 const validIdentifier = (value: unknown): value is string =>
@@ -244,10 +239,7 @@ export class SandboxControl extends WorkerEntrypoint<
    * snapshot needs the same authority as starting a run. An idle snapshot
    * names the one it `replaces`, which doesn't count.
    */
-  async reserveSnapshot(
-    image: string,
-    replaces?: string,
-  ): Promise<{ ok: true; reservation: string } | { ok: false; reason: string }> {
+  async reserveSnapshot(image: string, replaces?: string): Promise<SandboxSnapshotReservation> {
     const identity = this.identity();
     if (
       !identity ||
@@ -279,15 +271,15 @@ export class SandboxControl extends WorkerEntrypoint<
    */
   async commitSnapshot(
     reservation: string,
-    snapshot: SandboxSnapshotHandle | null,
+    snapshot: SandboxSnapshot | null,
     replaces?: string,
-  ): Promise<SandboxSnapshotResult> {
+  ): Promise<SandboxControlResult> {
     const identity = this.identity();
     if (
       !identity ||
       // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       !validIdentifier(reservation) ||
-      (snapshot !== null && !isSandboxSnapshotHandle(snapshot)) ||
+      (snapshot !== null && !isSandboxSnapshot(snapshot)) ||
       // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
       (replaces !== undefined && !validIdentifier(replaces))
     ) {
@@ -317,7 +309,7 @@ export class SandboxControl extends WorkerEntrypoint<
   }
 
   /** Whether this project may restore the snapshot into a sandbox of this image. */
-  async authorizeSnapshot(id: string, image: string): Promise<SandboxSnapshotResult> {
+  async authorizeSnapshot(id: string, image: string): Promise<SandboxControlResult> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(id) || !validImage(image)) {
@@ -328,7 +320,7 @@ export class SandboxControl extends WorkerEntrypoint<
   }
 
   /** Deletes one of this project's snapshots. */
-  async deleteSnapshot(id: string): Promise<SandboxSnapshotResult> {
+  async deleteSnapshot(id: string): Promise<SandboxControlResult> {
     const identity = this.identity();
     // oxlint-disable-next-line quality/no-known-value-widening -- Validate RPC arguments at runtime even when TypeScript callers see strings.
     if (!identity || !validIdentifier(id)) {
