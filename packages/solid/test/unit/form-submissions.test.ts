@@ -18,7 +18,7 @@ type TestForm = {
   readonly wasSuccessful: boolean;
   setData(field: string, value: unknown): void;
   reset(): void;
-  post(): Promise<void>;
+  post(options?: { data?: Record<string, unknown> | undefined }): Promise<void>;
 };
 
 // The public overload only accepts generated action URLs; these tests use plain paths.
@@ -204,6 +204,16 @@ describe('useIslandForm overlapping submits', () => {
 });
 
 describe('useForm edits made during a submit', () => {
+  it('sends the form data when data is set to undefined', async () => {
+    const { form, visits, sent } = mountOverlappingForm();
+    form.setData('title', 'Sent');
+    const submit = form.post({ data: undefined });
+    visits[0].resolve({});
+    await submit;
+
+    expect(sent).toEqual([{ title: 'Sent' }]);
+  });
+
   it('sends and saves the values from when the submit started', async () => {
     const { form, visits, sent } = mountOverlappingForm();
     form.setData('title', 'Sent');

@@ -608,7 +608,7 @@ Extend the generated tsconfig in your project:
 
 If you already have a TypeScript config, run `void init --tsconfig` to add Void types while preserving your settings.
 
-Void's options also work with `"exactOptionalPropertyTypes": true`. An optional option accepts `undefined`, so you can pass a value that may be missing without spreading it in conditionally:
+Void's options also work with `"exactOptionalPropertyTypes": true`. An optional option accepts `undefined` and treats it the same as leaving the option out, so you can pass a value that may be missing without spreading it in conditionally:
 
 ```ts
 import { fetch } from 'void/client';

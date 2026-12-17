@@ -260,7 +260,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       owner: connectOptions?.owner ?? null,
     };
     const identified =
-      connectOptions && 'owner' in connectOptions
+      connectOptions?.owner !== undefined
         ? connectOptions.owner
         : await options.identifyConnection?.(hookContext);
     const owner = identified ?? defaultOwner(resolvedUser);

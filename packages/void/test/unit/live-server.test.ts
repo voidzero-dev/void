@@ -850,6 +850,20 @@ describe('live Durable Object runtime', () => {
     }
   });
 
+  it('asks identifyConnection for the owner when connect() gets owner: undefined', async () => {
+    const harness = createHarness();
+    const identifyConnection = vi.fn(() => 'team:1');
+    const stream = defineLiveStream({ id: `owner-${crypto.randomUUID()}`, identifyConnection });
+    const response = await stream.connect(
+      liveContext(harness.env, 'https://void.live/live?connectionId=connection-owner-1'),
+      { owner: undefined },
+    );
+
+    expect(response.status).toBe(200);
+    expect(identifyConnection).toHaveBeenCalledTimes(1);
+    await response.body!.cancel();
+  });
+
   it('hides internal error text when a connect hook throws', async () => {
     const harness = createHarness();
     const stream = defineLiveStream({

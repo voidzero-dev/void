@@ -404,10 +404,10 @@ export function refreshPage(
 ): Promise<unknown> {
   const { pathname, search, hash } = window.location;
   return router.visit(pathname + search + hash, {
-    preserveState: true,
-    preserveScroll: true,
-    replace: true,
     ...options,
+    preserveState: options.preserveState ?? true,
+    preserveScroll: options.preserveScroll ?? true,
+    replace: options.replace ?? true,
     _refresh: true,
   });
 }

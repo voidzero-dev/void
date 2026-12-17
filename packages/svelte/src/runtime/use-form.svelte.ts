@@ -152,8 +152,8 @@ export function useForm(
         interpolateRouteParams(url, options?.params),
         {
           method,
-          data: submittedData,
           ...opts,
+          data: opts.data ?? submittedData,
         },
         options,
       );
