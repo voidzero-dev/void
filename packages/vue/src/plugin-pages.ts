@@ -283,8 +283,7 @@ function generateRendererModule(
 import { createSSRApp, h, reactive, provide, shallowRef } from "vue";
 import { renderToString } from "vue/server-renderer";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
-import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
-import { serializePageData${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";
+import { renderPageDocument${appSetup ? ', appStateScript, requestAppSetup' : ''} } from "void/pages-server";
 import { recordRenderedModules } from "void/_pages-render";
 import { patchProps } from "@void/vue/pages-client";${appSetup ? generateSsrAppSetup(appSetup) : ''}
 
@@ -321,20 +320,12 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
   // plugin-vue lists every component that rendered, which notes it on later renders too.
   recordRenderedModules(ssrContext.modules ?? []);
   const renderedCss = (await assetTags.renderedCss?.()) ?? "";
-  const pageData = serializePageData(pageObj);${appSetup ? '\n  const appState = pageObj.documentOnly || request.method === "HEAD" ? "" : appStateScript(appHooks);' : ''}
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
-  const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
-  const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : "";
-
-  return \`<!doctype html>
-<html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${renderedCss}\${assetTags.preloads}</head>
-<body\${bodyAttrs}>
-  \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
-  <div id="app">\${html}</div>
-  \${assetTags.body}${appSetup ? '${appState}' : ''}
-</body>
-</html>\`;
+  return renderPageDocument({
+    page: pageObj,
+    assetTags,
+    renderedCss,${appSetup ? '\n    bodyEnd: pageObj.documentOnly || request.method === "HEAD" ? "" : appStateScript(appHooks),' : ''}
+    appHtml: html,
+  });
 }
 `;
 }

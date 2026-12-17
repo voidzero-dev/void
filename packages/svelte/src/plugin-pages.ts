@@ -88,8 +88,7 @@ function generateRendererModule(scan: PageScanResult, pagesDir: string): string 
 import { render } from "svelte/server";
 import App from "@void/svelte/App.svelte";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
-import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
-import { serializePageData } from "void/pages-server";
+import { renderPageDocument } from "void/pages-server";
 
 ${generateComponentManifest(scan, pagesDir)}
 
@@ -119,21 +118,7 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   // Svelte renders synchronously, so a lazy component renders its pending state here, but the
   // import it started still adds its CSS.
   const renderedCss = (await assetTags.renderedCss?.()) ?? "";
-
-  const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
-  const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
-  const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : "";
-
-  return \`<!doctype html>
-<html\${htmlAttrs}>
-<head>\${headHtml}\${head}\${assetTags.css}\${renderedCss}\${assetTags.preloads}</head>
-<body\${bodyAttrs}>
-  \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
-  <div id="app">\${html}</div>
-  \${assetTags.body}
-</body>
-</html>\`;
+  return renderPageDocument({ page: pageObj, assetTags, renderedCss, head, appHtml: html });
 }
 `;
 }

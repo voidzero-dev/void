@@ -67,8 +67,7 @@ import { renderToStringAsync, generateHydrationScript } from "solid-js/web";
 import { createComponent } from "solid-js";
 import { SharedContext, ErrorsContext, ParamsContext, RouterContext, NavigationContext } from "@void/solid";
 import { createSsrRouter, idleNavigationState } from "void/pages-client";
-import { renderHeadToString, renderHtmlAttrs, renderBodyAttrs } from "void/pages-head";
-import { serializePageData } from "void/pages-server";
+import { renderPageDocument } from "void/pages-server";
 
 ${generateComponentManifest(scan, pagesDir)}
 
@@ -123,21 +122,13 @@ export async function renderPage(pageObj, assetTags, requestUrl) {
   // Use createComponent to match the client's hydration tree structure
   const html = await renderToStringAsync(() => createComponent(ServerApp, {}), { nonce: assetTags.nonce });
   const renderedCss = (await assetTags.renderedCss?.()) ?? "";
-
-  const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : "";
-  const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : "";
-  const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : "";
-
-  return \`<!doctype html>
-<html\${htmlAttrs}>
-<head>\${headHtml}\${assetTags.css}\${renderedCss}\${assetTags.preloads}\${pageObj.documentOnly ? "" : generateHydrationScript({ nonce: assetTags.nonce })}</head>
-<body\${bodyAttrs}>
-  \${pageObj.documentOnly ? "" : '<script id="__VOID_PAGE_DATA__" type="application/json">' + pageData + '</script>'}
-  <div id="app">\${html}</div>
-  \${assetTags.body}
-</body>
-</html>\`;
+  return renderPageDocument({
+    page: pageObj,
+    assetTags,
+    renderedCss,
+    headEnd: pageObj.documentOnly ? "" : generateHydrationScript({ nonce: assetTags.nonce }),
+    appHtml: html,
+  });
 }
 `;
 }
