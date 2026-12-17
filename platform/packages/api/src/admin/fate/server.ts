@@ -52,7 +52,7 @@ export type {
 export type { AdminBuildLogs, AdminBuildStatus, AdminDeploymentLogs } from './telemetry.ts';
 
 type AdminContext = Context<ApiEnv>;
-type TopProjectRecord = Awaited<ReturnType<typeof getTopProjectsLastHour>>[number] & {
+type TopProjectRecord = NonNullable<Awaited<ReturnType<typeof getTopProjectsLastHour>>>[number] & {
   url?: string;
 };
 type DashboardRecord = Awaited<ReturnType<typeof systemOverviewBase>> & {
@@ -144,6 +144,9 @@ registry.set(dashboardSource, {
       needsBase ? systemOverviewBase(ctx.get('db'), ctx.env) : null,
       needsTopProjects ? getTopProjectsLastHour(ctx.get('db'), ctx.env) : null,
     ]);
+    if (needsTopProjects && topProjects === null) {
+      throw new Error('Traffic data is unavailable.');
+    }
     return ids
       .filter((id) => id === 'overview')
       .map((id) => ({

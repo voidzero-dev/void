@@ -1260,6 +1260,34 @@ describe('GET /admin/ (dashboard)', () => {
     vi.restoreAllMocks();
   });
 
+  test('keeps the dashboard navigable when deferred traffic fails', async () => {
+    const admin = await createTestUser(
+      env.db,
+      'traffic-admin',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    mockCfApi({ analyticsQuery: () => new Response('unavailable', { status: 503 }) });
+    const browser = await chromium.launch();
+    try {
+      const page = await browser.newPage();
+      page.setDefaultTimeout(5000);
+      await page
+        .context()
+        .addCookies([{ name: 'admin_token', value: admin.adminJwt, url: 'http://localhost' }]);
+      await routeAdminToApp(page, env);
+      await page.goto('http://localhost/admin/');
+      await page.getByText('Traffic data is unavailable.').waitFor();
+      const users = page.locator('.void-admin-metrics').getByRole('heading', { name: 'Users' });
+      await users.click();
+      await page.locator('.void-admin-user-link').filter({ hasText: 'traffic-admin' }).waitFor();
+    } finally {
+      await browser.close();
+    }
+  }, 15_000);
+
   test('keeps tables readable and settings cards within the viewport', async () => {
     const admin = await createTestUser(
       env.db,
