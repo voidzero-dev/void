@@ -50,9 +50,9 @@ API_URL=http://localhost:8787
 SITE_DOMAIN=apps.example.com
 ```
 
-Open the Vite URL and choose **Dev login (local API)**. That path requires the
-API's explicit development bypass and the dashboard's login nonce. Operator
-CLI authentication remains separate from the browser development bypass.
+The API's development bypass covers the admin dashboard only. To sign in to the
+user dashboard, add a login method under **Authentication** in the local admin
+dashboard, then open the Vite URL and sign in with it.
 
 To use an API that you operate, set `API_URL` to its public origin and
 `SITE_DOMAIN` to its application domain. If Cloudflare Access protects it,

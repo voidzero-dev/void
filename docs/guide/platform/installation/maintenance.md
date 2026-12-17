@@ -242,6 +242,16 @@ Some upgrades pause application traffic until the new version passes health chec
 
 An upgrade that first installs the security scan scheduler pauses traffic while Cloudflare creates its Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
 
+#### Upgrading to opaque tokens {#opaque-tokens}
+
+The first release with [random platform tokens](../administration/access.md#token-format) changes how people and CI sign in:
+
+- **Everyone signs in again once.** Logins from before [sign-in sessions](../administration/access.md#session-length) stop working. Logins from the previous release keep working until they expire, which can take up to 30 days.
+- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then.
+- **The CLI must be 0.7.10 or later.** The platform refuses older versions.
+- **The upgrade needs the JWT signing key.** The proxy Worker no longer receives it; the upgrade derives the proxy's keys from it instead. On the machine that installed the platform, Void reads the key from its recovery data. Elsewhere, set `VOID_PLATFORM_JWT_SECRET`.
+- **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
+
 ::: details Migration safety, credential rotation, and rollback
 
 To update the runtime Cloudflare token, GitHub OAuth credentials when GitHub login is enabled, or R2 credentials,

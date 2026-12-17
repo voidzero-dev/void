@@ -17,7 +17,7 @@ export function adminAccessRejected(
     title,
     browserPageStatus('error') +
       browserPageLead(title, message) +
-      '<a class="void-auth-button void-auth-button-primary" href="/admin/logout">Sign in with another account</a>',
+      '<form method="post" action="/admin/logout"><button class="void-auth-button void-auth-button-primary" type="submit">Sign in with another account</button></form>',
     403,
   );
 }

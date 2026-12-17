@@ -275,10 +275,21 @@ the change. Users can end all of their own sessions with
 `void account logout --everywhere`, or **Sign out everywhere** under
 **Account** in the optional dashboard.
 
-On a platform upgraded from a release before sign-in sessions, logins made
-before the upgrade have no session to end. They keep working until you enable
-or disable a login method under **Authentication**, or turn on Access
-protection. After that, only logins with a session work.
+### Token format {#token-format}
+
+Platform tokens are random values, not signed data. A sign-in token starts with
+`void_s_` and a [project token](../../../reference/cli/project.md#void-project-token-create-list-renew-revoke)
+with `void_p_`, each followed by 43 base64url characters. The prefixes let
+secret scanners recognize a leaked token. The platform stores only a SHA-256
+hash of each token, so a copy of the database can't be used to sign in.
+
+Logging out ends the session on the platform, not just the copy on your machine:
+`void account logout`, **Log out** in the admin dashboard and **Logout** in the
+optional dashboard all revoke it. Revoke a leaked project token with
+`void project token revoke`.
+
+Upgrading to the first release with these tokens signs everyone out once; see
+[Upgrade the platform](../installation/maintenance.md#opaque-tokens).
 
 ## Connected apps
 
