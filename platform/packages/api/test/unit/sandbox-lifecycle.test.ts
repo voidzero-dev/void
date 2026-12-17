@@ -160,6 +160,170 @@ describe.each(['native', 'managed'] as const)('%s Sandbox lifecycle', (target) =
       running: false,
     });
   });
+
+  it('snapshots an idle sandbox before stopping it and resumes from that snapshot', async () => {
+    expect(await call('/idle-run/resume')).toEqual({ starts: [null], running: true });
+    const stopped = (await call('/idle/resume')) as { running: boolean; snapshot: string };
+    expect(stopped.running).toBe(false);
+    expect(await call('/idle-run/resume')).toEqual({
+      starts: [null, stopped.snapshot],
+      running: true,
+    });
+  });
+
+  it('resumes from its idle snapshot rather than the snapshot that seeded it', async () => {
+    const seed = (await call('/snapshot/seed-source')) as { id: string };
+    expect(await call(`/idle-run/seeded/${seed.id}`)).toEqual({ starts: [seed.id], running: true });
+    const { snapshot } = (await call('/idle/seeded')) as { snapshot: string };
+    expect(await call(`/idle-run/seeded/${seed.id}`)).toEqual({
+      starts: [seed.id, snapshot],
+      running: true,
+    });
+  });
+
+  it('falls back to the seeding snapshot when its idle snapshot no longer restores', async () => {
+    const seed = (await call('/snapshot/reseed-source')) as { id: string };
+    await call(`/idle-run/reseeded/${seed.id}`);
+    const { snapshot } = (await call('/idle/reseeded')) as { snapshot: string };
+    await call(`/break/reseeded/${snapshot}`);
+    expect(await call(`/idle-run/reseeded/${seed.id}`)).toEqual({
+      starts: [seed.id, snapshot, seed.id],
+      running: true,
+    });
+  });
+
+  it('starts fresh when its idle snapshot no longer restores, and discards it', async () => {
+    await call('/idle-run/rebuilt');
+    const { snapshot } = (await call('/idle/rebuilt')) as { snapshot: string };
+    // As after an image change: the snapshot exists but can't boot.
+    await call(`/break/rebuilt/${snapshot}`);
+    expect(await call('/idle-run/rebuilt')).toEqual({
+      starts: [null, snapshot, null],
+      running: true,
+    });
+    expect(await call(`/has/rebuilt/${snapshot}`)).toBe(false);
+  });
+
+  it('starts from a new snapshot option instead of the idle snapshot of the old one', async () => {
+    const first = (await call('/snapshot/reseed-a')) as { id: string };
+    const second = (await call('/snapshot/reseed-b')) as { id: string };
+    await call(`/idle-run/reseed/${first.id}`);
+    const { snapshot } = (await call('/idle/reseed')) as { snapshot: string };
+    expect(await call(`/idle-run/reseed/${second.id}`)).toEqual({
+      starts: [first.id, second.id],
+      running: true,
+    });
+    // Kept until the next idle stop replaces it.
+    expect(await call(`/has/reseed/${snapshot}`)).toBe(target === 'managed');
+  });
+
+  it('starts from a snapshot option that changed while the sandbox ran', async () => {
+    const first = (await call('/snapshot/running-a')) as { id: string };
+    const second = (await call('/snapshot/running-b')) as { id: string };
+    await call(`/idle-run/running-reseed/${first.id}`);
+    // The running container keeps the old files; its idle snapshot does too.
+    expect(await call(`/idle-run/running-reseed/${second.id}`)).toEqual({
+      starts: [first.id],
+      running: true,
+    });
+    await call('/idle/running-reseed');
+    expect(await call(`/idle-run/running-reseed/${second.id}`)).toEqual({
+      starts: [first.id, second.id],
+      running: true,
+    });
+  });
+
+  it('keeps the original seed when the snapshot option changes during authorization', async () => {
+    const seed = (await call('/snapshot/authorizing-source')) as { id: string };
+    await call(`/idle-run/change-during-start/${seed.id}`);
+    await call('/idle/change-during-start');
+    expect(await call('/idle-run/change-during-start')).toEqual({
+      starts: [seed.id, null],
+      running: true,
+    });
+  });
+
+  it('keeps the idle snapshot across a call that passes no snapshot option', async () => {
+    const seed = (await call('/snapshot/kept-source')) as { id: string };
+    await call(`/idle-run/kept/${seed.id}`);
+    const { snapshot } = (await call('/idle/kept')) as { snapshot: string };
+    await call('/idle-options/kept');
+    expect(await call(`/idle-run/kept/${seed.id}`)).toEqual({
+      starts: [seed.id, snapshot],
+      running: true,
+    });
+  });
+
+  it('keeps the idle snapshot when initialization fails after it restored', async () => {
+    await call('/idle-run/flaky');
+    const { snapshot } = (await call('/idle/flaky')) as { snapshot: string };
+    await call('/fail-init/flaky');
+    expect(await call('/idle-run/flaky')).toMatchObject({
+      error: expect.any(String),
+      starts: [null, snapshot],
+      running: false,
+    });
+    // The next request retries the same snapshot.
+    expect(await call('/idle-run/flaky')).toEqual({
+      starts: [null, snapshot, snapshot],
+      running: true,
+    });
+    expect(await call(`/has/flaky/${snapshot}`)).toBe(target === 'managed');
+  });
+
+  it('keeps the idle snapshot when no container starts, with it or without it', async () => {
+    await call('/idle-run/outage');
+    const { snapshot } = (await call('/idle/outage')) as { snapshot: string };
+    await call('/down/outage/on');
+    try {
+      expect(await call('/idle-run/outage')).toMatchObject({
+        error: expect.any(String),
+        starts: [null, snapshot, null],
+        running: false,
+      });
+    } finally {
+      await call('/down/outage/off');
+    }
+    expect(await call('/idle-run/outage')).toEqual({
+      starts: [null, snapshot, null, snapshot],
+      running: true,
+    });
+  });
+
+  it('keeps running when the app uses the sandbox while its idle snapshot is taken', async () => {
+    const { running, taken } = (await call('/idle-busy/busy-idle')) as {
+      running: boolean;
+      taken: number;
+    };
+    expect(running).toBe(true);
+    // The snapshot is kept for the stop that comes later.
+    expect(await call(`/has/busy-idle/snap-${taken}`)).toBe(target === 'managed');
+  });
+
+  it('defers the idle stop when a command finishes after the snapshot was taken', async () => {
+    await call('/idle-run/write-during-snapshot');
+    expect(await call('/idle/write-during-snapshot')).toMatchObject({ running: true });
+    const { running, snapshot } = (await call('/idle/write-during-snapshot')) as {
+      running: boolean;
+      snapshot: string;
+    };
+    expect(running).toBe(false);
+    expect(await call('/idle-run/write-during-snapshot')).toEqual({
+      starts: [null, snapshot],
+      running: true,
+    });
+  });
+
+  it('takes and stores no idle snapshot without snapshotOnIdle', async () => {
+    const result = (await call('/idle-off/plain-idle')) as {
+      running: boolean;
+      starts: Array<string | null>;
+      taken: number;
+      keys: Array<string>;
+    };
+    expect(result).toMatchObject({ running: false, starts: [null, null], taken: 0 });
+    expect(result.keys.filter((key) => /Snapshot|Seed|Discard/.test(key))).toEqual([]);
+  });
 });
 
 // One controller serves every deployment of a project, so apps built with an
@@ -182,7 +346,9 @@ beforeAll(async () => {
 // The container both targets drive. Module state is per isolate.
 // A container outlives a restart of its Durable Object, so whether it runs
 // is kept here rather than on the object.
-export const platform = { snapshots: new Map(), taken: 0, broken: new Set(), running: new Set() };
+export const platform = {
+  snapshots: new Map(), taken: 0, broken: new Set(), running: new Set(), failInit: new Set(), down: new Set(),
+};
 const exited = (code) => ({
   pid: 1, stdin: null, stdout: null, stderr: null, exitCode: Promise.resolve(code),
   output: async () => ({ exitCode: code, stdout: new ArrayBuffer(0), stderr: new ArrayBuffer(0) }),
@@ -198,10 +364,13 @@ export function stubbed(Base, envFor = (env) => env) {
     #sockets = new Set();
     #native = {
       running: false, images: { default: 'custom' },
+      // A snapshot that no longer restores, as after an image change, never
+      // comes up: the container stops, and exec finds nothing running.
       start: (options) => {
         this.#booted = options.containerSnapshot?.id;
         this.starts.push(this.#booted ?? null);
-        this.#native.running = true;
+        // A sandbox whose containers can't start at all, as in an outage.
+        this.#native.running = !platform.broken.has(this.#booted) && !platform.down.has(this.ctx.id.name);
       },
       // Stopping a container drops its TCP connections.
       destroy: async () => {
@@ -210,13 +379,17 @@ export function stubbed(Base, envFor = (env) => env) {
         this.#sockets.clear();
       },
       setInactivityTimeout: async () => { this.timeouts++; },
-      snapshotContainer: async ({ name } = {}) => ({
-        id: 'snap-' + ++platform.taken,
-        size: 1024,
-        ...(name && { name }),
-      }),
+      snapshotContainer: async ({ name } = {}) => {
+        // A slow snapshot: the app can use the sandbox while it's taken.
+        if (this.ctx.id.name?.startsWith('busy')) {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+        return { id: 'snap-' + ++platform.taken, size: 1024, ...(name && { name }) };
+      },
       exec: async (argv) => {
-        if (argv[0] === 'sh' && platform.broken.has(this.#booted)) return exited(1);
+        if (!this.#native.running) throw new Error('The container is not running.');
+        // Initialization fails once in a container that came up.
+        if (argv[0] === 'sh' && platform.failInit.delete(this.ctx.id.name)) return exited(1);
         // A slow boot: initialization outlasts an alarm.
         if (argv[0] === 'sh' && this.ctx.id.name?.startsWith('slow')) {
           await new Promise((resolve) => setTimeout(resolve, 200));
@@ -302,14 +475,43 @@ export function stubbed(Base, envFor = (env) => env) {
       };
     }
     get container() { return this.#native; }
+    async allowSnapshot(id) {
+      if (this.ctx.id.name === 'change-during-start') {
+        // Another getSandbox() clears the seed while this start waits for authorization.
+        await this.configure({ inactivityTimeoutMs: 1, snapshotOnIdle: true });
+      }
+      return super.allowSnapshot(id);
+    }
+    async takeSnapshot(options, replaces) {
+      const snapshot = await super.takeSnapshot(options, replaces);
+      if (this.ctx.id.name === 'write-during-snapshot' && !replaces) {
+        // The write misses this snapshot and the sandbox goes idle again before the alarm resumes.
+        await this.invoke('exec', [['touch', 'new-file']]);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      return snapshot;
+    }
     async check() { await this.alarm(); return this.invoke('running', []); }
+    async idle() {
+      // The alarm stops a sandbox only once its inactivity timeout has passed,
+      // and the Workers clock only moves across I/O: let that time pass first.
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await this.alarm();
+      return { running: this.#native.running, snapshot: 'snap-' + platform.taken };
+    }
     record() { return { starts: this.starts, running: this.#native.running }; }
     counts() { return { options: this.writes.__voidSandboxOptions ?? 0, timeouts: this.timeouts }; }
     totalWrites() { return Object.values(this.writes).reduce((sum, count) => sum + count, 0); }
+    writtenKeys() { return Object.keys(this.writes); }
+    snapshotsTaken() { return platform.taken; }
+    failInitialization() { platform.failInit.add(this.ctx.id.name); }
+    setDown(down) { platform.down[down ? 'add' : 'delete'](this.ctx.id.name); }
     closesSeen() { return this.closes; }
     breakSnapshot(id) { platform.broken.add(id); }
     // As a redeploy or runtime restart does: memory, and every hold, is lost.
     restart() { this.ctx.abort('restart'); }
+    // Managed only: whether the platform still records the snapshot.
+    hasSnapshot(id) { return platform.snapshots.has(id); }
   };
 }
 `,
@@ -327,7 +529,9 @@ export async function handle(request, env) {
     ? new Proxy({}, { get: (_, method) => (...args) => env.__VOID_SANDBOX[method](id, ...args) })
     : env.SANDBOX.getByName(id);
   if (route === 'check') return Response.json(await probe.check());
+  if (route === 'idle') return Response.json(await probe.idle());
   if (route === 'break') return Response.json((await probe.breakSnapshot(value)) ?? null);
+  if (route === 'has') return Response.json(await probe.hasSnapshot(value));
   if (route === 'alarm') {
     const before = await probe.totalWrites();
     const running = await probe.check();
@@ -460,6 +664,51 @@ export async function handle(request, env) {
       return Response.json({ name: error.name, running: (await probe.record()).running });
     }
   }
+  if (route === 'idle-run') {
+    const sandbox = await getSandbox(id, {
+      inactivityTimeoutMs: 1,
+      snapshotOnIdle: true,
+      ...(value && { snapshot: value }),
+    });
+    try {
+      await sandbox.run(['true']);
+    } catch (error) {
+      return Response.json({ error: error.name, ...(await probe.record()) });
+    }
+    return Response.json(await probe.record());
+  }
+  // A call site that passes other options, without running anything.
+  if (route === 'idle-options') {
+    await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+    return Response.json(null);
+  }
+  if (route === 'fail-init') return Response.json((await probe.failInitialization()) ?? null);
+  if (route === 'down') return Response.json((await probe.setDown(value === 'on')) ?? null);
+  if (route === 'idle-busy') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1, snapshotOnIdle: true });
+    await sandbox.run(['true']);
+    const idle = probe.idle();
+    await wait(50);
+    // The app starts work, and waits for it, while the snapshot is taken.
+    const process = await sandbox.exec(['sleep', 'infinity']);
+    const exit = process.exitCode.catch(() => {});
+    const { running } = await idle;
+    void exit;
+    return Response.json({ running, taken: await probe.snapshotsTaken() });
+  }
+  if (route === 'idle-off') {
+    const sandbox = await getSandbox(id, { inactivityTimeoutMs: 1 });
+    const before = await probe.snapshotsTaken();
+    await sandbox.run(['true']);
+    const { running } = await probe.idle();
+    await getSandbox(id, { inactivityTimeoutMs: 1 }).then((again) => again.run(['true']));
+    return Response.json({
+      running,
+      starts: (await probe.record()).starts,
+      taken: (await probe.snapshotsTaken()) - before,
+      keys: await probe.writtenKeys(),
+    });
+  }
   return new Response('Not found', { status: 404 });
 }
 `,
@@ -496,6 +745,7 @@ const control = {
   },
   authorizeSnapshot: async (id, snapshotImage) =>
     platform.snapshots.get(id) === snapshotImage ? { ok: true } : { ok: false, reason: 'snapshot_unavailable' },
+  deleteSnapshot: async (id) => ({ ok: platform.snapshots.delete(id) }),
 };
 export class Managed extends stubbed(SandboxController, (env) => ({
   ...env, __VOID_SANDBOX_IMAGE: image, __VOID_SANDBOX_CONTROL: control,
@@ -503,12 +753,18 @@ export class Managed extends stubbed(SandboxController, (env) => ({
 export class SandboxService extends Service {
   constructor(ctx, env) { super(ctx, { ...env, __VOID_SANDBOX_CONTROL: control }); }
   check(id) { return this.env.SANDBOX.getByName(id).check(); }
+  idle(id) { return this.env.SANDBOX.getByName(id).idle(); }
   record(id) { return this.env.SANDBOX.getByName(id).record(); }
   counts(id) { return this.env.SANDBOX.getByName(id).counts(); }
   totalWrites(id) { return this.env.SANDBOX.getByName(id).totalWrites(); }
   closesSeen(id) { return this.env.SANDBOX.getByName(id).closesSeen(); }
   breakSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).breakSnapshot(snapshot); }
   restart(id) { return this.env.SANDBOX.getByName(id).restart(); }
+  hasSnapshot(id, snapshot) { return this.env.SANDBOX.getByName(id).hasSnapshot(snapshot); }
+  writtenKeys(id) { return this.env.SANDBOX.getByName(id).writtenKeys(); }
+  snapshotsTaken(id) { return this.env.SANDBOX.getByName(id).snapshotsTaken(); }
+  failInitialization(id) { return this.env.SANDBOX.getByName(id).failInitialization(); }
+  setDown(id, down) { return this.env.SANDBOX.getByName(id).setDown(down); }
 }
 `,
   );
