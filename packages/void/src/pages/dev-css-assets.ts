@@ -1,4 +1,5 @@
 import { isRecord } from '@void/deploy-core';
+import { join } from 'pathslash';
 import { normalizePath, parseSync } from 'vite';
 import type { EnvironmentModuleNode, Plugin, ViteDevServer } from 'vite';
 import { Buffer } from '../cli/node-buffer.ts';
@@ -33,7 +34,8 @@ function splitQueryHash(value: string) {
 }
 
 export function normalizeDevCssUrl(id: string, root: string): string {
-  const normalized = normalizePath(id);
+  // A page render names a module outside the root by its path from the root.
+  const normalized = normalizePath(id.startsWith('../') ? join(root, id) : id);
   if (normalized.startsWith('/@id/')) {
     return normalized;
   }
@@ -47,6 +49,9 @@ export function normalizeDevCssUrl(id: string, root: string): string {
   const normalizedRoot = normalizePath(root);
   if (pathname === normalizedRoot || pathname.startsWith(normalizedRoot + '/')) {
     return '/' + normalizePath(pathname.slice(normalizedRoot.length + 1)) + suffix;
+  }
+  if (/^[A-Za-z]:\//.test(pathname)) {
+    return '/@fs/' + normalized;
   }
   if (
     pathname.startsWith('/@fs/') ||

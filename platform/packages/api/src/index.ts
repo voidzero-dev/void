@@ -227,7 +227,8 @@ const app = new Hono<ApiEnv>()
   // internals, connection-string fragments, etc. to API clients. The
   // full error is logged for prod diagnosis.
   .onError((err, context) => {
-    console.error('[api] unhandled error:', err);
+    // Workers Logs can keep an error's stack without its message line.
+    console.error('[api] unhandled error:', err.name, err.message, err);
     return context.json({ error: 'Internal Server Error' }, 500);
   })
 
@@ -755,9 +756,12 @@ async function runScheduledMaintenance(
     );
   }
 
-  await reconcileProjectCleanupJobs(db, env).catch((error: unknown) =>
-    console.error('[scheduled] project cleanup retry failed:', error),
-  );
+  // A stepped job that made progress ends by itself; failed retries wait for the hourly cron.
+  await reconcileProjectCleanupJobs(db, env)
+    .then((continues) => {
+      fastTier.unfinished ||= continues;
+    })
+    .catch((error: unknown) => console.error('[scheduled] project cleanup retry failed:', error));
   // A presigned module PUT can land after teardown removed its project's store.
   await sweepOrphanWorkerModuleStores(env.STATIC_ASSETS_R2, env.ROUTING, db).catch(
     (error: unknown) => console.error('[scheduled] worker module store sweep failed', error),

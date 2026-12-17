@@ -17,6 +17,7 @@ import { runPlatformWrangler } from './platform-installer-process.ts';
 import type {
   PlatformWorkerKey,
   PlatformWorkerCutoverSnapshot,
+  PlatformWorkerLiveVersion,
   InterruptedWorkerCutover,
   PlatformWorkerConfig,
 } from './platform-installer-types.ts';
@@ -128,6 +129,48 @@ export function recordWorkerCutoverStage(
     },
     completedAt,
   );
+}
+
+/** Record a live version uploaded without deploying it, for activation to promote. */
+export function recordWorkerLiveVersion(
+  manifest: PlatformInstallationManifest,
+  generation: number,
+  key: PlatformWorkerKey,
+  liveVersion: PlatformWorkerLiveVersion,
+  workerName: string,
+  completedAt: string,
+): PlatformInstallationManifest {
+  return recordInstallationStep(
+    manifest,
+    {
+      completedAt,
+      key: `worker-live-version:${generation}:${key}`,
+      resultHash: Buffer.from(JSON.stringify({ schema: 1, ...liveVersion, workerName })).toString(
+        'base64url',
+      ),
+    },
+    completedAt,
+  );
+}
+
+/** The live version uploaded last for a Worker, if any. */
+export function readWorkerLiveVersion(
+  manifest: PlatformInstallationManifest,
+  key: PlatformWorkerKey,
+): PlatformWorkerLiveVersion | null {
+  const step = [...manifest.steps]
+    .reverse()
+    .find((entry) => entry.key.startsWith('worker-live-version:') && entry.key.endsWith(`:${key}`));
+  if (!step) {
+    return null;
+  }
+  const value = JSON.parse(Buffer.from(step.resultHash, 'base64url').toString('utf8')) as {
+    baseVersionId?: unknown;
+    versionId?: unknown;
+  };
+  return typeof value.baseVersionId === 'string' && typeof value.versionId === 'string'
+    ? { baseVersionId: value.baseVersionId, versionId: value.versionId }
+    : null;
 }
 
 export function recordWorkerCutoverResolution(
@@ -307,28 +350,41 @@ export async function verifyPlatformWorkerCutoverVersions(
   }
   const directory = mkdtempSync(join(tmpdir(), 'void-platform-cutover-verify-'));
   try {
-    for (const key of workerKeys) {
+    const checks = workerKeys.map((key) => {
       const snapshot = cutover.staged.get(key);
       if (!snapshot) {
         throw new Error(
           `platform: Worker cutover generation ${generation} is missing its ${key} checkpoint.`,
         );
       }
-      const config = configs[key];
-      const configPath = join(directory, `${key}.wrangler.json`);
-      writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-      const active = await readActivePlatformWorkerSnapshot(
-        configPath,
-        accountId,
-        snapshot.workerName,
-        readPlatformWorkerOwnershipMarker(config),
-        runner,
-      );
-      if (active.versionId !== snapshot.stagedVersionId) {
-        throw new Error(
-          `platform: Worker ${snapshot.workerName} changed concurrently from staged version ${snapshot.stagedVersionId} to ${active.versionId}; refusing to enable platform traffic.`,
+      return { key, snapshot };
+    });
+    // Each check only reads one Worker, so they run together. Wait for all of
+    // them before the directory goes, and report the first in Worker order.
+    const results = await Promise.allSettled(
+      checks.map(async ({ key, snapshot }) => {
+        const config = configs[key];
+        const configPath = join(directory, `${key}.wrangler.json`);
+        writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+        const active = await readActivePlatformWorkerSnapshot(
+          configPath,
+          accountId,
+          snapshot.workerName,
+          readPlatformWorkerOwnershipMarker(config),
+          runner,
         );
-      }
+        if (active.versionId !== snapshot.stagedVersionId) {
+          throw new Error(
+            `platform: Worker ${snapshot.workerName} changed concurrently from staged version ${snapshot.stagedVersionId} to ${active.versionId}; refusing to enable platform traffic.`,
+          );
+        }
+      }),
+    );
+    const failure = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failure) {
+      throw failure.reason;
     }
   } finally {
     rmSync(directory, { force: true, recursive: true });

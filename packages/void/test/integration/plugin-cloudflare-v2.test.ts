@@ -780,6 +780,7 @@ export default {
           typeof env[name]?.getByName,
         ]),
       ),
+      { headers: { 'x-sandbox-unavailable': String(env.__VOID_SANDBOX_DEV_UNAVAILABLE) } },
     ),
 };
 `,
@@ -831,6 +832,8 @@ export default {
             },
           }),
           viteEnvironment: { name: 'ssr' },
+          // The stub answers `docker info`, so the Sandbox keeps its container.
+          sandboxClassName: 'Sandbox',
         });
 
       const server = await createServer({
@@ -843,6 +846,7 @@ export default {
       try {
         await server.listen();
         const response = await fetch(server.resolvedUrls!.local[0]);
+        expect(response.headers.get('x-sandbox-unavailable')).toBe('undefined');
         expect(await response.json()).toEqual({
           BOX: 'function',
           SANDBOX: 'function',

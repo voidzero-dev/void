@@ -275,23 +275,30 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     expect(result.signal).toBeNull();
   }, 15_000);
 
-  it('permits two immutable Worker uploads while rejecting a third upload or traffic mutation', async () => {
+  it('permits two Worker uploads while rejecting a third upload, traffic mutation or other create', async () => {
     const slowChild = join(COORDINATOR_TMP, 'parallel-upload.cjs');
     await writeFile(
       slowChild,
       `setTimeout(() => { console.log(JSON.stringify({ operationResult: 1 })); process.exit(0); }, 400);\n`,
     );
     const spawned: Array<number | undefined> = [];
-    const run = createDefaultRunWrangler(COORDINATOR_TMP, {
-      launcher: [process.execPath, slowChild],
-      onSpawnedChild: (child) => spawned.push(child.pid),
-      parallelWorkerUpload: true,
-      timeoutMs: 30_000,
-    });
+    const runner = (parallelWorkerUpload: 'versions.upload' | 'worker.deploy') =>
+      createDefaultRunWrangler(COORDINATOR_TMP, {
+        launcher: [process.execPath, slowChild],
+        onSpawnedChild: (child) => spawned.push(child.pid),
+        parallelWorkerUpload,
+        timeoutMs: 30_000,
+      });
+    const run = runner('versions.upload');
     const first = run({ type: 'versions.upload' }, { accountId: 'acct' });
-    const second = run({ type: 'versions.upload' }, { accountId: 'acct' });
+    // A guarded create of a new Worker.
+    const second = runner('worker.deploy')({ type: 'worker.deploy' }, { accountId: 'acct' });
     expect(spawned).toHaveLength(2);
     await expect(run({ type: 'versions.upload' }, { accountId: 'acct' })).rejects.toThrow(
+      /another one is already active in this process/,
+    );
+    // A version-upload runner may not overlap a create.
+    await expect(run({ type: 'worker.deploy' }, { accountId: 'acct' })).rejects.toThrow(
       /another one is already active in this process/,
     );
     await expect(
@@ -322,7 +329,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
         pidFiles
           .map(
             (pidFile) =>
-              `createDefaultRunWrangler(process.cwd(), { launcher: [process.execPath, ${JSON.stringify(childScript)}, ${JSON.stringify(pidFile)}], parallelWorkerUpload: true })({ type: 'versions.upload' }, { accountId: 'acct' }).catch(() => {});\n`,
+              `createDefaultRunWrangler(process.cwd(), { launcher: [process.execPath, ${JSON.stringify(childScript)}, ${JSON.stringify(pidFile)}], parallelWorkerUpload: 'versions.upload' })({ type: 'versions.upload' }, { accountId: 'acct' }).catch(() => {});\n`,
           )
           .join(''),
     );

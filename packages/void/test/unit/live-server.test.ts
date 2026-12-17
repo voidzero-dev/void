@@ -63,7 +63,7 @@ describe('live Durable Object runtime', () => {
     ).toThrow('limits.maxSubscriptionsPerTopic must be at most 16384');
   });
 
-  it('tells each connection the most operations a control request may carry', async () => {
+  it('tells each stream its generation and the most operations a control request may carry', async () => {
     const harness = createHarness();
     const stream = defineLiveStream({
       id: `ready-${crypto.randomUUID()}`,
@@ -75,7 +75,10 @@ describe('live Durable Object runtime', () => {
     );
     const reader = response.body!.getReader();
 
-    expect(await readConnected(reader)).toEqual({ maxOperationsPerControlRequest: 10 });
+    expect(await readConnected(reader)).toEqual({
+      maxOperationsPerControlRequest: 10,
+      generation: 1,
+    });
     await reader.cancel();
   });
 
@@ -672,6 +675,108 @@ describe('live Durable Object runtime', () => {
 
     await firstReader.cancel().catch(() => {});
     await secondReader.cancel();
+  });
+
+  it('refuses a control request for a stream that has since reconnected', async () => {
+    const harness = createHarness();
+    const connectionId = 'connection-generations';
+    const connection = harness.stub(`live:app:connection:${connectionId}`);
+    const message = { streamId: 'app', connectionId, owner: 'user:1', limits: LIMITS };
+    const first = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    const { generation } = (await readConnected(first)) as { generation: number };
+    const second = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    expect(await readConnected(second)).toMatchObject({ generation: generation + 1 });
+    const control = (topic: string, sentFor: number) =>
+      connection.fetch(
+        jsonRequest('/control', {
+          ...message,
+          operations: [{ kind: 'subscribe', id: 'card', topic }],
+          generation: sentFor,
+        }),
+      );
+
+    const stale = await control('post:12', generation);
+    expect(stale.status).toBe(409);
+    await expect(stale.json()).resolves.toMatchObject({
+      accepted: false,
+      error: { code: 'CONNECTION_CLOSED' },
+    });
+    expect(
+      await harness.subscriberCount(`live:app:topic:${await topicDigest('app', 'post:12')}`),
+    ).toBe(0);
+    await expect((await control('post:13', generation + 1)).json()).resolves.toMatchObject({
+      accepted: true,
+      results: [{ ok: true, id: 'card', topic: 'post:13' }],
+    });
+
+    await first.cancel().catch(() => {});
+    await second.cancel();
+  });
+
+  it('keeps a subscribe still placing its row from replacing what the reconnected stream holds', async () => {
+    const slowTopic = `live:app:topic:${await topicDigest('app', 'post:slow')}`;
+    let release!: () => void;
+    const hold = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held: (() => void) | undefined;
+    const reached = new Promise<void>((resolve) => {
+      held = resolve;
+    });
+    const harness = createHarness({
+      fetch(name, request) {
+        if (held && name === slowTopic && new URL(request.url).pathname === '/register') {
+          const arrived = held;
+          held = undefined;
+          return harness
+            .stub(name)
+            .fetch(request)
+            .then(async (response) => {
+              arrived();
+              await hold;
+              return response;
+            });
+        }
+        return undefined;
+      },
+    });
+    const connectionId = 'connection-in-flight';
+    const connection = harness.stub(`live:app:connection:${connectionId}`);
+    const message = { streamId: 'app', connectionId, owner: 'user:1', limits: LIMITS };
+    const control = (topic: string, id = 'card') =>
+      connection.fetch(
+        jsonRequest('/control', {
+          ...message,
+          operations: [{ kind: 'subscribe', id, topic }],
+        }),
+      );
+    const first = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    await readConnected(first);
+
+    const original = control('post:slow');
+    await reached;
+    // The stream reconnects while the first subscribe waits for its topic.
+    const second = (await connection.fetch(jsonRequest('/connect', message))).body!.getReader();
+    await readConnected(second);
+    // So the replacement's revision differs from the first subscribe's.
+    expect((await control('post:other', 'other')).ok).toBe(true);
+    await expect((await control('post:13')).json()).resolves.toMatchObject({
+      accepted: true,
+      results: [{ ok: true, id: 'card', topic: 'post:13' }],
+    });
+    release();
+    const stale = await original;
+
+    const publish = harness.publish('app', 'post:13', { n: 1 });
+    expect(parseData(await withTimeout(readFrame(second)))).toMatchObject({
+      subscriptionId: 'card',
+      topic: 'post:13',
+      data: { n: 1 },
+    });
+    await publish;
+    expect(stale.status).toBe(409);
+    await first.cancel().catch(() => {});
+    await second.cancel();
   });
 
   it('reconnects while the previous connection has an unread write', async () => {
