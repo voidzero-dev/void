@@ -27,9 +27,9 @@ import {
 } from '@cloudflare/build-output-utils';
 import { BuildOutputContainerConfigSchema } from '@cloudflare/config';
 import type { ModuleType } from '@cloudflare/config';
-import ignore from 'ignore';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { Plugin } from 'vite';
+import { cloudflareAssetIgnore, isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { codeUpdateStrategy, migrateBuiltWranglerConfig, record } from './cf-config-migrate.ts';
 import { buildContainerImage } from './container-image.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
@@ -309,7 +309,11 @@ export async function prepareCfBuildOutput(
         return null;
       }
       assertAssetSymlinksInside(assetPath);
-      await writeAssets({ root: directory, sourceDirectory: assetPath });
+      await writeAssets({
+        root: directory,
+        sourceDirectory: assetPath,
+        filter: (name) => !isPrivateProjectFile(name),
+      });
     }
     await readBuildOutput(directory);
     return {
@@ -436,7 +440,14 @@ export async function stageNativeBuildOutput(
         }
       }
       if (worker.assetsDir) {
-        cpSync(worker.assetsDir, getWorkerAssetsDir(directory, name), { recursive: true });
+        const assetsDir = worker.assetsDir;
+        cpSync(assetsDir, getWorkerAssetsDir(directory, name), {
+          recursive: true,
+          filter: (source) => {
+            const asset = relative(assetsDir, source);
+            return asset === '' || !isPrivateProjectFile(asset);
+          },
+        });
       }
     }
     for (const container of built.containers) {
@@ -682,11 +693,7 @@ export async function prepareCfFrameworkBuildOutput(options: {
 
   const publicAssets = mkdtempSync(join(tmpdir(), 'void-cf-framework-assets-'));
   try {
-    const ignored = ignore();
-    const ignorePath = join(sourceAssets, '.assetsignore');
-    if (existsSync(ignorePath)) {
-      ignored.add(readFileSync(ignorePath, 'utf8'));
-    }
+    const ignored = cloudflareAssetIgnore(sourceAssets);
     const realAssets = realpathSync(sourceAssets);
     for (const file of readdirSync(sourceAssets, { recursive: true, withFileTypes: true })) {
       if (file.isDirectory()) {
@@ -694,7 +701,8 @@ export async function prepareCfFrameworkBuildOutput(options: {
       }
       const absolute = join(file.parentPath, file.name);
       const name = relative(sourceAssets, absolute).replaceAll('\\', '/');
-      if (name === '.assetsignore' || ignored.ignores(name)) {
+      // cf reads the framework's own root _headers and _redirects from the prebuilt assets.
+      if (name !== '_headers' && name !== '_redirects' && ignored.ignores(name)) {
         continue;
       }
       const destination = join(publicAssets, name);

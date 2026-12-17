@@ -2121,6 +2121,35 @@ describe('existing Cloudflare site handoff', () => {
       runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps),
     ).resolves.toBeUndefined();
   });
+  it('keeps private files in the client output out of the Wrangler upload', async () => {
+    const root = site();
+    const { deps, trace } = harness({
+      readExistingWorker: async () => existing,
+      runBuild: () => {
+        build(root);
+        const generatedPath = join(root, 'dist/ssr/wrangler.json');
+        const generated = JSON.parse(readFileSync(generatedPath, 'utf8'));
+        writeFileSync(
+          generatedPath,
+          JSON.stringify({ ...generated, assets: { directory: '../client', binding: 'ASSETS' } }),
+        );
+        // Vite copies public/ into the client output, dotfiles included.
+        mkdirSync(join(root, 'dist/client'), { recursive: true });
+        writeFileSync(join(root, 'dist/client/index.html'), '<h1>Site</h1>');
+        writeFileSync(join(root, 'dist/client/.env'), 'SECRET=1');
+        writeFileSync(join(root, 'dist/client/.assetsignore'), 'drafts/\n!.env\n');
+      },
+    });
+
+    await runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps);
+
+    expect(trace).toContain('wrangler:deploy');
+    // Wrangler matches .assetsignore with the same gitignore rules.
+    const ignored = ignore().add(readFileSync(join(root, 'dist/client/.assetsignore'), 'utf8'));
+    expect(ignored.ignores('.env')).toBe(true);
+    expect(ignored.ignores('drafts/post.html')).toBe(true);
+    expect(ignored.ignores('index.html')).toBe(false);
+  });
   it('records the resolved traffic snapshot across ordinary deployments', async () => {
     const root = site();
     const trafficConfig = {
