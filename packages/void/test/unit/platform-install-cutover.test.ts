@@ -235,21 +235,37 @@ async function createFakeCloudflare() {
   };
   let checkpointWrites = 0;
   let uploadsInFlight = 0;
+  let othersInFlight = 0;
   let peakUploads = 0;
+  // Like the real process gate: up to two uploads run together, and any other
+  // command runs alone. An overlap fails instead of waiting.
   wrangler.run = async (args, opts) => {
-    if (args.type !== 'worker.deploy' && args.type !== 'versions.upload') {
-      return runProvider(args, opts);
+    const upload = args.type === 'worker.deploy' || args.type === 'versions.upload';
+    if (
+      upload ? othersInFlight > 0 || uploadsInFlight >= 2 : uploadsInFlight + othersInFlight > 0
+    ) {
+      throw new Error(
+        `refusing to spawn ${args.type} (${workerOf(args)}) while ${uploadsInFlight} upload(s) and ${othersInFlight} other command(s) are in flight`,
+      );
     }
-    uploadsInFlight++;
-    peakUploads = Math.max(peakUploads, uploadsInFlight);
+    if (upload) {
+      uploadsInFlight++;
+      peakUploads = Math.max(peakUploads, uploadsInFlight);
+    } else {
+      othersInFlight++;
+    }
     try {
-      // Long enough for overlapping uploads to be observed.
+      // Long enough for overlapping commands to be observed.
       await new Promise((resolve) => {
-        setTimeout(resolve, 5);
+        setTimeout(resolve, upload ? 5 : 2);
       });
       return await runProvider(args, opts);
     } finally {
-      uploadsInFlight--;
+      if (upload) {
+        uploadsInFlight--;
+      } else {
+        othersInFlight--;
+      }
     }
   };
   const runProvider: RunWrangler = async (args, opts) => {
@@ -559,6 +575,10 @@ async function createFakeCloudflare() {
     failActivation: (worker: string) => {
       failActivation = worker;
     },
+    deleteWorker: (name: string) => {
+      workers.delete(name);
+      triggers.delete(name);
+    },
     forgetVersion: (name: string, versionId: string) => {
       workers.get(name)!.versions.delete(versionId);
     },
@@ -639,9 +659,15 @@ async function runInstall(
     bootstrapEmail?: PlatformInstallerDependencies['bootstrapEmail'];
     secrets?: PlatformInstallationSecrets;
     verifyHealth?: PlatformInstallerDependencies['verifyHealth'];
+    repairMissing?: boolean;
   } = {},
 ) {
-  const plan = await planInstallation(cloud, existing, options.sharedEmail);
+  const plan = await planInstallation(
+    cloud,
+    existing,
+    options.sharedEmail,
+    options.repairMissing ? { repairMissing: true } : undefined,
+  );
   return installPlatform(
     plan,
     options.secrets ?? installationSecrets(options.sharedEmail),
@@ -671,8 +697,15 @@ async function runInstall(
             repairMissing: true,
           })
         ).actions.filter((action) => action.kind === 'worker'),
+      // What `void platform repair` passes.
       revalidateBeforeWorkerDeploy: (manifest, actions) =>
-        revalidatePlatformInstallActions(cloud.planningClient, plan, manifest, actions),
+        revalidatePlatformInstallActions(
+          cloud.planningClient,
+          plan,
+          manifest,
+          actions,
+          options.repairMissing ? { repairMissing: true } : undefined,
+        ),
       verifyHealth: options.verifyHealth ?? (async () => {}),
       ...(options.bootstrapEmail ? { bootstrapEmail: options.bootstrapEmail } : {}),
     },
@@ -1078,14 +1111,16 @@ it('stages a fresh immutable version of every Worker before enabling a fresh ins
   expect(stagedKeys(result.manifest, 1)).toEqual([...WORKER_KEYS].sort());
   expect(stagedKeys(result.manifest, 2)).toEqual([...WORKER_KEYS].sort());
   expect(workerStepKeys(result.manifest)).toContain('worker-cutover:2:committed');
-  // The tail Worker config is identical in both generations, yet it is still restaged.
+  // The tail Worker config is identical in both generations. It is still
+  // restaged, by deploying its staged version again rather than uploading a copy.
   const tail = result.manifest.deployment.resources.tailWorker;
   expect(
     cloud.commands
       .filter((command) => command.worker === tail)
       .map((command) => command.args.type)
-      .filter((command) => command === 'worker.deploy' || command === 'versions.upload'),
-  ).toEqual(['worker.deploy', 'versions.upload']);
+      .filter((type) => ['worker.deploy', 'versions.upload', 'versions.deploy'].includes(type)),
+  ).toEqual(['worker.deploy', 'versions.deploy']);
+  expect(stagedVersionIds(result.manifest, 2).tail).toBe(stagedVersionIds(result.manifest, 1).tail);
 });
 
 it('enables traffic when resuming after the first Worker create was refused', async () => {
@@ -1186,6 +1221,24 @@ it('retries a restored enabling generation with every Worker restaged', async ()
   expect(stagedKeys(retried.manifest, 4)).toEqual([...WORKER_KEYS].sort());
   expect(workerStepKeys(retried.manifest)).toContain('worker-cutover:4:committed');
 });
+
+function stagedVersionIds(
+  manifest: PlatformInstallationManifest,
+  generation: number,
+): Record<string, string> {
+  const staged: Record<string, string> = {};
+  const prefix = `worker-cutover:${generation}:staged:`;
+  for (const step of manifest.steps) {
+    if (step.key.startsWith(prefix)) {
+      staged[step.key.slice(prefix.length)] = (
+        JSON.parse(Buffer.from(step.resultHash, 'base64url').toString('utf8')) as {
+          stagedVersionId: string;
+        }
+      ).stagedVersionId;
+    }
+  }
+  return staged;
+}
 
 /** The version each Worker's latest cutover staged, which is the one it serves. */
 function promotedVersionIds(manifest: PlatformInstallationManifest): Record<string, string> {
@@ -1341,6 +1394,21 @@ it.each([
   expect(cloud.activeVersion(dispatchWorker)).toBe(promoted.dispatch);
 });
 
+it.each(['api', 'tail'])(
+  'recreates a missing %s Worker before the Workers that bind it',
+  async (key) => {
+    const cloud = await createFakeCloudflare();
+    const installed = await runInstall(cloud, null);
+    const name = workerNames(installed.manifest)[key];
+    cloud.deleteWorker(name);
+
+    const repaired = await runInstall(cloud, installed.manifest, { repairMissing: true });
+
+    expect(repaired.manifest.status).toBe('installed');
+    expect(cloud.activeVersion(name)).toBe(promotedVersionIds(repaired.manifest)[key]);
+  },
+);
+
 it('rechecks the committed immutable versions after shared email routing is prepared', async () => {
   const cloud = await createFakeCloudflare();
   const bootstrapEmail = vi.fn(async () => {
@@ -1421,7 +1489,7 @@ it('does not use a restored generation as authority to enable traffic', async ()
   expect(runner).not.toHaveBeenCalled();
 });
 
-it('records every resource that was created when another create fails, and resumes', async () => {
+it('records every resource created before another create fails, and resumes', async () => {
   const cloud = await createFakeCloudflare();
   const plannedQueues = (await planInstallation(cloud, null)).actions.filter(
     (action) => action.kind === 'queue',
@@ -1433,13 +1501,20 @@ it('records every resource that was created when another create fails, and resum
   expect(failed.status).toBe('failed');
   const recorded = (manifest: PlatformInstallationManifest, kind: string) =>
     manifest.resources.flatMap((resource) => (resource.kind === kind ? [resource.name] : []));
-  // The other creates ran beside the failed one and are checkpointed as created.
-  expect(recorded(failed, 'kv-namespace').sort()).toEqual(cloud.created('kv').sort());
-  expect(recorded(failed, 'hyperdrive')).toEqual(cloud.created('hyperdrive'));
-  expect(recorded(failed, 'dispatch-namespace')).toEqual(cloud.created('dispatch'));
+  // Every create that finished, including the one beside the failed one, is
+  // checkpointed as created, and none starts after the failure.
+  for (const [fakeKind, kind] of [
+    ['kv', 'kv-namespace'],
+    ['hyperdrive', 'hyperdrive'],
+    ['dispatch', 'dispatch-namespace'],
+    ['queue', 'queue'],
+    ['r2', 'r2-bucket'],
+    ['ai-gateway', 'ai-gateway'],
+  ]) {
+    expect(recorded(failed, kind).sort()).toEqual(cloud.created(fakeKind).sort());
+  }
   expect(cloud.created('kv').length).toBeGreaterThan(1);
-  expect(recorded(failed, 'queue').sort()).toEqual(cloud.created('queue').sort());
-  expect(cloud.created('queue')).toHaveLength(plannedQueues.length - 1);
+  expect(cloud.created('queue').length).toBeLessThan(plannedQueues.length);
 
   const resumed = await runInstall(cloud, failed);
 
@@ -1527,21 +1602,21 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
   const upgrade = cloudflareWork(cloud, mark);
 
   expect(install).toEqual({
-    uploads: 10,
+    uploads: 9,
     activations: 5,
     providerReads: 0,
-    processLaunches: 30,
+    processLaunches: 28,
     peakParallelUploads: 2,
-    apiCalls: 221,
-    checkpointWrites: 29,
+    apiCalls: 232,
+    checkpointWrites: 40,
   });
   expect(upgrade).toEqual({
-    uploads: 9,
+    uploads: 8,
     activations: 9,
     providerReads: 0,
-    processLaunches: 36,
+    processLaunches: 34,
     peakParallelUploads: 2,
-    apiCalls: 258,
-    checkpointWrites: 24,
+    apiCalls: 262,
+    checkpointWrites: 28,
   });
 });

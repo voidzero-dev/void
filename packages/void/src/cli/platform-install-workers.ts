@@ -18,7 +18,6 @@ import type {
   PlatformInstallationSecrets,
   PlatformInstallRunState,
   PlatformWorkerKey,
-  PlatformWorkerLiveVersion,
 } from './platform-installer-types.ts';
 import type { runPlatformWrangler } from './platform-installer-workers.ts';
 import {
@@ -290,38 +289,67 @@ export async function uploadInstallationWorkers(input: {
     writeInstallationManifest(next);
     await writeRemoteInstallationCheckpoint(dependencies.client, plan, next);
   };
-  let availableUploadSlots = 2;
+  // The process runner lets two Worker uploads run together and any other
+  // Cloudflare command run only alone, and refuses the rest. Tasks overlap, so
+  // queue each command here until the runner can take it.
+  let uploadsRunning = 0;
+  let commandRunning = false;
   let uploadFailure: unknown;
-  const uploadWaiters: Array<{
-    resolve: () => void;
-    reject: (error: unknown) => void;
-  }> = [];
+  let providerWaiters: Array<() => void> = [];
+  // Claims run synchronously, so no other waiter can take the same opening.
+  const claimProvider = async (claim: () => boolean): Promise<void> => {
+    while (!claim()) {
+      await new Promise<void>((resolve) => {
+        providerWaiters.push(resolve);
+      });
+    }
+  };
+  const wakeProviderWaiters = () => {
+    const waiters = providerWaiters;
+    providerWaiters = [];
+    for (const wake of waiters) {
+      wake();
+    }
+  };
   const acquireUploadSlot = async (): Promise<(failure?: unknown) => void> => {
+    await claimProvider(() => {
+      if (uploadFailure !== undefined) {
+        return true;
+      }
+      if (commandRunning || uploadsRunning === 2) {
+        return false;
+      }
+      uploadsRunning++;
+      return true;
+    });
     if (uploadFailure !== undefined) {
       // oxlint-disable-next-line typescript/only-throw-error -- Forward the captured upload failure to the next waiter.
       throw uploadFailure;
     }
-    if (availableUploadSlots === 0) {
-      await new Promise<void>((resolve, reject) => {
-        uploadWaiters.push({ resolve, reject });
-      });
-    } else {
-      availableUploadSlots--;
-    }
     return (failure) => {
-      if (failure !== undefined && uploadFailure === undefined) {
-        uploadFailure = failure;
-        for (const waiter of uploadWaiters.splice(0)) {
-          waiter.reject(failure);
-        }
-      }
-      const next = uploadFailure === undefined ? uploadWaiters.shift() : undefined;
-      if (next) {
-        next.resolve();
-      } else {
-        availableUploadSlots++;
-      }
+      uploadFailure ??= failure;
+      uploadsRunning--;
+      wakeProviderWaiters();
     };
+  };
+  // Uploads already hold a slot; every other command waits to run alone.
+  const runAlongsideUploads: typeof runPlatformWrangler = async (operation, ...rest) => {
+    if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
+      return runParallelPinnedPlatformWrangler(operation, ...rest);
+    }
+    await claimProvider(() => {
+      if (commandRunning || uploadsRunning > 0) {
+        return false;
+      }
+      commandRunning = true;
+      return true;
+    });
+    try {
+      return await runParallelPinnedPlatformWrangler(operation, ...rest);
+    } finally {
+      commandRunning = false;
+      wakeProviderWaiters();
+    }
   };
   const workerReady = (parallelWorkerUploads ? workerKeys : []).map(() => {
     let resolve!: () => void;
@@ -406,9 +434,7 @@ export async function uploadInstallationWorkers(input: {
           ...(dependencies.replaceOutsideChanges?.includes(action.name)
             ? { replaceOutsideChanges: true }
             : {}),
-          runner: parallelWorkerUploads
-            ? runParallelPinnedPlatformWrangler
-            : runPinnedPlatformWrangler,
+          runner: parallelWorkerUploads ? runAlongsideUploads : runPinnedPlatformWrangler,
           workerExisted: action.action !== 'create',
         });
     markWorkerStep('deploy');
@@ -436,21 +462,17 @@ export async function uploadInstallationWorkers(input: {
   writePlatformTiming('workers revalidate', revalidationStarted);
   if (parallelWorkerUploads) {
     const tasks: Array<Promise<ReadonlyArray<unknown>>> = [];
-    const liveUploads: Array<Promise<void>> = [];
-    const liveVersions = new Map<PlatformWorkerKey, PlatformWorkerLiveVersion>();
     // Workers created earlier in the order, by name, settled once each upload ends.
     const createdWorkers = new Map<string, Promise<void>>();
     for (const [index, key] of workerKeys.entries()) {
       const priorWorker = tasks.at(-1);
       const ready = workerReady[index];
-      const creates = platformWorkerAction(workerActions, key).action === 'create';
-      const boundWorkersCreated = creates
-        ? platformWorkerBindingTargets(configs[key]).flatMap((name) => {
-            const created = createdWorkers.get(name);
-            return created ? [created] : [];
-          })
-        : [];
-      if (creates) {
+      // Cloudflare refuses any upload that binds a Worker before it exists.
+      const boundWorkersCreated = platformWorkerBindingTargets(configs[key]).flatMap((name) => {
+        const created = createdWorkers.get(name);
+        return created ? [created] : [];
+      });
+      if (platformWorkerAction(workerActions, key).action === 'create') {
         createdWorkers.set(String(configs[key].name), ready.promise);
       }
       const task = Promise.all(boundWorkersCreated).then(() =>
@@ -472,57 +494,55 @@ export async function uploadInstallationWorkers(input: {
         (error: unknown) => ready.reject(error),
       );
       tasks.push(task);
-      if (liveConfigs) {
-        // The live version strips the migrations the staged version ran, so it
-        // uploads once that version is active. It may bind any other Worker;
-        // each exists by then, since activation waits for every staged upload.
-        liveUploads.push(
-          task.then(async (preservedRoutes) => {
-            const workerName = platformWorkerAction(workerActions, key).name;
-            const recorded = readWorkerLiveVersion(state.manifest, key);
-            const liveVersion = await uploadPlatformWorkerLiveVersion(
-              mergePlatformWorkerTrafficConfig(liveConfigs[key], preservedRoutes),
-              {
-                acquireUploadSlot,
-                managedRoutes: workerManagedRoutes(workerName),
-                readCloudflare: (path) => dependencies.client.request(path),
-                recorded,
-                runner: runParallelPinnedPlatformWrangler,
-              },
-            );
-            if (liveVersion && liveVersion !== recorded) {
-              liveVersions.set(key, liveVersion);
-            }
-          }),
-        );
-      }
     }
-    const results = await Promise.allSettled([...tasks, ...liveUploads]);
-    const firstFailure = results.find(
+    const staged = await Promise.allSettled(tasks);
+    const stagedFailure = staged.find(
       (result): result is PromiseRejectedResult => result.status === 'rejected',
     );
-    if (firstFailure) {
-      throw firstFailure.reason;
+    if (stagedFailure) {
+      throw stagedFailure.reason;
     }
-    if (liveVersions.size > 0) {
-      await checkpointWorkerManifest(async () => {
-        let next = state.manifest;
-        for (const key of workerKeys) {
-          const liveVersion = liveVersions.get(key);
-          if (!liveVersion) {
-            continue;
-          }
-          next = recordWorkerLiveVersion(
-            next,
-            workerCutoverGeneration,
-            key,
-            liveVersion,
-            platformWorkerAction(workerActions, key).name,
-            now(),
+    // Every task succeeded, so this resolves at once.
+    const preservedRoutes = await Promise.all(tasks);
+    if (liveConfigs) {
+      // Every staged version is active, so each live version can leave out the
+      // migrations its staged version ran, and every Worker it binds exists.
+      const live = await Promise.allSettled(
+        workerKeys.map(async (key, index) => {
+          const workerName = platformWorkerAction(workerActions, key).name;
+          const recorded = readWorkerLiveVersion(state.manifest, key);
+          const liveVersion = await uploadPlatformWorkerLiveVersion(
+            mergePlatformWorkerTrafficConfig(liveConfigs[key], preservedRoutes[index]),
+            {
+              acquireUploadSlot,
+              managedRoutes: workerManagedRoutes(workerName),
+              readCloudflare: (path) => dependencies.client.request(path),
+              recorded,
+              runner: runAlongsideUploads,
+            },
           );
-        }
-        await writeManifest(next);
-      });
+          if (liveVersion && liveVersion !== recorded) {
+            await checkpointWorkerManifest(async () => {
+              await writeManifest(
+                recordWorkerLiveVersion(
+                  state.manifest,
+                  workerCutoverGeneration,
+                  key,
+                  liveVersion,
+                  workerName,
+                  now(),
+                ),
+              );
+            });
+          }
+        }),
+      );
+      const liveFailure = live.find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected',
+      );
+      if (liveFailure) {
+        throw liveFailure.reason;
+      }
     }
   } else {
     for (const key of workerKeys) {
