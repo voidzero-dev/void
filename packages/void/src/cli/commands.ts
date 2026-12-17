@@ -7,6 +7,7 @@ import { authCommand } from './commands/auth.ts';
 import { buildCommand } from './commands/build.ts';
 import { cloudflareCommand } from './commands/cloudflare.ts';
 import { connectCommand } from './commands/connect.ts';
+import { dbCommand } from './commands/db.ts';
 import { deployCommand } from './commands/deploy.ts';
 import { domainCommand } from './commands/domain.ts';
 import { envCommand } from './commands/env.ts';
@@ -33,6 +34,7 @@ export const voidCommand: CliCommand = defineCommand({
     flags: flagsCommand,
     domain: domainCommand,
     build: buildCommand,
+    db: dbCommand,
     env: envCommand,
     prepare: prepareCommand,
     help: helpCommand,
