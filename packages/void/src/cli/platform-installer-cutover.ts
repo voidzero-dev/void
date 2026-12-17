@@ -350,28 +350,41 @@ export async function verifyPlatformWorkerCutoverVersions(
   }
   const directory = mkdtempSync(join(tmpdir(), 'void-platform-cutover-verify-'));
   try {
-    for (const key of workerKeys) {
+    const checks = workerKeys.map((key) => {
       const snapshot = cutover.staged.get(key);
       if (!snapshot) {
         throw new Error(
           `platform: Worker cutover generation ${generation} is missing its ${key} checkpoint.`,
         );
       }
-      const config = configs[key];
-      const configPath = join(directory, `${key}.wrangler.json`);
-      writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
-      const active = await readActivePlatformWorkerSnapshot(
-        configPath,
-        accountId,
-        snapshot.workerName,
-        readPlatformWorkerOwnershipMarker(config),
-        runner,
-      );
-      if (active.versionId !== snapshot.stagedVersionId) {
-        throw new Error(
-          `platform: Worker ${snapshot.workerName} changed concurrently from staged version ${snapshot.stagedVersionId} to ${active.versionId}; refusing to enable platform traffic.`,
+      return { key, snapshot };
+    });
+    // Each check only reads one Worker, so they run together. Wait for all of
+    // them before the directory goes, and report the first in Worker order.
+    const results = await Promise.allSettled(
+      checks.map(async ({ key, snapshot }) => {
+        const config = configs[key];
+        const configPath = join(directory, `${key}.wrangler.json`);
+        writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 });
+        const active = await readActivePlatformWorkerSnapshot(
+          configPath,
+          accountId,
+          snapshot.workerName,
+          readPlatformWorkerOwnershipMarker(config),
+          runner,
         );
-      }
+        if (active.versionId !== snapshot.stagedVersionId) {
+          throw new Error(
+            `platform: Worker ${snapshot.workerName} changed concurrently from staged version ${snapshot.stagedVersionId} to ${active.versionId}; refusing to enable platform traffic.`,
+          );
+        }
+      }),
+    );
+    const failure = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    );
+    if (failure) {
+      throw failure.reason;
     }
   } finally {
     rmSync(directory, { force: true, recursive: true });
