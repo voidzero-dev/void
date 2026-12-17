@@ -1,6 +1,6 @@
 {
-  "id": "aab2bb7e-c982-4d18-a491-b78f303fa944",
-  "prevId": "e88dd9e1-3199-47c6-84f7-6b0eeb3bbaa7",
+  "id": "2fa47e26-92d6-43ce-a63b-22cae699e2bb",
+  "prevId": "3f570639-84fe-407c-8725-91154b8c4f51",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5216,6 +5216,12 @@
           "primaryKey": false,
           "notNull": false
         },
+        "sandbox_controller_deployment_id": {
+          "name": "sandbox_controller_deployment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "websocket_version": {
           "name": "websocket_version",
           "type": "integer",
@@ -5521,6 +5527,114 @@
       "foreignKeys": {},
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.sandbox_snapshots": {
+      "name": "sandbox_snapshots",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "snapshot_id": {
+          "name": "snapshot_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "deployment_id": {
+          "name": "deployment_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "image": {
+          "name": "image",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "size": {
+          "name": "size",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "sandbox_snapshots_project": {
+          "name": "sandbox_snapshots_project",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "state",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "sandbox_snapshots_snapshot_id_unique": {
+          "name": "sandbox_snapshots_snapshot_id_unique",
+          "nullsNotDistinct": false,
+          "columns": ["snapshot_id"]
+        }
+      },
       "policies": {},
       "checkConstraints": {},
       "isRLSEnabled": false

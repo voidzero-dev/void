@@ -57,6 +57,17 @@ describe('PLAN_LIMITS', () => {
     expect(PLAN_LIMITS.sponsored.sandboxMaxConcurrentInstances).toBe(0);
   });
 
+  it('bounds Sandbox snapshots per project except on sponsored and custom', () => {
+    for (const plan of ['free', 'solo', 'pro', 'standard']) {
+      expect(PLAN_LIMITS[plan].sandboxMaxSnapshots).toBe(10);
+      expect(PLAN_LIMITS[plan].sandboxMaxSnapshotBytes).toBe(20_000_000_000);
+    }
+    for (const plan of ['sponsored', 'custom']) {
+      expect(PLAN_LIMITS[plan].sandboxMaxSnapshots).toBe(0);
+      expect(PLAN_LIMITS[plan].sandboxMaxSnapshotBytes).toBe(0);
+    }
+  });
+
   it('free tier sandbox is effectively disabled (non-zero finite limit)', () => {
     // 0 would mean "unlimited" by the shared isWithinLimit convention, so
     // we use a tiny finite limit to ensure any real sandbox use is rejected.

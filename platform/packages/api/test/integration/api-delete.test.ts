@@ -1654,6 +1654,7 @@ describe('DELETE /projects/:id — long deployment histories', () => {
       accountId: env.CF_ACCOUNT_ID,
       apiToken: env.CF_API_TOKEN,
       apiService: 'void-api',
+      counters: env.SANDBOX_CONCURRENCY_COUNTER,
       identity: { projectId: project.id, deploymentId, userId: user.id, slug: project.slug },
       sandbox: {
         bindingName: 'SANDBOX',

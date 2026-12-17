@@ -509,8 +509,22 @@
     {
       "idx": 79,
       "version": "7",
-      "when": 1797445333392,
-      "tag": "0079_project_credential_scopes",
+      "when": 1797456844166,
+      "tag": "0079_sandbox_snapshots",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1797459987326,
+      "tag": "0080_project_sandbox_controller",
+      "breakpoints": true
+    },
+    {
+      "idx": 81,
+      "version": "7",
+      "when": 1797480355067,
+      "tag": "0081_project_credential_scopes",
       "breakpoints": true
     }
   ]

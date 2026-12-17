@@ -37,6 +37,7 @@ import {
   assertVoidCreatedHyperdriveTrustsDatabase,
   claimPlatformDatabase,
   assertPlatformRuntimeSafety,
+  PLAN_LIMIT_RUNTIME_FLAGS,
 } from './platform-installer-database.ts';
 import { verifyPlatformHealth, verifyPlatformSandboxDrain } from './platform-installer-health.ts';
 import {
@@ -458,15 +459,16 @@ export async function installPlatform(
       }
       await lock.assertWorkflowRollbackSafe();
     }
-    if (
-      runtime.projectLimits !== 1 &&
-      (state.manifest.projectLimits === 1 ||
-        dependencies.databaseRollbackSource?.manifest.projectLimits === 1)
-    ) {
+    const removedPlanLimitFlags = PLAN_LIMIT_RUNTIME_FLAGS.filter(
+      (flag) =>
+        runtime[flag] !== 1 &&
+        (state.manifest[flag] === 1 || dependencies.databaseRollbackSource?.manifest[flag] === 1),
+    );
+    if (removedPlanLimitFlags.length > 0) {
       if (!lock.assertProjectLimitsRollbackSafe) {
         throw new Error('platform: Cannot check saved plan limits in the platform database.');
       }
-      await lock.assertProjectLimitsRollbackSafe();
+      await lock.assertProjectLimitsRollbackSafe(removedPlanLimitFlags);
     }
   };
   if (upgradePreflightLock) {
@@ -950,6 +952,7 @@ export async function installPlatform(
         flagship: runtime.flagship,
         managedWorkflows: runtime.managedWorkflows ?? 0,
         projectLimits: runtime.projectLimits,
+        sandboxSnapshotLimits: runtime.sandboxSnapshotLimits,
         schemaVersion: runtime.managedWorkflows === 1 ? 2 : 1,
         platformVersion: version,
         runtime: runtimeProvenance,

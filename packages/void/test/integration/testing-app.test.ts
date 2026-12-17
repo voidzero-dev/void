@@ -1,7 +1,8 @@
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
@@ -141,6 +142,50 @@ describe('Hyperdrive in a built Worker', () => {
     expect((app.env.LOCAL as Hyperdrive).database).toBe('test');
     vi.stubEnv(`${prefix}LOCAL`, url('shell'));
     await expect(app.reset()).rejects.toThrow(`${prefix}LOCAL`);
+  });
+});
+
+describe('Artifacts in a built Worker', () => {
+  it('creates, forks, clones and deletes local repositories without credentials', async () => {
+    const root = buildProject({
+      'void.config.ts': `export default ${JSON.stringify({
+        cloudflare: { artifacts: [{ binding: 'ARTIFACTS', namespace: 'default' }] },
+      })};`,
+      'routes/repos.ts': `export const POST = async c => {
+        const created = await c.env.ARTIFACTS.create('notes');
+        using repo = await c.env.ARTIFACTS.get('notes');
+        const read = await repo.createToken('read', 3600);
+        const forked = await repo.fork('notes-copy');
+        await c.env.ARTIFACTS.delete('notes-copy');
+        return { remote: created.remote, token: created.token, read: read.plaintext, forked: forked.name };
+      };`,
+    });
+    await using app = await createTestApp({ root });
+
+    const response = await app.fetch('/repos', { method: 'POST' });
+    expect(response.status).toBe(200);
+    const created = await response.json<{
+      remote: string;
+      token: string;
+      read: string;
+      forked: string;
+    }>();
+    expect(created.forked).toBe('notes-copy');
+    expect(created.remote).toMatch(/^http:\/\/(127\.0\.0\.1|localhost):\d+\//);
+    const clone = join(project({}), 'notes');
+    // Asynchronously: the simulator answers Git from this process's event loop.
+    await promisify(execFile)(
+      'git',
+      [
+        '-c',
+        `http.extraHeader=Authorization: Bearer ${created.read}`,
+        'clone',
+        created.remote,
+        clone,
+      ],
+      { env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }, timeout: 30_000 },
+    );
+    expect(readdirSync(clone)).toContain('.git');
   });
 });
 
