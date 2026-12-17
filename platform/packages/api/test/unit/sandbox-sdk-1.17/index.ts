@@ -1,24 +1,23 @@
-// The Sandbox client from void 1.17.1, the last release before one controller
-// served every deployment of a project. Apps built with it keep calling the
-// project's controller after it updates, so its calls must keep working.
-// Only the import paths differ from the release.
+// The Sandbox client from void 1.17.1 (tag v1.17.1), the last release before one
+// controller served every deployment of a project. Apps built with it keep
+// calling the project's controller after it updates, so its calls must keep
+// working. This file and ./container.ts are the release's code; only the
+// imports of non-Sandbox modules point at today's tree.
 
 import type { Files } from '@cloudflare/sandbox';
-import { getRawRuntimeEnv } from '../../../../../packages/void/src/runtime/env/raw.ts';
-import { requireRuntimeBinding } from '../../../../../packages/void/src/runtime/env/runtime.ts';
-import { UsageLimit } from '../../../../../packages/void/src/runtime/limits/index.ts';
-import {
-  SandboxContainer,
-  SANDBOX_PORT_HEADER,
-  validateSandboxOptions,
-} from '../../../../../packages/void/src/runtime/sandbox/container.ts';
+import { getRawRuntimeEnv } from '../../../../../../packages/void/src/runtime/env/raw.ts';
+import { requireRuntimeBinding } from '../../../../../../packages/void/src/runtime/env/runtime.ts';
+import { UsageLimit } from '../../../../../../packages/void/src/runtime/limits/index.ts';
+import { SandboxContainer, SANDBOX_PORT_HEADER, validateSandboxOptions } from './container.ts';
 import type {
   SandboxCapability,
   SandboxOptions,
   SandboxExecOptions,
   SandboxProcessWire,
-} from '../../../../../packages/void/src/runtime/sandbox/container.ts';
+} from './container.ts';
 
+// oxlint-disable-next-line import/export -- The resolver misses the sandbox package's conditional exports.
+export * from '@cloudflare/sandbox';
 export type { SandboxOptions, SandboxExecOptions };
 export const DEFAULT_SANDBOX_ID = 'default';
 export const DEFAULT_SANDBOX_BINDING = 'SANDBOX';

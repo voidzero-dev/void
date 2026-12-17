@@ -523,7 +523,7 @@ export class SandboxService extends Service {
   writeFileSync(
     join(temporary, 'legacy.ts'),
     `
-import { getSandbox } from ${source('platform/packages/api/test/unit/sandbox-sdk-1.17.fixture.ts')};
+import { getSandbox } from ${source('platform/packages/api/test/unit/sandbox-sdk-1.17/index.ts')};
 export default {
   async fetch(request) {
     const id = new URL(request.url).pathname.split('/')[2];
