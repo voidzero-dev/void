@@ -37,15 +37,15 @@ type LevelSpec<Level extends VoidHeaderLevel, Name extends string> = Readonly<
     /** Listed on the public headers reference page. */
     public: boolean;
     /** Older names, still read like this one until Void 2.0. Filled in by the rename phases. */
-    legacy?: ReadonlyArray<string>;
+    legacy?: ReadonlyArray<string> | undefined;
   } & (Level extends 'credential'
     ? {
         /** Each component that checks this secret. It takes the header before anything strips it. */
         readBy: ReadonlyArray<VoidHeaderReader>;
       }
-    : { readBy?: never }) &
+    : { readBy?: undefined }) &
     (
-      | { name: Name; next?: never }
+      | { name: Name; next?: undefined }
       | {
           /**
            * Today's wire name, which doesn't fit the level's prefix yet. Credentials that share one

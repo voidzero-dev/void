@@ -28,9 +28,9 @@ import { migrate } from './d1.ts';
 
 export type TestAppOptions = {
   /** Project root. Defaults to `process.cwd()`. */
-  root?: string;
+  root?: string | undefined;
   /** Plain values to add to the Worker or replace declared vars and secrets. */
-  vars?: Record<string, string | number | boolean>;
+  vars?: Record<string, string | number | boolean> | undefined;
 };
 
 export type TestAppLog = {

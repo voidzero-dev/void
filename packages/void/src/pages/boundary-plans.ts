@@ -11,16 +11,16 @@ type BoundaryPlan = {
   layouts: Array<string>;
 };
 type PageBoundaryPlans = {
-  notFound?: string;
-  notFoundErrors?: Array<string>;
+  notFound?: string | undefined;
+  notFoundErrors?: Array<string> | undefined;
   errors: Array<string>;
   catches: Array<{ depth: number; plan: string }>;
 };
 export type BoundaryManifest = {
   plans: Record<string, BoundaryPlan>;
   pages: Record<string, PageBoundaryPlans>;
-  root?: string;
-  rootErrors?: Array<string>;
+  root?: string | undefined;
+  rootErrors?: Array<string> | undefined;
 };
 /** What the client manifest carries; the server companion stays out of it. */
 const planFields = ({ kind, directory, componentId, filePath }: PageBoundaryDefinition) => ({

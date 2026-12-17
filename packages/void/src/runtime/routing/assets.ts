@@ -47,7 +47,9 @@ export type ClientAssetTags = {
    * The stylesheets of the client modules a page render used, given as paths from the app root
    * (their manifest keys), leaving out any these tags or an earlier call already include.
    */
-  importedCss?: (modules: Array<string>) => Promise<{ css: string; devCss?: Array<DevCssAsset> }>;
+  importedCss?: (
+    modules: Array<string>,
+  ) => Promise<{ css: string; devCss?: Array<DevCssAsset> | undefined }>;
 };
 export type ManifestLoader = (
   request: Request,

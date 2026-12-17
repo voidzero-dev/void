@@ -8,7 +8,7 @@ import { matchPatternCaptures, substituteParams } from '@void/edge';
 export type ClientRoutingRule = Readonly<{
   source: string;
   destination: string | null;
-  host?: string;
+  host?: string | undefined;
 }>;
 
 /**

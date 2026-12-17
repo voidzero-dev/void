@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { createJiti } from 'jiti';
 import { dirname, join } from 'pathslash';
 import { aliasHint } from './host/alias-hint.ts';
+import { withoutUnsetConfigKeys } from './shared/unset-options.ts';
 
 export const LEGACY_CONFIG_FILE = 'void.json';
 export const TYPED_CONFIG_FILE = 'void.config.ts';
@@ -40,7 +41,9 @@ export function loadTypedVoidConfigFile(path: string, options?: VoidConfigLoadOp
   if (!Object.hasOwn(module, 'default')) {
     throw new Error('expected a default export');
   }
-  return module.default;
+  // Every reader of the config, validation and `void prepare` included, loads it here, and only a
+  // TypeScript config can hold `undefined`. Dropping those keys once makes each one a missing key.
+  return withoutUnsetConfigKeys(module.default);
 }
 
 /** Load project-authored configuration before runtime validation. */

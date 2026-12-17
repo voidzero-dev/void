@@ -9,6 +9,7 @@ import type {
 } from 'void/routes';
 import { toUrlString } from '../runtime/routing/route-url.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
+import { withoutUnsetOptions } from '../shared/unset-options.ts';
 import { withPageQuery } from './action-key.ts';
 import {
   VoidActionError,
@@ -88,7 +89,7 @@ export {
   parseFormResetArgs,
   type FormResetOptions,
 } from './form-reset.ts';
-export { interpolateRouteParams };
+export { interpolateRouteParams, withoutUnsetOptions };
 export { toUrlString };
 export { createHrefCache, currentRouterUrl };
 export {
@@ -179,8 +180,15 @@ export type VoidRouterAdapter = PageNavigationAdapter & {
 
 export type VoidRouterConfig = Omit<PageNavigationEngineConfig, 'adapter'> & {
   adapter: VoidRouterAdapter;
-  onRouteChange?(url: string): void;
-  onNavigationChange?(navigation: NavigationState): void;
+  onRouteChange?: VoidRouterCallbacks['onRouteChange'] | undefined;
+  onNavigationChange?: VoidRouterCallbacks['onNavigationChange'] | undefined;
+};
+
+// Method types keep the bivariant parameter check the callbacks had as optional methods, while
+// the properties also accept `undefined`.
+type VoidRouterCallbacks = {
+  onRouteChange(url: string): void;
+  onNavigationChange(navigation: NavigationState): void;
 };
 
 function currentUrl(): string {
@@ -424,7 +432,7 @@ export function refreshPage(
     preserveState: true,
     preserveScroll: true,
     replace: true,
-    ...options,
+    ...withoutUnsetOptions(options),
     _refresh: true,
   });
 }
@@ -433,7 +441,7 @@ export async function submitAction<TResult = unknown>(
   router: VoidRouter,
   url: string,
   options: VisitOptions,
-  errorOptions?: { throwOnError?: boolean },
+  errorOptions?: { throwOnError?: boolean | undefined },
 ): Promise<ActionResult<PageData | undefined, TResult>> {
   // An action on the page it runs on re-renders that page, so its loader sees the
   // page query and the URL, scroll and history entry stay as they are.
@@ -485,10 +493,10 @@ type ActionMethod = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 type HasParams<U extends string> = [ResolveActionParams<U>] extends [never] ? false : true;
 
 type ActionOptions<U extends string> = {
-  data?: ResolveActionBody<U>;
-  method?: ActionMethod;
-  preserveScroll?: boolean;
-} & (HasParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: never });
+  data?: ResolveActionBody<U> | undefined;
+  method?: ActionMethod | undefined;
+  preserveScroll?: boolean | undefined;
+} & (HasParams<U> extends true ? { params: ResolveActionParams<U> } : { params?: undefined });
 
 export type ActionClient = {
   setActionRouter(this: void, router: VoidRouter): void;

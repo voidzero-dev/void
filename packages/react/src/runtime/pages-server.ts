@@ -50,17 +50,17 @@ export type ReactPagesServerConfig = Readonly<{
     css: string;
     preloads: string;
     body: string;
-    nonce?: string;
-    renderedCss?: (stopped?: Promise<unknown>) => Promise<string>;
+    nonce?: string | undefined;
+    renderedCss?: ((stopped?: Promise<unknown>) => Promise<string>) | undefined;
   };
   components: Record<string, () => Promise<ComponentModule>>;
   layoutTree: Record<string, Array<string>>;
-  requestUrl?: string;
+  requestUrl?: string | undefined;
   /** The request being rendered, for the id in error logs. */
   request: Request;
-  preambleScript?: string;
+  preambleScript?: string | undefined;
   /** React's `progressiveChunkSize`. Defaults to keeping every finished boundary inline. */
-  progressiveChunkSize?: number;
+  progressiveChunkSize?: number | undefined;
 }>;
 
 function createPendingDeferred(): Promise<never> {

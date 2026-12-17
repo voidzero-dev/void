@@ -42,7 +42,7 @@ export type MatchPageOptions = {
    * URL on one of them matches like a path. Other absolute URLs return null,
    * except the current page's origin in the browser.
    */
-  origins?: ReadonlyArray<string>;
+  origins?: ReadonlyArray<string> | undefined;
 };
 
 type PageMatcherRegistration = {

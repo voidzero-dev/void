@@ -13,7 +13,7 @@ export const EMAIL_MAX_INBOUND_HEADER_BYTES: number = 128 * 1024;
 
 export type EmailWireAction =
   | { type: 'reject'; reason: string }
-  | { type: 'forward'; to: string; headers?: Record<string, string> }
+  | { type: 'forward'; to: string; headers?: Record<string, string> | undefined }
   | { type: 'reply'; from: string; to: string; raw: Uint8Array };
 
 export type EmailReceiptClaims = {

@@ -7,10 +7,10 @@ import type { PrefetchConfig } from './plugin-pages.ts';
 
 export type VoidSvelteOptions = Readonly<{
   svelte?: Parameters<typeof svelte>[0];
-  viewTransitions?: boolean;
-  prefetch?: PrefetchConfig;
-  scrollRestoration?: boolean;
-  deployRecovery?: boolean;
+  viewTransitions?: boolean | undefined;
+  prefetch?: PrefetchConfig | undefined;
+  scrollRestoration?: boolean | undefined;
+  deployRecovery?: boolean | undefined;
 }>;
 
 export function voidSvelte(options?: VoidSvelteOptions): Array<Plugin> {

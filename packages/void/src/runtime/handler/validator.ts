@@ -4,9 +4,9 @@ import type { StandardSchemaV1 } from '../../standard-schema.ts';
 import type { CloudContext } from './index.ts';
 
 export type ValidatorSlots = {
-  body?: StandardSchemaV1;
-  query?: StandardSchemaV1;
-  params?: StandardSchemaV1;
+  body?: StandardSchemaV1 | undefined;
+  query?: StandardSchemaV1 | undefined;
+  params?: StandardSchemaV1 | undefined;
 };
 
 type ValidationSuccess<V extends ValidatorSlots> = {

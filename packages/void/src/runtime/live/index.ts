@@ -122,12 +122,12 @@ export type LiveClientEvent<Data = unknown> = {
 };
 
 export type LivePublishOptions = {
-  type?: string;
-  eventId?: string;
+  type?: string | undefined;
+  eventId?: string | undefined;
 };
 
 export type LiveConnectOptions = {
-  owner?: string | null;
+  owner?: string | null | undefined;
   user?: unknown;
 };
 
@@ -153,12 +153,14 @@ export type LiveSubscribeHookContext = LiveHookContext & {
 
 export type LiveStreamOptions = {
   id: string;
-  allowAnonymousControl?: boolean;
-  identifyConnection?: (ctx: LiveHookContext) => MaybePromise<string | null | undefined>;
-  onConnect?: (ctx: LiveConnectHookContext) => MaybePromise<Response | void>;
+  allowAnonymousControl?: boolean | undefined;
+  identifyConnection?:
+    | ((ctx: LiveHookContext) => MaybePromise<string | null | undefined>)
+    | undefined;
+  onConnect?: ((ctx: LiveConnectHookContext) => MaybePromise<Response | void>) | undefined;
   /** Decides who can read each topic. Without it, any connection that passes the owner check can subscribe to any topic. Return a Response to reject. */
-  onSubscribe?: (ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>;
-  limits?: Partial<LiveLimits>;
+  onSubscribe?: ((ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>) | undefined;
+  limits?: { [Limit in keyof LiveLimits]?: LiveLimits[Limit] | undefined } | undefined;
 };
 
 export type LiveLimits = {
@@ -249,8 +251,9 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     request: Request,
     connectOptions: LiveConnectOptions | undefined,
   ): Promise<{ owner: string | null; user: unknown | null }> {
-    const hasExplicitUser = connectOptions && 'user' in connectOptions;
-    const resolvedUser = hasExplicitUser ? connectOptions.user : (getContextUser(ctx) ?? getUser());
+    // `null` means no user; `undefined` is the same as leaving `user` out.
+    const resolvedUser =
+      connectOptions?.user !== undefined ? connectOptions.user : (getContextUser(ctx) ?? getUser());
     const hookContext: LiveHookContext = {
       request,
       env: ctx.env,
@@ -258,7 +261,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       owner: connectOptions?.owner ?? null,
     };
     const identified =
-      connectOptions && 'owner' in connectOptions
+      connectOptions?.owner !== undefined
         ? connectOptions.owner
         : await options.identifyConnection?.(hookContext);
     const owner = identified ?? defaultOwner(resolvedUser);

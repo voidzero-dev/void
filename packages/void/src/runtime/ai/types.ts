@@ -39,16 +39,16 @@ export type ImageFileInput =
     };
 
 export type AiProviderOptions = {
-  apiKeyEnv?: string;
-  apiKeyHeader?: string;
-  apiKeyPrefix?: string;
+  apiKeyEnv?: string | undefined;
+  apiKeyHeader?: string | undefined;
+  apiKeyPrefix?: string | undefined;
 };
 
 export type AiProviderFetchInit = {
-  method?: string;
-  headers?: HeadersInit;
+  method?: string | undefined;
+  headers?: HeadersInit | undefined;
   body?: unknown;
-  signal?: AbortSignal | null;
+  signal?: AbortSignal | null | undefined;
 };
 
 interface ProviderEnvironmentKeys {

@@ -68,8 +68,8 @@ export { canonicalIsrPathname, denormalizeIsrPath, normalizeIsrPath } from './in
 
 /** Env fields ISR reads. Both are optional: without them ISR fails open. */
 export interface IsrCacheEnv {
-  ISR_CACHE?: KVNamespace;
-  __VOID_ISR_DEPLOYMENT_ID?: string;
+  ISR_CACHE?: KVNamespace | undefined;
+  __VOID_ISR_DEPLOYMENT_ID?: string | undefined;
 }
 
 /** Renders a live response for a request (worker dispatch + asset serving). */
@@ -77,10 +77,10 @@ export type RenderFn = (request: Request) => Promise<Response>;
 
 export type HandleIsrOptions = Readonly<{
   revalidate: number | Record<string, number> | undefined;
-  pages?: ReadonlyArray<{ pattern: string; revalidate?: number }>;
-  pathRevalidate?: Record<string, number>;
+  pages?: ReadonlyArray<{ pattern: string; revalidate?: number | undefined }> | undefined;
+  pathRevalidate?: Record<string, number> | undefined;
   deploymentId: string;
-  queryAllowlist?: QueryAllowlist;
+  queryAllowlist?: QueryAllowlist | undefined;
 }>;
 
 // Caps rewrite-variant entries per path, so random values of an allowlisted

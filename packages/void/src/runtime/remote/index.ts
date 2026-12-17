@@ -16,7 +16,7 @@ interface RemoteEnvironment {
  */
 export function createRemoteEnv(
   env: Record<string, unknown>,
-  bindingNames?: { d1?: string; kv?: string; r2?: string },
+  bindingNames?: { d1?: string | undefined; kv?: string | undefined; r2?: string | undefined },
 ): RemoteEnvironment {
   const client = new ProxyClient(
     env.__VOID_PROXY_URL as string,

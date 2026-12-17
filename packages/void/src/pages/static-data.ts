@@ -8,7 +8,7 @@ export type StaticPageDataBuildOptions = {
 };
 
 type ResolveStaticPageDataBuildOptionsInput = {
-  publicDir?: string | false;
+  publicDir?: string | false | undefined;
 };
 
 export function resolveStaticPageDataBuildOptions(

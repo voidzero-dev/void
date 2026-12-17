@@ -4298,6 +4298,17 @@ describe('preserveState history updates (#506)', () => {
     );
   });
 
+  it('keeps the router.refresh() defaults for options set to undefined', async () => {
+    const { applyUpdate } = setup();
+    const r = await router(applyUpdate);
+
+    await r.refresh({ preserveState: undefined, preserveScroll: undefined, replace: undefined });
+
+    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    expect(history.pushState).not.toHaveBeenCalled();
+    expect(history.replaceState).toHaveBeenCalled();
+  });
+
   it('does not write history for back/forward navigation', async () => {
     const { applyUpdate } = setup();
     const r = await router(applyUpdate);

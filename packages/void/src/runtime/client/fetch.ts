@@ -19,13 +19,13 @@ type InputOf<P extends keyof RouteMap, M extends MethodsOf<P>> = RouteEntry<P, M
 
 export type BodyOption<I> = 'body' extends keyof I
   ? { body: I['body' & keyof I] }
-  : { body?: Record<string, unknown> | BodyInit | null };
+  : { body?: Record<string, unknown> | BodyInit | null | undefined };
 export type QueryOption<I> = 'query' extends keyof I
   ? { query: I['query' & keyof I] }
-  : { query?: Record<string, string> };
+  : { query?: Record<string, string> | undefined };
 export type ParamsOption<I> = 'params' extends keyof I
   ? { params: I['params' & keyof I] }
-  : { params?: Record<string, string> };
+  : { params?: Record<string, string> | undefined };
 
 type HasRequiredInput<
   P extends keyof RouteMap,
@@ -41,12 +41,12 @@ type HasRequiredInput<
 type FetchOptions<P extends keyof RouteMap, M extends MethodsOf<P>> = BodyOption<InputOf<P, M>> &
   QueryOption<InputOf<P, M>> &
   ParamsOption<InputOf<P, M>> & {
-    method?: M;
-    headers?: HeadersInit;
-    signal?: AbortSignal;
-    baseURL?: string;
-    retry?: number;
-    timeout?: number;
+    method?: M | undefined;
+    headers?: HeadersInit | undefined;
+    signal?: AbortSignal | undefined;
+    baseURL?: string | undefined;
+    retry?: number | undefined;
+    timeout?: number | undefined;
   } & ('GET' extends M ? unknown : { method: M });
 
 export type UntypedFetchOptions = {

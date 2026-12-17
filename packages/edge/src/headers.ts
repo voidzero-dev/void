@@ -12,7 +12,7 @@ export type HeaderRulePolicy = Readonly<{
    * Protect unrelated tenants that share one registrable domain. Direct
    * deployments own their hostname and may safely use cookie header rules.
    */
-  cookieIsolation?: 'shared-domain' | 'origin';
+  cookieIsolation?: 'shared-domain' | 'origin' | undefined;
 }>;
 
 /**

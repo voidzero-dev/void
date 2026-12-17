@@ -21,7 +21,7 @@ export type CloudflareAccessOptions = {
    * The user to sign in on Void's dev server when a request carries no Access
    * token. Ignored in production builds.
    */
-  devUser?: { email: string; name?: string };
+  devUser?: { email: string; name?: string | undefined } | undefined;
 };
 
 function createPlugin(

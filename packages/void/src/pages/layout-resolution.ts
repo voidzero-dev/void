@@ -126,7 +126,11 @@ export function resolveEffectiveLayoutEntries(
 
 /** Resolve effective layout chain accounting for named layout selection */
 export function resolveEffectiveLayoutChain(
-  page: { componentId: string; componentPath?: string; layout?: string | false },
+  page: {
+    componentId: string;
+    componentPath?: string | undefined;
+    layout?: string | false | undefined;
+  },
   layouts: Array<LayoutDefinition>,
   namedLayouts: Array<NamedLayoutDefinition>,
 ): Array<LayoutDefinition | NamedLayoutDefinition> {

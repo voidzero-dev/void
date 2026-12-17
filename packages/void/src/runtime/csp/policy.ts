@@ -3,29 +3,31 @@
  * `csp: true` sends, and the header value Void serializes for each HTML response.
  */
 
+import { withoutUnsetOptions } from '../../shared/unset-options.ts';
+
 /** CSP directives in Hono `secureHeaders`' camelCase form, such as `scriptSrc` or `frameAncestors`. */
 export type CspDirectives = {
-  defaultSrc?: ReadonlyArray<string>;
-  scriptSrc?: ReadonlyArray<string>;
-  scriptSrcElem?: ReadonlyArray<string>;
-  scriptSrcAttr?: ReadonlyArray<string>;
-  styleSrc?: ReadonlyArray<string>;
-  styleSrcElem?: ReadonlyArray<string>;
-  styleSrcAttr?: ReadonlyArray<string>;
-  imgSrc?: ReadonlyArray<string>;
-  fontSrc?: ReadonlyArray<string>;
-  connectSrc?: ReadonlyArray<string>;
-  mediaSrc?: ReadonlyArray<string>;
-  objectSrc?: ReadonlyArray<string>;
-  frameSrc?: ReadonlyArray<string>;
-  childSrc?: ReadonlyArray<string>;
-  workerSrc?: ReadonlyArray<string>;
-  manifestSrc?: ReadonlyArray<string>;
-  formAction?: ReadonlyArray<string>;
-  frameAncestors?: ReadonlyArray<string>;
-  baseUri?: ReadonlyArray<string>;
-  sandbox?: ReadonlyArray<string>;
-  upgradeInsecureRequests?: ReadonlyArray<string>;
+  defaultSrc?: ReadonlyArray<string> | undefined;
+  scriptSrc?: ReadonlyArray<string> | undefined;
+  scriptSrcElem?: ReadonlyArray<string> | undefined;
+  scriptSrcAttr?: ReadonlyArray<string> | undefined;
+  styleSrc?: ReadonlyArray<string> | undefined;
+  styleSrcElem?: ReadonlyArray<string> | undefined;
+  styleSrcAttr?: ReadonlyArray<string> | undefined;
+  imgSrc?: ReadonlyArray<string> | undefined;
+  fontSrc?: ReadonlyArray<string> | undefined;
+  connectSrc?: ReadonlyArray<string> | undefined;
+  mediaSrc?: ReadonlyArray<string> | undefined;
+  objectSrc?: ReadonlyArray<string> | undefined;
+  frameSrc?: ReadonlyArray<string> | undefined;
+  childSrc?: ReadonlyArray<string> | undefined;
+  workerSrc?: ReadonlyArray<string> | undefined;
+  manifestSrc?: ReadonlyArray<string> | undefined;
+  formAction?: ReadonlyArray<string> | undefined;
+  frameAncestors?: ReadonlyArray<string> | undefined;
+  baseUri?: ReadonlyArray<string> | undefined;
+  sandbox?: ReadonlyArray<string> | undefined;
+  upgradeInsecureRequests?: ReadonlyArray<string> | undefined;
   /** Other directives, such as `requireTrustedTypesFor`, pass through as written. */
   [directive: string]: ReadonlyArray<string> | undefined;
 };
@@ -33,14 +35,14 @@ export type CspDirectives = {
 /** The `csp` field of `void.config.ts`, and the `csp` context variable middleware reads and sets. */
 export type CspConfig = {
   /** CSP directives in Hono's camelCase form. Each one you list replaces Void's baseline directive. */
-  directives?: CspDirectives;
+  directives?: CspDirectives | undefined;
   /** Send the policy as `Content-Security-Policy-Report-Only`. Defaults to `false`. */
-  reportOnly?: boolean;
+  reportOnly?: boolean | undefined;
   /**
    * Where browsers send reports: `true` = `'/_void/csp-report'` (default), a path or URL,
    * or `false` for none.
    */
-  report?: boolean | string;
+  report?: boolean | string | undefined;
 };
 
 /** A policy with the baseline filled in, as `c.get('csp')` returns it. */
@@ -179,7 +181,8 @@ export function cspConfigProblems(value: unknown, where = 'csp'): Array<string> 
 export function resolveCspConfig(config: true | CspConfig): ResolvedCspConfig {
   const own = config === true ? {} : config;
   return {
-    directives: { ...CSP_BASELINE, ...own.directives },
+    // Middleware can set a directive to `undefined`; that keeps the baseline directive.
+    directives: { ...CSP_BASELINE, ...withoutUnsetOptions(own.directives ?? {}) },
     reportOnly: own.reportOnly ?? false,
     report: own.report ?? true,
   };
