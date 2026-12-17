@@ -257,6 +257,11 @@ export const DELETE = defineHandler(async (c) => {
   it('swaps two subscriptions between full topics, and an old handle removes a waiting replacement', async () => {
     const url = new URL(`${base}/api/swap`);
     const sent = new Map<string, Array<{ kind: string; id: string; topic?: string }>>();
+    // Holds the second connection's first unsubscribe until the test lets it go.
+    let releaseUnsubscribe!: () => void;
+    const unsubscribeReleased = new Promise<void>((resolve) => {
+      releaseUnsubscribe = resolve;
+    });
     const open = (name: string) => {
       sent.set(name, []);
       const client = connectLiveStream(url, {
@@ -264,7 +269,16 @@ export const DELETE = defineHandler(async (c) => {
         retryDelay: 50,
         releaseHiddenAfter: false,
         fetch: async (input, init) => {
-          sent.get(name)!.push(...JSON.parse(String(init?.body)).operations);
+          const operations: Array<{ kind: string; id: string; topic?: string }> = JSON.parse(
+            String(init?.body),
+          ).operations;
+          sent.get(name)!.push(...operations);
+          if (
+            name === 'second' &&
+            operations.some((operation) => operation.kind === 'unsubscribe')
+          ) {
+            await unsubscribeReleased;
+          }
           return await fetch(input, init);
         },
       });
@@ -289,18 +303,25 @@ export const DELETE = defineHandler(async (c) => {
     await fetch(`${url}?topic=y&n=2`, { method: 'PUT' });
     await vi.waitFor(() => expect([...received].sort()).toEqual(['one:2', 'two:1']));
 
-    // x is full, so the replacement waits to retry, and the handle it replaces removes it.
+    // x is full, so the replacement waits to retry, and the handle it replaces removes it. The
+    // client releases b's old subscription on z for the retry, and that unsubscribe is still out
+    // when the old handle removes the replacement.
     const second = open('second');
     const unsubscribeOld = await second.subscribe({ id: 'b', topic: 'z' });
-    let status: LiveSubscriptionStatus | undefined;
+    // Every status it reported: 'retrying' lasts until the retry timer, at most 50 ms.
+    const statuses: Array<LiveSubscriptionStatus['state']> = [];
     const replacement = second.subscribe({
       id: 'b',
       topic: 'x',
-      onStatus: (next) => (status = next),
+      onStatus: (next) => statuses.push(next.state),
     });
-    await vi.waitFor(() => expect(status).toMatchObject({ state: 'retrying' }));
-    await within(unsubscribeOld(), 'unsubscribing the old handle');
-    await expect(replacement).rejects.toThrow('unsubscribed before it was placed');
+    // unsubscribeOld() rejects it at once, so listen before the removal waits on the server.
+    const rejected = expect(replacement).rejects.toThrow('unsubscribed before it was placed');
+    await vi.waitFor(() => expect(statuses).toContain('retrying'));
+    const removed = unsubscribeOld();
+    releaseUnsubscribe();
+    await within(removed, 'unsubscribing the old handle');
+    await rejected;
     const before = sent.get('second')!.length;
     await unsubscribeTwo();
     await new Promise((resolve) => {

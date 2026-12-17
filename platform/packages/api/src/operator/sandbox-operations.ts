@@ -126,7 +126,8 @@ function sandboxTarget(row: DeploymentSandboxProjection): ManifestTarget | null 
     !row.bindingName ||
     row.classNameType !== 'string' ||
     !row.className ||
-    (row.containerNameType !== null && row.containerNameType !== 'string')
+    row.containerNameType !== 'string' ||
+    !row.containerName
   ) {
     throw new Error('sandbox metadata is invalid');
   }
@@ -137,7 +138,7 @@ function sandboxTarget(row: DeploymentSandboxProjection): ManifestTarget | null 
     applicationName: perDeployContainerApplicationName(
       row.projectId,
       row.deploymentId,
-      row.containerName ?? 'void-sandbox',
+      row.containerName,
     ),
     bindingName: row.bindingName,
     className: row.className,

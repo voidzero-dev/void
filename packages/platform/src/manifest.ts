@@ -27,6 +27,11 @@ export type PlatformCapabilities = Readonly<{
   flagship?: boolean;
   /** Missing means off. Enabling Cloudflare Images requires deployment schema version 9. */
   images?: boolean;
+  /**
+   * Missing means off. Gives each project an Artifacts namespace per binding. Requires deployment
+   * schema version 11.
+   */
+  artifacts?: boolean;
 }>;
 
 export type PlatformControlPlane = Readonly<{
@@ -96,9 +101,21 @@ export type PlatformDeploymentManifest = Readonly<{
   storageLocationHint?: R2LocationHint;
   /**
    * Enabling security audits requires version 7 or later. Feature flags require version 8,
-   * Cloudflare Images version 9, and the outbound network policy version 10.
+   * Cloudflare Images version 9, the outbound network policy version 10, and Cloudflare Artifacts
+   * version 11.
    */
-  schemaVersion: typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10;
+  schemaVersion:
+    | typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION
+    | 2
+    | 3
+    | 4
+    | 5
+    | 6
+    | 7
+    | 8
+    | 9
+    | 10
+    | 11;
 }>;
 
 export type PlatformNetworkSettings = Readonly<{ outbound: PlatformOutboundPolicy }>;
@@ -146,6 +163,7 @@ const CORE_CAPABILITIES: PlatformCapabilities = {
   securityAudits: false,
   flagship: false,
   images: false,
+  artifacts: false,
 };
 
 /** Capabilities that older documents may omit; a missing value means `false`. */
@@ -153,6 +171,7 @@ const OPTIONAL_CAPABILITIES = new Set<string>([
   'securityAudits',
   'flagship',
   'images',
+  'artifacts',
 ] satisfies ReadonlyArray<keyof PlatformCapabilities>);
 
 /**
@@ -447,25 +466,27 @@ export function createPlatformDeploymentManifest(
       : {}),
     ...(input.runtimeLogs ? { runtimeLogs: input.runtimeLogs } : {}),
     ...(input.storageLocationHint ? { storageLocationHint: input.storageLocationHint } : {}),
-    schemaVersion: input.network
-      ? 10
-      : capabilities.images
-        ? 9
-        : capabilities.flagship
-          ? 8
-          : capabilities.securityAudits
-            ? 7
-            : input.storageLocationHint
-              ? 6
-              : input.runtimeLogs
-                ? 5
-                : input.appAccess !== undefined
-                  ? 4
-                  : configurable
-                    ? 3
-                    : workersDev
-                      ? 2
-                      : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
+    schemaVersion: capabilities.artifacts
+      ? 11
+      : input.network
+        ? 10
+        : capabilities.images
+          ? 9
+          : capabilities.flagship
+            ? 8
+            : capabilities.securityAudits
+              ? 7
+              : input.storageLocationHint
+                ? 6
+                : input.runtimeLogs
+                  ? 5
+                  : input.appAccess !== undefined
+                    ? 4
+                    : configurable
+                      ? 3
+                      : workersDev
+                        ? 2
+                        : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
   };
   createApplicationRoutes(manifest.application);
   for (const [key, value] of Object.entries(manifest.controlPlane)) {
@@ -500,7 +521,8 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     value.schemaVersion !== 7 &&
     value.schemaVersion !== 8 &&
     value.schemaVersion !== 9 &&
-    value.schemaVersion !== 10
+    value.schemaVersion !== 10 &&
+    value.schemaVersion !== 11
   ) {
     throw new Error(
       `Unsupported platform deployment schema version: ${String(value.schemaVersion)}.`,
@@ -558,6 +580,12 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   }
   if (value.schemaVersion === 9 && !capabilities.images) {
     throw new Error('Deployment schema version 9 requires capabilities.images.');
+  }
+  if (capabilities.artifacts && Number(value.schemaVersion) < 11) {
+    throw new Error('Cloudflare Artifacts requires deployment schema version 11.');
+  }
+  if (value.schemaVersion === 11 && !capabilities.artifacts) {
+    throw new Error('Deployment schema version 11 requires capabilities.artifacts.');
   }
   if (value.network !== undefined && Number(value.schemaVersion) < 10) {
     throw new Error('The outbound network policy requires deployment schema version 10.');

@@ -39,7 +39,7 @@ import {
 } from '../provisioning/release-pack.ts';
 import type { ReleasePackEntry, ReleasePackWriter } from '../provisioning/release-pack.ts';
 import {
-  provisionSandboxController,
+  provisionProjectSandboxController,
   sandboxControllerWorkerName,
 } from '../provisioning/sandbox-controller.ts';
 import { prepareManagedWorkflows } from '../provisioning/workflows.ts';
@@ -615,27 +615,38 @@ export async function uploadDeploymentWorker(input: {
   );
   const customDurableBindings = managedDurableObjectBindings(manifest);
   const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
+  let sandboxController: string | undefined;
   if (manifest.sandbox) {
     input.currentStep = 'sandbox_container';
     markPhase('sandbox_container');
     input.sandboxControllerAttempted = true;
-    await provisionSandboxController({
+    sandboxController = await provisionProjectSandboxController({
       accountId: context.env.CF_ACCOUNT_ID,
       apiToken: context.env.CF_API_TOKEN,
       apiService: context.env.SANDBOX_CONTROL_SERVICE ?? 'void-api',
-      identity: {
-        projectId,
-        deploymentId: deployment.id,
-        userId: owner.id,
-        slug: project.slug,
-      },
+      counters: context.env.SANDBOX_CONCURRENCY_COUNTER,
+      db: context.get('db'),
+      projectId,
+      deploymentId: deployment.id,
+      userId: owner.id,
+      slug: project.slug,
       sandbox: manifest.sandbox,
     });
+    // Authority and cleanup find the controller a deployment uses here.
+    manifest.sandbox = {
+      ...manifest.sandbox,
+      runtime: { protocol: manifest.sandbox.runtime?.protocol ?? 2, controller: sandboxController },
+    };
+    await context
+      .get('db')
+      .update(deployments)
+      .set({ manifest: JSON.stringify(manifest) })
+      .where(eq(deployments.id, deployment.id));
     await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   }
   const sandboxBindings = buildSandboxUploadBindings(
     manifest.sandbox,
-    sandboxControllerWorkerName(projectId, deployment.id),
+    sandboxController && sandboxControllerWorkerName(projectId, sandboxController),
   );
   const liveBindings = buildLiveUploadBindings(manifest.live);
   // No per-project `send_email` binding is uploaded. The framework's

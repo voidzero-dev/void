@@ -62,7 +62,7 @@ On a platform the binding is undefined, so check for `env.EVENTS` before using i
 
 - **Supported**: the deploy accepts the setting. The notes say when a platform honors only some of its fields or ignores it.
 - **Proxied**: the platform binds the name to its own proxy, which meters usage and keeps projects apart.
-- **Per project**: the platform provides one resource of this kind for your project, under the name Void infers. Other entries stop the deploy once the app is packaged.
+- **Per project**: the platform provides one resource of this kind for your project, under the name Void infers or, where the note says so, for each binding you declare. Other entries stop the deploy once the app is packaged.
 - **Native only**: ignored on platforms. These keys don't change what your code receives, so the app can keep them for `--platform cloudflare`. `void deploy` prints the platform's equivalent, such as `void domain add` for `routes`.
 - **Refused**: `void deploy` stops before building. So does a field a supported key doesn't list, such as `placement.region`, or a value it doesn't accept, such as `placement.mode: 'targeted'`. For keys Void's build sets on every target, such as `build`, the error says direct deploys ignore them too.
 
@@ -85,7 +85,7 @@ A key not listed here is refused.
 | `alias`                        | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                                                                                                    |
 | `analytics`                    | Refused            |                                                                                                                                                                                                        |
 | `analytics_engine_datasets`    | Refused            |                                                                                                                                                                                                        |
-| `artifacts`                    | Refused            |                                                                                                                                                                                                        |
+| `artifacts`                    | Per project        | Each binding gets its own Artifacts namespace for the project when the platform enables Artifacts, and the platform ignores `namespace`. See [Artifacts](../guide/artifacts.md#void-platform).         |
 | `assets`                       | Native only        | The platform serves assets itself and sets `run_worker_first`, so setting that field stops the deploy for every app type, framework apps included. Configure serving with `routing` in void.config.ts. |
 | `base_dir`                     | Refused            | Void builds the Worker itself, so this has no effect on any deploy.                                                                                                                                    |
 | `browser`                      | Proxied            | Bound to the platform’s Browser Run proxy. See [Image generation](../guide/image-generation.md).                                                                                                       |

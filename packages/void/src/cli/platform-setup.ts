@@ -197,6 +197,11 @@ export function platformSetupPages(plan: PlatformInstallPlan): PlatformSetupPage
           { key: 'email_sending', type: 'edit' },
         ]
       : []),
+    // Artifacts Write, which has no short key. Project deletion and transfer delete
+    // repositories and revoke tokens with this token.
+    ...(plan.deployment.capabilities.artifacts
+      ? [{ key: 'f9e1ba803b8d4d52b4d4184825b07a28', type: 'edit' }]
+      : []),
   ];
   const zoneName = plan.deployment.application.zoneName;
   const query = new URLSearchParams({
@@ -318,6 +323,7 @@ export type PlatformInstallCommandOptions = {
   customDomains?: boolean;
   securityAudits?: boolean;
   images?: boolean;
+  artifacts?: boolean;
   dedicatedZone: boolean;
   workersDev: boolean;
   authConfig?: string;
@@ -383,6 +389,9 @@ export function platformInstallCommandArguments(
   }
   if (options.images) {
     parts.push('--images');
+  }
+  if (options.artifacts) {
+    parts.push('--artifacts');
   }
   flag('--runtime', options.runtime);
   flag('--runtime-logs', options.runtimeLogs ?? '');

@@ -1,16 +1,26 @@
-// Immutable SDK 1.0.3 helper layer. Verify before extracting executable bytes.
-// The published SDK image contains only this helper, not a runnable environment.
-const LAYER_DIGEST = 'f7a1c91dcb86ff275307a455c11809413cf7c07d7dfc09f6222c87ed5a3b7ab3';
-let shim: Promise<Uint8Array> | undefined;
+/**
+ * The immutable SDK 1.0.3 helper layer. The published SDK image contains only
+ * this helper, not a runnable environment, so managed Node-image sandboxes
+ * install it at start.
+ */
+export const SANDBOX_HELPER_LAYER =
+  'f7a1c91dcb86ff275307a455c11809413cf7c07d7dfc09f6222c87ed5a3b7ab3';
+/** SHA-256 of the helper binary in that layer. */
+const SANDBOX_HELPER_SHA256 = '4c99ed1b832a302ead75aaa4942dbe6f071e2f115b98f7ed16b4a91ebd3025bd';
 
-export function getSandboxShim(): Promise<Uint8Array> {
-  return (shim ??= download().catch((error: unknown) => {
-    shim = undefined;
-    throw error;
-  }));
+async function sha256Hex(bytes: BufferSource): Promise<string> {
+  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) =>
+    byte.toString(16).padStart(2, '0'),
+  ).join('');
 }
 
-async function download(): Promise<Uint8Array> {
+/** Whether `bytes` are the pinned helper binary, as read back from storage. */
+export async function isVerifiedSandboxHelper(bytes: Uint8Array<ArrayBuffer>): Promise<boolean> {
+  return (await sha256Hex(bytes)) === SANDBOX_HELPER_SHA256;
+}
+
+/** Downloads the pinned layer, verifies its digest and extracts the helper binary. */
+export async function downloadSandboxHelper(): Promise<Uint8Array<ArrayBuffer>> {
   const signal = AbortSignal.timeout(30_000);
   const auth = await fetch(
     'https://auth.docker.io/token?service=registry.docker.io&scope=repository:cloudflare/sandbox:pull',
@@ -21,7 +31,7 @@ async function download(): Promise<Uint8Array> {
   }
   const { token } = await auth.json<{ token: string }>();
   const response = await fetch(
-    `https://registry-1.docker.io/v2/cloudflare/sandbox/blobs/sha256:${LAYER_DIGEST}`,
+    `https://registry-1.docker.io/v2/cloudflare/sandbox/blobs/sha256:${SANDBOX_HELPER_LAYER}`,
     {
       headers: { Authorization: `Bearer ${token}` },
       signal,
@@ -31,10 +41,7 @@ async function download(): Promise<Uint8Array> {
     throw new Error(`Sandbox helper download failed (HTTP ${response.status}).`);
   }
   const bytes = await response.arrayBuffer();
-  const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
-  if (hash !== LAYER_DIGEST) {
+  if ((await sha256Hex(bytes)) !== SANDBOX_HELPER_LAYER) {
     throw new Error('Sandbox helper integrity check failed.');
   }
   const tar = new Uint8Array(
@@ -54,7 +61,11 @@ async function download(): Promise<Uint8Array> {
       break;
     }
     if (name === 'usr/local/bin/sandbox-shim') {
-      return tar.slice(offset + 512, offset + 512 + size);
+      const helper = tar.slice(offset + 512, offset + 512 + size);
+      if (!(await isVerifiedSandboxHelper(helper))) {
+        throw new Error('Sandbox helper integrity check failed.');
+      }
+      return helper;
     }
     offset += 512 + Math.ceil(size / 512) * 512;
   }

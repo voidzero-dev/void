@@ -19,6 +19,37 @@ import { holdDeletedProjectNames } from './projects.ts';
 
 // --- Resources ---
 
+/**
+ * Queues the revocation of every active Git token in the project's Artifacts namespaces, so a
+ * previous owner's tokens stop working after a transfer. Call inside the transfer's transaction.
+ * Each transfer gets its own jobs, keyed by its ownership period, because a job already running
+ * may have passed repositories where tokens were minted since.
+ */
+export async function requestArtifactsTokenRevocation(
+  tx: DbOrTx,
+  projectId: string,
+  ownershipPeriodId: string,
+): Promise<void> {
+  const namespaces = await tx
+    .select({ namespace: resources.cf_id })
+    .from(resources)
+    .where(and(eq(resources.project_id, projectId), eq(resources.type, 'artifacts')));
+  if (namespaces.length === 0) {
+    return;
+  }
+  await tx
+    .insert(projectCleanupJobs)
+    .values(
+      namespaces.map(({ namespace }) => ({
+        target: `artifacts-tokens:${projectId}:${namespace}:${ownershipPeriodId}`,
+        project_id: projectId,
+        kind: 'artifacts-tokens' as const,
+        payload: { namespace },
+      })),
+    )
+    .onConflictDoNothing();
+}
+
 export async function createResource(
   db: Db,
   projectId: string,
@@ -70,6 +101,16 @@ export function cleanupJobsForResource(
 ): Array<ProjectCleanupJobInput> {
   if (resource.type === 'container') {
     return [];
+  }
+  if (resource.type === 'artifacts') {
+    return [
+      {
+        target: `artifacts-namespace:${projectId}:${resource.cf_id}`,
+        project_id: projectId,
+        kind: 'artifacts-namespace',
+        payload: { namespace: resource.cf_id },
+      },
+    ];
   }
   const jobs: Array<ProjectCleanupJobInput> = [
     {

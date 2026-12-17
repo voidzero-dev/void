@@ -148,6 +148,15 @@ describe('platform args', () => {
       expect(() => parsePlatformArgs([command, '--images'])).toThrow();
     }
   });
+  it('turns on Cloudflare Artifacts only in install, upgrade, and repair', () => {
+    for (const command of ['install', 'upgrade', 'repair']) {
+      expect(parsePlatformArgs([command, '--artifacts'])).toMatchObject({ artifacts: true });
+      expect(parsePlatformArgs([command])).not.toHaveProperty('artifacts');
+    }
+    for (const command of ['enable', 'disable', 'rollback', 'uninstall']) {
+      expect(() => parsePlatformArgs([command, '--artifacts'])).toThrow();
+    }
+  });
   it('accepts replacement login settings only in repair', () => {
     expect(parsePlatformArgs(['repair', 'team', '--auth-config', 'auth.json'])).toEqual({
       subcommand: 'repair',

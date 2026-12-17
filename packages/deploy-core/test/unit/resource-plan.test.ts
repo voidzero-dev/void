@@ -28,13 +28,14 @@ describe('createDeployResourcePlan', () => {
   );
   it('normalizes provisionable manifest resources without provider details', () => {
     const manifest: DeployManifest = {
-      version: 3,
+      version: 11,
       bindings: {
         d1: ['DB'],
         kv: ['KV', 'ISR_CACHE'],
         r2: ['STORAGE'],
         ai: true,
         hyperdrive: ['HYPERDRIVE'],
+        artifacts: ['ARTIFACTS'],
       },
       queues: [
         {
@@ -59,6 +60,7 @@ describe('createDeployResourcePlan', () => {
           consumer: manifest.queues![0],
         },
         { type: 'hyperdrive', bindingName: 'HYPERDRIVE' },
+        { type: 'artifacts', bindingName: 'ARTIFACTS' },
       ],
       runtime: {
         ai: true,

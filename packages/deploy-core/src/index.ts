@@ -9,6 +9,7 @@ export {
 } from './storage.ts';
 
 export {
+  ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
@@ -259,7 +260,11 @@ export type SandboxManifestMeta = {
   maxInstances?: number;
   migrations?: ReadonlyArray<SandboxMigrationMeta>;
   /** Written by the managed platform, never accepted from deployment clients. */
-  runtime?: { protocol: 1 | 2 };
+  runtime?: {
+    protocol: 1 | 2;
+    /** The deployment whose controller Worker serves the project. Absent: its own. */
+    controller?: string;
+  };
   /** Managed transport implemented by the application's bundled Void runtime. */
   controllerProtocol?: 1 | 2;
 };
@@ -314,6 +319,11 @@ export type DeployManifest = {
     versionMetadata?: string;
     /** Provisions the FLAGS binding on a manifest v8 Worker. */
     flagship?: true;
+    /**
+     * Cloudflare Artifacts binding names. Each is bound to its own namespace for the project.
+     * Requires manifest version 11 or later.
+     */
+    artifacts?: Array<string>;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';
