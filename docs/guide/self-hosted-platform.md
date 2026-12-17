@@ -24,9 +24,9 @@ For a single app, you can [**deploy directly to Cloudflare**](/integrations/clou
 
    [<img class="cloudflare-glyph" src="./cloudflare.svg" width="31" height="14" alt="" /> Open wizard](https://void.cloudflare.app/){.button .button--primary .no-icon}
 
-2. **[Void CLI](./platform/installation/cli.md)** — Install from your terminal or CI and choose GitHub, Google, OIDC, or Cloudflare Access for sign-in.
+2. **[Void CLI](./platform/installation/cli.md)** — Install from your terminal or [from CI](./platform/installation/ci.md) and choose GitHub, Google, OIDC, or Cloudflare Access for sign-in.
 
-Check the [prerequisites](./platform/installation/prerequisites.md) first. Both methods require a paid Workers for Platforms plan and an empty PostgreSQL database.
+Check the [prerequisites](./platform/installation/prerequisites.md) and [credentials](./platform/installation/credentials.md) for your installation method. Both require a paid Workers for Platforms plan and an empty PostgreSQL database.
 
 ## After installation {#installation-guides}
 

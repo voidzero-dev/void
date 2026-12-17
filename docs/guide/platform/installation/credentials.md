@@ -1,11 +1,33 @@
 ---
-description: 'Save the credentials an installation asks for, and see which values belong in a password manager or the shell.'
+description: 'What to provide and save when installing a Void platform with the browser wizard or the CLI.'
 outline: deep
 ---
 
 # Credentials
 
-Keep one password-manager entry for this platform. Paste the saved values into the installer when asked; most do not need shell environment variables.
+Both installation methods need a [dedicated PostgreSQL database](./prerequisites.md#platform-database), a Cloudflare runtime API token, and R2 upload credentials. The [Void browser wizard](#void-browser-wizard) can create the Cloudflare credentials for you. The [Void CLI](#void-cli) guides you through creating them in Cloudflare.
+
+## Void browser wizard
+
+Select **Host on Cloudflare** in the [wizard](https://void.cloudflare.app/). Review the permissions, enable **Account API Tokens Write** under **Sensitive scopes**, then select **Authorize**. This authorizes the wizard to set up the platform. Your team signs in through [Cloudflare Access](./prerequisites.md#prepare-team-sign-in).
+
+On **Credentials**, enter the database owner’s connection URL. If your account uses Default-Deny, follow the wizard’s link to create the requested Access management token.
+
+For **Runtime and R2 credentials**, choose one option.
+
+- **Create tokens for me** — Review the permissions and confirm. Selecting **Continue** creates two permanent account-owned tokens before you approve the installation. If you abandon setup, revoke any unused tokens in Cloudflare.
+- **Use my own tokens** — Enter your runtime API token, R2 Access Key ID, and R2 Secret Access Key. The wizard links to the Cloudflare forms if you need new credentials.
+
+When installation finishes, use the one-time code to [set up the first administrator](../administration/access.md#signing-in). Save **both downloads** in a password manager before selecting **Finish**.
+
+- The environment file (`.env`) contains your credentials, signing and encryption keys, and the recovery key.
+- The recovery archive (`.zip`) contains the installation records and `VOID-DEPLOY-RECOVERY.txt` with instructions for this platform.
+
+**Finish** clears the wizard’s saved copies. You’ll need both files and a separate management token for [CLI maintenance](./maintenance.md#browser-installations) or [updates from CI](./ci.md#existing-platform).
+
+## Void CLI
+
+Run [`void platform install --plan`](./cli.md#install-the-cli-and-preview) to see which credentials your configuration needs. During interactive installation, the CLI opens Cloudflare’s forms and prompts for the values. Save them in a password manager. For unattended setup, use the [CI environment variables](./ci.md#ci-inputs).
 
 | Credential                             | Created by                       | Why the platform needs it                                                                |
 | -------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------- |
@@ -21,7 +43,7 @@ Keep one password-manager entry for this platform. Paste the saved values into t
 
 ## Cloudflare API Tokens {#runtime-token-permissions}
 
-Follow the installer's [token-creation links](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) to create a runtime token. Void also asks for a separate management token when it creates a zone, adds wildcard DNS, or configures Access. The links select the permissions and suggest names based on your platform's name.
+Follow the CLI’s [token-creation links](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/) to create a runtime token. Void also asks for a separate management token when it creates a zone, adds wildcard DNS, or configures Access. The links select the permissions and suggest names based on your platform's name.
 
 For a domain installation, choose the zone scope in Cloudflare's form:
 
@@ -30,11 +52,11 @@ For a domain installation, choose the zone scope in Cloudflare's form:
 
 Save the tokens in your password manager and paste them into the masked CLI prompts.
 
-Browser login can authorize workers.dev setup with the default API hostname. It also works for a domain installation with an existing proxied `*.<application domain>` record. If Void cannot read the account's Access requirements, it asks for a scoped Access token.
+The CLI’s Cloudflare browser login can authorize workers.dev setup with the default API hostname. It also works for a domain installation with an existing proxied `*.<application domain>` record. If Void cannot read the account's Access requirements, it asks for a scoped Access token.
 
 Configuring Access requires a management token, including on workers.dev. Protected apps and public apps under Default-Deny also need an ongoing app-management token, which Void stores encrypted. Under Default-Deny, the installer uses the same token to create public Access applications for the platform's own hostnames; see [Default-Deny accounts](./maintenance#default-deny). Skip zone permissions until you add a domain.
 
-Browser login does not grant AI Gateway access. Include **Account → AI Gateway → Edit** on the runtime token so Void can verify and create that resource.
+The CLI’s Cloudflare browser login does not grant AI Gateway access. Include **Account → AI Gateway → Edit** on the runtime token so Void can verify and create that resource.
 
 The management token lets your CLI install and maintain the platform. The runtime token is stored as a Worker secret so the platform can deploy apps after you close your terminal. They are separate credentials.
 
@@ -125,13 +147,13 @@ Before saving the change, the command checks that the token can reach Artifacts.
 
 `void deploy --platform void` uploads your app's static files straight to R2 instead of through the platform API. The API signs short-lived upload links for them with an R2 key pair.
 
-The installer opens the **R2 token creation** form with a token name based on your platform's display name, **Object Read & Write**, and **Apply to all buckets in this account (including newly created buckets)** preselected. Review the settings and create an account token, or a user token if your role requires it. Save its **Access Key ID** and **Secret Access Key** in your password manager, then paste both into the installer. These differ from the management and runtime API tokens. See [R2’s token instructions](https://developers.cloudflare.com/r2/api/tokens/).
+The CLI opens the **R2 token creation** form with a token name based on your platform's display name, **Object Read & Write**, and **Apply to all buckets in this account (including newly created buckets)** preselected. Review the settings and create an account token, or a user token if your role requires it. Save its **Access Key ID** and **Secret Access Key** in your password manager, then paste both into the installer. These differ from the management and runtime API tokens. See [R2’s token instructions](https://developers.cloudflare.com/r2/api/tokens/).
 
 If you create the token with the Cloudflare API instead, the Access Key ID is the token's ID and the Secret Access Key is the SHA-256 hex digest of the token value. Paste the Secret Access Key, not the token value.
 
 ## Signing and Encryption Keys {#signing-and-encryption-keys}
 
-The **JWT signing key** is the installation root key. Nothing signs with it directly. Each kind of signed value, such as a security page link, uses its own key derived from the root, and the proxy Worker gets only its derived keys in `PLATFORM_PROXY_KEY`. Login and project tokens aren't signed at all; see [Token format](/guide/platform/administration/access#token-format). The **Project encryption key** encrypts app secrets stored by your platform. An interactive install generates both and keeps them in this machine's encrypted recovery data. Lifecycle commands on this machine read them from there.
+The **JWT signing key** is the installation root key. Nothing signs with it directly. Each kind of signed value, such as a security page link, uses its own key derived from the root, and the proxy Worker gets only its derived keys in `PLATFORM_PROXY_KEY`. Login and project tokens aren't signed at all; see [Token format](/guide/platform/administration/access#token-format). The **Project encryption key** encrypts app secrets stored by your platform. An interactive CLI install generates both and keeps them in this machine's encrypted recovery data. Lifecycle commands on this machine read them from there.
 
 To keep your own copy, for example to repair the platform from CI or another machine, create both keys before installing and set `VOID_PLATFORM_JWT_SECRET` and `VOID_PLATFORM_PROJECT_SECRET_KEY`. Non-interactive installs must set both. Generate a separate key for each by running this command twice:
 

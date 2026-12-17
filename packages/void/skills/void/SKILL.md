@@ -36,8 +36,8 @@ Choose the relevant page under that docs root.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys.
   For a team platform, see `guide/self-hosted-platform.md` for the Void browser wizard.
-  In `guide/platform/installation/`, check `prerequisites.md` for either method,
-  `cli.md` for terminal or CI setup, and `maintenance.md` for recovery and upgrades.
+  In `guide/platform/installation/`, check `prerequisites.md` and `credentials.md` for either
+  method. Use `cli.md` for terminal setup, `ci.md` for automation, and `maintenance.md` for recovery.
 
 Respect the app's saved deployment destination. A Void platform requires an explicit
 `void connect <url>`. Follow the documented one-time target workflow when deploying

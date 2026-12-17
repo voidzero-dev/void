@@ -183,7 +183,9 @@ const platformSidebar = [
     items: [
       { text: 'Overview', link: '/guide/self-hosted-platform' },
       { text: 'Prerequisites', link: '/guide/platform/installation/prerequisites' },
+      { text: 'Credentials', link: '/guide/platform/installation/credentials' },
       { text: 'Void CLI', link: '/guide/platform/installation/cli' },
+      { text: 'Install from CI', link: '/guide/platform/installation/ci' },
       { text: 'First Deployment', link: '/guide/platform/installation/first-deployment' },
       { text: 'Domains and Resources', link: '/guide/platform/installation/domains' },
       { text: 'Maintenance and Recovery', link: '/guide/platform/installation/maintenance' },

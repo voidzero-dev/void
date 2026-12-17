@@ -140,8 +140,8 @@ The Void CLI can create Hyperdrive for you or use one you manage separately. For
 2. Select it in the installer and review the database and runtime user. Check the origin's host and port, or its Workers VPC service ID for a private database.
 3. Supply a database owner connection at the PostgreSQL URL prompt so Void can apply migrations.
 
-To create one first, choose **Set up a separately managed Hyperdrive** and follow the printed instructions or [Cloudflare’s setup guide](https://developers.cloudflare.com/hyperdrive/get-started/). Rerun the installer once it is ready. Void leaves its configuration under your control. For unattended setup, use the Hyperdrive variables in [Install from CI](./cli.md#install-from-ci).
+To create one first, choose **Set up a separately managed Hyperdrive** and follow the printed instructions or [Cloudflare’s setup guide](https://developers.cloudflare.com/hyperdrive/get-started/). Rerun the installer once it is ready. Void leaves its configuration under your control. For unattended setup, use the Hyperdrive variables in [Install from CI](./ci.md).
 
 ## Start installation {#install-the-cli-and-preview}
 
-Return to the [installation overview](../../self-hosted-platform.md#two-ways-to-install) to open the Void browser wizard, or [preview the installation with the CLI](./cli.md#install-the-cli-and-preview).
+Check which [credentials](./credentials.md) to prepare and save. Then open the [Void browser wizard](../../self-hosted-platform.md#two-ways-to-install) or [preview the installation with the CLI](./cli.md#install-the-cli-and-preview).
