@@ -62,7 +62,7 @@ The token is a repository credential. Keep it out of Git config, source files an
 
 ## Development {#development}
 
-The dev server and [`void/testing`](./testing.md) use Cloudflare's local Artifacts simulator, so you need no Cloudflare login. Install Git 2.32 or later. Local repositories are separate from deployed ones, and the remote is a loopback HTTP URL that works only while the dev server runs. To use deployed repositories instead, add `remote: true` to the binding.
+The dev server and [`void/testing`](./testing.md) use Cloudflare's local Artifacts simulator, so you need no Cloudflare login. Install Git 2.32 or later. Local repositories are separate from deployed ones, and the remote is a loopback HTTP URL that works only while the dev server runs. The dev server warns that the binding uses the simulator. Add `remote: false` to the binding to silence the warning, or `remote: true` to use deployed repositories instead.
 
 ## Deployment {#deployment}
 
