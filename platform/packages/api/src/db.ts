@@ -62,6 +62,7 @@ export {
   beginDeploymentCompensation,
   holdsDeploymentCompensation,
   releaseDeploymentCompensation,
+  markDeploymentCompensationRetryable,
   beginDeploymentCutover,
   getDeployment,
   deleteRollbackLease,

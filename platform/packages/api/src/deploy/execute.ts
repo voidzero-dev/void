@@ -16,8 +16,7 @@ import {
   getDeployment,
   createDeployment,
   updateDeploymentStatus,
-  beginDeploymentCompensation,
-  releaseDeploymentCompensation,
+  markDeploymentCompensationRetryable,
   updateProjectType,
   getActiveDeployment,
   listProjectSecretNames,
@@ -1127,18 +1126,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             } catch (compensationError) {
               // This recovery wrote only under the lock: the next deploy may
               // retry it at once.
-              const claim = await beginDeploymentCompensation(tx, protectedDeployment.id, [
-                'cutover',
-                'compensating',
-              ]);
-              if (claim !== null) {
-                await releaseDeploymentCompensation(
-                  tx,
-                  protectedDeployment.id,
-                  claim,
-                  'cutover recovery compensation incomplete',
-                );
-              }
+              await markDeploymentCompensationRetryable(
+                tx,
+                protectedDeployment.id,
+                'cutover recovery compensation incomplete',
+              );
               recoveryFailedDeploymentId = protectedDeployment.id;
               logger.error('precheck', 'cutover_recovery_compensation_failed', compensationError, {
                 deploymentId: protectedDeployment.id,
