@@ -238,6 +238,34 @@ export async function restoreProjectSandboxController(
   return true;
 }
 
+/**
+ * Points the project's controller back at its live deployment's image, after
+ * a deployment that moved it at upload failed, was canceled or was abandoned.
+ */
+export async function restoreLiveProjectSandboxController(
+  env: Parameters<typeof restoreProjectSandboxController>[0],
+  db: Db,
+  project: Parameters<typeof restoreProjectSandboxController>[2] &
+    Readonly<{ status: string; active_deployment_id: string | null }>,
+): Promise<void> {
+  if (project.status !== 'active' || !project.active_deployment_id) {
+    return;
+  }
+  const [active] = await db
+    .select({ id: deployments.id, manifest: deployments.manifest })
+    .from(deployments)
+    .where(
+      and(eq(deployments.id, project.active_deployment_id), eq(deployments.project_id, project.id)),
+    )
+    .limit(1);
+  if (active) {
+    await restoreProjectSandboxController(env, db, project, {
+      id: active.id,
+      manifest: active.manifest ? (JSON.parse(active.manifest) as DeployManifest) : null,
+    });
+  }
+}
+
 export async function assertManagedSandboxEntitlement(
   accountId: string,
   apiToken: string,

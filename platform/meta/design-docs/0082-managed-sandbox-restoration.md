@@ -15,7 +15,13 @@ Each deployment first got its own controller Worker, Durable Object namespace an
 
 - The first Sandbox deploy records a controller deployment on the project (`projects.sandbox_controller_deployment_id`). Later deployments bind `__VOID_SANDBOX` to that controller and record it in their manifest as `sandbox.runtime.controller`. The controller and its container application keep the names that first deployment gave them.
 - An existing project promotes its live deployment's controller instead of creating a new one, so running sandboxes and Durable Object state carry over. Older retained deployments keep their own controllers until retention evicts them, and rollback to them still works.
-- A deploy uploads the controller again only when its source digest, image, instance type or identity changes. The update keeps the Durable Object namespace and adds no migration. Running containers restart; snapshots are how state survives an image change. Rollback, and compensation after a failed deploy, point the controller back at the live deployment's image.
+- A deploy uploads the controller again only when its source digest, image, instance type or identity changes. The update keeps the Durable Object namespace and adds no migration. Running containers restart; snapshots are how state survives an image change.
+- **The image changes at upload, not at cutover.** Prerendering runs the candidate before it goes live, and its Sandboxes need its image, but one controller has one image. So from upload until the deploy finishes, the live app's Sandboxes run the candidate's image too. Every way a deploy can end without going live moves the controller back to the live deployment's image:
+  - a failed or canceled deploy, through compensation;
+  - an interrupted deploy, when recovery cleans up the candidate;
+  - an interrupted cutover or rollback, when recovery replays the committed deployment, since `replayDeploymentCutover` makes the controller match it like every other external surface;
+  - rollback itself, which points the controller at the target's image before it takes the project lock and back if it fails.
+- An ownership transfer leaves the controller bound to the previous owner until the next deploy. That deploy waits until the previous owner's runs have stopped, since their stops release slots in the previous owner's concurrency counter.
 - `SandboxControl` authorizes a controller when the live deployment, or a fresh prerender or cutover candidate, uses it. The identity props name the controller by the deployment that created it.
 - Retention, failed deploys and the cleanup sweep never delete the project's controller. Project deletion removes it, its container application and its snapshots.
 - Private previews still reject Sandbox apps, so the shared namespace never reaches one.

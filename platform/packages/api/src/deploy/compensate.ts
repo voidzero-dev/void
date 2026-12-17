@@ -24,7 +24,7 @@ import { reconcileManagedDurableObjects } from '../provisioning/durable-objects.
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
 import {
   deleteSandboxController,
-  restoreProjectSandboxController,
+  restoreLiveProjectSandboxController,
 } from '../provisioning/sandbox-controller.ts';
 import { projectRouteKey } from '../routing.ts';
 import {
@@ -176,14 +176,8 @@ export async function recoverFailedDeployment(input: {
       // Move it back to the live deployment's.
       await (async () => {
         const current = await getProject(db, projectId);
-        const active = current?.active_deployment_id
-          ? await getDeployment(db, current.active_deployment_id)
-          : null;
-        if (current?.status === 'active' && active && active.id !== deployment.id) {
-          await restoreProjectSandboxController(context.env, db, current, {
-            id: active.id,
-            manifest: active.manifest ? (JSON.parse(active.manifest) as DeployManifest) : null,
-          });
+        if (current && current.active_deployment_id !== deployment.id) {
+          await restoreLiveProjectSandboxController(context.env, db, current);
         }
       })().catch((error: unknown) =>
         logger.error('catch', 'sandbox_controller_restore_failed', error, {
