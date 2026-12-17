@@ -4,7 +4,9 @@ import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test';
-import helpPaths from '../fixtures/cli-help-paths.json' with { type: 'json' };
+import { findCliCommand } from '../../src/cli/cli-command.ts';
+import type { CliCommand } from '../../src/cli/cli-command.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 
 // Every help page and the error each command prints for bad input, from the built CLI.
 // A change to the snapshots is a change users see, so each one needs a reason.
@@ -89,13 +91,19 @@ function normalize(output: string): string {
   );
 }
 
-const leafPaths = helpPaths.filter(
-  (path) =>
-    !helpPaths.some(
-      (other) => other.length === path.length + 1 && path.every((part, i) => other[i] === part),
-    ),
-);
-const groupNames = [...new Set(helpPaths.filter((path) => path.length > 1).map(([name]) => name))];
+/** Every command's path below the root, depth first, in table order. */
+function commandPaths(command: CliCommand, path: Array<string> = []): Array<Array<string>> {
+  return Object.entries(command.subcommands ?? {}).flatMap(([name, child]) => [
+    [...path, name],
+    ...commandPaths(child, [...path, name]),
+  ]);
+}
+
+const helpPaths = commandPaths(voidCommand).filter(([name]) => name !== 'help');
+const leafPaths = helpPaths.filter((path) => !findCliCommand(voidCommand, path)?.subcommands);
+const groupNames = Object.entries(voidCommand.subcommands ?? {})
+  .filter(([, command]) => command.subcommands)
+  .map(([name]) => name);
 
 /** Inputs each parser refuses for its own reasons: missing values, bad choices, repeats. */
 const specificErrors: Array<Array<string>> = [

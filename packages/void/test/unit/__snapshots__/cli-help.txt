@@ -250,28 +250,6 @@
 ╰──────────────────────────────────────────────────────────────────────────────╯
 https://void.cloud
 
-=== void help connect (exit 0)
---- stdout
-╭─void connect─────────────────────────────────────────────────────────────────╮
-│                                                                              │
-│  Connect this project to Cloudflare or an existing Void platform. Platform   │
-│  hostnames default to HTTPS.                                                 │
-│                                                                              │
-│  Usage                                                                       │
-│    void connect [url] [--platform <cloudflare|void>] [--no-login]            │
-│                                                                              │
-│  Options                                                                     │
-│  --platform <cloudflare|void>       Choose the deployment destination        │
-│  --no-login                         Save a Void connection without           │
-│  authenticating                                                              │
-│                                                                              │
-│  Examples                                                                    │
-│  void connect                       Choose a destination and sign in         │
-│  void connect platform.example.com  Join a Void platform                     │
-│  void connect --platform cloudflare Sign in and select a Cloudflare account  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
 === void help init (exit 0)
 --- stdout
 ╭─void init────────────────────────────────────────────────────────────────────╮
@@ -320,6 +298,46 @@ https://void.cloud
 │  void migrate                       Update project configuration   │
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
+
+=== void help info (exit 0)
+--- stdout
+╭─void info────────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Inspect persistent resource names in this project without deploying.        │
+│                                                                              │
+│  Usage                                                                       │
+│    void info [--json]                                                        │
+│                                                                              │
+│  Options                                                                     │
+│  --json                             Write structured JSON to stdout          │
+│                                                                              │
+│  Examples                                                                    │
+│  void info                          Find names to preserve before moving     │
+│  persistent definitions                                                      │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help connect (exit 0)
+--- stdout
+╭─void connect─────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Connect this project to Cloudflare or an existing Void platform. Platform   │
+│  hostnames default to HTTPS.                                                 │
+│                                                                              │
+│  Usage                                                                       │
+│    void connect [url] [--platform <cloudflare|void>] [--no-login]            │
+│                                                                              │
+│  Options                                                                     │
+│  --platform <cloudflare|void>       Choose the deployment destination        │
+│  --no-login                         Save a Void connection without           │
+│  authenticating                                                              │
+│                                                                              │
+│  Examples                                                                    │
+│  void connect                       Choose a destination and sign in         │
+│  void connect platform.example.com  Join a Void platform                     │
+│  void connect --platform cloudflare Sign in and select a Cloudflare account  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help deploy (exit 0)
 --- stdout
@@ -511,60 +529,6 @@ https://void.cloud
 │    void account token            │
 │                                  │
 ╰──────────────────────────────────╯
-
-=== void help cloudflare (exit 0)
---- stdout
-╭─void cloudflare──────────────────────────────────────────────────────────────╮
-│                                                                              │
-│  Manage Cloudflare authentication used by Void.                              │
-│                                                                              │
-│  Usage                                                                       │
-│    void cloudflare <command>                                                 │
-│                                                                              │
-│  Commands                                                                    │
-│  login                              Sign in or switch users with browser     │
-│  OAuth                                                                       │
-│  status                             Show identity, authentication, and the   │
-│  deployment account                                                          │
-│  logout                             Remove the local browser session         │
-│                                                                              │
-│  Run `void help cloudflare <command>` for command-specific help.             │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help cloudflare login (exit 0)
---- stdout
-╭─void cloudflare login──────────────────────────────────────────╮
-│                                                                │
-│  Sign in again or switch Cloudflare users with browser OAuth.  │
-│                                                                │
-│  Usage                                                         │
-│    void cloudflare login                                       │
-│                                                                │
-╰────────────────────────────────────────────────────────────────╯
-
-=== void help cloudflare status (exit 0)
---- stdout
-╭─void cloudflare status───────────────────────────────────────────────────────╮
-│                                                                              │
-│  Show Cloudflare identity, authentication, accessible accounts, and the      │
-│  pinned deployment account.                                                  │
-│                                                                              │
-│  Usage                                                                       │
-│    void cloudflare status                                                    │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help cloudflare logout (exit 0)
---- stdout
-╭─void cloudflare logout───────────────╮
-│                                      │
-│  Remove the local browser session.   │
-│                                      │
-│  Usage                               │
-│    void cloudflare logout            │
-│                                      │
-╰──────────────────────────────────────╯
 
 === void help platform (exit 0)
 --- stdout
@@ -3366,224 +3330,6 @@ https://void.cloud
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
-=== void help platform config plans (exit 0)
---- stdout
-╭─void platform config plans───────────────────────────────────────────────────╮
-│                                                                              │
-│  Manage plans and limits. Without a command, opens interactive               │
-│  configuration.                                                              │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans [--connection <slug-or-url>] [--json]          │
-│    void platform config plans [command]                                      │
-│                                                                              │
-│  Commands                                                                    │
-│  show [id]                          Show the catalog or one plan and its     │
-│  account count                                                               │
-│  add <id>                           Copy an existing plan with a new stable  │
-│   ID                                                                         │
-│  set <id>                           Edit a plan name, limits, build size,    │
-│  AI Gateway logging default, or security scan cap                            │
-│  reset <id>                         Restore a built-in plan’s original       │
-│  limits and build size                                                       │
-│  archive <id>                       Keep current accounts while stopping     │
-│  new assignments                                                             │
-│  restore <id>                       Allow assignments to an archived plan    │
-│  again                                                                       │
-│  remove <id>                        Remove an unused plan or move its        │
-│  accounts to a replacement                                                   │
-│  default <id>                       Choose the plan new accounts receive     │
-│  sync                               Continue pending account limit and AI    │
-│  logging updates                                                             │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --json                             Print structured output                  │
-│                                                                              │
-│  Run `void help platform config plans <command>` for command-specific help.  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans show (exit 0)
---- stdout
-╭─void platform config plans show──────────────────────────────────────────────╮
-│                                                                              │
-│  Show the catalog or one plan and its account count.                         │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans show [id] [--connection <slug-or-url>]         │
-│  [--json]                                                                    │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans add (exit 0)
---- stdout
-╭─void platform config plans add───────────────────────────────────────────────╮
-│                                                                              │
-│  Copy an existing plan with a new stable ID.                                 │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans add <id> [options]                             │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --copy <id>                        Copy this plan when adding a new one     │
-│  --name <name>                      Set the display name when adding or      │
-│  editing                                                                     │
-│  --file <path>                      Read plan settings, partial limits,      │
-│  aiLogging, and securityCap from JSON                                        │
-│  --security-cap <usd|none|inherit>  Monthly security scan cap for each       │
-│  project on the plan (inherit = policy default)                              │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-│  Examples                                                                    │
-│  void platform config plans add team --copy pro --name Team Add a plan       │
-│  copied from pro                                                             │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans set (exit 0)
---- stdout
-╭─void platform config plans set───────────────────────────────────────────────╮
-│                                                                              │
-│  Edit a plan name, limits, build size, AI Gateway logging default, or        │
-│  security scan cap.                                                          │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans set <id> [options]                             │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --name <name>                      Set the display name when adding or      │
-│  editing                                                                     │
-│  --file <path>                      Read plan settings, partial limits,      │
-│  aiLogging, and securityCap from JSON                                        │
-│  --security-cap <usd|none|inherit>  Monthly security scan cap for each       │
-│  project on the plan (inherit = policy default)                              │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans reset (exit 0)
---- stdout
-╭─void platform config plans reset─────────────────────────────────────────────╮
-│                                                                              │
-│  Restore a built-in plan’s original limits and build size.                   │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans reset <id> [options]                           │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans archive (exit 0)
---- stdout
-╭─void platform config plans archive───────────────────────────────────────────╮
-│                                                                              │
-│  Keep current accounts while stopping new assignments.                       │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans archive <id> [options]                         │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans restore (exit 0)
---- stdout
-╭─void platform config plans restore───────────────────────────────────────────╮
-│                                                                              │
-│  Allow assignments to an archived plan again.                                │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans restore <id> [options]                         │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans remove (exit 0)
---- stdout
-╭─void platform config plans remove────────────────────────────────────────────╮
-│                                                                              │
-│  Remove an unused plan or move its accounts to a replacement.                │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans remove <id> [options]                          │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --replacement <id>                 Move accounts and any default before     │
-│  removing a plan                                                             │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans default (exit 0)
---- stdout
-╭─void platform config plans default───────────────────────────────────────────╮
-│                                                                              │
-│  Choose the plan new accounts receive.                                       │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans default <id> [options]                         │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help platform config plans sync (exit 0)
---- stdout
-╭─void platform config plans sync──────────────────────────────────────────────╮
-│                                                                              │
-│  Continue pending account limit and AI logging updates.                      │
-│                                                                              │
-│  Usage                                                                       │
-│    void platform config plans sync [options]                                 │
-│                                                                              │
-│  Options                                                                     │
-│  --connection <slug-or-url>         Select a registered platform             │
-│  --plan                             Preview the change and affected          │
-│  accounts                                                                    │
-│  --yes                              Apply without prompting                  │
-│  --json                             Print structured output                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
 === void help platform config auth (exit 0)
 --- stdout
 ╭─void platform config auth────────────────────────────────────────────────────╮
@@ -3926,45 +3672,221 @@ https://void.cloud
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
-=== void help platform domain (exit 0)
+=== void help platform config plans (exit 0)
 --- stdout
-╭─void platform domain─────────────────────────────────────────────────────────╮
+╭─void platform config plans───────────────────────────────────────────────────╮
 │                                                                              │
-│  Add an application domain while keeping existing workers.dev URLs. Without  │
-│   a command, asks for the domain.                                            │
+│  Manage plans and limits. Without a command, opens interactive               │
+│  configuration.                                                              │
 │                                                                              │
 │  Usage                                                                       │
-│    void platform domain                                                      │
-│    void platform domain [command]                                            │
+│    void platform config plans [--connection <slug-or-url>] [--json]          │
+│    void platform config plans [command]                                      │
 │                                                                              │
 │  Commands                                                                    │
-│  set <domain>                       Add an application domain to a test      │
-│  platform                                                                    │
+│  show [id]                          Show the catalog or one plan and its     │
+│  account count                                                               │
+│  add <id>                           Copy an existing plan with a new stable  │
+│   ID                                                                         │
+│  set <id>                           Edit a plan name, limits, build size,    │
+│  AI Gateway logging default, or security scan cap                            │
+│  reset <id>                         Restore a built-in plan’s original       │
+│  limits and build size                                                       │
+│  archive <id>                       Keep current accounts while stopping     │
+│  new assignments                                                             │
+│  restore <id>                       Allow assignments to an archived plan    │
+│  again                                                                       │
+│  remove <id>                        Remove an unused plan or move its        │
+│  accounts to a replacement                                                   │
+│  default <id>                       Choose the plan new accounts receive     │
+│  sync                               Continue pending account limit and AI    │
+│  logging updates                                                             │
 │                                                                              │
-│  Run `void help platform domain <command>` for command-specific help.        │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --json                             Print structured output                  │
+│                                                                              │
+│  Run `void help platform config plans <command>` for command-specific help.  │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
-=== void help platform domain set (exit 0)
+=== void help platform config plans show (exit 0)
 --- stdout
-╭─void platform domain set─────────────────────────────────────────────────────╮
+╭─void platform config plans show──────────────────────────────────────────────╮
 │                                                                              │
-│  Set up DNS and verify HTTPS before making an application domain canonical.  │
-│   Rerun to resume.                                                           │
+│  Show the catalog or one plan and its account count.                         │
 │                                                                              │
 │  Usage                                                                       │
-│    void platform domain set <domain> [options]                               │
+│    void platform config plans show [id] [--connection <slug-or-url>]         │
+│  [--json]                                                                    │
 │                                                                              │
 │  Options                                                                     │
-│  --installation <id>                Choose an installed platform; otherwise  │
-│   select interactively                                                       │
-│  --zone <domain>                    Containing Cloudflare zone; detected     │
-│  when it already exists                                                      │
-│  --dedicated-zone                   Add catch-all routes for a zone          │
-│  dedicated to this platform                                                  │
-│  --plan                             Preview without making changes           │
-│  --yes                              Apply without an interactive             │
-│  confirmation                                                                │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --json                             Print structured output                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans add (exit 0)
+--- stdout
+╭─void platform config plans add───────────────────────────────────────────────╮
+│                                                                              │
+│  Copy an existing plan with a new stable ID.                                 │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans add <id> [options]                             │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --copy <id>                        Copy this plan when adding a new one     │
+│  --name <name>                      Set the display name when adding or      │
+│  editing                                                                     │
+│  --file <path>                      Read plan settings, partial limits,      │
+│  aiLogging, and securityCap from JSON                                        │
+│  --security-cap <usd|none|inherit>  Monthly security scan cap for each       │
+│  project on the plan (inherit = policy default)                              │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
+│                                                                              │
+│  Examples                                                                    │
+│  void platform config plans add team --copy pro --name Team Add a plan       │
+│  copied from pro                                                             │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans set (exit 0)
+--- stdout
+╭─void platform config plans set───────────────────────────────────────────────╮
+│                                                                              │
+│  Edit a plan name, limits, build size, AI Gateway logging default, or        │
+│  security scan cap.                                                          │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans set <id> [options]                             │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --name <name>                      Set the display name when adding or      │
+│  editing                                                                     │
+│  --file <path>                      Read plan settings, partial limits,      │
+│  aiLogging, and securityCap from JSON                                        │
+│  --security-cap <usd|none|inherit>  Monthly security scan cap for each       │
+│  project on the plan (inherit = policy default)                              │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans reset (exit 0)
+--- stdout
+╭─void platform config plans reset─────────────────────────────────────────────╮
+│                                                                              │
+│  Restore a built-in plan’s original limits and build size.                   │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans reset <id> [options]                           │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans archive (exit 0)
+--- stdout
+╭─void platform config plans archive───────────────────────────────────────────╮
+│                                                                              │
+│  Keep current accounts while stopping new assignments.                       │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans archive <id> [options]                         │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans restore (exit 0)
+--- stdout
+╭─void platform config plans restore───────────────────────────────────────────╮
+│                                                                              │
+│  Allow assignments to an archived plan again.                                │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans restore <id> [options]                         │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans remove (exit 0)
+--- stdout
+╭─void platform config plans remove────────────────────────────────────────────╮
+│                                                                              │
+│  Remove an unused plan or move its accounts to a replacement.                │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans remove <id> [options]                          │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --replacement <id>                 Move accounts and any default before     │
+│  removing a plan                                                             │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans default (exit 0)
+--- stdout
+╭─void platform config plans default───────────────────────────────────────────╮
+│                                                                              │
+│  Choose the plan new accounts receive.                                       │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans default <id> [options]                         │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform config plans sync (exit 0)
+--- stdout
+╭─void platform config plans sync──────────────────────────────────────────────╮
+│                                                                              │
+│  Continue pending account limit and AI logging updates.                      │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform config plans sync [options]                                 │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --plan                             Preview the change and affected          │
+│  accounts                                                                    │
+│  --yes                              Apply without prompting                  │
+│  --json                             Print structured output                  │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -4015,6 +3937,48 @@ https://void.cloud
 │  --account <id>                     Cloudflare account id                    │
 │  --installation <id-or-name>        Recover only one installation from a     │
 │  shared account                                                              │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform domain (exit 0)
+--- stdout
+╭─void platform domain─────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Add an application domain while keeping existing workers.dev URLs. Without  │
+│   a command, asks for the domain.                                            │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform domain                                                      │
+│    void platform domain [command]                                            │
+│                                                                              │
+│  Commands                                                                    │
+│  set <domain>                       Add an application domain to a test      │
+│  platform                                                                    │
+│                                                                              │
+│  Run `void help platform domain <command>` for command-specific help.        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help platform domain set (exit 0)
+--- stdout
+╭─void platform domain set─────────────────────────────────────────────────────╮
+│                                                                              │
+│  Set up DNS and verify HTTPS before making an application domain canonical.  │
+│   Rerun to resume.                                                           │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform domain set <domain> [options]                               │
+│                                                                              │
+│  Options                                                                     │
+│  --installation <id>                Choose an installed platform; otherwise  │
+│   select interactively                                                       │
+│  --zone <domain>                    Containing Cloudflare zone; detected     │
+│  when it already exists                                                      │
+│  --dedicated-zone                   Add catch-all routes for a zone          │
+│  dedicated to this platform                                                  │
+│  --plan                             Preview without making changes           │
+│  --yes                              Apply without an interactive             │
+│  confirmation                                                                │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -4232,6 +4196,60 @@ https://void.cloud
 │  PostgreSQL                                                                  │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help cloudflare (exit 0)
+--- stdout
+╭─void cloudflare──────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Manage Cloudflare authentication used by Void.                              │
+│                                                                              │
+│  Usage                                                                       │
+│    void cloudflare <command>                                                 │
+│                                                                              │
+│  Commands                                                                    │
+│  login                              Sign in or switch users with browser     │
+│  OAuth                                                                       │
+│  status                             Show identity, authentication, and the   │
+│  deployment account                                                          │
+│  logout                             Remove the local browser session         │
+│                                                                              │
+│  Run `void help cloudflare <command>` for command-specific help.             │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help cloudflare login (exit 0)
+--- stdout
+╭─void cloudflare login──────────────────────────────────────────╮
+│                                                                │
+│  Sign in again or switch Cloudflare users with browser OAuth.  │
+│                                                                │
+│  Usage                                                         │
+│    void cloudflare login                                       │
+│                                                                │
+╰────────────────────────────────────────────────────────────────╯
+
+=== void help cloudflare status (exit 0)
+--- stdout
+╭─void cloudflare status───────────────────────────────────────────────────────╮
+│                                                                              │
+│  Show Cloudflare identity, authentication, accessible accounts, and the      │
+│  pinned deployment account.                                                  │
+│                                                                              │
+│  Usage                                                                       │
+│    void cloudflare status                                                    │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help cloudflare logout (exit 0)
+--- stdout
+╭─void cloudflare logout───────────────╮
+│                                      │
+│  Remove the local browser session.   │
+│                                      │
+│  Usage                               │
+│    void cloudflare logout            │
+│                                      │
+╰──────────────────────────────────────╯
 
 === void help project (exit 0)
 --- stdout
@@ -5158,38 +5176,6 @@ https://void.cloud
 │                                                            │
 ╰────────────────────────────────────────────────────────────╯
 
-=== void help flags (exit 0)
---- stdout
-╭─void flags───────────────────────────────────────────────────────────────────╮
-│                                                                              │
-│  Manage feature flags on the saved deployment destination.                   │
-│                                                                              │
-│  Usage                                                                       │
-│    void flags <command>                                                      │
-│                                                                              │
-│  Commands                                                                    │
-│  set <key> <value>                  Set a boolean, string, number, or JSON   │
-│  flag default                                                                │
-│                                                                              │
-│  Run `void help flags <command>` for command-specific help.                  │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
-=== void help flags set (exit 0)
---- stdout
-╭─void flags set───────────────────────────────────────────────────────────────╮
-│                                                                              │
-│  Set a boolean, string, number, or JSON flag default.                        │
-│                                                                              │
-│  Usage                                                                       │
-│    void flags set <key> <value> [--replace-definition]                       │
-│                                                                              │
-│  Options                                                                     │
-│  --replace-definition               Add a missing variation by replacing     │
-│  the full flag. Concurrent edits can be overwritten.                         │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
 === void help secret (exit 0)
 --- stdout
 ╭─void secret──────────────────────────────────────────────────────────╮
@@ -5264,6 +5250,38 @@ https://void.cloud
 │  --project <name>                   Project name override                    │
 │  --yes                              Skip confirmation (required in CI and    │
 │  non-interactive shells)                                                     │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help flags (exit 0)
+--- stdout
+╭─void flags───────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Manage feature flags on the saved deployment destination.                   │
+│                                                                              │
+│  Usage                                                                       │
+│    void flags <command>                                                      │
+│                                                                              │
+│  Commands                                                                    │
+│  set <key> <value>                  Set a boolean, string, number, or JSON   │
+│  flag default                                                                │
+│                                                                              │
+│  Run `void help flags <command>` for command-specific help.                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help flags set (exit 0)
+--- stdout
+╭─void flags set───────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Set a boolean, string, number, or JSON flag default.                        │
+│                                                                              │
+│  Usage                                                                       │
+│    void flags set <key> <value> [--replace-definition]                       │
+│                                                                              │
+│  Options                                                                     │
+│  --replace-definition               Add a missing variation by replacing     │
+│  the full flag. Concurrent edits can be overwritten.                         │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
@@ -5534,20 +5552,6 @@ https://void.cloud
 │                                                            │
 ╰────────────────────────────────────────────────────────────╯
 
-=== void help email domain rotate-secret (exit 0)
---- stdout
-╭─void email domain rotate-secret──────────────────────────────────────────────╮
-│                                                                              │
-│  Rotate the shared zone ingress secret and verify the deployed generation.   │
-│                                                                              │
-│  Usage                                                                       │
-│    void email domain rotate-secret <domain> [--project <name>]               │
-│                                                                              │
-│  Options                                                                     │
-│  --project <name>                   Project name override                    │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
-
 === void help email domain sync (exit 0)
 --- stdout
 ╭─void email domain sync─────────────────────────────────────╮
@@ -5561,6 +5565,20 @@ https://void.cloud
 │  --project <name>                   Project name override  │
 │                                                            │
 ╰────────────────────────────────────────────────────────────╯
+
+=== void help email domain rotate-secret (exit 0)
+--- stdout
+╭─void email domain rotate-secret──────────────────────────────────────────────╮
+│                                                                              │
+│  Rotate the shared zone ingress secret and verify the deployed generation.   │
+│                                                                              │
+│  Usage                                                                       │
+│    void email domain rotate-secret <domain> [--project <name>]               │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help email domain remove (exit 0)
 --- stdout
@@ -5660,28 +5678,6 @@ https://void.cloud
 │                                        │
 ╰────────────────────────────────────────╯
 
-=== void help github link (exit 0)
---- stdout
-╭─void github link─────────────────────╮
-│                                      │
-│  Link your GitHub account to Void.   │
-│                                      │
-│  Usage                               │
-│    void github link                  │
-│                                      │
-╰──────────────────────────────────────╯
-
-=== void help github join (exit 0)
---- stdout
-╭─void github join─────────────────────────────────────────────╮
-│                                                              │
-│  Join your organization's shared GitHub App installations.   │
-│                                                              │
-│  Usage                                                       │
-│    void github join                                          │
-│                                                              │
-╰──────────────────────────────────────────────────────────────╯
-
 === void help github connect (exit 0)
 --- stdout
 ╭─void github connect──────────────────────────────────────────────────────────╮
@@ -5776,6 +5772,28 @@ https://void.cloud
 │  confirmation                                                                │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help github link (exit 0)
+--- stdout
+╭─void github link─────────────────────╮
+│                                      │
+│  Link your GitHub account to Void.   │
+│                                      │
+│  Usage                               │
+│    void github link                  │
+│                                      │
+╰──────────────────────────────────────╯
+
+=== void help github join (exit 0)
+--- stdout
+╭─void github join─────────────────────────────────────────────╮
+│                                                              │
+│  Join your organization's shared GitHub App installations.   │
+│                                                              │
+│  Usage                                                       │
+│    void github join                                          │
+│                                                              │
+╰──────────────────────────────────────────────────────────────╯
 
 === void help build (exit 0)
 --- stdout
@@ -6232,24 +6250,6 @@ https://void.cloud
 │    void gen queue <name>           │
 │                                    │
 ╰────────────────────────────────────╯
-
-=== void help info (exit 0)
---- stdout
-╭─void info────────────────────────────────────────────────────────────────────╮
-│                                                                              │
-│  Inspect persistent resource names in this project without deploying.        │
-│                                                                              │
-│  Usage                                                                       │
-│    void info [--json]                                                        │
-│                                                                              │
-│  Options                                                                     │
-│  --json                             Write structured JSON to stdout          │
-│                                                                              │
-│  Examples                                                                    │
-│  void info                          Find names to preserve before moving     │
-│  persistent definitions                                                      │
-│                                                                              │
-╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help prepare (exit 0)
 --- stdout
