@@ -1,4 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
+import {
+  apiPath,
+  CloudflareApiError,
+  cloudflareBearerAuth,
+  createCloudflareApi,
+} from '@void/deploy-cloudflare/api';
+import type {
+  CloudflareApi,
+  CloudflareApiMethod,
+  CloudflareApiQuery,
+  CloudflareApiRequestInit,
+  CloudflarePaginationInit,
+} from '@void/deploy-cloudflare/api';
 import { formatUrl } from './output.ts';
 import {
   describePlatformCredential,
@@ -14,20 +27,13 @@ import { resolvePinnedApiBaseUrl } from './provision.ts';
 // oxlint-disable-next-line quality/no-unknown-returns -- Endpoint-specific readers validate the fields they need.
 export type ReadCloudflare = (path: string) => Promise<unknown>;
 
-type CloudflareEnvelope<T> = Readonly<{
-  errors?: ReadonlyArray<{ code?: number; message?: string }>;
-  result?: T;
-  result_info?: {
-    cursor?: string;
-    page?: number;
-    per_page?: number;
-    total_pages?: number;
-  };
-  success?: boolean;
-}>;
-
-export class PlatformCloudflareApiError extends Error {
-  readonly status: number;
+/**
+ * A Cloudflare API error the installer can show as is: the message names the
+ * provider's codes, the status and the request, and on 401 or 403 the
+ * credential Cloudflare rejected. The codes and messages stay on the error.
+ */
+export class PlatformCloudflareApiError extends CloudflareApiError {
+  /** The path the client requested, without its query string. */
   readonly requestPath?: string;
   /** The credential Cloudflare rejected, when the client knows it. */
   readonly credential?: PlatformCredentialLabel;
@@ -37,10 +43,17 @@ export class PlatformCloudflareApiError extends Error {
     status: number,
     requestPath?: string,
     credential?: PlatformCredentialLabel,
+    /** The core client's error, whose codes and messages this one keeps. */
+    response?: CloudflareApiError,
   ) {
-    super(message);
+    super(message, {
+      status,
+      codes: response?.codes,
+      messages: response?.messages,
+      request: response?.request,
+      retryAfterMs: response?.retryAfterMs,
+    });
     this.name = 'PlatformCloudflareApiError';
-    this.status = status;
     this.requestPath = requestPath;
     if (credential) {
       this.credential = credential;
@@ -52,7 +65,7 @@ export class PlatformCloudflarePrerequisiteError extends PlatformCloudflareApiEr
   override readonly cause: PlatformCloudflareApiError;
 
   constructor(message: string, cause: PlatformCloudflareApiError) {
-    super(message, cause.status, cause.requestPath);
+    super(message, cause.status, cause.requestPath, undefined, cause);
     this.name = 'PlatformCloudflarePrerequisiteError';
     this.cause = cause;
   }
@@ -266,9 +279,7 @@ export async function verifyPlatformRuntimeTokenPermissions(
   // before project deletion and transfers need it.
   if (input.artifacts) {
     await check('Account → Artifacts → Write', () =>
-      client.request(
-        `/accounts/${encodeURIComponent(input.accountId)}/artifacts/namespaces?limit=1`,
-      ),
+      client.request(`${apiPath`/accounts/${input.accountId}/artifacts/namespaces`}?limit=1`),
     );
   }
 
@@ -291,14 +302,14 @@ export async function verifyPlatformRuntimeTokenPermissions(
     const zoneId = input.zoneId;
     const probeUrl = `https://${input.applicationDomain}/.well-known/void/runtime-token-preflight-${randomUUID()}`;
     await check('Zone → Cache Purge → Purge', () =>
-      client.request(`/zones/${encodeURIComponent(zoneId)}/purge_cache`, {
+      client.request(apiPath`/zones/${zoneId}/purge_cache`, {
         body: JSON.stringify({ files: [probeUrl] }),
         method: 'POST',
       }),
     );
     if (input.customDomains) {
       await check('Zone → SSL and Certificates → Edit', () =>
-        client.request(`/zones/${encodeURIComponent(zoneId)}/custom_hostnames?per_page=1`),
+        client.request(`${apiPath`/zones/${zoneId}/custom_hostnames`}?per_page=1`),
       );
     }
   }
@@ -329,14 +340,14 @@ export async function verifyPlatformRuntimeTokenEmailPermissions(
     savedToken?: boolean;
   },
 ): Promise<void> {
-  const zone = `/zones/${encodeURIComponent(input.zoneId)}`;
+  const zone = apiPath`/zones/${input.zoneId}`;
   const probes = [
     ['Zone → Zone → Read', zone],
     ['Zone → Zone Settings → Edit', `${zone}/email/routing`],
     ['Zone → Email Routing Rules → Edit', `${zone}/email/routing/rules?per_page=5`],
     [
       'Account → Email Routing Addresses → Edit',
-      `/accounts/${encodeURIComponent(input.accountId)}/email/routing/addresses?per_page=5`,
+      `${apiPath`/accounts/${input.accountId}/email/routing/addresses`}?per_page=5`,
     ],
   ] as const;
   const denials: Array<PlatformCredentialDenial> = [];
@@ -392,9 +403,28 @@ function runtimeTokenPreflightError(
   return new Error(`platform: ${message}`, { cause });
 }
 
+/** The installer waits on an operator, so it gives each request less time than Cloudflare's own deadline. */
+const PLATFORM_CLOUDFLARE_DEADLINE_MS = 30_000;
+
+/** A request sent through {@link PlatformCloudflareClient.request}. */
+export type PlatformCloudflareRequestInit = Readonly<{
+  method?: CloudflareApiMethod;
+  /** A string is sent as JSON unless `headers` name another content type. */
+  body?: string | FormData;
+  headers?: HeadersInit;
+  signal?: AbortSignal;
+}>;
+
+/**
+ * The installer's Cloudflare API, on the shared client. Reads are retried after
+ * a 5xx or a dropped connection and every request after a 429. Failures become
+ * {@link PlatformCloudflareApiError}s that name the request and, on 401 or 403,
+ * the credential.
+ */
 export class PlatformCloudflareClient {
   readonly apiBaseUrl: string;
-  readonly #fetcher: typeof fetch;
+  readonly #api: CloudflareApi;
+  readonly #fetcher?: typeof fetch;
   readonly #token: string;
   readonly #aiGatewayClient?: PlatformCloudflareClient;
   readonly #credential?: PlatformCredentialLabel;
@@ -421,8 +451,15 @@ export class PlatformCloudflareClient {
     }
     this.#token = token;
     this.apiBaseUrl = (options?.apiBase ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, '');
-    this.#fetcher = options?.fetcher ?? fetch;
+    this.#fetcher = options?.fetcher;
     this.#credential = options?.credential;
+    this.#api = createCloudflareApi({
+      auth: cloudflareBearerAuth(token),
+      baseUrl: this.apiBaseUrl,
+      deadlineMs: PLATFORM_CLOUDFLARE_DEADLINE_MS,
+      headers: { accept: 'application/json' },
+      ...(options?.fetcher ? { fetch: options.fetcher } : {}),
+    });
     if (options?.aiGatewayToken) {
       const aiGatewayCredential = options.aiGatewayCredential ?? { role: 'runtime' };
       this.#aiGatewayClient = new PlatformCloudflareClient(options.aiGatewayToken, {
@@ -450,87 +487,116 @@ export class PlatformCloudflareClient {
     });
   }
 
-  async request<T>(path: string, init?: RequestInit): Promise<T> {
-    return (await this.#requestEnvelope<T>(path, init)).result;
+  /** Send a request and return the envelope's `result`. A query string in `path` is kept. */
+  request<T>(path: string, init: PlatformCloudflareRequestInit = {}): Promise<T> {
+    const headers = Object.fromEntries(new Headers(init.headers));
+    return this.#request<T>(init.method ?? 'GET', path, {
+      headers,
+      ...(typeof init.body === 'string'
+        ? {
+            rawBody: {
+              body: init.body,
+              contentType: headers['content-type'] ?? 'application/json',
+            },
+          }
+        : init.body
+          ? { form: init.body }
+          : {}),
+      ...(init.signal ? { signal: init.signal } : {}),
+    });
   }
 
-  async #requestEnvelope<T>(
+  #request<T>(
+    method: CloudflareApiMethod,
     path: string,
-    init?: RequestInit,
-  ): Promise<{ result: T; resultInfo: CloudflareEnvelope<T>['result_info'] }> {
-    const headers = new Headers(init?.headers);
-    if (!headers.has('Accept')) {
-      headers.set('Accept', 'application/json');
+    init?: CloudflareApiRequestInit,
+  ): Promise<T> {
+    return this.#platformErrors(method, path, () => this.#api.request<T>(method, path, init));
+  }
+
+  #paginate<T>(path: string, init: CloudflarePaginationInit): Promise<Array<T>> {
+    return this.#platformErrors('GET', path, () => this.#api.paginate<T>(path, init));
+  }
+
+  /** One page of a cursor-paged list; the caller decides when to stop. */
+  async #listPage<T>(
+    path: string,
+    query: CloudflareApiQuery,
+  ): Promise<{ items: ReadonlyArray<T>; cursor: string }> {
+    const envelope = await this.#platformErrors('GET', path, () =>
+      this.#api.requestEnvelope<ReadonlyArray<T>>('GET', path, { query }),
+    );
+    if (!Array.isArray(envelope.result)) {
+      throw new Error(`platform: Cloudflare returned a list that is not an array for ${path}.`);
     }
-    if (!headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${this.#token}`);
-    }
-    // FormData sets its own multipart boundary.
-    if (typeof init?.body === 'string' && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    const response = await this.#fetcher(`${this.apiBaseUrl}${path}`, {
-      ...init,
-      headers,
-      signal: init?.signal ?? AbortSignal.timeout(30_000),
-      redirect: 'manual',
-    });
-    let envelope: CloudflareEnvelope<T>;
+    return { items: envelope.result, cursor: envelope.result_info?.cursor ?? '' };
+  }
+
+  async #platformErrors<T>(
+    method: CloudflareApiMethod,
+    path: string,
+    send: () => Promise<T>,
+  ): Promise<T> {
     try {
-      envelope = await response.json<CloudflareEnvelope<T>>();
-    } catch {
-      throw new PlatformCloudflareApiError(
-        `Cloudflare returned a non-JSON response (HTTP ${response.status}).`,
-        response.status,
-        path.split('?')[0],
-      );
+      return await send();
+    } catch (error) {
+      throw error instanceof CloudflareApiError ? this.#apiError(error, method, path) : error;
     }
-    if (!response.ok || envelope.success !== true || envelope.result === undefined) {
-      const details = cloudflareErrorDetails(envelope, response.status);
-      const requestPath = path.split('?')[0];
-      const error = this.#apiError(
-        `Cloudflare API error: ${details} (HTTP ${response.status}; ${init?.method ?? 'GET'} ${requestPath}).`,
-        response.status,
-        requestPath,
-      );
-      const prerequisite = cloudflarePrerequisiteHelp(envelope, response.status, requestPath);
-      if (prerequisite) {
-        throw new PlatformCloudflarePrerequisiteError(prerequisite, error);
-      }
-      throw error;
-    }
-    return { result: envelope.result, resultInfo: envelope.result_info };
   }
 
   /**
-   * An API error that, on 401 or 403, names the credential Cloudflare
-   * rejected and how to fix it. The error keeps its class, status and path:
-   * callers decide on those.
+   * The installer's error for a failed request. On 401 or 403 it names the
+   * credential Cloudflare rejected and how to fix it; a missing account
+   * prerequisite gets its own guidance. Callers decide on the status and path.
    */
-  #apiError(message: string, status: number, requestPath: string): PlatformCloudflareApiError {
+  #apiError(
+    error: CloudflareApiError,
+    method: CloudflareApiMethod,
+    path: string,
+  ): PlatformCloudflareApiError {
+    const { status } = error;
+    const requestPath = path.split('?')[0];
+    const details =
+      error.messages.length > 0
+        ? error.messages
+            .map((entry) => (entry.code ? `${entry.message} (code ${entry.code})` : entry.message))
+            .join(', ')
+        : error.message.replace(/^Cloudflare API error: /, '');
+    const message = `Cloudflare API error: ${details} (HTTP ${status}; ${method} ${requestPath}).`;
     const credential =
       this.#credential && (status === 401 || status === 403) ? this.#credential : undefined;
-    return new PlatformCloudflareApiError(
+    const labeled = new PlatformCloudflareApiError(
       credential
         ? `${message} ${platformCredentialHelp(credential, status, requestPath)}`
         : message,
       status,
       requestPath,
       credential,
+      error,
     );
+    const prerequisite = cloudflarePrerequisiteHelp(error.codes, status, requestPath);
+    return prerequisite ? new PlatformCloudflarePrerequisiteError(prerequisite, labeled) : labeled;
+  }
+
+  /** A text body that is not an envelope, such as a KV value; null when it does not exist. */
+  async #readOptionalText(path: string): Promise<string | null> {
+    try {
+      const response = await this.#platformErrors('GET', path, () =>
+        this.#api.requestResponse('GET', path),
+      );
+      return await response.text();
+    } catch (error) {
+      if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    }
   }
 
   async listAccounts(): Promise<ReadonlyArray<CloudflareAccount>> {
-    const entries: Array<{ id?: unknown; name?: unknown }> = [];
-    for (let page = 1; ; page++) {
-      const result = await this.request<ReadonlyArray<{ id?: unknown; name?: unknown }>>(
-        `/accounts?page=${page}&per_page=50`,
-      );
-      entries.push(...result);
-      if (result.length < 50) {
-        break;
-      }
-    }
+    const entries = await this.#paginate<{ id?: unknown; name?: unknown }>('/accounts', {
+      perPage: 50,
+    });
     return entries.map((entry) => ({
       id: requiredString(entry.id, 'Cloudflare account id'),
       name: requiredString(entry.name, 'Cloudflare account name'),
@@ -541,8 +607,9 @@ export class PlatformCloudflareClient {
     const setupUrl = `https://dash.cloudflare.com/${encodeURIComponent(accountId)}/workers-and-pages`;
     let result: { subdomain?: unknown } | null;
     try {
-      result = await this.request<{ subdomain?: unknown }>(
-        `/accounts/${encodeURIComponent(accountId)}/workers/subdomain`,
+      result = await this.#request<{ subdomain?: unknown } | null>(
+        'GET',
+        apiPath`/accounts/${accountId}/workers/subdomain`,
       );
     } catch (error) {
       const apiError = error instanceof PlatformCloudflareApiError ? error : undefined;
@@ -574,16 +641,10 @@ export class PlatformCloudflareClient {
     if (this.#aiGatewayClient) {
       return this.#aiGatewayClient.listAiGateways(accountId);
     }
-    const entries: Array<{ created_at?: unknown; id?: unknown }> = [];
-    for (let page = 1; ; page++) {
-      const result = await this.request<ReadonlyArray<{ created_at?: unknown; id?: unknown }>>(
-        `/accounts/${encodeURIComponent(accountId)}/ai-gateway/gateways?page=${page}&per_page=50`,
-      );
-      entries.push(...result);
-      if (result.length < 50) {
-        break;
-      }
-    }
+    const entries = await this.#paginate<{ created_at?: unknown; id?: unknown }>(
+      apiPath`/accounts/${accountId}/ai-gateway/gateways`,
+      { perPage: 50 },
+    );
     return entries.map((entry) => ({
       ...withCreatedAt(entry.created_at),
       id: requiredString(entry.id, 'AI Gateway id'),
@@ -595,18 +656,18 @@ export class PlatformCloudflareClient {
     if (this.#aiGatewayClient) {
       return this.#aiGatewayClient.createAiGateway(accountId, id);
     }
-    const result = await this.request<{ id?: unknown }>(
-      `/accounts/${encodeURIComponent(accountId)}/ai-gateway/gateways`,
+    const result = await this.#request<{ id?: unknown }>(
+      'POST',
+      apiPath`/accounts/${accountId}/ai-gateway/gateways`,
       {
-        method: 'POST',
-        body: JSON.stringify({
+        json: {
           cache_invalidate_on_update: false,
           cache_ttl: null,
           collect_logs: true,
           id,
           rate_limiting_interval: null,
           rate_limiting_limit: null,
-        }),
+        },
       },
     );
     return {
@@ -616,18 +677,17 @@ export class PlatformCloudflareClient {
   }
 
   async findZone(accountId: string, name: string): Promise<CloudflareZone | null> {
-    const result = await this.request<ReadonlyArray<Record<string, unknown>>>(
-      `/zones?account.id=${encodeURIComponent(accountId)}&name=${encodeURIComponent(name)}&per_page=50`,
-    );
+    const result = await this.#request<ReadonlyArray<Record<string, unknown>>>('GET', '/zones', {
+      query: { 'account.id': accountId, name, per_page: 50 },
+    });
     const exact = result.find((zone) => zone.name === name);
     return exact ? parseZone(exact) : null;
   }
 
   async createZone(accountId: string, name: string): Promise<CloudflareZone> {
     return parseZone(
-      await this.request<Record<string, unknown>>('/zones', {
-        method: 'POST',
-        body: JSON.stringify({ account: { id: accountId }, name, type: 'full' }),
+      await this.#request<Record<string, unknown>>('POST', '/zones', {
+        json: { account: { id: accountId }, name, type: 'full' },
       }),
     );
   }
@@ -644,22 +704,10 @@ export class PlatformCloudflareClient {
   }
 
   async listWorkerDomains(accountId: string): Promise<ReadonlyArray<CloudflareWorkerDomain>> {
-    const result: Array<Record<string, unknown>> = [];
-    const perPage = 100;
-    for (let page = 1; ; page++) {
-      const query = new URLSearchParams({ page: String(page), per_page: String(perPage) });
-      const response = await this.#requestEnvelope<ReadonlyArray<Record<string, unknown>>>(
-        `/accounts/${encodeURIComponent(accountId)}/workers/domains?${query}`,
-      );
-      result.push(...response.result);
-      const totalPages = response.resultInfo?.total_pages;
-      if (
-        (typeof totalPages === 'number' && page >= totalPages) ||
-        (totalPages === undefined && response.result.length < perPage)
-      ) {
-        break;
-      }
-    }
+    const result = await this.#paginate<Record<string, unknown>>(
+      apiPath`/accounts/${accountId}/workers/domains`,
+      { perPage: 100 },
+    );
     return result.map((entry) => ({
       hostname: requiredString(entry.hostname, 'Worker custom domain hostname'),
       id: requiredString(entry.id, 'Worker custom domain id'),
@@ -693,11 +741,11 @@ export class PlatformCloudflareClient {
       return;
     }
     try {
-      await this.request(
-        `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/domains/records`,
+      await this.#request(
+        'PUT',
+        apiPath`/accounts/${accountId}/workers/scripts/${workerName}/domains/records`,
         {
-          method: 'PUT',
-          body: JSON.stringify({
+          json: {
             override_scope: false,
             override_existing_origin: false,
             override_existing_dns_record: false,
@@ -710,7 +758,7 @@ export class PlatformCloudflareClient {
                 ? {}
                 : { previews_enabled: origin.previewsEnabled }),
             })),
-          }),
+          },
         },
       );
     } catch (error) {
@@ -734,8 +782,9 @@ export class PlatformCloudflareClient {
   }
 
   async listWorkerRoutes(zoneId: string): Promise<ReadonlyArray<CloudflareWorkerRoute>> {
-    const result = await this.request<ReadonlyArray<Record<string, unknown>>>(
-      `/zones/${encodeURIComponent(zoneId)}/workers/routes`,
+    const result = await this.#request<ReadonlyArray<Record<string, unknown>>>(
+      'GET',
+      apiPath`/zones/${zoneId}/workers/routes`,
     );
     return result.map((entry) => ({
       id: requiredString(entry.id, 'Worker route id'),
@@ -761,9 +810,8 @@ export class PlatformCloudflareClient {
     });
     for (const pattern of pending) {
       try {
-        await this.request(`/zones/${encodeURIComponent(zoneId)}/workers/routes`, {
-          body: JSON.stringify({ pattern, script: workerName }),
-          method: 'POST',
+        await this.#request('POST', apiPath`/zones/${zoneId}/workers/routes`, {
+          json: { pattern, script: workerName },
         });
       } catch (error) {
         throw new PlatformWorkerRoutesChangedError(
@@ -787,8 +835,10 @@ export class PlatformCloudflareClient {
     accountId: string,
     workerName: string,
   ): Promise<ReadonlyArray<CloudflareWorkerServiceRoute>> {
-    const result = await this.request<ReadonlyArray<Record<string, unknown>>>(
-      `/accounts/${encodeURIComponent(accountId)}/workers/services/${encodeURIComponent(workerName)}/environments/production/routes?show_zonename=true`,
+    const result = await this.#request<ReadonlyArray<Record<string, unknown>>>(
+      'GET',
+      apiPath`/accounts/${accountId}/workers/services/${workerName}/environments/production/routes`,
+      { query: { show_zonename: true } },
     );
     return result.map((entry) => ({
       pattern: requiredString(entry.pattern, 'Worker service route pattern'),
@@ -797,9 +847,10 @@ export class PlatformCloudflareClient {
   }
 
   async listDnsRecords(zoneId: string, name: string): Promise<ReadonlyArray<CloudflareDnsRecord>> {
-    const query = new URLSearchParams({ name, per_page: '100' });
-    const result = await this.request<ReadonlyArray<Record<string, unknown>>>(
-      `/zones/${encodeURIComponent(zoneId)}/dns_records?${query}`,
+    const result = await this.#request<ReadonlyArray<Record<string, unknown>>>(
+      'GET',
+      apiPath`/zones/${zoneId}/dns_records`,
+      { query: { name, per_page: 100 } },
     );
     return result.map(parseDnsRecord);
   }
@@ -827,54 +878,27 @@ export class PlatformCloudflareClient {
         (host) => typeof host === 'string' && host.toLowerCase().replace(/\.$/, '') === expected,
       );
     };
-    for (const kind of ['ssl/certificate_packs', 'custom_certificates']) {
-      for (let page = 1; page <= 200; page++) {
-        const query = new URLSearchParams({ page: String(page), per_page: '50' });
-        if (kind === 'ssl/certificate_packs') {
-          query.set('deploy', 'production');
-        }
-        const { result, resultInfo } = await this.#requestEnvelope<
-          ReadonlyArray<Record<string, unknown>>
-        >(`/zones/${encodeURIComponent(zoneId)}/${kind}?${query}`);
-        if (!Array.isArray(result)) {
-          throw new Error('platform: Cloudflare returned an invalid certificate inventory.');
-        }
-        for (const entry of result as ReadonlyArray<Record<string, unknown>>) {
-          const certificates =
-            kind === 'ssl/certificate_packs'
-              ? Array.isArray(entry.certificates)
-                ? (entry.certificates as Array<unknown>)
-                : []
-              : [entry];
-          if (certificates.some(covers)) {
-            return true;
-          }
-        }
-        if (
-          result.length === 0 ||
-          (resultInfo?.total_pages !== undefined
-            ? page >= resultInfo.total_pages
-            : result.length < 50)
-        ) {
-          break;
-        }
-        if (page === 200) {
-          throw new Error('platform: Certificate inventory is too large to verify safely.');
-        }
+    const packs = await this.#paginate<Record<string, unknown>>(
+      apiPath`/zones/${zoneId}/ssl/certificate_packs`,
+      { perPage: 50, maxPages: 200, query: { deploy: 'production' } },
+    );
+    for (const pack of packs) {
+      if (Array.isArray(pack.certificates) && pack.certificates.some(covers)) {
+        return true;
       }
     }
-    return false;
+    const custom = await this.#paginate<Record<string, unknown>>(
+      apiPath`/zones/${zoneId}/custom_certificates`,
+      { perPage: 50, maxPages: 200 },
+    );
+    return custom.some(covers);
   }
 
   async createDnsRecord(zoneId: string, name: string): Promise<CloudflareDnsRecord> {
     return parseDnsRecord(
-      await this.request<Record<string, unknown>>(
-        `/zones/${encodeURIComponent(zoneId)}/dns_records`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ content: '100::', name, proxied: true, ttl: 1, type: 'AAAA' }),
-        },
-      ),
+      await this.#request<Record<string, unknown>>('POST', apiPath`/zones/${zoneId}/dns_records`, {
+        json: { content: '100::', name, proxied: true, ttl: 1, type: 'AAAA' },
+      }),
     );
   }
 
@@ -882,17 +906,10 @@ export class PlatformCloudflareClient {
     accountId: string,
     title?: string,
   ): Promise<ReadonlyArray<CloudflareNamedResource>> {
-    const entries: Array<{ id?: unknown; title?: unknown }> = [];
-    for (let page = 1; ; page++) {
-      const query = new URLSearchParams({ page: String(page), per_page: '100' });
-      const result = await this.request<ReadonlyArray<{ id?: unknown; title?: unknown }>>(
-        `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces?${query}`,
-      );
-      entries.push(...result);
-      if (result.length < 100) {
-        break;
-      }
-    }
+    const entries = await this.#paginate<{ id?: unknown; title?: unknown }>(
+      apiPath`/accounts/${accountId}/storage/kv/namespaces`,
+      { perPage: 100 },
+    );
     const namespaces = entries.map((entry) => ({
       id: requiredString(entry.id, 'KV namespace id'),
       name: requiredString(entry.title, 'KV namespace title'),
@@ -903,9 +920,10 @@ export class PlatformCloudflareClient {
   }
 
   async createKvNamespace(accountId: string, title: string): Promise<CloudflareNamedResource> {
-    const result = await this.request<{ id?: unknown; title?: unknown }>(
-      `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces`,
-      { method: 'POST', body: JSON.stringify({ title }) },
+    const result = await this.#request<{ id?: unknown; title?: unknown }>(
+      'POST',
+      apiPath`/accounts/${accountId}/storage/kv/namespaces`,
+      { json: { title } },
     );
     return {
       id: requiredString(result.id, 'KV namespace id'),
@@ -913,20 +931,24 @@ export class PlatformCloudflareClient {
     };
   }
 
+  /** R2 pages by the last bucket name and answers a list or `{ buckets }`, so it has its own loop. */
   async listR2Buckets(accountId: string): Promise<ReadonlyArray<CloudflareNamedResource>> {
-    const buckets: Array<{ creation_date?: unknown; name?: unknown }> = [];
+    type Bucket = { creation_date?: unknown; name?: unknown };
+    const buckets: Array<Bucket> = [];
     let startAfter = '';
     for (;;) {
-      const query = new URLSearchParams({ direction: 'asc', order: 'name', per_page: '1000' });
-      if (startAfter) {
-        query.set('start_after', startAfter);
-      }
-      const result = await this.request<
-        | { buckets?: ReadonlyArray<{ creation_date?: unknown; name?: unknown }> }
-        | ReadonlyArray<{ creation_date?: unknown; name?: unknown }>
-      >(`/accounts/${encodeURIComponent(accountId)}/r2/buckets?${query}`);
+      const result = await this.#request<
+        { buckets?: ReadonlyArray<Bucket> } | ReadonlyArray<Bucket>
+      >('GET', apiPath`/accounts/${accountId}/r2/buckets`, {
+        query: {
+          direction: 'asc',
+          order: 'name',
+          per_page: 1000,
+          ...(startAfter ? { start_after: startAfter } : {}),
+        },
+      });
       const page = Array.isArray(result)
-        ? (result as ReadonlyArray<{ creation_date?: unknown; name?: unknown }>)
+        ? (result as ReadonlyArray<Bucket>)
         : 'buckets' in result
           ? (result.buckets ?? [])
           : [];
@@ -951,9 +973,10 @@ export class PlatformCloudflareClient {
   }
 
   async createR2Bucket(accountId: string, name: string): Promise<CloudflareNamedResource> {
-    const result = await this.request<{ creation_date?: unknown; name?: unknown }>(
-      `/accounts/${encodeURIComponent(accountId)}/r2/buckets`,
-      { method: 'POST', body: JSON.stringify({ name }) },
+    const result = await this.#request<{ creation_date?: unknown; name?: unknown }>(
+      'POST',
+      apiPath`/accounts/${accountId}/r2/buckets`,
+      { json: { name } },
     );
     const resultName = typeof result.name === 'string' ? result.name : name;
     const fingerprint =
@@ -977,8 +1000,10 @@ export class PlatformCloudflareClient {
     accountId: string,
     name: string,
   ): Promise<ReadonlyArray<CloudflareNamedResource>> {
-    const result = await this.request<ReadonlyArray<{ queue_id?: unknown; queue_name?: unknown }>>(
-      `/accounts/${encodeURIComponent(accountId)}/queues?name=${encodeURIComponent(name)}&per_page=100`,
+    const result = await this.#request<ReadonlyArray<{ queue_id?: unknown; queue_name?: unknown }>>(
+      'GET',
+      apiPath`/accounts/${accountId}/queues`,
+      { query: { name, per_page: 100 } },
     );
     return result.map((entry) => ({
       id: requiredString(entry.queue_id, 'Queue id'),
@@ -987,9 +1012,10 @@ export class PlatformCloudflareClient {
   }
 
   async createQueue(accountId: string, name: string): Promise<CloudflareNamedResource> {
-    const result = await this.request<{ queue_id?: unknown; queue_name?: unknown }>(
-      `/accounts/${encodeURIComponent(accountId)}/queues`,
-      { method: 'POST', body: JSON.stringify({ queue_name: name }) },
+    const result = await this.#request<{ queue_id?: unknown; queue_name?: unknown }>(
+      'POST',
+      apiPath`/accounts/${accountId}/queues`,
+      { json: { queue_name: name } },
     );
     return {
       id: requiredString(result.queue_id, 'Queue id'),
@@ -998,9 +1024,9 @@ export class PlatformCloudflareClient {
   }
 
   async listDispatchNamespaces(accountId: string): Promise<ReadonlyArray<CloudflareNamedResource>> {
-    const result = await this.request<
+    const result = await this.#request<
       ReadonlyArray<{ namespace_id?: unknown; namespace_name?: unknown }>
-    >(`/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces`);
+    >('GET', apiPath`/accounts/${accountId}/workers/dispatch/namespaces`);
     return result.map((entry) => ({
       id: requiredString(entry.namespace_id, 'Dispatch namespace id'),
       name: requiredString(entry.namespace_name, 'Dispatch namespace name'),
@@ -1008,9 +1034,10 @@ export class PlatformCloudflareClient {
   }
 
   async createDispatchNamespace(accountId: string, name: string): Promise<CloudflareNamedResource> {
-    const result = await this.request<{ namespace_id?: unknown; namespace_name?: unknown }>(
-      `/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces`,
-      { method: 'POST', body: JSON.stringify({ name }) },
+    const result = await this.#request<{ namespace_id?: unknown; namespace_name?: unknown }>(
+      'POST',
+      apiPath`/accounts/${accountId}/workers/dispatch/namespaces`,
+      { json: { name } },
     );
     return {
       id: requiredString(result.namespace_id, 'Dispatch namespace id'),
@@ -1019,16 +1046,10 @@ export class PlatformCloudflareClient {
   }
 
   async listHyperdriveConfigs(accountId: string): Promise<ReadonlyArray<CloudflareNamedResource>> {
-    const entries: Array<{ id?: unknown; name?: unknown }> = [];
-    for (let page = 1; ; page++) {
-      const result = await this.request<ReadonlyArray<{ id?: unknown; name?: unknown }>>(
-        `/accounts/${encodeURIComponent(accountId)}/hyperdrive/configs?page=${page}&per_page=50`,
-      );
-      entries.push(...result);
-      if (result.length < 50) {
-        break;
-      }
-    }
+    const entries = await this.#paginate<{ id?: unknown; name?: unknown }>(
+      apiPath`/accounts/${accountId}/hyperdrive/configs`,
+      { perPage: 50 },
+    );
     return entries.map((entry) => ({
       id: requiredString(entry.id, 'Hyperdrive id'),
       name: requiredString(entry.name, 'Hyperdrive name'),
@@ -1036,8 +1057,9 @@ export class PlatformCloudflareClient {
   }
 
   async getHyperdriveConfig(accountId: string, id: string): Promise<CloudflareHyperdriveConfig> {
-    const result = await this.request<Record<string, unknown>>(
-      `/accounts/${encodeURIComponent(accountId)}/hyperdrive/configs/${encodeURIComponent(id)}`,
+    const result = await this.#request<Record<string, unknown>>(
+      'GET',
+      apiPath`/accounts/${accountId}/hyperdrive/configs/${id}`,
     );
     return parseHyperdriveConfig(result);
   }
@@ -1048,11 +1070,11 @@ export class PlatformCloudflareClient {
     connectionString: string,
   ): Promise<CloudflareNamedResource> {
     const parsed = parsePostgresConnectionString(connectionString);
-    const result = await this.request<{ id?: unknown; name?: unknown }>(
-      `/accounts/${encodeURIComponent(accountId)}/hyperdrive/configs`,
+    const result = await this.#request<{ id?: unknown; name?: unknown }>(
+      'POST',
+      apiPath`/accounts/${accountId}/hyperdrive/configs`,
       {
-        method: 'POST',
-        body: JSON.stringify({
+        json: {
           name,
           caching: { disabled: true },
           origin: {
@@ -1064,7 +1086,7 @@ export class PlatformCloudflareClient {
             user: parsed.user,
           },
           ...(parsed.mtls ? { mtls: parsed.mtls } : {}),
-        }),
+        },
       },
     );
     return {
@@ -1074,20 +1096,17 @@ export class PlatformCloudflareClient {
   }
 
   async listWorkerNames(accountId: string): Promise<ReadonlyArray<string>> {
-    const result = await this.request<ReadonlyArray<{ id?: unknown }>>(
-      `/accounts/${encodeURIComponent(accountId)}/workers/scripts`,
+    const result = await this.#request<ReadonlyArray<{ id?: unknown }>>(
+      'GET',
+      apiPath`/accounts/${accountId}/workers/scripts`,
     );
     return result.map((entry) => requiredString(entry.id, 'Worker name'));
   }
 
   async disableHyperdriveCaching(accountId: string, id: string): Promise<void> {
-    await this.request(
-      `/accounts/${encodeURIComponent(accountId)}/hyperdrive/configs/${encodeURIComponent(id)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ caching: { disabled: true } }),
-      },
-    );
+    await this.#request('PATCH', apiPath`/accounts/${accountId}/hyperdrive/configs/${id}`, {
+      json: { caching: { disabled: true } },
+    });
   }
 
   async setHyperdriveOriginConnectionLimit(
@@ -1095,13 +1114,9 @@ export class PlatformCloudflareClient {
     id: string,
     limit: number,
   ): Promise<void> {
-    await this.request(
-      `/accounts/${encodeURIComponent(accountId)}/hyperdrive/configs/${encodeURIComponent(id)}`,
-      {
-        method: 'PATCH',
-        body: JSON.stringify({ origin_connection_limit: limit }),
-      },
-    );
+    await this.#request('PATCH', apiPath`/accounts/${accountId}/hyperdrive/configs/${id}`, {
+      json: { origin_connection_limit: limit },
+    });
   }
 
   async putKvValue(
@@ -1110,9 +1125,10 @@ export class PlatformCloudflareClient {
     key: string,
     value: string,
   ): Promise<void> {
-    await this.request(
-      `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/values/${encodeURIComponent(key)}`,
-      { method: 'PUT', body: value, headers: { 'Content-Type': 'application/json' } },
+    await this.#request(
+      'PUT',
+      apiPath`/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/values/${key}`,
+      { rawBody: { body: value, contentType: 'application/json' } },
     );
   }
 
@@ -1122,35 +1138,29 @@ export class PlatformCloudflareClient {
     namespaceId: string,
     prefix: string,
   ): Promise<ReadonlyArray<CloudflareKvKey>> {
+    // KV pages by `limit` and `cursor`, not `per_page`, so it has its own loop.
+    const path = apiPath`/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/keys`;
     const keys: Array<CloudflareKvKey> = [];
     const seenCursors = new Set<string>();
     let cursor = '';
     for (;;) {
-      const query = new URLSearchParams({ prefix, limit: '1000' });
-      if (cursor) {
-        query.set('cursor', cursor);
-      }
-      const { result, resultInfo } = await this.#requestEnvelope<
-        ReadonlyArray<{ name?: unknown; metadata?: unknown }>
-      >(
-        `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/keys?${query}`,
-      );
-      if (!Array.isArray(result)) {
-        throw new Error('platform: Cloudflare returned an invalid KV key list.');
-      }
-      for (const entry of result as ReadonlyArray<{ name?: unknown; metadata?: unknown }>) {
+      const page = await this.#listPage<{ name?: unknown; metadata?: unknown }>(path, {
+        prefix,
+        limit: 1000,
+        ...(cursor ? { cursor } : {}),
+      });
+      for (const entry of page.items) {
         const name = requiredString(entry.name, 'KV key name');
         keys.push(entry.metadata === undefined ? { name } : { name, metadata: entry.metadata });
       }
-      const next = resultInfo?.cursor ?? '';
-      if (!next) {
+      if (!page.cursor) {
         return keys;
       }
-      if (seenCursors.has(next)) {
+      if (seenCursors.has(page.cursor)) {
         throw new Error('platform: Cloudflare returned a repeated KV key cursor.');
       }
-      seenCursors.add(next);
-      cursor = next;
+      seenCursors.add(page.cursor);
+      cursor = page.cursor;
     }
   }
 
@@ -1161,9 +1171,10 @@ export class PlatformCloudflareClient {
     entries: ReadonlyArray<CloudflareKvBulkEntry>,
   ): Promise<void> {
     for (let offset = 0; offset < entries.length; offset += KV_BULK_LIMIT) {
-      const result = await this.request<KvBulkResult>(
-        `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/bulk`,
-        { method: 'PUT', body: JSON.stringify(entries.slice(offset, offset + KV_BULK_LIMIT)) },
+      const result = await this.#request<KvBulkResult>(
+        'PUT',
+        apiPath`/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/bulk`,
+        { json: entries.slice(offset, offset + KV_BULK_LIMIT) },
       );
       assertKvBulkComplete(result, 'write');
     }
@@ -1176,31 +1187,19 @@ export class PlatformCloudflareClient {
     keys: ReadonlyArray<string>,
   ): Promise<void> {
     for (let offset = 0; offset < keys.length; offset += KV_BULK_LIMIT) {
-      const result = await this.request<KvBulkResult>(
-        `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/bulk/delete`,
-        { method: 'POST', body: JSON.stringify(keys.slice(offset, offset + KV_BULK_LIMIT)) },
+      const result = await this.#request<KvBulkResult>(
+        'POST',
+        apiPath`/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/bulk/delete`,
+        { json: keys.slice(offset, offset + KV_BULK_LIMIT) },
       );
       assertKvBulkComplete(result, 'delete');
     }
   }
 
-  async getKvValue(accountId: string, namespaceId: string, key: string): Promise<string | null> {
-    const path = `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/values/${encodeURIComponent(key)}`;
-    const response = await this.#fetcher(`${this.apiBaseUrl}${path}`, {
-      headers: { Authorization: `Bearer ${this.#token}` },
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (response.status === 404) {
-      return null;
-    }
-    if (!response.ok) {
-      throw this.#apiError(
-        `Cloudflare API error reading the installation manifest (HTTP ${response.status}).`,
-        response.status,
-        path,
-      );
-    }
-    return response.text();
+  getKvValue(accountId: string, namespaceId: string, key: string): Promise<string | null> {
+    return this.#readOptionalText(
+      apiPath`/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/values/${key}`,
+    );
   }
 
   async putR2Object(
@@ -1209,42 +1208,19 @@ export class PlatformCloudflareClient {
     key: string,
     value: string,
   ): Promise<void> {
-    const path = `/accounts/${encodeURIComponent(accountId)}/r2/buckets/${encodeURIComponent(bucketName)}/objects/${encodeR2ObjectKey(key)}`;
-    const response = await this.#fetcher(`${this.apiBaseUrl}${path}`, {
-      body: value,
-      headers: {
-        Authorization: `Bearer ${this.#token}`,
-        'Content-Type': 'application/json',
-      },
-      method: 'PUT',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (!response.ok) {
-      throw this.#apiError(
-        `Cloudflare API error writing the R2 ownership marker (HTTP ${response.status}).`,
-        response.status,
-        path,
-      );
-    }
+    const path = `${apiPath`/accounts/${accountId}/r2/buckets/${bucketName}/objects`}/${encodeR2ObjectKey(key)}`;
+    const response = await this.#platformErrors('PUT', path, () =>
+      this.#api.requestResponse('PUT', path, {
+        rawBody: { body: value, contentType: 'application/json' },
+      }),
+    );
+    await response.body?.cancel();
   }
 
-  async getR2Object(accountId: string, bucketName: string, key: string): Promise<string | null> {
-    const path = `/accounts/${encodeURIComponent(accountId)}/r2/buckets/${encodeURIComponent(bucketName)}/objects/${encodeR2ObjectKey(key)}`;
-    const response = await this.#fetcher(`${this.apiBaseUrl}${path}`, {
-      headers: { Authorization: `Bearer ${this.#token}` },
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (response.status === 404) {
-      return null;
-    }
-    if (!response.ok) {
-      throw this.#apiError(
-        `Cloudflare API error reading the R2 ownership marker (HTTP ${response.status}).`,
-        response.status,
-        path,
-      );
-    }
-    return response.text();
+  getR2Object(accountId: string, bucketName: string, key: string): Promise<string | null> {
+    return this.#readOptionalText(
+      `${apiPath`/accounts/${accountId}/r2/buckets/${bucketName}/objects`}/${encodeR2ObjectKey(key)}`,
+    );
   }
 
   async deleteR2Object(accountId: string, bucketName: string, key: string): Promise<void> {
@@ -1263,11 +1239,9 @@ export class PlatformCloudflareClient {
     workerName: string,
     className: string,
   ): Promise<boolean> {
-    const { bindings } = await this.request<{
+    const { bindings } = await this.#request<{
       bindings: ReadonlyArray<{ type: string; class_name?: string; script_name?: string }>;
-    }>(
-      `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/settings`,
-    );
+    }>('GET', apiPath`/accounts/${accountId}/workers/scripts/${workerName}/settings`);
     return bindings.some(
       (binding) =>
         binding.type === 'durable_object_namespace' &&
@@ -1280,11 +1254,9 @@ export class PlatformCloudflareClient {
     accountId: string,
     workerName: string,
   ): Promise<Readonly<Record<string, string>>> {
-    const settings = await this.request<{
+    const settings = await this.#request<{
       bindings?: ReadonlyArray<{ name?: unknown; text?: unknown; type?: unknown }>;
-    }>(
-      `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/settings`,
-    );
+    }>('GET', apiPath`/accounts/${accountId}/workers/scripts/${workerName}/settings`);
     const bindings: Record<string, string> = {};
     for (const binding of settings.bindings ?? []) {
       if (
@@ -1305,8 +1277,9 @@ export class PlatformCloudflareClient {
   ): Promise<ReadonlyArray<CloudflareWorkerBinding> | null> {
     let settings: { bindings?: ReadonlyArray<CloudflareWorkerBinding> };
     try {
-      settings = await this.request(
-        `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}/settings`,
+      settings = await this.#request(
+        'GET',
+        apiPath`/accounts/${accountId}/workers/scripts/${workerName}/settings`,
       );
     } catch (error) {
       if (error instanceof PlatformCloudflareApiError && error.status === 404) {
@@ -1325,8 +1298,9 @@ export class PlatformCloudflareClient {
   async getWorkerLastDeployedFrom(accountId: string, workerName: string): Promise<string | null> {
     let service: { default_environment?: { script?: { last_deployed_from?: unknown } } } | null;
     try {
-      service = await this.request(
-        `/accounts/${encodeURIComponent(accountId)}/workers/services/${encodeURIComponent(workerName)}`,
+      service = await this.#request(
+        'GET',
+        apiPath`/accounts/${accountId}/workers/services/${workerName}`,
       );
     } catch (error) {
       if (error instanceof PlatformCloudflareApiError && error.status === 404) {
@@ -1339,17 +1313,9 @@ export class PlatformCloudflareClient {
   }
 
   async deleteKvValue(accountId: string, namespaceId: string, key: string): Promise<void> {
-    try {
-      await this.request(
-        `/accounts/${encodeURIComponent(accountId)}/storage/kv/namespaces/${encodeURIComponent(namespaceId)}/values/${encodeURIComponent(key)}`,
-        { method: 'DELETE' },
-      );
-    } catch (error) {
-      if (error instanceof PlatformCloudflareApiError && error.status === 404) {
-        return;
-      }
-      throw error;
-    }
+    await this.#deleteIfPresent(
+      apiPath`/accounts/${accountId}/storage/kv/namespaces/${namespaceId}/values/${key}`,
+    );
   }
 
   async emptyR2Bucket(
@@ -1359,38 +1325,23 @@ export class PlatformCloudflareClient {
     /** Runs before each page of deletes; throw to stop emptying the bucket. */
     beforeDelete?: () => Promise<void>,
   ): Promise<void> {
+    const path = apiPath`/accounts/${accountId}/r2/buckets/${bucketName}/objects`;
     let cursor = '';
     const observedCursors = new Set<string>();
     for (;;) {
-      const query = new URLSearchParams({ per_page: '1000' });
-      if (cursor) {
-        query.set('cursor', cursor);
+      let page: { items: ReadonlyArray<{ key?: unknown }>; cursor: string };
+      try {
+        page = await this.#listPage<{ key?: unknown }>(path, {
+          per_page: 1000,
+          ...(cursor ? { cursor } : {}),
+        });
+      } catch (error) {
+        if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+          return;
+        }
+        throw error;
       }
-      const path = `/accounts/${encodeURIComponent(accountId)}/r2/buckets/${encodeURIComponent(bucketName)}/objects`;
-      const response = await this.#fetcher(`${this.apiBaseUrl}${path}?${query}`, {
-        headers: {
-          Accept: 'application/json',
-          Authorization: `Bearer ${this.#token}`,
-        },
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (response.status === 404) {
-        return;
-      }
-      const envelope = await response.json<CloudflareEnvelope<ReadonlyArray<{ key?: unknown }>>>();
-      if (!response.ok || envelope.success !== true || !Array.isArray(envelope.result)) {
-        const details =
-          envelope.errors
-            ?.map((error) => error.message)
-            .filter(Boolean)
-            .join(', ') || `HTTP ${response.status}`;
-        throw this.#apiError(
-          `Cloudflare API error listing R2 objects: ${details}`,
-          response.status,
-          path,
-        );
-      }
-      const keys = (envelope.result as ReadonlyArray<{ key?: unknown }>)
+      const keys = page.items
         .map((object) => requiredString(object.key, 'R2 object key'))
         .filter((key) => !preservedKeys.has(key));
       if (keys.length > 0) {
@@ -1399,15 +1350,14 @@ export class PlatformCloudflareClient {
       for (let offset = 0; offset < keys.length; offset += 1000) {
         await this.deleteR2Objects(accountId, bucketName, keys.slice(offset, offset + 1000));
       }
-      const nextCursor = envelope.result_info?.cursor ?? '';
-      if (!nextCursor) {
+      if (!page.cursor) {
         return;
       }
-      if (observedCursors.has(nextCursor)) {
+      if (observedCursors.has(page.cursor)) {
         throw new Error('platform: Cloudflare returned a repeated R2 object cursor.');
       }
-      observedCursors.add(nextCursor);
-      cursor = nextCursor;
+      observedCursors.add(page.cursor);
+      cursor = page.cursor;
     }
   }
 
@@ -1419,9 +1369,10 @@ export class PlatformCloudflareClient {
     if (keys.length === 0) {
       return;
     }
-    const deleted = await this.request<ReadonlyArray<{ key?: unknown }>>(
-      `/accounts/${encodeURIComponent(accountId)}/r2/buckets/${encodeURIComponent(bucketName)}/objects`,
-      { body: JSON.stringify(keys), method: 'DELETE' },
+    const deleted = await this.#request<ReadonlyArray<{ key?: unknown }>>(
+      'DELETE',
+      apiPath`/accounts/${accountId}/r2/buckets/${bucketName}/objects`,
+      { json: keys },
     );
     const deletedKeys = new Set(
       deleted.map((entry) => requiredString(entry.key, 'deleted R2 object key')),
@@ -1443,10 +1394,8 @@ export class PlatformCloudflareClient {
     }
     // Cloudflare addresses dispatch namespaces and Workers by name; every
     // other kind by id.
-    const encoded = encodeURIComponent(
-      kind === 'dispatch-namespace' || kind === 'worker' ? resource.name : resource.id,
-    );
-    const path = deletionPath(kind, encodeURIComponent(accountId), encoded, zoneId);
+    const key = kind === 'dispatch-namespace' || kind === 'worker' ? resource.name : resource.id;
+    const path = deletionPath(kind, accountId, key, zoneId);
     if (!path) {
       throw new Error(`platform: Unsupported Cloudflare deletion kind ${kind}.`);
     }
@@ -1456,52 +1405,39 @@ export class PlatformCloudflareClient {
   /**
    * DELETE one resource by the key Cloudflare addresses it with. Only
    * `forceDeleteWorker` sends `force`; otherwise Cloudflare refuses a
-   * resource another Worker still uses. A 404 means it is already gone.
+   * resource another Worker still uses. A 404 means it is already gone, and
+   * any 2xx answer means it was deleted: some endpoints answer without a
+   * `result` or a body.
    */
   async #deleteIfPresent(path: string): Promise<void> {
-    const response = await this.#fetcher(`${this.apiBaseUrl}${path}`, {
-      headers: { Accept: 'application/json', Authorization: `Bearer ${this.#token}` },
-      method: 'DELETE',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(30_000),
-    });
-    if (response.status === 404) {
-      return;
-    }
-    let envelope: CloudflareEnvelope<unknown>;
     try {
-      envelope = await response.json<CloudflareEnvelope<unknown>>();
-    } catch {
-      // Judge an empty body by its status alone.
-      envelope = { success: response.ok };
-    }
-    if (!response.ok || envelope.success !== true) {
-      throw this.#apiError(
-        `Cloudflare API error: ${cloudflareErrorDetails(envelope, response.status)} (HTTP ${response.status}; DELETE ${path}).`,
-        response.status,
-        path,
+      const response = await this.#platformErrors('DELETE', path, () =>
+        this.#api.requestResponse('DELETE', path),
       );
+      await response.body?.cancel();
+    } catch (error) {
+      if (error instanceof PlatformCloudflareApiError && error.status === 404) {
+        return;
+      }
+      throw error;
     }
   }
 
   async deleteWorkerRoute(zoneId: string, routeId: string): Promise<void> {
-    await this.#deleteIfPresent(
-      `/zones/${encodeURIComponent(zoneId)}/workers/routes/${encodeURIComponent(routeId)}`,
-    );
+    await this.#deleteIfPresent(apiPath`/zones/${zoneId}/workers/routes/${routeId}`);
   }
 
   async deleteWorkerDomain(accountId: string, domainId: string): Promise<void> {
-    await this.#deleteIfPresent(
-      `/accounts/${encodeURIComponent(accountId)}/workers/domains/${encodeURIComponent(domainId)}`,
-    );
+    await this.#deleteIfPresent(apiPath`/accounts/${accountId}/workers/domains/${domainId}`);
   }
 
   async listQueueConsumers(
     accountId: string,
     queueId: string,
   ): Promise<ReadonlyArray<CloudflareQueueConsumer>> {
-    const result = await this.request<ReadonlyArray<Record<string, unknown>>>(
-      `/accounts/${encodeURIComponent(accountId)}/queues/${encodeURIComponent(queueId)}/consumers`,
+    const result = await this.#request<ReadonlyArray<Record<string, unknown>>>(
+      'GET',
+      apiPath`/accounts/${accountId}/queues/${queueId}/consumers`,
     );
     return result.map((entry) => ({
       id: requiredString(entry.consumer_id, 'Queue consumer id'),
@@ -1522,16 +1458,15 @@ export class PlatformCloudflareClient {
     accountId: string,
     workerName: string,
   ): Promise<CloudflareWorkerDependents> {
-    const account = encodeURIComponent(accountId);
-    const script = encodeURIComponent(workerName);
     type Reference = Readonly<{ script?: unknown; service?: unknown }>;
-    const references = await this.request<{
+    const references = await this.#request<{
       dispatch_outbounds?: ReadonlyArray<Reference>;
       durable_objects?: ReadonlyArray<Reference>;
       services?: { incoming?: ReadonlyArray<Reference>; pages_function?: unknown };
-    }>(`/accounts/${account}/workers/scripts/${script}/references`);
-    const tails = await this.request<ReadonlyArray<{ producer?: Reference }>>(
-      `/accounts/${account}/workers/tails/by-consumer/${script}`,
+    }>('GET', apiPath`/accounts/${accountId}/workers/scripts/${workerName}/references`);
+    const tails = await this.#request<ReadonlyArray<{ producer?: Reference }>>(
+      'GET',
+      apiPath`/accounts/${accountId}/workers/tails/by-consumer/${workerName}`,
     );
     const name = (reference: Reference | undefined) =>
       requiredString(reference?.script ?? reference?.service, 'Dependent Worker name');
@@ -1555,13 +1490,13 @@ export class PlatformCloudflareClient {
    */
   async forceDeleteWorker(accountId: string, workerName: string): Promise<void> {
     await this.#deleteIfPresent(
-      `/accounts/${encodeURIComponent(accountId)}/workers/scripts/${encodeURIComponent(workerName)}?force=true`,
+      `${apiPath`/accounts/${accountId}/workers/scripts/${workerName}`}?force=true`,
     );
   }
 
   async deleteQueueConsumer(accountId: string, queueId: string, consumerId: string): Promise<void> {
     await this.#deleteIfPresent(
-      `/accounts/${encodeURIComponent(accountId)}/queues/${encodeURIComponent(queueId)}/consumers/${encodeURIComponent(consumerId)}`,
+      apiPath`/accounts/${accountId}/queues/${queueId}/consumers/${consumerId}`,
     );
   }
 
@@ -1569,8 +1504,9 @@ export class PlatformCloudflareClient {
     accountId: string,
     namespace: string,
   ): Promise<ReadonlyArray<string>> {
-    const result = await this.request<ReadonlyArray<{ id?: unknown }>>(
-      `/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts`,
+    const result = await this.#request<ReadonlyArray<{ id?: unknown }>>(
+      'GET',
+      apiPath`/accounts/${accountId}/workers/dispatch/namespaces/${namespace}/scripts`,
     );
     return result.map((entry) => requiredString(entry.id, 'Dispatch namespace script name'));
   }
@@ -1582,15 +1518,16 @@ export class PlatformCloudflareClient {
     scriptName: string,
     settings: Readonly<Record<string, unknown>>,
   ): Promise<void> {
-    const body = new FormData();
-    body.set(
+    const form = new FormData();
+    form.set(
       'settings',
       new Blob([JSON.stringify(settings)], { type: 'application/json' }),
       'settings.json',
     );
-    await this.request(
-      `/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts/${encodeURIComponent(scriptName)}/settings`,
-      { method: 'PATCH', body },
+    await this.#request(
+      'PATCH',
+      apiPath`/accounts/${accountId}/workers/dispatch/namespaces/${namespace}/scripts/${scriptName}/settings`,
+      { form },
     );
   }
 
@@ -1600,7 +1537,7 @@ export class PlatformCloudflareClient {
     scriptName: string,
   ): Promise<void> {
     await this.#deleteIfPresent(
-      `/accounts/${encodeURIComponent(accountId)}/workers/dispatch/namespaces/${encodeURIComponent(namespace)}/scripts/${encodeURIComponent(scriptName)}`,
+      apiPath`/accounts/${accountId}/workers/dispatch/namespaces/${namespace}/scripts/${scriptName}`,
     );
   }
 
@@ -1611,7 +1548,8 @@ export class PlatformCloudflareClient {
     id: string,
   ): Promise<CloudflareNamedResource | null> {
     try {
-      const result = await this.request<{ id?: unknown; name?: unknown }>(
+      const result = await this.#request<{ id?: unknown; name?: unknown }>(
+        'GET',
         accessResourcePath(accountId, kind, id),
       );
       return {
@@ -1636,17 +1574,10 @@ export class PlatformCloudflareClient {
 
   /** Email Routing rules in a zone, without the catch-all, which has its own endpoint. */
   async listEmailRoutingRules(zoneId: string): Promise<ReadonlyArray<CloudflareEmailRoutingRule>> {
-    const entries: Array<Record<string, unknown>> = [];
-    for (let page = 1; ; page++) {
-      const query = new URLSearchParams({ page: String(page), per_page: '50' });
-      const result = await this.request<ReadonlyArray<Record<string, unknown>>>(
-        `/zones/${encodeURIComponent(zoneId)}/email/routing/rules?${query}`,
-      );
-      entries.push(...result);
-      if (result.length < 50) {
-        break;
-      }
-    }
+    const entries = await this.#paginate<Record<string, unknown>>(
+      apiPath`/zones/${zoneId}/email/routing/rules`,
+      { perPage: 50 },
+    );
     return entries.flatMap((entry) =>
       !(Array.isArray(entry.matchers) ? entry.matchers : []).some(
         (matcher: unknown) => (matcher as { type?: unknown } | null)?.type === 'all',
@@ -1663,17 +1594,16 @@ export class PlatformCloudflareClient {
   }
 
   async deleteEmailRoutingRule(zoneId: string, ruleId: string): Promise<void> {
-    await this.#deleteIfPresent(
-      `/zones/${encodeURIComponent(zoneId)}/email/routing/rules/${encodeURIComponent(ruleId)}`,
-    );
+    await this.#deleteIfPresent(apiPath`/zones/${zoneId}/email/routing/rules/${ruleId}`);
   }
 
   /** The zone's Email Routing catch-all rule; null when the zone has none. */
   async getEmailRoutingCatchAll(zoneId: string): Promise<CloudflareEmailRoutingCatchAll | null> {
     try {
       return parseEmailRoutingTarget(
-        await this.request<Record<string, unknown>>(
-          `/zones/${encodeURIComponent(zoneId)}/email/routing/rules/catch_all`,
+        await this.#request<Record<string, unknown>>(
+          'GET',
+          apiPath`/zones/${zoneId}/email/routing/rules/catch_all`,
         ),
       );
     } catch (error) {
@@ -1686,13 +1616,12 @@ export class PlatformCloudflareClient {
 
   /** Point the catch-all back at its disabled default, which drops mail. */
   async resetEmailRoutingCatchAll(zoneId: string): Promise<void> {
-    await this.request(`/zones/${encodeURIComponent(zoneId)}/email/routing/rules/catch_all`, {
-      method: 'PUT',
-      body: JSON.stringify({
+    await this.#request('PUT', apiPath`/zones/${zoneId}/email/routing/rules/catch_all`, {
+      json: {
         matchers: [{ type: 'all' }],
         actions: [{ type: 'drop' }],
         enabled: false,
-      }),
+      },
     });
   }
 }
@@ -1702,7 +1631,9 @@ function accessResourcePath(
   kind: PlatformAccessResourceKind,
   id: string,
 ): string {
-  return `/accounts/${encodeURIComponent(accountId)}/access/${kind === 'application' ? 'apps' : 'service_tokens'}/${encodeURIComponent(id)}`;
+  return kind === 'application'
+    ? apiPath`/accounts/${accountId}/access/apps/${id}`
+    : apiPath`/accounts/${accountId}/access/service_tokens/${id}`;
 }
 
 function parseEmailRoutingTarget(rule: Record<string, unknown>): CloudflareEmailRoutingCatchAll {
@@ -1721,36 +1652,36 @@ function parseEmailRoutingTarget(rule: Record<string, unknown>): CloudflareEmail
 
 function deletionPath(
   kind: string,
-  account: string,
-  encoded: string,
+  accountId: string,
+  key: string,
   zoneId: string | undefined,
 ): string | null {
   switch (kind) {
     case 'kv-namespace':
-      return `/accounts/${account}/storage/kv/namespaces/${encoded}`;
+      return apiPath`/accounts/${accountId}/storage/kv/namespaces/${key}`;
     case 'dns-record':
-      return zoneId ? `/zones/${encodeURIComponent(zoneId)}/dns_records/${encoded}` : null;
+      return zoneId ? apiPath`/zones/${zoneId}/dns_records/${key}` : null;
     case 'ai-gateway':
-      return `/accounts/${account}/ai-gateway/gateways/${encoded}`;
+      return apiPath`/accounts/${accountId}/ai-gateway/gateways/${key}`;
     case 'r2-bucket':
-      return `/accounts/${account}/r2/buckets/${encoded}`;
+      return apiPath`/accounts/${accountId}/r2/buckets/${key}`;
     case 'queue':
-      return `/accounts/${account}/queues/${encoded}`;
+      return apiPath`/accounts/${accountId}/queues/${key}`;
     case 'dispatch-namespace':
-      return `/accounts/${account}/workers/dispatch/namespaces/${encoded}`;
+      return apiPath`/accounts/${accountId}/workers/dispatch/namespaces/${key}`;
     case 'hyperdrive':
-      return `/accounts/${account}/hyperdrive/configs/${encoded}`;
+      return apiPath`/accounts/${accountId}/hyperdrive/configs/${key}`;
     case 'worker':
-      return `/accounts/${account}/workers/scripts/${encoded}`;
+      return apiPath`/accounts/${accountId}/workers/scripts/${key}`;
     case 'zone':
-      return `/zones/${encoded}`;
+      return apiPath`/zones/${key}`;
     default:
       return null;
   }
 }
 
 function cloudflarePrerequisiteHelp(
-  envelope: CloudflareEnvelope<unknown>,
+  codes: ReadonlyArray<number>,
   status: number,
   path: string,
 ): string | undefined {
@@ -1761,34 +1692,19 @@ function cloudflarePrerequisiteHelp(
   if (scope !== 'accounts' || !accountId) {
     return;
   }
-  if (service === 'r2' && envelope.errors?.some((error) => error.code === 10_042)) {
+  if (service === 'r2' && codes.includes(10_042)) {
     return (
       'Cloudflare R2 is not enabled for this account (code 10042). ' +
       `Complete R2 activation at ${formatUrl(`https://dash.cloudflare.com/${accountId}/r2/overview`)}, then retry the same command.`
     );
   }
-  if (
-    service === 'workers' &&
-    resource === 'dispatch' &&
-    envelope.errors?.some((error) => error.code === 10_121)
-  ) {
+  if (service === 'workers' && resource === 'dispatch' && codes.includes(10_121)) {
     return (
       'Cloudflare Workers for Platforms requires a paid subscription for this account (code 10121). ' +
       `Enable it at ${formatUrl(`https://dash.cloudflare.com/${accountId}/workers-for-platforms`)}. ` +
       'Enterprise customers can contact their account team. Then retry the same command.'
     );
   }
-}
-
-function cloudflareErrorDetails(envelope: CloudflareEnvelope<unknown>, status: number): string {
-  return (
-    envelope.errors
-      ?.filter((error) => error.message)
-      .map((error) =>
-        error.code === undefined ? error.message : `${error.message} (code ${error.code})`,
-      )
-      .join(', ') || `HTTP ${status}`
-  );
 }
 
 function encodeR2ObjectKey(key: string): string {
