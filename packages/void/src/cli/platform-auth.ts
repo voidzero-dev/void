@@ -1,5 +1,4 @@
-import { runCloudflareAuthCommand } from './cloudflare-auth.ts';
-import type { CloudflareAuthRunner } from './cloudflare-auth.ts';
+import { loginCloudflare, readCloudflareProfileCredentials } from './cloudflare-session.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import type { CloudflareAccount, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import {
@@ -21,9 +20,17 @@ export type PlatformCloudflareCredential = Readonly<{
   token: string;
 }>;
 
+/** The browser session in the cf profile for the current folder. Tests replace it. */
+export type PlatformCloudflareSession = Readonly<{
+  /** The session's OAuth bearer, refreshed when expired, or null without a session. */
+  readOAuthToken: () => Promise<string | null>;
+  /** Sign in through the browser. Rejects when sign-in fails or `signal` aborts. */
+  login: (signal: AbortSignal) => Promise<void>;
+}>;
+
 export type PlatformCloudflareAuthDependencies = Readonly<{
   interactive?: boolean;
-  runWrangler?: CloudflareAuthRunner;
+  session?: PlatformCloudflareSession;
   /** Account management authority recovered for the selected installation. */
   savedManagementToken?: string;
 }>;
@@ -208,16 +215,10 @@ export async function resolvePlatformCloudflareCredentialWithInput<T>(
   dependencies: PlatformCloudflareAuthDependencies = {},
 ): Promise<Readonly<{ input: T; credential: PlatformCloudflareCredential }>> {
   const controller = new AbortController();
-  const runner =
-    dependencies.runWrangler ??
-    ((args) => runCloudflareAuthCommand(process.cwd(), args, controller.signal));
-  const runWrangler: CloudflareAuthRunner = (args, capture) => {
-    controller.signal.throwIfAborted();
-    return runner(args, capture);
-  };
+  const session = dependencies.session ?? platformCloudflareSession(process.cwd());
   // Handle failures immediately: a rejected background check must neither
   // interrupt the active prompt nor become an unhandled rejection.
-  const pending = readExistingCredential(dependencies, runWrangler).then(
+  const pending = readExistingCredential(dependencies, session).then(
     (credential) => ({ ok: true as const, credential }),
     (error: unknown) => ({ ok: false as const, error }),
   );
@@ -241,12 +242,13 @@ export async function resolvePlatformCloudflareCredentialWithInput<T>(
       return { input, credential: result.credential };
     }
 
-    const login = await runWrangler({ type: 'auth.login' }, false);
-    assertNotCancelled();
-    if (login.status !== 0 || login.signal || login.error) {
-      throw new Error('platform: Cloudflare browser login did not complete.');
+    try {
+      await session.login(controller.signal);
+    } catch (error) {
+      assertNotCancelled();
+      throw new Error('platform: Cloudflare browser login did not complete.', { cause: error });
     }
-    const credential = await readWranglerOAuthCredential(runWrangler);
+    const credential = await readOAuthCredential(session);
     assertNotCancelled();
     if (!credential) {
       throw new Error('platform: Cloudflare sign-in completed without a usable OAuth credential.');
@@ -254,15 +256,21 @@ export async function resolvePlatformCloudflareCredentialWithInput<T>(
     return { input, credential };
   } finally {
     process.removeListener('SIGINT', cancel);
-    // Cancelling the input also stops the child process. The background work
-    // cannot launch a browser, even if it settles after this function exits.
+    // Cancelling the input also stops waiting for the browser.
     controller.abort();
   }
 }
 
+function platformCloudflareSession(root: string): PlatformCloudflareSession {
+  return {
+    readOAuthToken: async () => (await readCloudflareProfileCredentials(root))?.token ?? null,
+    login: (signal) => loginCloudflare(root, { signal }),
+  };
+}
+
 async function readExistingCredential(
   dependencies: PlatformCloudflareAuthDependencies,
-  runWrangler: CloudflareAuthRunner,
+  session: PlatformCloudflareSession,
 ): Promise<PlatformCloudflareCredential | null> {
   for (const environmentVariable of ['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN'] as const) {
     const environmentToken = process.env[environmentVariable]?.trim();
@@ -280,24 +288,12 @@ async function readExistingCredential(
       'platform: Cloudflare authentication is required. Run `void cloudflare login` interactively, or set CLOUDFLARE_API_TOKEN in CI.',
     );
   }
-  return await readWranglerOAuthCredential(runWrangler);
+  return await readOAuthCredential(session);
 }
 
-export async function readWranglerOAuthCredential(
-  runWrangler: CloudflareAuthRunner,
+async function readOAuthCredential(
+  session: PlatformCloudflareSession,
 ): Promise<PlatformCloudflareCredential | null> {
-  const result = await runWrangler({ type: 'auth.token' }, true);
-  if (result.status !== 0 || result.signal || result.error) {
-    return null;
-  }
-  const parsed = result.data as { token?: unknown; type?: unknown } | undefined;
-  if (
-    !parsed ||
-    parsed.type !== 'oauth' ||
-    typeof parsed.token !== 'string' ||
-    !parsed.token.trim()
-  ) {
-    return null;
-  }
-  return { source: 'oauth', token: parsed.token.trim() };
+  const token = (await session.readOAuthToken())?.trim();
+  return token ? { source: 'oauth', token } : null;
 }

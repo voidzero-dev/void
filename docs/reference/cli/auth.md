@@ -85,7 +85,7 @@ project-scoped credential with `void project token create` instead.
 
 ## Cloudflare authentication {#cloudflare-authentication}
 
-Use Void's Cloudflare commands to sign in and manage credentials. No separate Cloudflare CLI is needed. Browser credentials are encrypted and protected by your system keychain.
+Use Void's Cloudflare commands to sign in and manage credentials. No separate Cloudflare CLI is needed. Browser credentials are encrypted and protected by your system keychain. Void keeps them in the same place as the `cf` CLI, so signing in with either one signs in both, and `cf` profiles work in Void. Set `CLOUDFLARE_AUTH_USE_KEYRING=false` to keep them in a plaintext file instead.
 
 - `void cloudflare login` — sign in through your browser or switch Cloudflare users.
 - `void cloudflare status` — show your identity, credential source, `cf` profile, accessible accounts, and deployment account.

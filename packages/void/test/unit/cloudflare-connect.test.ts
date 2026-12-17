@@ -7,7 +7,7 @@ import { connectCloudflare } from '../../src/cli/cloudflare-connect.ts';
 const mocks = vi.hoisted(() => ({ authenticate: vi.fn(), select: vi.fn() }));
 vi.mock('../../src/cli/cloudflare-auth.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/cloudflare-auth.ts')>()),
-  createBundledCloudflareAuthRunner: () => vi.fn(),
+  createCloudflareAuthRunner: () => vi.fn(),
   ensureCloudflareAuthentication: mocks.authenticate,
 }));
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({

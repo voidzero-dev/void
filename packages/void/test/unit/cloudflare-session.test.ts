@@ -1,78 +1,54 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readUserPreferences, writeAuthConfigFile } from '@cloudflare/workers-auth/cf';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import {
-  createBundledCloudflareAuthRunner,
-  ensureCloudflareAuthentication,
-} from '../../src/cli/cloudflare-auth.ts';
 import { runCloudflareCommand } from '../../src/cli/cloudflare-cmd.ts';
+import {
+  cloudflareApiForProject,
+  readCloudflareCredentials,
+  readCloudflareWhoami,
+  runCloudflareAuthOperation,
+} from '../../src/cli/cloudflare-session.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as terminalOutput from '../../src/cli/output.ts';
+import {
+  bindCfProfile,
+  cfProfileAuth,
+  saveCfSession,
+  startCloudflareStandIn,
+  isolateCloudflareSessionHome,
+} from '../helpers/cloudflare-session.ts';
 
-const fixture = vi.hoisted(() => ({ cli: '' }));
-vi.mock('../../src/cli/preset.ts', () => ({
-  resolveCloudflareOperationArgv: () => [process.execPath, fixture.cli],
-}));
-const oldSession = {
-  loggedIn: true,
-  authType: 'OAuth Token',
+const paths = isolateCloudflareSessionHome();
+const DEFAULT = {
+  email: 'default@example.test',
+  accounts: [{ id: 'default-account', name: 'Default account' }],
+};
+const PERSONAL = {
   email: 'personal@example.test',
-  accounts: [{ id: 'individual-id', name: 'Personal account' }],
+  accounts: [{ id: 'personal-account', name: 'Personal account' }],
 };
-const newSession = {
-  loggedIn: true,
-  authType: 'OAuth Token',
-  email: 'work@example.test',
-  accounts: [{ id: 'work-id', name: 'VoidZero' }],
+const TOKEN = {
+  tokenStatus: 'active' as const,
+  accounts: [{ id: 'token-account', name: 'Token account' }],
 };
-type State = {
-  session?: typeof oldSession;
-  nextLogin: typeof newSession;
-  commands: Array<{ type: string; configPath?: string }>;
-  credentialStores?: Array<string>;
-  failLogin?: boolean;
-  badWhoami?: boolean;
+const KEY = {
+  email: 'key-owner@example.test',
+  accounts: [{ id: 'key-account', name: 'Key account' }],
 };
-let root: string;
+const identities = {
+  'synthetic-default': DEFAULT,
+  'synthetic-personal': PERSONAL,
+  'synthetic-api-token': TOKEN,
+  'synthetic-global-key': KEY,
+};
 let output: Array<string>;
-let stdinTty: PropertyDescriptor | undefined;
-let stdoutTty: PropertyDescriptor | undefined;
-const read = (): State =>
-  JSON.parse(readFileSync(join(root, 'auth-fixture.json'), 'utf8')) as State;
-const write = (state: State) =>
-  writeFileSync(join(root, 'auth-fixture.json'), JSON.stringify(state));
-const pin =
-  '{\n // Existing deployment target must not change on login.\n "account_id": "individual-id", "name": "existing-worker"\n}';
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-auth-session-'));
-  fixture.cli = join(import.meta.dirname, '../fixtures/cloudflare-auth-cli.mjs');
-  write({ session: oldSession, nextLogin: newSession, commands: [] });
-  writeFileSync(join(root, 'wrangler.jsonc'), pin);
-  for (const key of [
-    'CLOUDFLARE_API_TOKEN',
-    'CF_API_TOKEN',
-    'CLOUDFLARE_API_KEY',
-    'CF_API_KEY',
-    'CLOUDFLARE_EMAIL',
-    'CF_EMAIL',
-    'CLOUDFLARE_ACCOUNT_ID',
-    'CF_ACCOUNT_ID',
-  ]) {
-    vi.stubEnv(key, '');
-  }
-  stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
-  stdoutTty = Object.getOwnPropertyDescriptor(process.stdout, 'isTTY');
-  Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
-  Object.defineProperty(process.stdout, 'isTTY', { configurable: true, value: true });
   output = [];
   vi.spyOn(terminalOutput, 'printSuccess').mockImplementation((message) => {
     output.push(message);
-  });
-  vi.spyOn(console, 'log').mockImplementation((message) => {
-    output.push(String(message));
   });
   for (const level of ['info', 'success', 'warn'] as const) {
     vi.spyOn(log, level).mockImplementation((message) => {
@@ -80,117 +56,301 @@ beforeEach(() => {
     });
   }
 });
-
 afterEach(() => {
-  for (const [stream, descriptor] of [
-    [process.stdin, stdinTty],
-    [process.stdout, stdoutTty],
-  ] as const) {
-    if (descriptor) {
-      Object.defineProperty(stream, 'isTTY', descriptor);
-    } else {
-      Reflect.deleteProperty(stream, 'isTTY');
-    }
-  }
-  vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  rmSync(root, { recursive: true, force: true });
 });
 
-describe('Cloudflare session switching through the bundled CLI runner', () => {
-  it('does not open login in a non-interactive shell', async () => {
+const bindings = () =>
+  readFileSync(join(paths.home, 'cloudflare', 'profiles', 'directory-bindings.json'), 'utf8');
+
+describe('the cf profile Void uses for a project', () => {
+  it.each([
+    ['the profile bound to the project', 'personal', PERSONAL],
+    ['the default profile', undefined, DEFAULT],
+  ] as const)('reads %s, the one cf uses there', async (_, bound, identity) => {
+    // A project bound to another cf profile signs in as that profile's user, never the default.
+    const standIn = await startCloudflareStandIn(identities);
+    saveCfSession('default', { token: 'synthetic-default' });
+    saveCfSession('personal', { token: 'synthetic-personal', scopes: ['workers:write'] });
+    if (bound) {
+      bindCfProfile(bound, paths.project);
+    }
+    await expect(readCloudflareWhoami(paths.project)).resolves.toEqual({
+      loggedIn: true,
+      accounts: identity.accounts,
+      email: identity.email,
+      tokenPermissions: bound ? ['workers:write'] : ['account:read', 'user:read', 'workers:write'],
+      profile: bound ?? 'default',
+      authType: 'OAuth Token',
+    });
+    expect(new Set(standIn.apiRequests().map((request) => request.headers['user-agent']))).toEqual(
+      new Set([expect.stringMatching(/^void\//)]),
+    );
+  });
+
+  it('lets CLOUDFLARE_AUTH_PROFILE override the directory binding', async () => {
+    await startCloudflareStandIn(identities);
+    saveCfSession('default', { token: 'synthetic-default' });
+    saveCfSession('personal', { token: 'synthetic-personal' });
+    bindCfProfile('personal', paths.project);
+    vi.stubEnv('CLOUDFLARE_AUTH_PROFILE', 'default');
+    await expect(readCloudflareCredentials(paths.project)).resolves.toMatchObject({
+      kind: 'oauth',
+      profile: 'default',
+      token: 'synthetic-default',
+    });
+  });
+
+  it('moves a plaintext cf sign-in into the encrypted store and keeps cf there', async () => {
+    vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', 'false');
+    writeAuthConfigFile({
+      oauth_token: 'synthetic-legacy',
+      refresh_token: 'synthetic-refresh',
+      expiration_time: new Date(Date.now() + 3_600_000).toISOString(),
+      scopes: [],
+    });
+    vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', undefined);
+    await expect(readCloudflareCredentials(paths.project)).resolves.toMatchObject({
+      token: 'synthetic-legacy',
+    });
+    const store = cfProfileAuth().getCredentialStore().path();
+    expect(store).toMatch(/\.enc$/);
+    expect(readFileSync(store, 'utf8')).not.toContain('synthetic-legacy');
+    expect(existsSync(store.replace(/\.enc$/, '.json'))).toBe(false);
+    // cf reads this preference, so its later logins stay in the encrypted store too.
+    expect(readUserPreferences().keyring_enabled).toBe(true);
+  });
+
+  it('respects an explicit plaintext storage setting', async () => {
+    vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', 'false');
+    saveCfSession('default', { token: 'synthetic-plaintext' });
+    expect(cfProfileAuth().getCredentialStore().path()).not.toMatch(/\.enc$/);
+    await expect(readCloudflareCredentials(paths.project)).resolves.toMatchObject({
+      token: 'synthetic-plaintext',
+    });
+    expect(readUserPreferences().keyring_enabled).not.toBe(true);
+  });
+
+  it('refreshes an expired sign-in once, saves it, and sends the new bearer', async () => {
+    const standIn = await startCloudflareStandIn(
+      { 'synthetic-refreshed': DEFAULT },
+      { refreshedToken: 'synthetic-refreshed' },
+    );
+    saveCfSession('default', {
+      token: 'synthetic-expired',
+      refreshToken: 'synthetic-expired-refresh',
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    const api = await cloudflareApiForProject(paths.project);
+    await expect(api.request('GET', '/user')).resolves.toEqual({ email: DEFAULT.email });
+    await api.request('GET', '/user');
+    const refreshes = standIn.requests.filter((request) => request.path === '/oauth2/token');
+    expect(refreshes).toHaveLength(1);
+    expect(new URLSearchParams(refreshes[0]?.body).get('refresh_token')).toBe(
+      'synthetic-expired-refresh',
+    );
+    expect(standIn.apiRequests().map((request) => request.headers.authorization)).toEqual([
+      'Bearer synthetic-refreshed',
+      'Bearer synthetic-refreshed',
+    ]);
+    expect(cfProfileAuth().readAuthCredentials()).toMatchObject({
+      oauth_token: 'synthetic-refreshed',
+      refresh_token: 'synthetic-refreshed-refresh',
+    });
+  });
+
+  it('reads as signed out when an expired sign-in cannot be refreshed', async () => {
+    await startCloudflareStandIn(identities);
+    saveCfSession('default', {
+      token: 'synthetic-expired',
+      expiresAt: new Date(Date.now() - 60_000),
+    });
+    await expect(readCloudflareWhoami(paths.project)).resolves.toEqual({ loggedIn: false });
+    await expect(cloudflareApiForProject(paths.project)).rejects.toThrow(
+      'Cloudflare authentication is required.',
+    );
+  });
+});
+
+describe('credentials in the environment', () => {
+  it.each(['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN'] as const)(
+    '%s takes precedence over the cf profile',
+    async (name) => {
+      const standIn = await startCloudflareStandIn(identities);
+      saveCfSession('default', { token: 'synthetic-default' });
+      vi.stubEnv(name, 'synthetic-api-token');
+      await expect(readCloudflareWhoami(paths.project)).resolves.toEqual({
+        loggedIn: true,
+        accounts: TOKEN.accounts,
+        profile: 'default',
+        authType: 'API Token',
+      });
+      expect(
+        new Set(standIn.apiRequests().map((request) => request.headers.authorization)),
+      ).toEqual(new Set(['Bearer synthetic-api-token']));
+      expect(standIn.apiRequests().map((request) => request.path)).toContain(
+        '/client/v4/user/tokens/verify',
+      );
+      await expect(
+        runCloudflareAuthOperation(paths.project, { type: 'auth.token' }),
+      ).resolves.toMatchObject({
+        status: 0,
+        data: { type: 'api_token', token: 'synthetic-api-token' },
+      });
+    },
+  );
+
+  it('treats a disabled API token as signed out', async () => {
+    await startCloudflareStandIn({
+      'synthetic-api-token': { ...TOKEN, email: 'someone@example.test', tokenStatus: 'disabled' },
+    });
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-api-token');
+    await expect(readCloudflareWhoami(paths.project)).resolves.toEqual({ loggedIn: false });
+  });
+
+  it('a Global API Key with its email takes precedence over an API token', async () => {
+    const standIn = await startCloudflareStandIn(identities);
+    vi.stubEnv('CF_API_KEY', 'synthetic-global-key');
+    vi.stubEnv('CLOUDFLARE_EMAIL', KEY.email);
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-api-token');
+    await expect(readCloudflareCredentials(paths.project)).resolves.toMatchObject({
+      kind: 'api-key',
+      environmentVariable: 'CF_API_KEY',
+    });
+    await expect(readCloudflareWhoami(paths.project)).resolves.toMatchObject({
+      loggedIn: true,
+      email: KEY.email,
+      accounts: KEY.accounts,
+      authType: 'Global API Key',
+    });
+    expect(standIn.apiRequests().every((request) => !request.headers.authorization)).toBe(true);
+    expect(standIn.apiRequests()[0]?.headers).toMatchObject({
+      'x-auth-key': 'synthetic-global-key',
+      'x-auth-email': KEY.email,
+    });
+    // A key has no bearer; the result says so, so the caller can name the next step.
+    await expect(
+      runCloudflareAuthOperation(paths.project, { type: 'auth.token' }),
+    ).resolves.toMatchObject({ status: 1, data: { type: 'api_key' } });
+  });
+
+  it('ignores a Global API Key without its email', async () => {
+    vi.stubEnv('CLOUDFLARE_API_KEY', 'synthetic-global-key');
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-api-token');
+    await expect(readCloudflareCredentials(paths.project)).resolves.toMatchObject({
+      kind: 'api-token',
+    });
+  });
+});
+
+describe('void cloudflare commands', () => {
+  let stdinTty: PropertyDescriptor | undefined;
+  beforeEach(() => {
+    stdinTty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
-    await expect(runCloudflareCommand(root, { subcommand: 'login' })).rejects.toThrow(
+  });
+  afterEach(() => {
+    if (stdinTty) {
+      Object.defineProperty(process.stdin, 'isTTY', stdinTty);
+    } else {
+      Reflect.deleteProperty(process.stdin, 'isTTY');
+    }
+  });
+
+  it('status shows the user, credential source, cf profile and deployment account', async () => {
+    await startCloudflareStandIn(identities);
+    saveCfSession('personal', { token: 'synthetic-personal' });
+    bindCfProfile('personal', paths.project);
+    writeFileSync(
+      join(paths.project, 'wrangler.jsonc'),
+      '{ "name": "app", "account_id": "personal-account" }',
+    );
+    await runCloudflareCommand(paths.project, { subcommand: 'status' });
+    expect(output).toEqual([
+      [
+        'Signed in to Cloudflare.',
+        `User: ${PERSONAL.email}`,
+        'Authentication: OAuth Token',
+        'cf profile: personal',
+        'Accessible accounts:',
+        '  Personal account (personal-account)',
+        'Deployment account: Personal account (personal-account) (from wrangler.jsonc).',
+      ].join('\n'),
+    ]);
+  });
+
+  it('status names the token in the environment without printing it', async () => {
+    await startCloudflareStandIn(identities);
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-api-token');
+    await runCloudflareCommand(paths.project, { subcommand: 'status' });
+    expect(output.join('\n')).toContain('Authentication: API Token');
+    expect(output.join('\n')).toContain('Environment credentials: CLOUDFLARE_API_TOKEN');
+    expect(output.join('\n')).not.toContain('synthetic-api-token');
+  });
+
+  it('status says to sign in without a session', async () => {
+    await startCloudflareStandIn(identities);
+    await expect(runCloudflareCommand(paths.project, { subcommand: 'status' })).rejects.toThrow(
+      'Not signed in to Cloudflare. Run `void cloudflare login`.',
+    );
+  });
+
+  it.each([
+    ['the profile bound to the project', 'personal'],
+    ['the default profile', undefined],
+  ] as const)('logout signs out of %s and keeps the other profiles', async (_, bound) => {
+    // `cf auth logout` clears only the default profile, so a project bound to another one kept
+    // deploying as that user after `void cloudflare logout` said it had signed out.
+    const standIn = await startCloudflareStandIn(identities);
+    saveCfSession('default', { token: 'synthetic-default' });
+    saveCfSession('personal', { token: 'synthetic-personal' });
+    bindCfProfile(bound ?? 'personal', bound ? paths.project : join(paths.home, 'elsewhere'));
+    const before = bindings();
+
+    await runCloudflareCommand(paths.project, { subcommand: 'logout' });
+
+    const signedOut = bound ?? 'default';
+    const kept = signedOut === 'default' ? 'personal' : 'default';
+    expect(output).toEqual(['Signed out of Cloudflare.']);
+    expect(existsSync(cfProfileAuth(signedOut).getCredentialStore().path())).toBe(false);
+    expect(cfProfileAuth(kept).readAuthCredentials()?.oauth_token).toBe(`synthetic-${kept}`);
+    expect(
+      standIn.requests
+        .filter((request) => request.path === '/oauth2/revoke')
+        .map((request) => new URLSearchParams(request.body).get('token')),
+    ).toEqual([`synthetic-${signedOut}-refresh`]);
+    // The binding stays, so the next login signs the same profile in again.
+    expect(bindings()).toBe(before);
+  });
+
+  it('login refuses to run outside an interactive terminal', async () => {
+    await startCloudflareStandIn(identities);
+    await expect(runCloudflareCommand(paths.project, { subcommand: 'login' })).rejects.toThrow(
       'interactive terminal',
     );
-    expect(read().commands).toEqual([]);
   });
 
-  it('requires a valid identity response after explicit login', async () => {
-    write({ ...read(), badWhoami: true });
-    await expect(runCloudflareCommand(root, { subcommand: 'login' })).rejects.toThrow(
-      'usable session',
-    );
-    expect(output.join('\n')).not.toContain('Signed in to Cloudflare');
-  });
+  it.each(['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN'])(
+    'login refuses while %s is set, without printing it',
+    async (name) => {
+      vi.stubEnv(name, 'synthetic-secret-never-print');
+      const error = await runCloudflareCommand(paths.project, { subcommand: 'login' }).catch(
+        (error: unknown) => error as Error,
+      );
+      expect(String(error)).toContain(name);
+      expect(String(error)).not.toContain('synthetic-secret-never-print');
+    },
+  );
 
-  it('rejects a global API key pair without printing either value', async () => {
+  it('login refuses while a Global API Key pair is set, without printing either value', async () => {
     vi.stubEnv('CF_API_KEY', 'synthetic-global-key');
     vi.stubEnv('CLOUDFLARE_EMAIL', 'credential-email@example.test');
-    const error = await runCloudflareCommand(root, { subcommand: 'login' }).catch(
+    const error = await runCloudflareCommand(paths.project, { subcommand: 'login' }).catch(
       (error: unknown) => error as Error,
     );
     expect(String(error)).toContain('CF_API_KEY');
     expect(String(error)).toContain('CLOUDFLARE_EMAIL');
     expect(String(error)).not.toContain('synthetic-global-key');
     expect(String(error)).not.toContain('credential-email@example.test');
-    expect(read().commands).toEqual([]);
-  });
-
-  it('explicit login replaces the old session without retargeting the project', async () => {
-    await runCloudflareCommand(root, { subcommand: 'login' });
-    expect(read().session?.email).toBe(newSession.email);
-    expect(output).toEqual(['Successfully logged in to Cloudflare.']);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(pin);
-    await runCloudflareCommand(root, { subcommand: 'status' });
-    expect(output.join('\n')).toContain(newSession.email);
-    expect(output.join('\n')).toContain('OAuth Token');
-    expect(output.join('\n')).toContain('work-id');
-    expect(output.join('\n')).toContain('individual-id');
-    expect(read().credentialStores).toEqual(['true', 'true', 'true']);
-  });
-
-  it.each(['automatic authentication', 'status'])(
-    'reuses the existing cf session for %s',
-    async (mode) => {
-      if (mode === 'status') {
-        await runCloudflareCommand(root, { subcommand: 'status' });
-      } else {
-        await ensureCloudflareAuthentication({
-          interactive: true,
-          requireAccounts: true,
-          runWrangler: createBundledCloudflareAuthRunner(root),
-        });
-      }
-      expect(read().commands.some((args) => args.type === 'auth.login')).toBe(false);
-      expect(read().session).toEqual(oldSession);
-    },
-  );
-
-  it.each(['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN'])(
-    'rejects browser login masked by %s without exposing the credential',
-    async (name) => {
-      vi.stubEnv(name, 'synthetic-secret-never-print');
-      const error = await runCloudflareCommand(root, { subcommand: 'login' }).catch(
-        (error: unknown) => error as Error,
-      );
-      expect(String(error)).toContain(name);
-      expect(String(error)).not.toContain('synthetic-secret-never-print');
-      expect(read().commands).toEqual([]);
-    },
-  );
-
-  it('keeps the old session when browser login fails', async () => {
-    write({ ...read(), failLogin: true });
-    await expect(runCloudflareCommand(root, { subcommand: 'login' })).rejects.toThrow(
-      'did not complete',
-    );
-    expect(read().session).toEqual(oldSession);
-    expect(output.join('\n')).not.toContain('Signed in to Cloudflare');
-  });
-
-  it('status names the cf profile holding the session', async () => {
-    write({ ...read(), session: { ...oldSession, profile: 'personal' } as typeof oldSession });
-    await runCloudflareCommand(root, { subcommand: 'status' });
-    expect(output.join('\n')).toContain('cf profile: personal');
-  });
-
-  it('status distinguishes token authentication and the pinned account', async () => {
-    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'synthetic-secret-never-print');
-    await runCloudflareCommand(root, { subcommand: 'status' });
-    expect(output.join('\n')).toContain('User API Token');
-    expect(output.join('\n')).toContain('CLOUDFLARE_API_TOKEN');
-    expect(output.join('\n')).toContain('wrangler.jsonc');
-    expect(output.join('\n')).not.toContain('synthetic-secret-never-print');
   });
 });

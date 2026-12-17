@@ -1,39 +1,39 @@
 import { basename } from 'pathslash';
 import type { CloudflareArgs } from './cloudflare-args.ts';
 import {
-  createBundledCloudflareAuthRunner,
   cloudflareCredentialOverrides,
+  createCloudflareAuthRunner,
   ensureCloudflareAuthentication,
-  parseCloudflareAuthSession,
 } from './cloudflare-auth.ts';
 import type { CloudflareAuthSession } from './cloudflare-auth.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { logoutCloudflare, readCloudflareWhoami } from './cloudflare-session.ts';
 import { printSuccess, log } from './output.ts';
 import { readRootWranglerConfig } from './wrangler.ts';
 
 export async function runCloudflareCommand(root: string, args: CloudflareArgs): Promise<void> {
-  const runWrangler = createBundledCloudflareAuthRunner(root);
   switch (args.subcommand) {
     case 'login': {
-      await ensureCloudflareAuthentication({ runWrangler, forceLogin: true });
+      await ensureCloudflareAuthentication({
+        runWrangler: createCloudflareAuthRunner(root),
+        forceLogin: true,
+      });
       printSuccess('Successfully logged in to Cloudflare.');
       return;
     }
     case 'status': {
-      const result = await runWrangler({ type: 'auth.whoami' }, true);
-      const session = isCleanCloudflareExit(result)
-        ? parseCloudflareAuthSession(result.data)
-        : null;
-      if (!session) {
+      // A session Cloudflare can't verify, for whatever reason, reads as signed out.
+      const session = await readCloudflareWhoami(root).catch(() => null);
+      if (!session?.loggedIn) {
         throw new Error('Not signed in to Cloudflare. Run `void cloudflare login`.');
       }
       log.info(formatSession(root, session));
       return;
     }
     case 'logout': {
-      const result = await runWrangler({ type: 'auth.logout' }, true);
-      if (result.status !== 0) {
-        throw new Error('Could not remove the local Cloudflare browser session.');
+      try {
+        await logoutCloudflare(root);
+      } catch (error) {
+        throw new Error('Could not remove the local Cloudflare browser session.', { cause: error });
       }
       const overrides = cloudflareCredentialOverrides();
       if (overrides.length > 0) {
