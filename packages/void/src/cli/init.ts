@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { parseArgs } from 'node:util';
 import astroCloudflare from '@astrojs/cloudflare/package.json' with { type: 'json' };
 import { isRecord } from '@void/deploy-core';
 import type { PlatformDiscoveryDocument } from '@void/platform';
@@ -57,7 +56,10 @@ import {
   getVoidPeerDependencyRange,
 } from './agents.ts';
 import { ASTRO_CONFIG, patchAstroConfig } from './astro-config-patch.ts';
+import type { CliInput } from './cli-command.ts';
+import { parseCliArgs } from './cli-run.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
+import { voidCommand } from './commands.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
 import { maybeScaffoldEnvTs } from './env-scaffold.ts';
 import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
@@ -113,20 +115,6 @@ const SCAFFOLD_STARTER_MODES: ReadonlyArray<ScaffoldStarterMode> = [
 ];
 const DEPLOYMENT_PLATFORMS: ReadonlyArray<DeploymentPlatform> = ['cloudflare', 'void', 'none'];
 
-function parseChoice<T extends string>(
-  flag: string,
-  value: unknown,
-  choices: ReadonlyArray<T>,
-): T | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'string' || !choices.includes(value as T)) {
-    throw new Error(`init: --${flag} must be one of ${choices.join(', ')}.`);
-  }
-  return value as T;
-}
-
 function readDelegatedPackageManager(): PackageManager | undefined {
   const packageManager = process.env.VOID_PACKAGE_MANAGER;
   if (!packageManager) {
@@ -140,46 +128,33 @@ function readDelegatedPackageManager(): PackageManager | undefined {
   return packageManager;
 }
 
-export function parseInitArgs(args: Array<string>): InitArgs {
-  let parsed: ReturnType<typeof parseArgs>;
-  try {
-    parsed = parseArgs({
-      args,
-      options: {
-        tsconfig: { type: 'boolean' },
-        github: { type: 'boolean' },
-        install: { type: 'boolean' },
-        git: { type: 'boolean' },
-        toolchain: { type: 'string' },
-        framework: { type: 'string' },
-        starter: { type: 'string' },
-        deploy: { type: 'string' },
-      },
-      allowNegative: true,
-      strict: true,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`init: ${message}.`, { cause: error });
-  }
-  // `--toolchain vite-plus` is accepted without effect so existing scripts keep working.
-  if (parsed.values.toolchain !== undefined && parsed.values.toolchain !== 'vite-plus') {
-    throw new Error('init: --toolchain is no longer supported. New apps use Vite+.');
-  }
-
-  return {
-    tsconfig: parsed.values.tsconfig === true,
-    github: parsed.values.github === true,
-    install: parsed.values.install as boolean | undefined,
-    git: parsed.values.git as boolean | undefined,
-    framework: parseChoice(
-      'framework',
-      parsed.values.framework,
-      SCAFFOLD_FRAMEWORK_OPTIONS.map((option) => option.value),
-    ),
-    starter: parseChoice('starter', parsed.values.starter, SCAFFOLD_STARTER_MODES),
-    deploy: parseChoice('deploy', parsed.values.deploy, DEPLOYMENT_PLATFORMS),
+export function toInitArgs(input: CliInput): InitArgs {
+  const values = input.values as {
+    tsconfig?: boolean;
+    github?: boolean;
+    'no-install'?: boolean;
+    git?: boolean;
+    'no-git'?: boolean;
+    framework?: ScaffoldFramework;
+    starter?: ScaffoldStarterMode;
+    deploy?: DeploymentPlatform;
   };
+  if (values.git && values['no-git']) {
+    throw new Error('init: Choose either --git or --no-git.');
+  }
+  return {
+    tsconfig: values.tsconfig === true,
+    github: values.github === true,
+    install: values['no-install'] ? false : undefined,
+    git: values.git ? true : values['no-git'] ? false : undefined,
+    framework: values.framework,
+    starter: values.starter,
+    deploy: values.deploy,
+  };
+}
+
+export function parseInitArgs(args: Array<string>): InitArgs {
+  return toInitArgs(parseCliArgs(voidCommand, ['init', ...args]));
 }
 
 const EMPTY_PROJECT_ALLOWED_ENTRIES = new Set([

@@ -1,48 +1,36 @@
 import { isFlagKey, isFlagValue } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
-import type { SubcommandDef } from './subcommand-prompt.ts';
-
-export const flagSubcommands: Array<SubcommandDef> = [
-  {
-    name: 'set',
-    arg: '<key> <value>',
-    description: 'Set a feature flag default',
-    flags: [
-      {
-        name: '--replace-definition',
-        description:
-          'Allow adding a variation by replacing the full flag, including its targeting rules',
-      },
-    ],
-  },
-];
+import type { CliInput } from './cli-command.ts';
+import { parseCliArgs } from './cli-run.ts';
+import { voidCommand } from './commands.ts';
 
 export type FlagArgs = { key: string; value: FlagValue; replaceDefinition?: boolean };
 
-export function splitFlagPromptArgs(input: string): Array<string> {
-  const match = /^(\S+)\s+(\S.*)$/s.exec(input.trimStart());
-  return match ? [match[1], match[2]] : [input.trim()];
-}
-
-export function parseFlagArgs(args: Array<string>): FlagArgs {
-  const [action, key, input] = args;
-  const replaceDefinition = args.length === 4 && args[3] === '--replace-definition';
-  if (action !== 'set' || (args.length !== 3 && !replaceDefinition) || !isFlagKey(key)) {
-    throw new Error(
-      'flags: Use `void flags set <key> <value> [--replace-definition]` with a flag key of 1–64 letters, digits, underscores or hyphens.',
-    );
+export function toFlagArgs(input: CliInput): FlagArgs {
+  const key = input.args.key as string;
+  const text = input.args.value as string;
+  if (!isFlagKey(key)) {
+    throw new Error('flags: A flag key is 1–64 letters, digits, underscores or hyphens.');
   }
   let value: unknown;
   try {
-    value = JSON.parse(input);
+    value = JSON.parse(text);
   } catch {
-    if (/^[{"[]/.test(input.trimStart())) {
+    if (/^[{"[]/.test(text.trimStart())) {
       throw new Error('flags: Expected a valid JSON flag value.');
     }
-    value = input;
+    value = text;
   }
   if (!isFlagValue(value)) {
     throw new Error('flags: Expected a boolean, string, finite number, JSON object, or array.');
   }
-  return { key, value, ...(replaceDefinition && { replaceDefinition }) };
+  return {
+    key,
+    value,
+    ...(input.values['replace-definition'] === true && { replaceDefinition: true }),
+  };
+}
+
+export function parseFlagArgs(args: Array<string>): FlagArgs {
+  return toFlagArgs(parseCliArgs(voidCommand, ['flags', ...args]));
 }

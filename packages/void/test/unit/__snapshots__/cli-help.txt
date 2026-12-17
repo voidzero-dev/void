@@ -22,17 +22,18 @@
 │                                                                              │
 │  void migrate                       Update project configuration             │
 │                                                                              │
-│  void info [--json]                 Inspect persistent resource names in     │
+│  void info                          Inspect persistent resource names in     │
 │  this project without deploying                                              │
+│    --json                           Write structured JSON to stdout          │
 │                                                                              │
-│  void connect [url]                 Connect this project to Cloudflare or    │
-│  an existing Void platform. Platform hostnames default to HTTPS              │
+│  void connect [url]                 Connect to Cloudflare or a Void          │
+│  platform                                                                    │
 │    --platform <cloudflare|void>     Choose the deployment destination        │
 │    --no-login                       Save a Void connection without           │
 │  authenticating                                                              │
 │                                                                              │
-│  void deploy                        Build and deploy. Offers to link an      │
-│  existing Cloudflare Worker when no destination is configured                │
+│  void deploy                        Build and deploy, or link an existing    │
+│  Cloudflare Worker                                                           │
 │    --project <name>                 Deploy target project name               │
 │    --dir <path>                     Deploy a static directory and skip       │
 │  build                                                                       │
@@ -81,73 +82,15 @@
 │  deployment account                                                          │
 │  void cloudflare logout             Remove the local browser session         │
 │                                                                              │
-│  platform                                                                    │
-│  void platform auth <command>       Administer platform auth                 │
-│  void platform user <command>       Administer platform user                 │
-│  void platform project <command>    Administer platform project              │
-│  void platform zero-trust <command> Administer platform zero-trust           │
-│  void platform security <command>   Administer platform security             │
-│  void platform deployment <command> Administer platform deployment           │
-│  void platform build <command>      Administer platform build                │
-│  void platform signup <command>     Administer platform signup               │
-│  void platform invitation <command> Administer platform invitation           │
-│  void platform system <command>     Administer platform system               │
-│  void platform custom-domains <command> Administer platform custom-domains   │
-│  void platform email <command>      Administer platform email                │
-│  void platform worker <command>     Administer platform worker               │
-│  void platform config auth [command] Configure login methods, company        │
-│  protection, and provider recovery                                           │
-│  void platform config plans [command] Manage plans, account limits, and the  │
-│   default plan                                                               │
-│  void platform list                 List installed and connected platforms   │
-│  void platform use [id]             Select the default Void platform         │
-│  void platform status [id]          Inspect a platform and its health        │
-│  void platform discover             Recover installations from a Cloudflare  │
-│   account                                                                    │
-│  void platform domain set <domain>  Add an application domain to a test      │
-│  platform                                                                    │
-│  void platform install              Install a Void platform in Cloudflare    │
-│  void platform upgrade [id]         Upgrade an installed Void platform       │
-│  void platform rollback [id]        Restore a compatible earlier platform    │
-│  runtime                                                                     │
-│  void platform repair [id]          Reconcile an installed Void platform or  │
-│   its unfinished login setup                                                 │
-│  void platform disable [id]         Disable traffic without deleting data    │
-│  void platform enable [id]          Restore traffic for a disabled platform  │
-│  void platform uninstall [id]       Safely remove an installed Void          │
-│  platform                                                                    │
-│                                                                              │
-│  project                                                                     │
-│  void project status [name]         Show deployments for a project           │
-│  void project link [name]           Link this directory to a project         │
-│  void project list                  List your projects                       │
-│  void project token <command>       Manage project-scoped CI deploy          │
-│  credentials                                                                 │
-│  void project team <command>        Manage members and project invitations   │
-│  void project zero-trust <command>  Inspect or override Cloudflare Zero      │
-│  Trust protection                                                            │
-│  void project security <command>    Review security audit findings and       │
-│  settings                                                                    │
-│  void project logs                  Show runtime logs from the deployed      │
-│  project                                                                     │
-│  void project analytics [on|off]    Show page views, top pages, referrers,   │
-│  and AI & bot traffic                                                        │
-│  void project requests              Show recent requests (status, timing,    │
-│  path, user agent)                                                           │
-│  void project rollback [deployId]   Roll back to a previous deployment       │
-│  void project preview delete <name> Delete a Cloudflare Preview made with    │
-│  void deploy --preview                                                       │
-│  void project cancel [deployId]     Cancel an active deployment              │
-│  void project delete [name]         Delete a project and all its resources   │
-│  void project purge-cache           Purge all cached pages (Void platform)   │
-│                                                                              │
-│  secrets                                                                     │
+│  secret                                                                      │
 │  void secret list                   List project secrets                     │
 │  void secret put <name>             Set a project secret                     │
 │  void secret delete <name>          Delete a project secret                  │
 │  void secret sync <file>            Sync secrets from a dotenv file          │
-│  void flags set <key> <value> [--replace-definition] Set a boolean, string,  │
-│   number, or JSON flag default                                               │
+│                                                                              │
+│  flags                                                                       │
+│  void flags set <key> <value>       Set a boolean, string, number, or JSON   │
+│  flag default                                                                │
 │                                                                              │
 │  domain                                                                      │
 │  void domain add <hostname>         Add a custom domain                      │
@@ -155,96 +98,17 @@
 │  void domain list                   List custom domains and status           │
 │  void domain status <hostname>      Check domain verification status         │
 │                                                                              │
-│  email                                                                       │
-│  void email usage                   Show monthly outbound/inbound counts     │
-│  and quota                                                                   │
-│  void email logs                    Show recent email delivery activity      │
-│  void email destinations            List verified recipient addresses        │
-│  void email allow <address>         Add a recipient and trigger CF           │
-│  verification                                                                │
-│  void email disallow <address>      Remove a recipient from the allowlist    │
-│  void email alias [name]            Show the shared mail address, or set a   │
-│  shorter permanent name for it                                               │
-│  void email domain <add|status|list|sync|rotate-secret|remove> Send and      │
-│  receive at your own domain on a Cloudflare zone                             │
-│  void email status --platform cloudflare Show the email setup state and      │
-│  address map on your own account                                             │
-│  void email setup --platform cloudflare Set email up on your own Cloudflare  │
-│   account (one confirmation)                                                 │
-│                                                                              │
-│  github                                                                      │
-│  void github install                Open the GitHub App install page in      │
-│  your browser                                                                │
-│  void github installations          List your GitHub App installations       │
-│  void github connect [project]      Connect a repository to a project for    │
-│  auto-deploy                                                                 │
-│  void github update [project]       Update an existing connection's branch,  │
-│   build executor, or deploy workflow                                         │
-│  void github status [project]       Show a project's GitHub connection       │
-│  (repo, branch, executor, workflow)                                          │
-│  void github disconnect [project]   Disconnect a project from its GitHub     │
-│  repository                                                                  │
-│  void github link                   Link your GitHub account to Void         │
-│  void github join                   Join your organization's shared GitHub   │
-│  App installations                                                           │
-│                                                                              │
 │  build                                                                       │
 │  void build logs [build]            Stream, tail, or download logs for a     │
 │  build                                                                       │
-│                                                                              │
-│  database                                                                    │
-│  void db push                       Push schema to the development database  │
-│   without migration files                                                    │
-│  void db generate                   Generate SQL migrations from schema      │
-│  changes                                                                     │
-│  void db status                     Show migration status (local and         │
-│  remote)                                                                     │
-│  void db reset                      Reset local DB and re-run migrations     │
-│  void db seed [--file <path>]       Reset local DB, run migrations, and      │
-│  seed                                                                        │
-│  void db execute <sql>              Run SQL against the database (--remote   │
-│  for deployed)                                                               │
-│  void db migrate                    Apply pending migrations                 │
-│  void db studio                     Open Drizzle Studio (--remote for        │
-│  deployed PostgreSQL/MySQL)                                                  │
-│  void db export [--output <path>]   Export local database as SQL             │
-│  void db connect                    Connect or provision an external         │
-│  database                                                                    │
-│  void db set-url                    Update the external database URL         │
-│  void db restore --bookmark <b>     Restore the deployed D1 database to an   │
-│  earlier point (direct Cloudflare)                                           │
-│  void db rename-migrations          Rename migrations to timestamp format    │
-│    --file <path>                    Run SQL from a file instead              │
-│    --remote                         Run against the deployed database (D1    │
-│  via proxy; PostgreSQL via direct connection)                                │
-│    --yes                            Skip the confirmation prompt for         │
-│  --remote                                                                    │
-│    --json                           Write each statement's results to        │
-│  stdout as JSON                                                              │
-│    --output <path>                  Export to a specific file path           │
-│    --no-data                        Schema only (no INSERT statements)       │
-│    --no-schema                      Data only (no CREATE TABLE)              │
-│    --table <name>                   Export a single table                    │
 │                                                                              │
 │  env                                                                         │
 │  void env check                     Validate local .env or remote secret     │
 │  names                                                                       │
 │  void env types                     Regenerate .void/env.d.ts from env.ts    │
-│    --remote                         Check required server keys as remote     │
-│  secrets                                                                     │
 │                                                                              │
-│  codegen                                                                     │
 │  void prepare                       Generate .void artifacts without         │
 │  starting Vite                                                               │
-│  void gen model <name> [cols...]    Scaffold a Drizzle table, API routes,    │
-│  and DB types                                                                │
-│  void gen migration <name>          Generate an empty migration file         │
-│  void gen route <path> [--methods]  Generate a route with handler exports    │
-│  void gen middleware <name>         Generate a numbered middleware file      │
-│  void gen ssr                       Generate SSR entry, client, and App      │
-│  component                                                                   │
-│  void gen cron <name>               Generate a cron job file                 │
-│  void gen queue <name>              Generate a queue consumer file           │
 │                                                                              │
 │  help                                                                        │
 │  void help <command>                Show command-specific help               │
@@ -386,7 +250,7 @@ https://void.cloud
 │  Without one, choose interactively or pass --platform.                       │
 │                                                                              │
 │  Usage                                                                       │
-│    void auth <login|status|logout> [--platform cloudflare|void]              │
+│    void auth <command>                                                       │
 │                                                                              │
 │  Commands                                                                    │
 │  login                              Sign in to the selected destination      │
@@ -394,45 +258,51 @@ https://void.cloud
 │  identity                                                                    │
 │  logout                             Sign out of the selected destination     │
 │                                                                              │
-│  Options                                                                     │
-│  --platform <cloudflare|void>       Choose the destination explicitly        │
-│                                                                              │
 │  Run `void help auth <command>` for command-specific help.                   │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help auth login (exit 0)
 --- stdout
-╭─void auth login──────────────────────────────────╮
-│                                                  │
-│  Sign in to the selected destination.            │
-│                                                  │
-│  Usage                                           │
-│    void auth login [--platform cloudflare|void]  │
-│                                                  │
-╰──────────────────────────────────────────────────╯
+╭─void auth login────────────────────────────────────────────────────────╮
+│                                                                        │
+│  Sign in to the selected destination.                                  │
+│                                                                        │
+│  Usage                                                                 │
+│    void auth login [--platform <cloudflare|void>]                      │
+│                                                                        │
+│  Options                                                               │
+│  --platform <cloudflare|void>       Choose the destination explicitly  │
+│                                                                        │
+╰────────────────────────────────────────────────────────────────────────╯
 
 === void help auth status (exit 0)
 --- stdout
-╭─void auth status───────────────────────────────────╮
-│                                                    │
-│  Show the selected destination’s identity.         │
-│                                                    │
-│  Usage                                             │
-│    void auth status [--platform cloudflare|void]   │
-│                                                    │
-╰────────────────────────────────────────────────────╯
+╭─void auth status───────────────────────────────────────────────────────╮
+│                                                                        │
+│  Show the selected destination’s identity.                             │
+│                                                                        │
+│  Usage                                                                 │
+│    void auth status [--platform <cloudflare|void>]                     │
+│                                                                        │
+│  Options                                                               │
+│  --platform <cloudflare|void>       Choose the destination explicitly  │
+│                                                                        │
+╰────────────────────────────────────────────────────────────────────────╯
 
 === void help auth logout (exit 0)
 --- stdout
-╭─void auth logout───────────────────────────────────╮
-│                                                    │
-│  Sign out of the selected destination.             │
-│                                                    │
-│  Usage                                             │
-│    void auth logout [--platform cloudflare|void]   │
-│                                                    │
-╰────────────────────────────────────────────────────╯
+╭─void auth logout───────────────────────────────────────────────────────╮
+│                                                                        │
+│  Sign out of the selected destination.                                 │
+│                                                                        │
+│  Usage                                                                 │
+│    void auth logout [--platform <cloudflare|void>]                     │
+│                                                                        │
+│  Options                                                               │
+│  --platform <cloudflare|void>       Choose the destination explicitly  │
+│                                                                        │
+╰────────────────────────────────────────────────────────────────────────╯
 
 === void help account (exit 0)
 --- stdout
@@ -4391,14 +4261,20 @@ https://void.cloud
 
 === void help flags (exit 0)
 --- stdout
-╭─void flags───────────────────────────────────────────────────╮
-│                                                              │
-│  Manage feature flags on the saved deployment destination.   │
-│                                                              │
-│  Usage                                                       │
-│    void flags set <key> <value> [--replace-definition]       │
-│                                                              │
-╰──────────────────────────────────────────────────────────────╯
+╭─void flags───────────────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Manage feature flags on the saved deployment destination.                   │
+│                                                                              │
+│  Usage                                                                       │
+│    void flags <command>                                                      │
+│                                                                              │
+│  Commands                                                                    │
+│  set <key> <value>                  Set a boolean, string, number, or JSON   │
+│  flag default                                                                │
+│                                                                              │
+│  Run `void help flags <command>` for command-specific help.                  │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help flags set (exit 0)
 --- stdout
@@ -4441,7 +4317,7 @@ https://void.cloud
 │  List project secrets.                                     │
 │                                                            │
 │  Usage                                                     │
-│    void secret list [options]                              │
+│    void secret list [--project <name>]                     │
 │                                                            │
 │  Options                                                   │
 │  --project <name>                   Project name override  │
@@ -4455,7 +4331,7 @@ https://void.cloud
 │  Set a project secret.                                     │
 │                                                            │
 │  Usage                                                     │
-│    void secret put <name> [options]                        │
+│    void secret put <name> [--project <name>]               │
 │                                                            │
 │  Options                                                   │
 │  --project <name>                   Project name override  │
@@ -4469,7 +4345,7 @@ https://void.cloud
 │  Delete a project secret.                                  │
 │                                                            │
 │  Usage                                                     │
-│    void secret delete <name> [options]                     │
+│    void secret delete <name> [--project <name>]            │
 │                                                            │
 │  Options                                                   │
 │  --project <name>                   Project name override  │
@@ -4483,7 +4359,7 @@ https://void.cloud
 │  Sync secrets from a dotenv file.                                            │
 │                                                                              │
 │  Usage                                                                       │
-│    void secret sync <file> [options]                                         │
+│    void secret sync <file> [--project <name>] [--yes]                        │
 │                                                                              │
 │  Options                                                                     │
 │  --project <name>                   Project name override                    │
@@ -4518,7 +4394,7 @@ https://void.cloud
 │  Add a custom domain.                                      │
 │                                                            │
 │  Usage                                                     │
-│    void domain add <hostname> [options]                    │
+│    void domain add <hostname> [--project <name>]           │
 │                                                            │
 │  Options                                                   │
 │  --project <name>                   Project name override  │
@@ -4532,7 +4408,7 @@ https://void.cloud
 │  Remove a custom domain.                                   │
 │                                                            │
 │  Usage                                                     │
-│    void domain delete <hostname> [options]                 │
+│    void domain delete <hostname> [--project <name>]        │
 │                                                            │
 │  Options                                                   │
 │  --project <name>                   Project name override  │
@@ -4546,7 +4422,7 @@ https://void.cloud
 │  List custom domains and status.                           │
 │                                                            │
 │  Usage                                                     │
-│    void domain list [options]                              │
+│    void domain list [--project <name>]                     │
 │                                                            │
 │  Options                                                   │
 │  --project <name>                   Project name override  │
@@ -4561,7 +4437,7 @@ https://void.cloud
 │   diagnostic.                                                                │
 │                                                                              │
 │  Usage                                                                       │
-│    void domain status <hostname> [options]                                   │
+│    void domain status <hostname> [--project <name>] [--verbose]              │
 │                                                                              │
 │  Options                                                                     │
 │  --project <name>                   Project name override                    │
@@ -5029,7 +4905,7 @@ https://void.cloud
 │  Stream, tail, or download logs for a build.                                 │
 │                                                                              │
 │  Usage                                                                       │
-│    void build logs [build] [options]                                         │
+│    void build logs [build] [--follow] [--output <file>] [--project <slug>]   │
 │                                                                              │
 │  Options                                                                     │
 │  --follow, -f                       Live-tail until the build finishes       │
@@ -5326,7 +5202,7 @@ https://void.cloud
 │  Validate local .env or required remote secret names.                        │
 │                                                                              │
 │  Usage                                                                       │
-│    void env check [options]                                                  │
+│    void env check [--remote]                                                 │
 │                                                                              │
 │  Options                                                                     │
 │  --remote                           Check required server keys as remote     │

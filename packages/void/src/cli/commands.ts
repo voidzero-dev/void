@@ -1,0 +1,40 @@
+// Every `void` command, in the order help and the menu list them.
+
+import { defineCommand } from './cli-command.ts';
+import type { CliCommand } from './cli-command.ts';
+import { accountCommand } from './commands/account.ts';
+import { authCommand } from './commands/auth.ts';
+import { buildCommand } from './commands/build.ts';
+import { cloudflareCommand } from './commands/cloudflare.ts';
+import { connectCommand } from './commands/connect.ts';
+import { deployCommand } from './commands/deploy.ts';
+import { domainCommand } from './commands/domain.ts';
+import { envCommand } from './commands/env.ts';
+import { flagsCommand } from './commands/flags.ts';
+import { helpCommand } from './commands/help.ts';
+import { infoCommand } from './commands/info.ts';
+import { initCommand } from './commands/init.ts';
+import { migrateCommand } from './commands/migrate.ts';
+import { prepareCommand } from './commands/prepare.ts';
+import { secretCommand } from './commands/secret.ts';
+
+export const voidCommand: CliCommand = defineCommand({
+  description: 'Build, deploy, and manage Void apps',
+  subcommands: {
+    init: initCommand,
+    migrate: migrateCommand,
+    info: infoCommand,
+    connect: connectCommand,
+    deploy: deployCommand,
+    auth: authCommand,
+    account: accountCommand,
+    cloudflare: cloudflareCommand,
+    secret: secretCommand,
+    flags: flagsCommand,
+    domain: domainCommand,
+    build: buildCommand,
+    env: envCommand,
+    prepare: prepareCommand,
+    help: helpCommand,
+  },
+});

@@ -56,7 +56,7 @@ describe('parseBuildArgs', () => {
   });
 
   it('throws on an unknown flag', () => {
-    expect(() => parseBuildArgs(['logs', '--nope'])).toThrow("Unexpected argument '--nope'");
+    expect(() => parseBuildArgs(['logs', '--nope'])).toThrow("Unknown option '--nope'");
   });
 
   it('throws on a second positional', () => {
@@ -64,6 +64,6 @@ describe('parseBuildArgs', () => {
   });
 
   it('throws on an unknown subcommand', () => {
-    expect(() => parseBuildArgs(['bogus'])).toThrow('Usage: void build logs');
+    expect(() => parseBuildArgs(['bogus'])).toThrow('Usage: void build <logs>');
   });
 });

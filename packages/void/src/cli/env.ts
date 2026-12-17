@@ -4,10 +4,11 @@ import { join } from 'pathslash';
 import { findEnvFile, generateEnvTypes } from '../codegen/env-types.ts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import type { EnvArgs } from './env-args.ts';
 import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
 import { printSuccess, note, log } from './output.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
+
+export type EnvArgs = { subcommand: 'check'; useRemoteSecrets: boolean } | { subcommand: 'types' };
 
 export async function runEnvCommand(root: string, args: EnvArgs): Promise<void> {
   console.log();

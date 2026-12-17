@@ -22,13 +22,13 @@ describe('parseDomainArgs', () => {
 
   it('rejects an unknown flag instead of capturing it as the hostname', () => {
     expect(() => parseDomainArgs(['add', '--foo', 'example.com'])).toThrow(
-      "domain: Unknown flag '--foo'.",
+      "domain: Unknown option '--foo'.",
     );
   });
 
   it('rejects an unknown flag even when a hostname is already present', () => {
     expect(() => parseDomainArgs(['status', 'example.com', '--foo'])).toThrow(
-      "domain: Unknown flag '--foo'.",
+      "domain: Unknown option '--foo'.",
     );
   });
 });

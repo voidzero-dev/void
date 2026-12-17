@@ -1,38 +1,38 @@
 === void auth --json (exit 1)
 --- stderr
-■ auth: Usage: void auth <login|status|logout> [--platform cloudflare|void].
+{"error":"invalid_command","message":"auth: Usage: void auth <login|status|logout>."}
 
 === void auth bogus-command (exit 1)
---- stdout
-■ auth: Usage: void auth <login|status|logout> [--platform cloudflare|void].
+--- stderr
+■ auth: Usage: void auth <login|status|logout>.
 
 === void auth bogus-command --json (exit 1)
 --- stderr
-■ auth: Usage: void auth <login|status|logout> [--platform cloudflare|void].
+{"error":"invalid_command","message":"auth: Usage: void auth <login|status|logout>."}
 
 === void account --json (exit 1)
 --- stderr
-■ account: Usage: void account <login|link|logout|whoami|token>.
+{"error":"invalid_command","message":"account: Usage: void account <login|link|logout|whoami|token>."}
 
 === void account bogus-command (exit 1)
---- stdout
+--- stderr
 ■ account: Usage: void account <login|link|logout|whoami|token>.
 
 === void account bogus-command --json (exit 1)
 --- stderr
-■ account: Usage: void account <login|link|logout|whoami|token>.
+{"error":"invalid_command","message":"account: Usage: void account <login|link|logout|whoami|token>."}
 
 === void cloudflare --json (exit 1)
 --- stderr
-■ cloudflare: Usage: void cloudflare <login|status|logout>.
+{"error":"invalid_command","message":"cloudflare: Usage: void cloudflare <login|status|logout>."}
 
 === void cloudflare bogus-command (exit 1)
---- stdout
+--- stderr
 ■ cloudflare: Usage: void cloudflare <login|status|logout>.
 
 === void cloudflare bogus-command --json (exit 1)
 --- stderr
-■ cloudflare: Usage: void cloudflare <login|status|logout>.
+{"error":"invalid_command","message":"cloudflare: Usage: void cloudflare <login|status|logout>."}
 
 === void platform --json (exit 1)
 --- stderr
@@ -63,47 +63,39 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 
 === void flags --json (exit 1)
 --- stderr
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+{"error":"invalid_command","message":"flags: Usage: void flags <set>."}
 
 === void flags bogus-command (exit 1)
---- stdout
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+--- stderr
+■ flags: Usage: void flags <set>.
 
 === void flags bogus-command --json (exit 1)
 --- stderr
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+{"error":"invalid_command","message":"flags: Usage: void flags <set>."}
 
 === void secret --json (exit 1)
 --- stderr
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+{"error":"invalid_command","message":"secret: Usage: void secret <list|put|delete|sync>."}
 
 === void secret bogus-command (exit 1)
---- stdout
-■ secret: Usage: void secret <list|put|delete|sync> ...
+--- stderr
+■ secret: Usage: void secret <list|put|delete|sync>.
 
 === void secret bogus-command --json (exit 1)
 --- stderr
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+{"error":"invalid_command","message":"secret: Usage: void secret <list|put|delete|sync>."}
 
 === void domain --json (exit 1)
 --- stderr
-■ domain: Usage: void domain <add|delete|list|status> [hostname] [--project 
-  <name>].
+{"error":"invalid_command","message":"domain: Usage: void domain <add|delete|list|status>."}
 
 === void domain bogus-command (exit 1)
---- stdout
-■ domain: Usage: void domain <add|delete|list|status> [hostname] [--project 
-  <name>].
+--- stderr
+■ domain: Usage: void domain <add|delete|list|status>.
 
 === void domain bogus-command --json (exit 1)
 --- stderr
-■ domain: Usage: void domain <add|delete|list|status> [hostname] [--project 
-  <name>].
+{"error":"invalid_command","message":"domain: Usage: void domain <add|delete|list|status>."}
 
 === void email --json (exit 1)
 --- stderr
@@ -140,18 +132,15 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 
 === void build --json (exit 1)
 --- stderr
-■ build: Usage: void build logs [build] [--follow] [--output <file>] [--project 
-  <slug>].
+{"error":"invalid_command","message":"build: Usage: void build <logs>."}
 
 === void build bogus-command (exit 1)
---- stdout
-■ build: Usage: void build logs [build] [--follow] [--output <file>] [--project 
-  <slug>].
+--- stderr
+■ build: Usage: void build <logs>.
 
 === void build bogus-command --json (exit 1)
 --- stderr
-■ build: Usage: void build logs [build] [--follow] [--output <file>] [--project 
-  <slug>].
+{"error":"invalid_command","message":"build: Usage: void build <logs>."}
 
 === void db --json (exit 1)
 --- stderr
@@ -170,15 +159,15 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 
 === void env --json (exit 1)
 --- stderr
-■ env: Usage: void env <check|types>.
+{"error":"invalid_command","message":"env: Usage: void env <check|types>."}
 
 === void env bogus-command (exit 1)
---- stdout
+--- stderr
 ■ env: Usage: void env <check|types>.
 
 === void env bogus-command --json (exit 1)
 --- stderr
-■ env: Usage: void env <check|types>.
+{"error":"invalid_command","message":"env: Usage: void env <check|types>."}
 
 === void gen --json (exit 1)
 --- stderr
@@ -193,84 +182,80 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 ■ gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>.
 
 === void connect --bogus-option (exit 1)
---- stdout
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+--- stderr
+■ connect: Unknown option '--bogus-option'.
 
 === void connect --bogus-option --json (exit 1)
---- stdout
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+--- stderr
+{"error":"invalid_command","message":"connect: Unknown option '--bogus-option'."}
 
 === void init --bogus-option (exit 1)
---- stdout
+--- stderr
 ■ init: Unknown option '--bogus-option'.
 
 === void init --bogus-option --json (exit 1)
---- stdout
-■ init: Unknown option '--bogus-option'.
+--- stderr
+{"error":"invalid_command","message":"init: Unknown option '--bogus-option'."}
 
 === void migrate --bogus-option (exit 1)
---- stdout
-■ migrate: This command takes no arguments.
+--- stderr
+■ migrate: Unknown option '--bogus-option'.
 
 === void migrate --bogus-option --json (exit 1)
---- stdout
-■ migrate: This command takes no arguments.
+--- stderr
+{"error":"invalid_command","message":"migrate: Unknown option '--bogus-option'."}
 
 === void deploy --bogus-option (exit 1)
---- stdout
+--- stderr
 ■ deploy: Unknown option '--bogus-option'.
 
 === void deploy --bogus-option --json (exit 1)
 --- stderr
-■ deploy: Unknown option '--bogus-option'.
+{"error":"invalid_command","message":"deploy: Unknown option '--bogus-option'."}
 
 === void auth login --bogus-option --json (exit 1)
 --- stderr
-■ auth: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"auth: Unknown option '--bogus-option'."}
 
 === void auth status --bogus-option --json (exit 1)
 --- stderr
-■ auth: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"auth: Unknown option '--bogus-option'."}
 
 === void auth logout --bogus-option --json (exit 1)
 --- stderr
-■ auth: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"auth: Unknown option '--bogus-option'."}
 
 === void account login --bogus-option --json (exit 1)
 --- stderr
-■ account: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
 
 === void account link --bogus-option --json (exit 1)
 --- stderr
-■ account: Usage: void account link [connection-id].
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
 
 === void account logout --bogus-option --json (exit 1)
 --- stderr
-■ account: Usage: void account logout [--everywhere].
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
 
 === void account whoami --bogus-option --json (exit 1)
 --- stderr
-■ account: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
 
 === void account token --bogus-option --json (exit 1)
 --- stderr
-■ account: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
 
 === void cloudflare login --bogus-option --json (exit 1)
 --- stderr
-■ cloudflare: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"cloudflare: Unknown option '--bogus-option'."}
 
 === void cloudflare status --bogus-option --json (exit 1)
 --- stderr
-■ cloudflare: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"cloudflare: Unknown option '--bogus-option'."}
 
 === void cloudflare logout --bogus-option --json (exit 1)
 --- stderr
-■ cloudflare: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"cloudflare: Unknown option '--bogus-option'."}
 
 === void platform auth login --bogus-option --json (exit 1)
 --- stderr
@@ -854,47 +839,39 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 
 === void flags set --bogus-option --json (exit 1)
 --- stderr
-■ flags: Choose a deployment destination with `void init` first.
+{"error":"invalid_command","message":"flags: Unknown option '--bogus-option'."}
 
 === void secret list --bogus-option --json (exit 1)
 --- stderr
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
 
 === void secret put --bogus-option --json (exit 1)
 --- stderr
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
 
 === void secret delete --bogus-option --json (exit 1)
 --- stderr
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
 
 === void secret sync --bogus-option --json (exit 1)
 --- stderr
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
 
 === void domain add --bogus-option --json (exit 1)
 --- stderr
-■ domain: Unknown flag '--bogus-option'.
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
 
 === void domain delete --bogus-option --json (exit 1)
 --- stderr
-■ domain: Unknown flag '--bogus-option'.
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
 
 === void domain list --bogus-option --json (exit 1)
 --- stderr
-■ domain: Unknown flag '--bogus-option'.
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
 
 === void domain status --bogus-option --json (exit 1)
 --- stderr
-■ domain: Unknown flag '--bogus-option'.
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
 
 === void email usage --bogus-option --json (exit 1)
 --- stderr
@@ -999,7 +976,7 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 
 === void build logs --bogus-option --json (exit 1)
 --- stderr
-■ build: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"build: Unknown option '--bogus-option'."}
 
 === void db push --bogus-option --json (exit 1)
 --- stderr
@@ -1081,13 +1058,11 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 
 === void env check --bogus-option --json (exit 1)
 --- stderr
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+{"error":"invalid_command","message":"env: Unknown option '--bogus-option'."}
 
 === void env types --bogus-option --json (exit 1)
 --- stderr
-■ env: Unexpected argument '--bogus-option'.
+{"error":"invalid_command","message":"env: Unknown option '--bogus-option'."}
 
 === void gen model --bogus-option --json (exit 1)
 --- stderr
@@ -1123,264 +1098,243 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 ■ gen: Unexpected argument '--json'.
 
 === void info --bogus-option (exit 1)
---- stdout
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+--- stderr
+■ info: Unknown option '--bogus-option'.
 
 === void info --bogus-option --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"Unknown option '--bogus-option'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- \"--bogus-option\""}
+{"error":"invalid_command","message":"info: Unknown option '--bogus-option'."}
 
 === void prepare --bogus-option (exit 1)
---- stdout
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+--- stderr
+■ prepare: Unknown option '--bogus-option'.
 
 === void prepare --bogus-option --json (exit 1)
---- stdout
-■ Unknown option '--bogus-option'. To specify a positional argument starting 
-  with a '-', place it at the end of the command after '--', as in '-- 
-  "--bogus-option"
+--- stderr
+{"error":"invalid_command","message":"prepare: Unknown option '--bogus-option'."}
 
 === void deploy --dir (exit 1)
---- stdout
-■ deploy: --dir requires a directory path.
+--- stderr
+■ deploy: --dir requires a value.
 
 === void deploy --dir --json (exit 1)
 --- stderr
-■ deploy: --dir requires a directory path.
+{"error":"invalid_command","message":"deploy: --dir requires a value."}
 
 === void deploy --platform nope (exit 1)
---- stdout
-■ deploy: --platform must be 'cloudflare' or 'void'.
+--- stderr
+■ deploy: --platform must be cloudflare or void.
 
 === void deploy --platform nope --json (exit 1)
 --- stderr
-■ deploy: --platform must be 'cloudflare' or 'void'.
+{"error":"invalid_command","message":"deploy: --platform must be cloudflare or void."}
 
 === void deploy --project a --project b (exit 1)
---- stdout
+--- stderr
 ■ deploy: --project can only be specified once.
 
 === void deploy --project a --project b --json (exit 1)
 --- stderr
-■ deploy: --project can only be specified once.
+{"error":"invalid_command","message":"deploy: --project can only be specified once."}
 
 === void deploy extra (exit 1)
---- stdout
+--- stderr
 ■ deploy: Unexpected argument 'extra'.
 
 === void deploy extra --json (exit 1)
 --- stderr
-■ deploy: Unexpected argument 'extra'.
+{"error":"invalid_command","message":"deploy: Unexpected argument 'extra'."}
 
 === void deploy --preview pr-1 (exit 1)
---- stdout
+--- stderr
 ■ deploy: --preview requires --platform cloudflare.
 
 === void deploy --preview pr-1 --json (exit 1)
 --- stderr
-■ deploy: --preview requires --platform cloudflare.
+{"error":"invalid_command","message":"deploy: --preview requires --platform cloudflare."}
 
 === void deploy --json (exit 1)
 --- stderr
-■ deploy: --json is available only with --preview.
+{"error":"invalid_command","message":"deploy: --json is available only with --preview."}
 
 === void connect --platform nope (exit 1)
---- stdout
+--- stderr
 ■ connect: --platform must be cloudflare or void.
 
 === void connect --platform nope --json (exit 1)
---- stdout
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+--- stderr
+{"error":"invalid_command","message":"connect: Unknown option '--json'."}
 
 === void connect a b (exit 1)
---- stdout
-■ connect: Expected at most one platform URL.
+--- stderr
+■ connect: Unexpected argument 'b'.
 
 === void connect a b --json (exit 1)
---- stdout
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+--- stderr
+{"error":"invalid_command","message":"connect: Unknown option '--json'."}
 
 === void auth login --platform (exit 1)
---- stdout
-■ auth: --platform must be cloudflare or void.
+--- stderr
+■ auth: --platform requires a value.
 
 === void auth login --platform --json (exit 1)
 --- stderr
-■ auth: --platform must be cloudflare or void.
+{"error":"invalid_command","message":"auth: --platform requires a value."}
 
 === void auth login --platform void --platform void (exit 1)
---- stdout
-■ auth: --platform may be supplied only once.
+--- stderr
+■ auth: --platform can only be specified once.
 
 === void auth login --platform void --platform void --json (exit 1)
 --- stderr
-■ auth: --platform may be supplied only once.
+{"error":"invalid_command","message":"auth: Unknown option '--json'."}
 
 === void account link Bad! (exit 1)
---- stdout
+--- stderr
 ■ account: Usage: void account link [connection-id].
 
 === void account link Bad! --json (exit 1)
 --- stderr
-■ account: Usage: void account link [connection-id].
+{"error":"invalid_command","message":"account: Unknown option '--json'."}
 
 === void account logout --nope (exit 1)
---- stdout
-■ account: Usage: void account logout [--everywhere].
+--- stderr
+■ account: Unknown option '--nope'.
 
 === void account logout --nope --json (exit 1)
 --- stderr
-■ account: Usage: void account logout [--everywhere].
+{"error":"invalid_command","message":"account: Unknown option '--nope'."}
 
 === void account whoami extra (exit 1)
---- stdout
+--- stderr
 ■ account: Unexpected argument 'extra'.
 
 === void account whoami extra --json (exit 1)
 --- stderr
-■ account: Unexpected argument 'extra'.
+{"error":"invalid_command","message":"account: Unknown option '--json'."}
 
 === void build logs -o (exit 1)
---- stdout
+--- stderr
 ■ build: --output requires a value.
 
 === void build logs -o --json (exit 1)
 --- stderr
-■ build: --output requires a value.
+{"error":"invalid_command","message":"build: --output requires a value."}
 
 === void build logs a b (exit 1)
---- stdout
+--- stderr
 ■ build: Unexpected argument 'b'.
 
 === void build logs a b --json (exit 1)
 --- stderr
-■ build: Unexpected argument 'b'.
+{"error":"invalid_command","message":"build: Unknown option '--json'."}
 
 === void secret put (exit 1)
---- stdout
+--- stderr
 ■ secret: Usage: void secret put <name> [--project <name>].
 
 === void secret put --json (exit 1)
 --- stderr
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+{"error":"invalid_command","message":"secret: Unknown option '--json'."}
 
 === void secret put NAME= (exit 1)
---- stdout
+--- stderr
 ■ secret: Usage: void secret put <name> [--project <name>].
 
 === void secret put NAME= --json (exit 1)
 --- stderr
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+{"error":"invalid_command","message":"secret: Unknown option '--json'."}
 
 === void secret list --yes (exit 1)
---- stdout
-■ secret: `void secret list` does not support --yes.
+--- stderr
+■ secret: Unknown option '--yes'.
 
 === void secret list --yes --json (exit 1)
 --- stderr
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+{"error":"invalid_command","message":"secret: Unknown option '--yes'."}
 
 === void secret list --project a --project b (exit 1)
---- stdout
+--- stderr
 ■ secret: --project can only be specified once.
 
 === void secret list --project a --project b --json (exit 1)
 --- stderr
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+{"error":"invalid_command","message":"secret: Unknown option '--json'."}
 
 === void flags set (exit 1)
---- stdout
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+--- stderr
+■ flags: Usage: void flags set <key> <value> [--replace-definition].
 
 === void flags set --json (exit 1)
 --- stderr
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+{"error":"invalid_command","message":"flags: Unknown option '--json'."}
 
 === void flags set key (exit 1)
---- stdout
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+--- stderr
+■ flags: Usage: void flags set <key> <value> [--replace-definition].
 
 === void flags set key --json (exit 1)
 --- stderr
-■ flags: Choose a deployment destination with `void init` first.
+{"error":"invalid_command","message":"flags: Unknown option '--json'."}
 
 === void flags set key value extra (exit 1)
---- stdout
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+--- stderr
+■ flags: Unexpected argument 'extra'.
 
 === void flags set key value extra --json (exit 1)
 --- stderr
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+{"error":"invalid_command","message":"flags: Unknown option '--json'."}
 
 === void flags set bad key! value (exit 1)
---- stdout
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+--- stderr
+■ flags: A flag key is 1–64 letters, digits, underscores or hyphens.
 
 === void flags set bad key! value --json (exit 1)
 --- stderr
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+{"error":"invalid_command","message":"flags: Unknown option '--json'."}
 
 === void flags set key {nope (exit 1)
---- stdout
+--- stderr
 ■ flags: Expected a valid JSON flag value.
 
 === void flags set key {nope --json (exit 1)
 --- stderr
-■ flags: Use `void flags set <key> <value> [--replace-definition]` with a flag 
-  key of 1–64 letters, digits, underscores or hyphens.
+{"error":"invalid_command","message":"flags: Unknown option '--json'."}
 
 === void domain add (exit 1)
---- stdout
+--- stderr
 ■ domain: Usage: void domain add <hostname> [--project <name>].
 
 === void domain add --json (exit 1)
 --- stderr
-■ domain: Unknown flag '--json'.
+{"error":"invalid_command","message":"domain: Unknown option '--json'."}
 
 === void domain add --project (exit 1)
---- stdout
-■ domain: Unknown flag '--project'.
+--- stderr
+■ domain: --project requires a value.
 
 === void domain add --project --json (exit 1)
 --- stderr
-■ domain: Usage: void domain add <hostname> [--project <name>].
+{"error":"invalid_command","message":"domain: --project requires a value."}
 
 === void env check extra (exit 1)
---- stdout
+--- stderr
 ■ env: Unexpected argument 'extra'.
 
 === void env check extra --json (exit 1)
 --- stderr
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+{"error":"invalid_command","message":"env: Unknown option '--json'."}
 
 === void env types extra (exit 1)
---- stdout
+--- stderr
 ■ env: Unexpected argument 'extra'.
 
 === void env types extra --json (exit 1)
 --- stderr
-■ env: Unexpected argument 'extra'.
+{"error":"invalid_command","message":"env: Unknown option '--json'."}
 
 === void info extra (exit 1)
---- stdout
+--- stderr
 ■ info: Unexpected argument 'extra'.
 
 === void info extra --json (exit 1)
@@ -1392,37 +1346,36 @@ platform: Usage: void platform <config|auth|user|project|deployment|build|signup
 {"error":"invalid_command","message":"info: Unexpected argument 'extra'."}
 
 === void prepare extra (exit 1)
---- stdout
+--- stderr
 ■ prepare: Unexpected argument 'extra'.
 
 === void prepare extra --json (exit 1)
---- stdout
-■ Unknown option '--json'. To specify a positional argument starting with a '-',
-   place it at the end of the command after '--', as in '-- "--json"
+--- stderr
+{"error":"invalid_command","message":"prepare: Unknown option '--json'."}
 
 === void migrate extra (exit 1)
---- stdout
-■ migrate: This command takes no arguments.
+--- stderr
+■ migrate: Unexpected argument 'extra'.
 
 === void migrate extra --json (exit 1)
---- stdout
-■ migrate: This command takes no arguments.
+--- stderr
+{"error":"invalid_command","message":"migrate: Unknown option '--json'."}
 
 === void init --framework nope (exit 1)
---- stdout
-■ init: --framework must be one of react, vue, svelte, solid.
+--- stderr
+■ init: --framework must be react, vue, svelte, or solid.
 
 === void init --framework nope --json (exit 1)
---- stdout
-■ init: Unknown option '--json'.
+--- stderr
+{"error":"invalid_command","message":"init: Unknown option '--json'."}
 
 === void init --deploy nope (exit 1)
---- stdout
-■ init: --deploy must be one of cloudflare, void, none.
+--- stderr
+■ init: --deploy must be cloudflare, void, or none.
 
 === void init --deploy nope --json (exit 1)
---- stdout
-■ init: Unknown option '--json'.
+--- stderr
+{"error":"invalid_command","message":"init: Unknown option '--json'."}
 
 === void platform install --app-access nope (exit 1)
 --- stderr

@@ -87,7 +87,7 @@ describe('void account logout', () => {
       subcommand: 'logout',
       everywhere: true,
     });
-    expect(() => parseAccountArgs(['logout', '--all'])).toThrow('Usage');
+    expect(() => parseAccountArgs(['logout', '--all'])).toThrow("Unknown option '--all'");
   });
 
   it('ends every session on the platform before removing the local token', async () => {

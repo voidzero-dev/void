@@ -1,12 +1,6 @@
-import { parseArgs } from 'node:util';
-import type { SubcommandDef } from './subcommand-prompt.ts';
-
-export const secretSubcommands: Array<SubcommandDef> = [
-  { name: 'list', description: 'List project secrets' },
-  { name: 'put', arg: '<name>', description: 'Set a project secret' },
-  { name: 'delete', arg: '<name>', description: 'Delete a project secret' },
-  { name: 'sync', arg: '<file>', description: 'Sync secrets from a dotenv file' },
-];
+import type { CliInput } from './cli-command.ts';
+import { parseCliArgs } from './cli-run.ts';
+import { voidCommand } from './commands.ts';
 
 export type SecretArgs =
   | { action: 'list'; projectName?: string }
@@ -14,88 +8,37 @@ export type SecretArgs =
   | { action: 'delete'; name: string; projectName?: string }
   | { action: 'sync'; file: string; projectName?: string; yes?: boolean };
 
-export function parseSecretArgs(args: Array<string>): SecretArgs {
-  const parsed = parseArgs({
-    args,
-    options: {
-      project: { type: 'string' },
-      yes: { type: 'boolean' },
-    },
-    allowPositionals: true,
-    strict: true,
-    tokens: true,
-  });
-
-  const tokens = parsed.tokens ?? [];
-  const projectTokens = tokens.filter((t) => t.kind === 'option' && t.name === 'project');
-  if (projectTokens.length > 1) {
-    throw new Error('secret: --project can only be specified once.');
-  }
-  const yesTokens = tokens.filter((t) => t.kind === 'option' && t.name === 'yes');
-  if (yesTokens.length > 1) {
-    throw new Error('secret: --yes can only be specified once.');
-  }
-
-  const projectValue = parsed.values.project;
-  const projectName = typeof projectValue === 'string' ? projectValue : undefined;
-  if (projectName?.startsWith('-')) {
-    throw new Error('secret: --project requires a name.');
-  }
-
-  const [action, name, value, extra] = parsed.positionals;
-  if (parsed.values.yes && action !== 'sync') {
-    throw new Error(`secret: \`void secret ${action}\` does not support --yes.`);
-  }
-  if (extra) {
-    throw new Error(`secret: Unexpected argument '${extra}'.`);
-  }
-
-  if (action === 'list') {
-    if (name) {
-      throw new Error('secret: Usage: void secret list [--project <name>].');
-    }
-    return { action, projectName };
-  }
-
+export function toSecretArgs(input: CliInput): SecretArgs {
+  const action = input.path[1] as SecretArgs['action'];
+  const projectName = input.values.project as string | undefined;
   if (action === 'put') {
-    if (!name) {
-      throw new Error('secret: Usage: void secret put <name> [--project <name>].');
-    }
-    if (value) {
-      throw new Error('secret: Usage: void secret put <name> [--project <name>].');
-    }
+    const name = input.args.name as string;
     const eqIndex = name.indexOf('=');
     if (eqIndex === -1) {
       return { action, name, projectName };
     }
-
+    // `void secret put NAME=value`
     const key = name.slice(0, eqIndex);
-    const inlineValue = name.slice(eqIndex + 1);
-    if (!key || !inlineValue) {
+    const value = name.slice(eqIndex + 1);
+    if (!key || !value) {
       throw new Error('secret: Usage: void secret put <name> [--project <name>].');
     }
-    return { action, name: key, value: inlineValue, projectName };
+    return { action, name: key, value, projectName };
   }
-
   if (action === 'delete') {
-    if (!name) {
-      throw new Error('secret: Usage: void secret delete <name> [--project <name>].');
-    }
-    if (value) {
-      throw new Error('secret: Usage: void secret delete <name> [--project <name>].');
-    }
-    return { action, name, projectName };
+    return { action, name: input.args.name as string, projectName };
   }
-
   if (action === 'sync') {
-    if (!name) {
-      throw new Error('secret: Usage: void secret sync <file> [--project <name>] [--yes].');
-    }
-    if (value) {
-      throw new Error('secret: Usage: void secret sync <file> [--project <name>] [--yes].');
-    }
-    return { action, file: name, projectName, yes: parsed.values.yes };
+    return {
+      action,
+      file: input.args.file as string,
+      projectName,
+      ...(input.values.yes === true ? { yes: true } : {}),
+    };
   }
+  return { action, projectName };
+}
 
-  throw new Error('secret: Usage: void secret <list|put|delete|sync> ...');
+export function parseSecretArgs(args: Array<string>): SecretArgs {
+  return toSecretArgs(parseCliArgs(voidCommand, ['secret', ...args]));
 }

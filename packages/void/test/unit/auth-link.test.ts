@@ -42,7 +42,9 @@ describe('ordinary account linking CLI', () => {
       connectionId: 'company',
     });
     expect(parseAccountArgs(['link'])).toEqual({ subcommand: 'link' });
-    expect(() => parseAccountArgs(['link', 'company', 'extra'])).toThrow('Usage');
+    expect(() => parseAccountArgs(['link', 'company', 'extra'])).toThrow(
+      "Unexpected argument 'extra'",
+    );
     expect(() => parseAccountArgs(['link', 'https://evil.example'])).toThrow('Usage');
   });
   it('reauthenticates the original account before opening explicit linking confirmation', async () => {
