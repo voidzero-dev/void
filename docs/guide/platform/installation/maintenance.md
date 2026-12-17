@@ -251,6 +251,8 @@ The first release with [random platform tokens](../administration/access.md#toke
 - **The CLI must be 0.7.10 or later.** The platform refuses older versions.
 - **The upgrade needs the JWT signing key.** The proxy Worker no longer receives it; the upgrade derives the proxy's keys from it instead. On the machine that installed the platform, Void reads the key from its recovery data. Elsewhere, set `VOID_PLATFORM_JWT_SECRET`.
 - **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
+- **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
+- **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someones-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
 
 ::: details Migration safety, credential rotation, and rollback
 

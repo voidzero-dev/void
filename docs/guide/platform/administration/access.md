@@ -228,6 +228,8 @@ So someone approved by GitHub username keeps access when they sign in through a
 linked Google login. A GitHub login linked before this release has no saved
 username until it is next used.
 
+A GitHub username can be renamed and then registered by someone else, so `void platform upgrade` replaces each username entry with an identity entry for the GitHub account that holds it. `void platform status --check` lists entries it could not convert. To convert one yourself, look up the account ID with `gh api users/<login> --jq .id`, then run `void platform signup allow identity github <id>` and `void platform signup disallow github <login>`.
+
 A company login vouches only for the sign-in it carries. If the account has no
 other grant, signing in through another login is refused with a prompt to use
 the company login, and nothing is revoked. Someone who leaves the required
