@@ -89,7 +89,7 @@ export async function provisionBindings(
     storageLocationHint?: string;
     /**
      * Workload identity issuer URL, set only while the installation has
-     * workload identity keys (design record 0104). Binds `__VOID_IDENTITY`
+     * workload identity keys (design record 0107). Binds `__VOID_IDENTITY`
      * to the proxy's `WorkloadIdentity` entrypoint with this project's ID.
      */
     workloadIdentityIssuer?: string;

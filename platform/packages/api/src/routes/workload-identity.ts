@@ -8,7 +8,7 @@ import {
 } from '../workload-identity.ts';
 import type { WorkloadIdentityKeys } from '../workload-identity.ts';
 
-/** The OIDC issuer for project workload identity (design record 0104), mounted at `/oidc`. */
+/** The OIDC issuer for project workload identity (design record 0107), mounted at `/oidc`. */
 const app = new Hono<ApiEnv>();
 
 function configured(

@@ -45,7 +45,7 @@ export function platformAccessHealthTargets(
 
 /**
  * Federation services fetch the workload identity issuer's discovery document
- * and JWKS anonymously (design record 0104). With company Access on the API
+ * and JWKS anonymously (design record 0107). With company Access on the API
  * origin, a path-scoped exception keeps exactly that prefix reachable; the API
  * serves only two read-only documents under it.
  */

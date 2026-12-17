@@ -125,6 +125,11 @@ exchanges the token for short-lived credentials.
 origin, because a project has several hostnames and its slug can change. The receiver calls
 `verifyWorkloadToken`. Its Access policy must still admit the request.
 
+For calls between projects on one installation, [app-to-app calls](./0105-app-to-app-calls.md)
+are the preferred path: they stay inside the platform, never meet Access, and can carry the
+person. Workload identity tokens are for relying parties outside the platform, such as cloud
+providers and external services that verify a token against the issuer's JWKS.
+
 ### Installation setting
 
 Off by default. `void platform upgrade --workload-identity` turns it on and generates the first

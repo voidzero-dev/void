@@ -108,7 +108,7 @@ describe('workloadIdentityJwks', () => {
 });
 
 describe('signWorkloadToken', () => {
-  it('signs the 0104 claims with the active key, verifiable from the JWKS', async () => {
+  it('signs the 0107 claims with the active key, verifiable from the JWKS', async () => {
     const keys = parseWorkloadIdentityKeys({
       WORKLOAD_IDENTITY_KEYS_JSON: JSON.stringify({
         old: await privateJwk(),

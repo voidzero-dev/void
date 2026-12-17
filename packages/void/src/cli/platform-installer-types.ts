@@ -63,7 +63,7 @@ export type PlatformInstallationSecrets = Readonly<{
   projectSecretKeysJson: string;
   r2AccessKeyId: string;
   r2SecretAccessKey: string;
-  /** The deployment enables project workload identity (design record 0104). */
+  /** The deployment enables project workload identity (design record 0107). */
   workloadIdentityEnabled?: boolean;
   /** Private JWKs keyed by `kid`, and the one the proxy signs with. Empty while off. */
   workloadIdentityKeysJson?: string;

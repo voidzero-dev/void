@@ -1,5 +1,5 @@
 /**
- * The `void/workload-identity` entry (platform design record 0104). A project on a Void platform
+ * The `void/workload-identity` entry (platform design record 0107). A project on a Void platform
  * with workload identity turned on gets short-lived tokens that prove which project it is, for a
  * cloud provider's workload identity federation or for another project to verify.
  */

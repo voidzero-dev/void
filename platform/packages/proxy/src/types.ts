@@ -86,7 +86,7 @@ export type Env = Readonly<{
    */
   EMAIL_SENDER_DOMAIN: string;
 
-  /** Workload identity (design record 0104). All three are unset while the feature is off. */
+  /** Workload identity (design record 0107). All three are unset while the feature is off. */
   WORKLOAD_IDENTITY_ISSUER?: string;
   WORKLOAD_IDENTITY_KEYS_JSON?: string;
   WORKLOAD_IDENTITY_ACTIVE_KID?: string;

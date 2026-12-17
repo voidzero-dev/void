@@ -174,7 +174,7 @@ export type ApiEnv = Env & {
     PROXY_URL?: string;
     PROJECT_SECRET_KEYS_JSON: string;
     PROJECT_SECRET_ACTIVE_KEY_VERSION: string;
-    /** Workload identity (design record 0104). All three are unset while the feature is off. */
+    /** Workload identity (design record 0107). All three are unset while the feature is off. */
     WORKLOAD_IDENTITY_ISSUER?: string;
     WORKLOAD_IDENTITY_KEYS_JSON?: string;
     WORKLOAD_IDENTITY_ACTIVE_KID?: string;

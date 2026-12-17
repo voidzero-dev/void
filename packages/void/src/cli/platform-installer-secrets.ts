@@ -287,7 +287,7 @@ type WorkloadIdentityKeyring = Readonly<{
   source: 'explicit' | 'checkpoint' | 'generated' | 'none';
 }>;
 
-/** A new RSA signing key for project workload identity tokens (design record 0104). */
+/** A new RSA signing key for project workload identity tokens (design record 0107). */
 export function generateWorkloadIdentityKeyring(now: Date = new Date()): WorkloadIdentityKeyPair {
   const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
   const jwk = privateKey.export({ format: 'jwk' });

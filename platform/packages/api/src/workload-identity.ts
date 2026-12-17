@@ -1,5 +1,5 @@
 /**
- * Project workload identity (design record 0104). The proxy signs short-lived
+ * Project workload identity (design record 0107). The proxy signs short-lived
  * tokens for a project, and the API publishes the public keys. Both Workers
  * receive the same installation secrets, so this module has no runtime state
  * beyond a per-isolate cache of imported keys.
