@@ -17,6 +17,7 @@ const apiRoot = join(repositoryRoot, 'platform', 'packages', 'api');
 const {
   PLATFORM_ADMIN_CLIENT_ASSET_PATH,
   PLATFORM_ADMIN_STYLE_ASSET_PATH,
+  PLATFORM_RUNTIME_PROTOCOL_NAMES,
   parsePlatformRuntimeManifest,
   platformDatabaseSchemaDigest,
 } = await import(pathToFileURL(join(packageRoot, 'dist', 'installer.mjs')).href);
@@ -146,6 +147,12 @@ try {
   });
   const packageJson = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
   const database = buildDatabaseManifest();
+  // This source implements every runtime protocol it defines.
+  /** @type {Record<string, 1>} */
+  const runtimeProtocols = {};
+  for (const name of PLATFORM_RUNTIME_PROTOCOL_NAMES) {
+    runtimeProtocols[name] = 1;
+  }
   const manifest = parsePlatformRuntimeManifest({
     artifacts,
     assets: {
@@ -160,22 +167,8 @@ try {
         size: adminStyleContents.byteLength,
       },
     },
-    applicationRoutingVersion: 1,
-    privatePreviews: 1,
-    flagship: 1,
-    managedWorkflows: 1,
-    projectLimits: 1,
-    sandboxSnapshotLimits: 1,
+    ...runtimeProtocols,
     authenticationProtocolVersion: 2,
-    deploymentExecution: 1,
-    appAccessSetup: 1,
-    runtimeLogs: 1,
-    securityAudits: 1,
-    images: 1,
-    outboundPolicy: 1,
-    cloudflareArtifacts: 1,
-    storageLocationHint: 1,
-    emailProtocolVersion: 1,
     database,
     platformVersion: packageJson.version,
     // headerStrip: dispatch strips asserted headers and projects get `__VOID_ACCESS_IDENTITY: '2'`.

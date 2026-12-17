@@ -41,49 +41,89 @@ export type PlatformRuntimeDatabaseManifest = Readonly<{
   schemaDigest: string;
 }>;
 
-export type PlatformRuntimeManifest = Readonly<{
-  appAccessSetup?: 1;
+/**
+ * Optional protocols a runtime declares with `1` in its manifest. A runtime built from this
+ * source declares every one (`build-runtime.mjs`). Platform features name the protocol they
+ * need (`PLATFORM_FEATURES`), and the installer refuses a runtime without it.
+ */
+export type PlatformRuntimeProtocol =
+  | 'appAccessSetup'
+  | 'applicationRoutingVersion'
+  | 'flagship'
+  | 'managedWorkflows'
+  | 'projectLimits'
+  | 'sandboxSnapshotLimits'
+  | 'runtimeLogs'
+  | 'storageLocationHint'
+  | 'securityAudits'
+  | 'images'
+  | 'outboundPolicy'
+  | 'cloudflareArtifacts'
+  | 'deploymentExecution'
+  | 'privatePreviews'
+  | 'emailProtocolVersion';
+
+export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
+  Record<PlatformRuntimeProtocol, Readonly<{ label: string }>>
+> = {
+  appAccessSetup: { label: 'app access setup protocol' },
+  /** Guided workers.dev application routing. */
+  applicationRoutingVersion: { label: 'application routing version' },
   /** Can provision and delete managed Flagship apps. */
-  flagship?: 1;
-  managedWorkflows?: 1;
+  flagship: { label: 'feature flag protocol' },
+  /** Requires runtime manifest schema version 3. */
+  managedWorkflows: { label: 'managed Workflow protocol' },
   /** The API parses plan catalogs that save project limits such as `maxProjects`. */
-  projectLimits?: 1;
+  projectLimits: { label: 'project limit protocol' },
   /** The API parses plan catalogs that save Sandbox snapshot limits such as `sandboxMaxSnapshots`. */
-  sandboxSnapshotLimits?: 1;
+  sandboxSnapshotLimits: { label: 'Sandbox snapshot limit protocol' },
   /** The runtime honours `runtimeLogs: minimal` (PLATFORM_RUNTIME_LOGS). */
-  runtimeLogs?: 1;
-  storageLocationHint?: 1;
+  runtimeLogs: { label: 'runtime logs protocol' },
+  storageLocationHint: { label: 'storage location hint protocol' },
   /** The runtime ships the `SecurityScanScheduler` class and reads `capabilities.securityAudits`. */
-  securityAudits?: 1;
+  securityAudits: { label: 'security audits protocol' },
   /** The proxy meters the `Images` entrypoint and the API counts its usage. */
-  images?: 1;
+  images: { label: 'Cloudflare Images protocol' },
   /** The tail Worker serves the outbound network policy (`network.outbound`). */
-  outboundPolicy?: 1;
+  outboundPolicy: { label: 'outbound network policy protocol' },
   /** The API provisions, cleans up and revokes tokens in per-project Artifacts namespaces. */
-  cloudflareArtifacts?: 1;
+  cloudflareArtifacts: { label: 'Cloudflare Artifacts protocol' },
   /** Durable deployment Queue payload and PostgreSQL operation journal contract. */
-  deploymentExecution?: 1;
-  /** Version 2 also invalidates administrator credentials when the account's role changes. */
-  authenticationProtocolVersion?: 1 | 2;
-  applicationRoutingVersion?: 1;
-  privatePreviews?: 1;
-  artifacts: Readonly<
-    Record<'api' | 'dispatch' | 'proxy' | 'tail', PlatformRuntimeArtifact> &
-      Partial<Record<'emailGateway', PlatformRuntimeArtifact>>
-  >;
-  assets?: Readonly<{
-    adminClient: PlatformRuntimeArtifact;
-    adminStyle?: PlatformRuntimeArtifact;
-  }>;
-  emailProtocolVersion?: 1;
-  database: PlatformRuntimeDatabaseManifest;
-  platformVersion: string;
-  safetyProtocols: PlatformSafetyProtocols;
-  schemaVersion: 2 | 3;
-  sourceRevision: string | null;
-  /** Queue payload contract shared by the API consumer and trusted producers. */
-  usageProtocolVersion: 0 | 1 | 2;
-}>;
+  deploymentExecution: { label: 'deployment execution protocol' },
+  privatePreviews: { label: 'private preview protocol' },
+  /** Requires an `emailGateway` runtime artifact. */
+  emailProtocolVersion: { label: 'email protocol version' },
+};
+
+function isPlatformRuntimeProtocol(name: string): name is PlatformRuntimeProtocol {
+  return Object.hasOwn(PLATFORM_RUNTIME_PROTOCOLS, name);
+}
+
+export const PLATFORM_RUNTIME_PROTOCOL_NAMES: ReadonlyArray<PlatformRuntimeProtocol> = Object.keys(
+  PLATFORM_RUNTIME_PROTOCOLS,
+).filter(isPlatformRuntimeProtocol);
+
+export type PlatformRuntimeManifest = Readonly<
+  Partial<Record<PlatformRuntimeProtocol, 1>> & {
+    /** Version 2 also invalidates administrator credentials when the account's role changes. */
+    authenticationProtocolVersion?: 1 | 2;
+    artifacts: Readonly<
+      Record<'api' | 'dispatch' | 'proxy' | 'tail', PlatformRuntimeArtifact> &
+        Partial<Record<'emailGateway', PlatformRuntimeArtifact>>
+    >;
+    assets?: Readonly<{
+      adminClient: PlatformRuntimeArtifact;
+      adminStyle?: PlatformRuntimeArtifact;
+    }>;
+    database: PlatformRuntimeDatabaseManifest;
+    platformVersion: string;
+    safetyProtocols: PlatformSafetyProtocols;
+    schemaVersion: 2 | 3;
+    sourceRevision: string | null;
+    /** Queue payload contract shared by the API consumer and trusted producers. */
+    usageProtocolVersion: 0 | 1 | 2;
+  }
+>;
 
 export type PlatformRuntime = Readonly<{
   directory: string;
@@ -116,20 +156,13 @@ export function platformDatabaseSchemaDigest(
 
 export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeManifest {
   const root = record(value, 'runtime manifest');
-  if (root.flagship !== undefined && root.flagship !== 1) {
-    throw new Error('Unsupported feature flag protocol.');
-  }
-  if (root.projectLimits !== undefined && root.projectLimits !== 1) {
-    throw new Error('Unsupported project limit protocol.');
-  }
-  if (root.sandboxSnapshotLimits !== undefined && root.sandboxSnapshotLimits !== 1) {
-    throw new Error('Unsupported Sandbox snapshot limit protocol.');
-  }
-  if (root.managedWorkflows !== undefined && root.managedWorkflows !== 1) {
-    throw new Error('Unsupported managed Workflow protocol.');
-  }
-  if (root.privatePreviews !== undefined && root.privatePreviews !== 1) {
-    throw new Error('Unsupported private preview protocol.');
+  const protocols: Partial<Record<PlatformRuntimeProtocol, 1>> = {};
+  for (const name of PLATFORM_RUNTIME_PROTOCOL_NAMES) {
+    if (root[name] === 1) {
+      protocols[name] = 1;
+    } else if (root[name] !== undefined) {
+      throw new Error(`Unsupported ${PLATFORM_RUNTIME_PROTOCOLS[name].label}.`);
+    }
   }
   if (root.schemaVersion !== 2 && root.schemaVersion !== 3) {
     throw new Error('runtime manifest schemaVersion must be 2 or 3');
@@ -137,39 +170,12 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   if (root.managedWorkflows === 1 && root.schemaVersion !== 3) {
     throw new Error('Managed Workflows require runtime manifest schemaVersion 3.');
   }
-  if (root.appAccessSetup !== undefined && root.appAccessSetup !== 1) {
-    throw new Error('Unsupported app access setup protocol.');
-  }
-  if (root.storageLocationHint !== undefined && root.storageLocationHint !== 1) {
-    throw new Error('Unsupported storage location hint protocol.');
-  }
-  if (root.runtimeLogs !== undefined && root.runtimeLogs !== 1) {
-    throw new Error('Unsupported runtime logs protocol.');
-  }
-  if (root.securityAudits !== undefined && root.securityAudits !== 1) {
-    throw new Error('Unsupported security audits protocol.');
-  }
-  if (root.images !== undefined && root.images !== 1) {
-    throw new Error('Unsupported Cloudflare Images protocol.');
-  }
-  if (root.cloudflareArtifacts !== undefined && root.cloudflareArtifacts !== 1) {
-    throw new Error('Unsupported Cloudflare Artifacts protocol.');
-  }
-  if (root.outboundPolicy !== undefined && root.outboundPolicy !== 1) {
-    throw new Error('Unsupported outbound network policy protocol.');
-  }
-  if (root.deploymentExecution !== undefined && root.deploymentExecution !== 1) {
-    throw new Error('Unsupported deployment execution protocol.');
-  }
   if (
     root.authenticationProtocolVersion !== undefined &&
     root.authenticationProtocolVersion !== 1 &&
     root.authenticationProtocolVersion !== 2
   ) {
     throw new Error('Unsupported authentication protocol version.');
-  }
-  if (root.emailProtocolVersion !== undefined && root.emailProtocolVersion !== 1) {
-    throw new Error('Unsupported email protocol version.');
   }
   const artifactsValue = record(root.artifacts, 'runtime manifest artifacts');
   if (root.emailProtocolVersion === 1 && artifactsValue.emailGateway === undefined) {
@@ -275,26 +281,12 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
     );
   }
   return {
+    ...protocols,
     artifacts,
-    ...(root.flagship === 1 ? { flagship: 1 as const } : {}),
-    ...(root.managedWorkflows === 1 ? { managedWorkflows: 1 as const } : {}),
-    ...(root.projectLimits === 1 ? { projectLimits: 1 as const } : {}),
-    ...(root.sandboxSnapshotLimits === 1 ? { sandboxSnapshotLimits: 1 as const } : {}),
-    ...(root.appAccessSetup === 1 ? { appAccessSetup: 1 as const } : {}),
-    ...(root.storageLocationHint === 1 ? { storageLocationHint: 1 as const } : {}),
-    ...(root.runtimeLogs === 1 ? { runtimeLogs: 1 as const } : {}),
-    ...(root.securityAudits === 1 ? { securityAudits: 1 as const } : {}),
-    ...(root.images === 1 ? { images: 1 as const } : {}),
-    ...(root.outboundPolicy === 1 ? { outboundPolicy: 1 as const } : {}),
-    ...(root.cloudflareArtifacts === 1 ? { cloudflareArtifacts: 1 as const } : {}),
-    ...(root.deploymentExecution === 1 ? { deploymentExecution: 1 as const } : {}),
     ...(assets ? { assets } : {}),
     ...(root.authenticationProtocolVersion !== undefined
       ? { authenticationProtocolVersion: root.authenticationProtocolVersion }
       : {}),
-    ...(root.emailProtocolVersion === 1 ? { emailProtocolVersion: 1 as const } : {}),
-    ...(root.applicationRoutingVersion === 1 ? { applicationRoutingVersion: 1 as const } : {}),
-    ...(root.privatePreviews === 1 ? { privatePreviews: 1 as const } : {}),
     database: {
       journalSha256: sha256(databaseValue.journalSha256, 'database journal digest'),
       lineage,
