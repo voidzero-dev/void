@@ -88,6 +88,7 @@ export function createFormController(init: {
 }): FormController {
   const initialDefaults = cloneFormValue(init.defaults);
   let pageErrors = init.pageErrors ?? NO_ERRORS;
+  let showingPageErrors = Object.keys(pageErrors).length > 0;
   let snapshot: FormSnapshot = {
     errors: pageErrors,
     error: null,
@@ -151,7 +152,7 @@ export function createFormController(init: {
     const request = ++latestRequest;
     // A submit takes ownership of this form. Dropping the native POST errors when
     // its page commits must not clear a newer validation result or onError edit.
-    pageErrors = NO_ERRORS;
+    showingPageErrors = false;
     clearTimeout(successTimer);
     update({
       errors: NO_ERRORS,
@@ -238,13 +239,15 @@ export function createFormController(init: {
     syncPageErrors(errors) {
       // A new response can repeat a message that an edit cleared. Adapters may also
       // supply a fresh empty object on every render, which must preserve client errors.
-      if (
-        errors === pageErrors ||
-        (Object.keys(errors).length === 0 && Object.keys(pageErrors).length === 0)
-      ) {
+      if (errors === pageErrors) {
         return;
       }
       pageErrors = errors;
+      const hasErrors = Object.keys(errors).length > 0;
+      if (!hasErrors && !showingPageErrors) {
+        return;
+      }
+      showingPageErrors = hasErrors;
       update({ errors });
     },
     submit,
