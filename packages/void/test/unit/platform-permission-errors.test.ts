@@ -267,6 +267,29 @@ describe('deploy preflight rejections', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it('asks again with segments when the platform refuses per-asset uploads', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json(
+          { error: 'cli_outdated', reason: 'asset_segments_required', message: 'Upgrade.' },
+          { status: 426 },
+        ),
+      )
+      .mockResolvedValueOnce(Response.json({ needed: [], total: 1, skipped: 1 }));
+    vi.stubGlobal('fetch', withPlatformDiscovery(fetch));
+    const platform = client();
+
+    await expect(platform.preflight(project, assets)).resolves.toEqual({
+      needed: [],
+      total: 1,
+      skipped: 1,
+    });
+    const [, retry] = fetch.mock.calls[1] as [string, RequestInit];
+    expect(JSON.parse(retry.body as string)).toMatchObject({ assetSegments: true });
+    await expect(platform.supportsAssetSegments()).resolves.toBe(true);
+  });
+
   it.each([404, 500])('retains the optional optimization fallback for HTTP %s', async (status) => {
     vi.stubGlobal(
       'fetch',

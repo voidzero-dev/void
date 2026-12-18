@@ -900,6 +900,8 @@ type RollbackRequest = { deploymentId: string; allowDestructive?: Array<string> 
 
 export class PlatformClient {
   private capabilitiesRequest: Promise<Record<string, unknown> | null> | undefined;
+  /** Set when preflight refused per-asset uploads, which only a segment platform does. */
+  private assetSegmentsRequired = false;
   private readonly baseUrl: string;
   private readonly authHeaders: Record<string, string>;
   private readonly accessHeaders: Record<string, string>;
@@ -973,9 +975,13 @@ export class PlatformClient {
   /**
    * Whether discovery says the platform stores assets in segments, so preflight may ask for
    * `assetSegments` and the deploy uploads bundles. False when discovery omits the field or gave
-   * no usable answer: every platform this CLI supports accepts one upload per asset.
+   * no usable answer: every platform this CLI supports accepts one upload per asset. True once
+   * preflight refused per-asset uploads, since discovery may be unreadable behind Access.
    */
   async supportsAssetSegments(): Promise<boolean> {
+    if (this.assetSegmentsRequired) {
+      return true;
+    }
     const probe = await this.platformProbe();
     return probe.kind === 'version' && probe.assetSegments;
   }
@@ -1728,6 +1734,15 @@ export class PlatformClient {
           await res.text(),
           isCloudflareAccessChallenge(res) ? undefined : 'deploy',
         );
+        // Only a segment platform refuses per-asset uploads, so ask again with segments.
+        if (
+          !assetSegments &&
+          res.status === 426 &&
+          parsePlatformErrorBody(error.body)?.reason === 'asset_segments_required'
+        ) {
+          this.assetSegmentsRequired = true;
+          return await this.preflight(projectId, assetManifest, hasWorker);
+        }
         if (isPreflightRejection(error)) {
           throw error;
         }
@@ -1826,23 +1841,9 @@ export class PlatformClient {
       }
       // Each URL is signed for one segment, so an entry for a segment the CLI did not ask for,
       // or one without a URL, must not start.
-      const json = await res.json<Partial<DeployAssetSegmentUrlsResponse> | null>();
+      const { uploads: answered } = await res.json<DeployAssetSegmentUrlsResponse>();
       const requested = new Set(batch.map((segment) => segment.sha256));
-      const answered = json?.uploads;
-      if (
-        typeof answered !== 'object' ||
-        answered === null ||
-        Array.isArray(answered) ||
-        !Object.entries(answered).every(
-          ([sha256, entry]) =>
-            requested.has(sha256) &&
-            typeof entry?.url === 'string' &&
-            typeof entry.headers === 'object' &&
-            entry.headers !== null &&
-            !Array.isArray(entry.headers) &&
-            Object.values(entry.headers).every((value) => typeof value === 'string'),
-        )
-      ) {
+      if (!Object.keys(answered).every((sha256) => requested.has(sha256))) {
         throw new Error('Invalid asset upload URLs from platform.');
       }
       Object.assign(uploads, answered);
