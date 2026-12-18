@@ -50,8 +50,12 @@ import {
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
-export { admitAppCall, deliverInProcessAppCall } from '../app-call/entry.ts';
-import type { AppCallGate } from '@void/deploy-core';
+export { deliverInProcessAppCall } from '../app-call/entry.ts';
+// Imported only by a worker entry with `callers`: the native `VoidAppCall` entrypoint, and on
+// `void dev` the check of calls from other dev servers.
+export { admitAppCall } from '../app-call/admit.ts';
+export { enterDevAppCall } from '../app-call/dev-entry.ts';
+import type { DevAppCallEntry } from '../app-call/entry.ts';
 import { recordAppCallScope } from '../app-call/state.ts';
 export { createErrorRenderer } from './errors.ts';
 
@@ -73,9 +77,9 @@ export async function serveNodeRequest(
   request: Request,
   env: Record<string, unknown>,
   devAuth: string | undefined,
-  devAppCallGate?: AppCallGate,
+  devAppCall?: DevAppCallEntry,
 ): Promise<Response> {
-  const appCall = enterAppCall(request, env, devAppCallGate);
+  const appCall = enterAppCall(request, env, devAppCall);
   if (appCall instanceof Response) {
     return appCall;
   }

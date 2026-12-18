@@ -1,8 +1,8 @@
-import type { AppCallGate } from '@void/deploy-core';
 import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import { enterAppCall } from '../app-call/entry.ts';
+import type { DevAppCallEntry } from '../app-call/entry.ts';
 import { recordAppCallScope } from '../app-call/state.ts';
 import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';
@@ -219,8 +219,8 @@ export type WorkerFetchOptions = {
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
   /** The dev server's trigger token, which `/__void/scheduled` and `/__void/queue` accept in dev. */
   devAuth?: string;
-  /** The dev server's `callers`, which calls from other apps' dev servers are checked against. */
-  devAppCallGate?: AppCallGate;
+  /** On the dev server of an app with `callers`, its check of calls from other apps' dev servers. */
+  devAppCall?: DevAppCallEntry;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
   alwaysUseHttps?: boolean;
   /** Authored/generated version metadata binding used to prove the served native version. */
@@ -365,7 +365,7 @@ export function createWorkerFetch(
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
     // Before the boundary deletes the headers that say so (record 0105).
-    const appCall = enterAppCall(request, env, options.devAppCallGate);
+    const appCall = enterAppCall(request, env, options.devAppCall);
     if (appCall instanceof Response) {
       return appCall;
     }

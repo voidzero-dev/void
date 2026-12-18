@@ -302,7 +302,7 @@ export function compileRouteTable(
       `import { withNodeRequest as __withNodeRequest, serveNodeRequest as __serveNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
       `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
       // The built Node server and the Node dev server both enter through here.
-      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.dev === true && options.appCallGate ? ', __voidAppCallGate' : ''}); }`,
+      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.dev === true && options.appCallGate ? ', __voidDevAppCall' : ''}); }`,
     );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
@@ -319,6 +319,13 @@ export function compileRouteTable(
   }
   if (options.appCallGate) {
     lines.push(`export const __voidAppCallGate = ${JSON.stringify(options.appCallGate)};`);
+  }
+  // The dev server's check of calls from other dev servers. A production build never emits it.
+  if (options.dev === true && options.appCallGate) {
+    lines.push(
+      `import { enterDevAppCall as __enterDevAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+      'export const __voidDevAppCall = (request) => __enterDevAppCall(request, __voidAppCallGate);',
+    );
   }
 
   if (auth) {
@@ -1431,8 +1438,9 @@ export interface WorkerEntryOptions {
   dev?: boolean;
   /**
    * Whether the route module exports `__voidAppCallGate` (`CompileOptions.appCallGate`). The dev
-   * entry checks calls from other dev servers against it; a built entry exports the `VoidAppCall`
-   * entrypoint that other Workers' `__VOID_APP_*` service bindings reach.
+   * entry passes the route module's `__voidDevAppCall` to the runtime to check calls from other dev
+   * servers; a built entry exports the `VoidAppCall` entrypoint that other Workers'
+   * `__VOID_APP_*` service bindings reach. Without it, neither check is in the Worker.
    */
   acceptsAppCalls?: boolean;
   /**
@@ -1663,7 +1671,7 @@ const __filterInternalBindings = (env) => __filterBindings(env, ${JSON.stringify
     app, assets: serveWithAssets, withRawEnv: __withRawEnv, withRuntimeEnv,
     staticNotFound: __voidRenderStaticNotFound,
     filterBindings: __filterInternalBindings,
-    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${acceptsAppCalls && dev ? ' devAppCallGate: __voidAppCallGate,' : ''}
+    internalRoute: __voidHandleInternalRoute, devAuth: __voidDevAuth,${acceptsAppCalls && dev ? ' devAppCall: __voidDevAppCall,' : ''}
     collectPrerenderPaths: __voidCollectPrerenderPaths${alwaysUseHttps ? ', alwaysUseHttps: true' : ''}${versionMetadataBinding ? ', versionMetadataBinding: ' + JSON.stringify(versionMetadataBinding) : ''}${envSchemaModule ? ', validateEnv: _validateEnvOnce' : ''}${remotePath ? ', remoteEnv: (env) => ' + createRemoteEnvCall : ''}${hasEmail ? ', emailReceipt: __handleEmailReceipt' : ''}${isr ? ', isr: { deploymentId: __voidIsrDeploymentId, handle: (request, env, ctx, render) => handleIsr(request, env, ctx, { revalidate: __VOID_ISR_REVALIDATE, pages: __VOID_ISR_PAGES, pathRevalidate: __VOID_ISR_PATH_REVALIDATE, deploymentId: __voidIsrDeploymentId(env), queryAllowlist: ' + JSON.stringify(isr.queryAllowlist) + ' }, render) }' : ''}
   })`;
   const remoteEnvSwap = remotePath
@@ -1791,7 +1799,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 
 `
     : '';
-  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? ', __voidAppCallGate' : ''}${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
+  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? (dev ? ', __voidDevAppCall' : ', __voidAppCallGate') : ''}${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
 ${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}

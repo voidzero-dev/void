@@ -4,57 +4,25 @@
  *
  * - Void platform dispatch, which checked the caller and route and set `Void-Caller-*`;
  * - the native `VoidAppCall` entrypoint (and `void/testing`), which checks the call against this
- *   app's own `callers` and hands it over in-process;
- * - on `void dev`, another app's dev server, whose `Void-Caller-*` headers this dev server checks
- *   against its own `callers`.
+ *   app's own `callers` (`admit.ts`) and hands it over in-process;
+ * - on `void dev`, another app's dev server, whose call the dev entry checks (`dev-entry.ts`).
+ *
+ * Every Worker imports this module, so the checks an app makes itself live in those two modules,
+ * which only an app with `callers` imports.
  */
-import type { AppCallGate } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
-import {
-  APP_CALL_DEPTH_LIMIT,
-  appCallErrorResponse,
-  matchAppCallRoute,
-  readAppCallDepth,
-  readAppCallHeaders,
-  readAppCallPerson,
-} from '@void/edge/app-call';
+import { readAppCallHeaders } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
-import { getPath } from 'hono/utils/url';
 import type { AppCallScope } from './state.ts';
+
+/** The dev entry's check of a call from another dev server, from `dev-entry.ts`. */
+export type DevAppCallEntry = (request: Request) => AppCallScope | Response;
 
 // Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree.
 const IN_PROCESS_SYMBOL: unique symbol = Symbol.for('void.inProcessAppCalls.v1');
 const shared = globalThis as { [IN_PROCESS_SYMBOL]?: WeakMap<Request, DeliveredAppCall> };
 shared[IN_PROCESS_SYMBOL] ??= new WeakMap();
 const inProcessCalls: WeakMap<Request, DeliveredAppCall> = shared[IN_PROCESS_SYMBOL];
-
-/**
- * Checks a call from `caller` (a project in this app's `callers`: a native Worker name, or on
- * `void dev` the calling dev server's project) against `gate`, as dispatch checks a platform call.
- * Returns the call to deliver, with the depth this hop adds, or the refusal to answer with.
- */
-export function admitAppCall(
-  gate: AppCallGate,
-  caller: string | null | undefined,
-  request: Request,
-  target: string,
-): DeliveredAppCall | Response {
-  const app = Object.entries(gate.callers).find(([, { project }]) => project === caller)?.[0];
-  const depth = readAppCallDepth(request.headers) + 1;
-  if (
-    app === undefined ||
-    matchAppCallRoute(
-      gate.appCallRoutes,
-      { method: request.method, pathname: getPath(request) },
-      app,
-    ) === null ||
-    depth > APP_CALL_DEPTH_LIMIT ||
-    request.headers.get('upgrade')?.toLowerCase() === 'websocket'
-  ) {
-    return appCallErrorResponse('refused');
-  }
-  return { target, app, depth, person: readAppCallPerson(request.headers) };
-}
 
 /** Hands `call` to the Worker's fetch with `request`, with no header a client could forge. */
 export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall): Request {
@@ -67,13 +35,13 @@ export function deliverInProcessAppCall(request: Request, call: DeliveredAppCall
  * What the runtime's entry records for a request. On a platform Worker dispatch has already
  * deleted every client copy of `Void-*` and `X-Void-Auth-*` (`__VOID_ACCESS_IDENTITY` `'2'` or
  * later), so the caller headers count when they name this project, and the person grant goes back
- * to dispatch with this app's own calls. On `void dev`, `devGate` checks a call from another dev
- * server and returns its refusal.
+ * to dispatch with this app's own calls. On `void dev`, `enterDev` (`enterDevAppCall`) checks a
+ * call from another dev server and returns its refusal.
  */
 export function enterAppCall(
   request: Request,
   env: Record<string, unknown>,
-  devGate: AppCallGate | undefined,
+  enterDev: DevAppCallEntry | undefined,
 ): AppCallScope | Response {
   const inProcess = inProcessCalls.get(request);
   if (inProcess) {
@@ -86,10 +54,5 @@ export function enterAppCall(
     const grant = incoming ? null : request.headers.get(VoidHeader.PersonAuth.name);
     return { incoming, outgoing: grant ? { grant } : null };
   }
-  const devCaller = request.headers.get(VoidHeader.CallerProject.name);
-  if (devGate && devCaller !== null) {
-    const admitted = admitAppCall(devGate, devCaller, request, '');
-    return admitted instanceof Response ? admitted : { incoming: admitted, outgoing: null };
-  }
-  return { incoming: null, outgoing: null };
+  return enterDev?.(request) ?? { incoming: null, outgoing: null };
 }
