@@ -1,11 +1,6 @@
-/** `base64url` of bytes, as JWTs encode their parts. */
-export function base64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-}
+import { toBase64Url as base64Url } from '@void/platform/platform-key';
+
+export { base64Url };
 
 /**
  * Sign an HS256 bearer under `root`, as platforms before opaque tokens did. Only for tests of the
