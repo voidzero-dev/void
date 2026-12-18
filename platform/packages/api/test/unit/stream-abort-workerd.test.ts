@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -6,14 +6,14 @@ import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 
 const src = resolve(import.meta.dirname, '../../src');
-const temporary = mkdtempSync(join(tmpdir(), 'void-stream-abort-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-stream-abort-'));
 let runtime: Miniflare;
 
 // workerd's native streams, unlike Node's, do not stop a pending read when
 // the signal given to pipeThrough aborts, so these reads run in workerd.
 describe('reads stopped by a signal in workerd', () => {
   beforeAll(async () => {
-    writeFileSync(
+    await writeFile(
       join(temporary, 'worker.ts'),
       `
 import { verifyApprovedAssets } from ${JSON.stringify(join(src, 'deploy/approved-assets.ts'))};
@@ -84,7 +84,7 @@ export default {
 
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   it('reports approved assets out of time at the deadline while a body holds its next byte', async () => {

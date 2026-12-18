@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { readConfig } from '../../src/config.ts';
@@ -196,36 +196,38 @@ let root: string;
 let t: TestEnv;
 
 beforeAll(async () => {
-  root = createPackageFixtureDir(packageRoot, 'testing-rooms-');
-  for (const directory of ['db/migrations', 'routes/testing', 'lib', 'modules']) {
-    mkdirSync(join(root, directory), { recursive: true });
-  }
+  root = await createPackageFixtureDir(packageRoot, 'testing-rooms-');
+  await Promise.all(
+    ['db/migrations', 'routes/testing', 'lib', 'modules'].map(async (directory) => {
+      await mkdir(join(root, directory), { recursive: true });
+    }),
+  );
   // A linked node_modules, as in some workspaces: the build cache lives behind the link.
-  symlinkSync(join(root, 'modules'), join(root, 'node_modules'), 'junction');
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  writeFileSync(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
-  writeFileSync(
+  await symlink(join(root, 'modules'), join(root, 'node_modules'), 'junction');
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await writeFile(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
+  await writeFile(
     join(root, 'vite.config.ts'),
     `export default { resolve: { alias: { '~lib': ${JSON.stringify(join(root, 'lib'))} } } };\n`,
   );
-  writeFileSync(join(root, 'void.config.ts'), 'export default { auth: {} };\n');
-  writeFileSync(
+  await writeFile(join(root, 'void.config.ts'), 'export default { auth: {} };\n');
+  await writeFile(
     join(root, 'env.ts'),
     "import { defineEnv, number } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10) });\n",
   );
-  writeFileSync(join(root, 'lib/label.ts'), 'export const label = (text: string) => text;\n');
-  writeFileSync(
+  await writeFile(join(root, 'lib/label.ts'), 'export const label = (text: string) => text;\n');
+  await writeFile(
     join(root, 'db/migrations/0001_notes.sql'),
     'CREATE TABLE notes (id INTEGER PRIMARY KEY, room TEXT NOT NULL, text TEXT NOT NULL);\n',
   );
-  writeFileSync(join(root, 'routes/testing/[room].ws.ts'), room);
-  writeFileSync(join(root, 'routes/testing-bytes.ws.ts'), bytesRoom);
+  await writeFile(join(root, 'routes/testing/[room].ws.ts'), room);
+  await writeFile(join(root, 'routes/testing-bytes.ws.ts'), bytesRoom);
   t = await createTestEnv({ root, rooms: true });
 }, 60_000);
 beforeEach(() => t.reset());
 afterAll(async () => {
   await t?.dispose();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 describe('TestEnv.room()', () => {
@@ -527,10 +529,12 @@ describe('TestEnv.room()', () => {
 });
 
 describe('room build cache', () => {
-  const builds = () => {
+  const builds = async () => {
     const cache = join(root, 'node_modules/.cache/void/testing');
-    return readdirSync(cache).flatMap((key) =>
-      readdirSync(join(cache, key))
+    const keys = await readdir(cache);
+    const entries = await Promise.all(keys.map((key) => readdir(join(cache, key))));
+    return keys.flatMap((key, index) =>
+      entries[index]
         .filter((name) => name !== 'manifest.json')
         .map((name) => join(cache, key, name, 'worker.mjs')),
     );
@@ -542,19 +546,19 @@ describe('room build cache', () => {
   };
 
   it('reuses the build until a file it read changes', async () => {
-    const [built] = builds();
-    const { mtimeMs } = statSync(built);
+    const [built] = await builds();
+    const { mtimeMs } = await stat(built);
     await using cached = await createTestEnv({ root, rooms: true });
-    expect(builds()).toEqual([built]);
-    expect(statSync(built).mtimeMs).toBe(mtimeMs);
+    expect(await builds()).toEqual([built]);
+    expect((await stat(built)).mtimeMs).toBe(mtimeMs);
     expect(await said(cached)).toEqual(['hi']);
 
     const route = join(root, 'routes/testing/[room].ws.ts');
-    writeFileSync(route, room.replace('label(message.text)', "label(message.text) + '!'"));
+    await writeFile(route, room.replace('label(message.text)', "label(message.text) + '!'"));
     await using edited = await createTestEnv({ root, rooms: true });
     expect(await said(edited)).toEqual(['hi!']);
 
-    writeFileSync(
+    await writeFile(
       join(root, 'lib/label.ts'),
       'export const label = (text: string) => text.toUpperCase();\n',
     );
@@ -564,10 +568,10 @@ describe('room build cache', () => {
 
   // A room that reads a ?raw import, an env file through import.meta.env, and a define that
   // the Vite config takes from process.env.
-  const writeInputs = (inputs: { greeting: string; suffix: string }) => {
-    writeFileSync(join(root, 'lib/greeting.txt'), inputs.greeting);
-    writeFileSync(join(root, '.env.test'), `VITE_SUFFIX=${inputs.suffix}\n`);
-    writeFileSync(
+  const writeInputs = async (inputs: { greeting: string; suffix: string }) => {
+    await writeFile(join(root, 'lib/greeting.txt'), inputs.greeting);
+    await writeFile(join(root, '.env.test'), `VITE_SUFFIX=${inputs.suffix}\n`);
+    await writeFile(
       join(root, 'vite.config.ts'),
       `export default {
   resolve: { alias: { '~lib': ${JSON.stringify(join(root, 'lib'))} } },
@@ -575,7 +579,7 @@ describe('room build cache', () => {
 };
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'routes/testing/[room].ws.ts'),
       `import greeting from '~lib/greeting.txt?raw';
 ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, __STAMP__].join(" ")')}`,
@@ -583,17 +587,17 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
   };
 
   it('builds again when an env file changes', async () => {
-    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await writeInputs({ greeting: 'hello', suffix: 'one' });
     await using before = await createTestEnv({ root, rooms: true });
     expect(await said(before)).toEqual(['hello one a']);
 
-    writeInputs({ greeting: 'hello', suffix: 'two' });
+    await writeInputs({ greeting: 'hello', suffix: 'two' });
     await using after = await createTestEnv({ root, rooms: true });
     expect(await said(after)).toEqual(['hello two a']);
   }, 30_000);
 
   it('builds again when a define value changes', async () => {
-    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await writeInputs({ greeting: 'hello', suffix: 'one' });
     await using before = await createTestEnv({ root, rooms: true });
     expect(await said(before)).toEqual(['hello one a']);
 
@@ -607,7 +611,7 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
   }, 30_000);
 
   it('builds again when a VITE_ variable in the shell changes', async () => {
-    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await writeInputs({ greeting: 'hello', suffix: 'one' });
     await using before = await createTestEnv({ root, rooms: true });
     expect(await said(before)).toEqual(['hello one a']);
 
@@ -622,18 +626,18 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
   }, 30_000);
 
   it('builds again when a ?raw import changes', async () => {
-    writeInputs({ greeting: 'hello', suffix: 'one' });
+    await writeInputs({ greeting: 'hello', suffix: 'one' });
     await using before = await createTestEnv({ root, rooms: true });
     expect(await said(before)).toEqual(['hello one a']);
 
-    writeInputs({ greeting: 'howdy', suffix: 'one' });
+    await writeInputs({ greeting: 'howdy', suffix: 'one' });
     await using after = await createTestEnv({ root, rooms: true });
     expect(await said(after)).toEqual(['howdy one a']);
   }, 30_000);
 
   // A room whose `whoami` action returns `value`.
-  const writeAction = (imports: string, value: string) =>
-    writeFileSync(
+  const writeAction = async (imports: string, value: string) =>
+    await writeFile(
       join(root, 'routes/testing/[room].ws.ts'),
       `${imports}\n${room.replace('return getUser()?.id ?? null;', `return ${value};`)}`,
     );
@@ -641,8 +645,8 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
     env.room('/testing/[room]', { params: { room: 'lobby' } }).actions.whoami();
 
   it('builds again when a shell variable an env file expands changes', async () => {
-    writeFileSync(join(root, '.env.test'), 'VITE_ROOM_LABEL=${APP_REGION}\n');
-    writeAction('', 'import.meta.env.VITE_ROOM_LABEL');
+    await writeFile(join(root, '.env.test'), 'VITE_ROOM_LABEL=${APP_REGION}\n');
+    await writeAction('', 'import.meta.env.VITE_ROOM_LABEL');
     try {
       process.env.APP_REGION = 'tokyo';
       await using before = await createTestEnv({ root, rooms: true });
@@ -657,9 +661,9 @@ ${room.replace('label(message.text)', '[greeting, import.meta.env.VITE_SUFFIX, _
   }, 30_000);
 
   // Each process reads NODE_ENV once, as a test run does.
-  it('builds again when NODE_ENV switches between processes', () => {
-    writeAction('', '`${import.meta.env.PROD} ${process.env.NODE_ENV}`');
-    writeFileSync(
+  it('builds again when NODE_ENV switches between processes', async () => {
+    await writeAction('', '`${import.meta.env.PROD} ${process.env.NODE_ENV}`');
+    await writeFile(
       join(root, 'prod.mjs'),
       `import { createTestEnv } from 'void/testing';
 const t = await createTestEnv({ root: process.cwd(), rooms: true });
@@ -670,40 +674,42 @@ try {
 }
 `,
     );
-    const prod = (nodeEnv: string) =>
-      execFileSync(process.execPath, ['prod.mjs'], {
-        cwd: root,
-        env: { ...process.env, NODE_ENV: nodeEnv },
-        encoding: 'utf8',
-      }).trim();
+    const prod = async (nodeEnv: string) =>
+      (
+        await execFileAsync(process.execPath, ['prod.mjs'], {
+          cwd: root,
+          env: { ...process.env, NODE_ENV: nodeEnv },
+          encoding: 'utf8',
+        })
+      ).trim();
 
-    expect([prod('test'), prod('production'), prod('test'), prod('development')]).toEqual([
-      'false test',
-      'true production',
-      'false test',
-      'false development',
-    ]);
+    expect([
+      await prod('test'),
+      await prod('production'),
+      await prod('test'),
+      await prod('development'),
+    ]).toEqual(['false test', 'true production', 'false test', 'false development']);
   }, 90_000);
 
   it('builds again when a package.json imports alias changes', async () => {
-    const manifest = (target: string) =>
-      writeFileSync(
+    const manifest = async (target: string) =>
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'fixture', type: 'module', imports: { '#config': target } }),
       );
-    writeFileSync(join(root, 'lib/config-a.ts'), "export const config = 'a';\n");
-    writeFileSync(join(root, 'lib/config-b.ts'), "export const config = 'b';\n");
-    writeAction("import { config } from '#config';", 'config');
+    await writeFile(join(root, 'lib/config-a.ts'), "export const config = 'a';\n");
+    await writeFile(join(root, 'lib/config-b.ts'), "export const config = 'b';\n");
+    await writeAction("import { config } from '#config';", 'config');
     try {
-      manifest('./lib/config-a.ts');
+      await manifest('./lib/config-a.ts');
       await using before = await createTestEnv({ root, rooms: true });
       expect(await whoami(before)).toBe('a');
 
-      manifest('./lib/config-b.ts');
+      await manifest('./lib/config-b.ts');
       await using after = await createTestEnv({ root, rooms: true });
       expect(await whoami(after)).toBe('b');
     } finally {
-      writeFileSync(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
+      await writeFile(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
     }
   }, 30_000);
 });
@@ -713,16 +719,16 @@ describe('rooms in an app without auth', () => {
   let plain: TestEnv;
 
   beforeAll(async () => {
-    plainRoot = createPackageFixtureDir(packageRoot, 'testing-rooms-plain-');
-    mkdirSync(join(plainRoot, 'routes'), { recursive: true });
-    mkdirSync(join(plainRoot, 'node_modules'), { recursive: true });
-    symlinkSync(packageRoot, join(plainRoot, 'node_modules/void'), 'junction');
-    writeFileSync(join(plainRoot, 'package.json'), '{ "name": "fixture", "type": "module" }');
-    writeFileSync(
+    plainRoot = await createPackageFixtureDir(packageRoot, 'testing-rooms-plain-');
+    await mkdir(join(plainRoot, 'routes'), { recursive: true });
+    await mkdir(join(plainRoot, 'node_modules'), { recursive: true });
+    await symlink(packageRoot, join(plainRoot, 'node_modules/void'), 'junction');
+    await writeFile(join(plainRoot, 'package.json'), '{ "name": "fixture", "type": "module" }');
+    await writeFile(
       join(plainRoot, 'env.ts'),
       "import { defineEnv, number, string } from 'void/env';\nexport default defineEnv({ LIMIT: number().default(10), TOKEN: string() });\n",
     );
-    writeFileSync(
+    await writeFile(
       join(plainRoot, 'routes/testing-plain.ws.ts'),
       `import { literal, object } from 'valibot';
 import { env } from 'void/env';
@@ -741,7 +747,7 @@ export default defineRoom({
   }, 60_000);
   afterAll(async () => {
     await plain?.dispose();
-    rmSync(plainRoot, { recursive: true, force: true });
+    await rm(plainRoot, { recursive: true, force: true });
   });
 
   it('converts vars through env.ts', async () => {

@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { runCloudflareAuthCommand } from '../../src/cli/cloudflare-auth.ts';
 import { resolvePlatformCloudflareCredentialWithInput } from '../../src/cli/platform-auth.ts';
 
@@ -12,15 +13,15 @@ vi.mock('../../src/cli/preset.ts', () => ({
 }));
 
 let root: string;
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-platform-auth-process-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-platform-auth-process-'));
   vi.stubEnv('CLOUDFLARE_API_TOKEN', '');
   vi.stubEnv('CF_API_TOKEN', '');
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 describe('non-blocking platform auth processes', () => {
@@ -61,8 +62,8 @@ describe('non-blocking platform auth processes', () => {
           async () => {
             // The input callback and timers must run while the child is still
             // alive; a synchronous auth process would block this entirely.
-            await vi.waitFor(() => expect(existsSync(ready)).toBe(true));
-            pid = Number(readFileSync(ready, 'utf8'));
+            await vi.waitFor(async () => expect(await pathExists(ready)).toBe(true));
+            pid = Number(await readFile(ready, 'utf8'));
             expect(() => process.kill(pid!, 0)).not.toThrow();
             throw new Error('platform: Cancelled.');
           },
@@ -97,8 +98,8 @@ describe('non-blocking platform auth processes', () => {
     const cancelled = expect(result).rejects.toThrow('platform: Cancelled.');
     let pid: number | undefined;
     try {
-      await vi.waitFor(() => expect(existsSync(ready)).toBe(true));
-      pid = Number(readFileSync(ready, 'utf8'));
+      await vi.waitFor(async () => expect(await pathExists(ready)).toBe(true));
+      pid = Number(await readFile(ready, 'utf8'));
       process.emit('SIGINT');
       await cancelled;
       await vi.waitFor(() => expect(() => process.kill(pid!, 0)).toThrow());

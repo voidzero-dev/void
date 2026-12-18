@@ -1,7 +1,8 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   maybeLinkCloudflareDeploy,
   prepareExistingCloudflareDeploy,
@@ -16,13 +17,13 @@ import { renderDeploySeedConfig } from '../../src/config-write.ts';
 let root: string;
 const config =
   '// Existing site\n{"name":"site","account_id":"personal","compatibility_date":"2026-02-24"}';
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-cf-link-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-cf-link-'));
   vi.stubEnv('VOID_PROJECT', '');
-  writeFileSync(join(root, 'wrangler.jsonc'), config);
+  await writeFile(join(root, 'wrangler.jsonc'), config);
 });
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
   vi.unstubAllEnvs();
 });
 
@@ -34,18 +35,18 @@ describe('Cloudflare deployment onboarding', () => {
     );
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(readDeploymentPlatform(root)).toBeNull();
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(config);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(config);
   });
 
   it('offers to link a Worker with a deploy-generated config and a saved lock', async () => {
-    rmSync(join(root, 'wrangler.jsonc'));
-    writeFileSync(
+    await rm(join(root, 'wrangler.jsonc'));
+    await writeFile(
       join(root, 'void.config.ts'),
       renderDeploySeedConfig({ cloudflare: { name: 'site' } }),
     );
     const source = { name: 'site' };
     const resolved = { ...source, account_id: 'personal' };
-    writeFileSync(
+    await writeFile(
       join(root, 'void.lock.json'),
       JSON.stringify({ version: 1, source, resolved, text: JSON.stringify(resolved) }),
     );
@@ -59,7 +60,7 @@ describe('Cloudflare deployment onboarding', () => {
   });
   it('offers to link a Worker whose config starts with a UTF-8 BOM', async () => {
     const bomConfig = `\uFEFF${config}`;
-    writeFileSync(join(root, 'wrangler.jsonc'), bomConfig);
+    await writeFile(join(root, 'wrangler.jsonc'), bomConfig);
     expect(
       await maybeLinkCloudflareDeploy(
         root,
@@ -67,12 +68,12 @@ describe('Cloudflare deployment onboarding', () => {
         { interactive: true, confirm: vi.fn().mockResolvedValue(true) },
       ),
     ).toBe('existing');
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(bomConfig);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(bomConfig);
   });
   it('offers to link a Worker configured through a custom Astro JSONC path', async () => {
-    rmSync(join(root, 'wrangler.jsonc'));
-    writeFileSync(join(root, 'wrangler.build.jsonc'), config);
-    writeFileSync(
+    await rm(join(root, 'wrangler.jsonc'));
+    await writeFile(join(root, 'wrangler.build.jsonc'), config);
+    await writeFile(
       join(root, 'astro.config.mjs'),
       'import cloudflare from "@astrojs/cloudflare"; export default { adapter: cloudflare({ configPath: "./wrangler.build.jsonc" }) };\n',
     );
@@ -97,8 +98,8 @@ describe('Cloudflare deployment onboarding', () => {
           { interactive: true, confirm: vi.fn().mockResolvedValue(answer) },
         ),
       ).toBe('cancelled');
-      expect(existsSync(join(root, '.void'))).toBe(false);
-      expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(config);
+      expect(await pathExists(join(root, '.void'))).toBe(false);
+      expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(config);
     },
   );
   it.each([
@@ -118,16 +119,16 @@ describe('Cloudflare deployment onboarding', () => {
     { platform: 'none' },
     { projectId: 'project', slug: 'linked' },
   ])('honors saved destination %j', async (state) => {
-    mkdirSync(join(root, '.void'));
-    writeFileSync(join(root, '.void/project.json'), JSON.stringify(state));
+    await mkdir(join(root, '.void'));
+    await writeFile(join(root, '.void/project.json'), JSON.stringify(state));
     expect(
       await maybeLinkCloudflareDeploy(root, {}, { interactive: true, confirm: vi.fn() }),
     ).toBeNull();
   });
   it('does not infer the destination from SDK usage or unrelated metadata', async () => {
-    writeFileSync(join(root, 'package.json'), '{"dependencies":{"void":"*"}}');
-    mkdirSync(join(root, '.void'));
-    writeFileSync(join(root, '.void/project.json'), '{"voidInternalStaging":false}');
+    await writeFile(join(root, 'package.json'), '{"dependencies":{"void":"*"}}');
+    await mkdir(join(root, '.void'));
+    await writeFile(join(root, '.void/project.json'), '{"voidInternalStaging":false}');
     expect(
       await maybeLinkCloudflareDeploy(
         root,
@@ -140,15 +141,15 @@ describe('Cloudflare deployment onboarding', () => {
     await expect(maybeLinkCloudflareDeploy(root, {}, { interactive: false })).rejects.toThrow(
       '--platform cloudflare',
     );
-    expect(existsSync(join(root, '.void'))).toBe(false);
+    expect(await pathExists(join(root, '.void'))).toBe(false);
   });
   it('does not shadow TOML or malformed config', async () => {
-    rmSync(join(root, 'wrangler.jsonc'));
-    writeFileSync(join(root, 'wrangler.toml'), 'name="site"');
+    await rm(join(root, 'wrangler.jsonc'));
+    await writeFile(join(root, 'wrangler.toml'), 'name="site"');
     await expect(maybeLinkCloudflareDeploy(root)).rejects.toThrow('wrangler.toml');
-    expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
-    rmSync(join(root, 'wrangler.toml'));
-    writeFileSync(join(root, 'wrangler.jsonc'), '{invalid');
+    expect(await pathExists(join(root, 'wrangler.jsonc'))).toBe(false);
+    await rm(join(root, 'wrangler.toml'));
+    await writeFile(join(root, 'wrangler.jsonc'), '{invalid');
     await expect(maybeLinkCloudflareDeploy(root)).rejects.toThrow('valid wrangler.jsonc');
   });
 });
@@ -175,7 +176,7 @@ describe('verified existing Worker link', () => {
     await prepareExistingCloudflareDeploy(deps);
     expect(readDeploymentPlatform(root)).toBe('cloudflare');
     expect(readCloudflareLink(root)).toEqual({ accountId: 'personal', workerName: 'site' });
-    const written = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const written = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     expect(written).toContain('// Existing site');
     expect(written).toContain('"keep_vars": true');
     expect(written).not.toContain('TOKEN');
@@ -191,7 +192,7 @@ describe('verified existing Worker link', () => {
     await expect(prepareExistingCloudflareDeploy(deps)).rejects.toThrow('forbidden');
     expect(readDeploymentPlatform(root)).toBeNull();
     expect(readCloudflareLink(root)).toBeNull();
-    expect(readFileSync(deps.configPath, 'utf8')).toBe(config);
+    expect(await readFile(deps.configPath, 'utf8')).toBe(config);
   });
   it.each([
     ['legacy', '__VOID_VERSION_METADATA'],
@@ -206,24 +207,24 @@ describe('verified existing Worker link', () => {
     });
     const authored = 'export default { cloudflare: { name: "site", account_id: "personal" } };\n';
     if (kind === 'typed') {
-      rmSync(deps.configPath);
-      writeFileSync(join(root, 'void.config.ts'), authored);
+      await rm(deps.configPath);
+      await writeFile(join(root, 'void.config.ts'), authored);
       deps.configPath = materializeCloudflareConfig(root);
     }
 
     await prepareExistingCloudflareDeploy(deps);
 
-    expect(readFileSync(deps.configPath, 'utf8')).toContain(`"binding": "${binding}"`);
+    expect(await readFile(deps.configPath, 'utf8')).toContain(`"binding": "${binding}"`);
     expect(readDeploymentPlatform(root)).toBe('cloudflare');
     expect(readCloudflareLink(root)).toEqual({ accountId: 'personal', workerName: 'site' });
     if (kind === 'typed') {
-      expect(readFileSync(join(root, 'void.config.ts'), 'utf8')).toBe(authored);
-      expect(existsSync(join(root, 'void.lock.json'))).toBe(true);
-      expect(JSON.parse(readFileSync(materializeCloudflareConfig(root), 'utf8'))).toMatchObject({
+      expect(await readFile(join(root, 'void.config.ts'), 'utf8')).toBe(authored);
+      expect(await pathExists(join(root, 'void.lock.json'))).toBe(true);
+      expect(JSON.parse(await readFile(materializeCloudflareConfig(root), 'utf8'))).toMatchObject({
         version_metadata: { binding },
       });
     } else {
-      expect(readFileSync(deps.configPath, 'utf8')).toContain('// Existing site');
+      expect(await readFile(deps.configPath, 'utf8')).toContain('// Existing site');
     }
     await prepareExistingCloudflareDeploy({ ...deps, reuse: false });
   });
@@ -238,16 +239,16 @@ describe('verified existing Worker link', () => {
       bindings: [...worker.bindings, ...remote.map((name) => ({ name, type: 'version_metadata' }))],
     });
     if (authored !== undefined) {
-      writeFileSync(
+      await writeFile(
         deps.configPath,
         JSON.stringify({ name: 'site', version_metadata: { binding: authored } }),
       );
     }
-    const original = readFileSync(deps.configPath, 'utf8');
+    const original = await readFile(deps.configPath, 'utf8');
 
     await expect(prepareExistingCloudflareDeploy(deps)).rejects.toThrow('version_metadata');
 
-    expect(readFileSync(deps.configPath, 'utf8')).toBe(original);
+    expect(await readFile(deps.configPath, 'utf8')).toBe(original);
     expect(readCloudflareLink(root)).toBeNull();
     expect(readDeploymentPlatform(root)).toBeNull();
   });

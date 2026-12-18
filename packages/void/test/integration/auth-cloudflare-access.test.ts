@@ -1,6 +1,5 @@
-import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import type { JWTPayload } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -92,21 +92,24 @@ function sign(claims: JWTPayload = {}): Promise<string> {
  */
 const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
 
-function createApp({ platform = false }: { platform?: boolean } = {}): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-cloudflare-access-')));
-  const write = (path: string, source: string) => {
+async function createApp({ platform = false }: { platform?: boolean } = {}): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cloudflare-access-')));
+  const write = async (path: string, source: string) => {
     const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  write('package.json', JSON.stringify({ type: 'module', name: 'cloudflare-access-fixture' }));
-  write(
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await write(
+    'package.json',
+    JSON.stringify({ type: 'module', name: 'cloudflare-access-fixture' }),
+  );
+  await write(
     'vite.config.mjs',
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  write(
+  await write(
     'void.config.ts',
     `export default ${JSON.stringify({
       worker: {
@@ -122,7 +125,7 @@ function createApp({ platform = false }: { platform?: boolean } = {}): string {
       },
     })};`,
   );
-  write(
+  await write(
     'auth.ts',
     `import { defineAuth } from 'void/auth';
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
@@ -155,16 +158,16 @@ export default defineAuth(({ defaults, env, origin }) => ({
 export const GET = () => Response.json({ email: getUser()?.email ?? null, name: getUser()?.name ?? null });
 export const POST = GET;
 `;
-  write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
-  write('routes/me.ts', route);
-  write(
+  await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
+  await write('routes/me.ts', route);
+  await write(
     'routes/identity.ts',
     `import { defineHandler, getAccessIdentity } from 'void';
 export const GET = defineHandler((c) => Response.json(getAccessIdentity(c.req.raw)));
 `,
   );
   // Calls Better Auth directly with the request's own headers, as an app handler may.
-  write(
+  await write(
     'routes/handler-session.ts',
     `import { defineHandler } from 'void';
 import { getAuth } from 'void/auth';
@@ -177,7 +180,7 @@ export const GET = defineHandler(async (c) => {
   // Accepts any message, so the fixture needs no schema library.
   const anything =
     "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
-  write(
+  await write(
     'routes/socket.ws.ts',
     `import { getSession } from 'void/auth';
 import { defineWebSocket } from 'void/ws';
@@ -197,7 +200,7 @@ export default defineWebSocket({
 `,
   );
   // Adds the Worker's user to a `?whoami` answer from a room.
-  write(
+  await write(
     'middleware/02.whoami.ts',
     `import { defineMiddleware } from 'void';
 import { getUser } from 'void/auth';
@@ -212,7 +215,7 @@ export default defineMiddleware(async (c, next) => {
 });
 `,
   );
-  write(
+  await write(
     'middleware/01.rewrite.ts',
     `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
@@ -229,15 +232,15 @@ export default defineMiddleware(async (c, next) => {
 });
 `,
   );
-  write(
+  await write(
     'routes/user-fields.ts',
     "import { getUser } from 'void/auth';\nexport const GET = () => Response.json(Object.keys(getUser() ?? {}).sort());\n",
   );
-  write(
+  await write(
     'routes/session-count.ts',
     "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from session').first('count'));\n",
   );
-  write(
+  await write(
     'routes/user-count.ts',
     "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from user').first('count'));\n",
   );
@@ -281,8 +284,13 @@ class CookieJar {
 
 type Me = { email: string | null; name: string | null };
 
-function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.ProcessEnv = {}): void {
-  const result = spawnSync(process.execPath, [entry, ...args], {
+async function run(
+  cwd: string,
+  entry: string,
+  args: Array<string>,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> {
+  const result = await spawnAsync(process.execPath, [entry, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: 90_000,
@@ -297,12 +305,12 @@ function describeApp(mode: 'dev' | 'production') {
     let server: StartedServer;
 
     beforeAll(async () => {
-      root = createApp();
+      root = await createApp();
       if (mode === 'production') {
         // The preview reads the local D1 database, which needs the auth tables first.
-        run(root, cli, ['db', 'push']);
+        await run(root, cli, ['db', 'push']);
         // Set for the build too: a production build must ignore it.
-        run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+        await run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
       }
       server = await startServer(
         (port) =>
@@ -332,7 +340,7 @@ function describeApp(mode: 'dev' | 'production') {
         await killChild(server.child);
       }
       if (root) {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     });
 
@@ -821,9 +829,9 @@ describe('a production build behind Void platform dispatch', () => {
       'void-access-project': 'project-a',
       'void-access-audience': AUDIENCE,
     };
-    root = createApp({ platform: true });
-    run(root, cli, ['db', 'push']);
-    run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+    root = await createApp({ platform: true });
+    await run(root, cli, ['db', 'push']);
+    await run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
     server = await startServer(
       (port) =>
         spawnTestServer(
@@ -841,7 +849,7 @@ describe('a production build behind Void platform dispatch', () => {
       await killChild(server.child);
     }
     if (root) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

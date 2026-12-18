@@ -10,10 +10,10 @@ vi.mock('void', async () => import('void/handler'));
 vi.mock('void/isr', () => ({ revalidate: mocks.revalidate }));
 vi.mock('void/kv', () => ({ kv: { put: mocks.put, get: vi.fn() } }));
 
-let fixture: ReturnType<typeof kitchenSinkSourceFixture>;
+let fixture: Awaited<ReturnType<typeof kitchenSinkSourceFixture>>;
 let app: Hono<CloudEnv>;
 beforeAll(async () => {
-  fixture = kitchenSinkSourceFixture(['pages/revalidate.server.ts']);
+  fixture = await kitchenSinkSourceFixture(['pages/revalidate.server.ts']);
   const { action } = (await import(join(fixture.root, 'pages/revalidate.server.ts'))) as {
     action(context: Context<CloudEnv>): Promise<Response | void>;
   };
@@ -24,7 +24,7 @@ beforeAll(async () => {
     })
     .onError((error) => Response.json({ error: error.message }, { status: 502 }));
 });
-afterAll(() => fixture?.cleanup());
+afterAll(async () => await fixture?.cleanup());
 
 beforeEach(() => {
   mocks.revalidate.mockReset();

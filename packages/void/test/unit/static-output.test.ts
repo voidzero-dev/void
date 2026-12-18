@@ -1,31 +1,32 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { win32 } from 'pathslash';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { findStaticOutputProblem } from '../../src/cli/static-output.ts';
 import { isPathInside } from '../../src/path-inside.ts';
 
 const roots: Array<string> = [];
 
-function makeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-static-output-'));
+async function makeRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-static-output-'));
   roots.push(root);
   return root;
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
-function isCaseInsensitive(directory: string): boolean {
-  const probe = mkdtempSync(join(directory, 'void-case-probe-'));
+async function isCaseInsensitive(directory: string): Promise<boolean> {
+  const probe = await mkdtemp(join(directory, 'void-case-probe-'));
   try {
-    return existsSync(join(directory, basename(probe).toUpperCase()));
+    return await pathExists(join(directory, basename(probe).toUpperCase()));
   } finally {
-    rmSync(probe, { recursive: true });
+    await rm(probe, { recursive: true });
   }
 }
 
@@ -43,7 +44,7 @@ describe('isPathInside', () => {
   });
 });
 
-describe('findStaticOutputProblem', () => {
+describe('findStaticOutputProblem', async () => {
   it.each([
     '.void/deploy/cloudflare/assets',
     '.void/deploy/cloudflare/assets/public',
@@ -51,53 +52,53 @@ describe('findStaticOutputProblem', () => {
     '.void/deploy/cloudflare/other',
     '.void/deploy',
     '.void',
-  ])('refuses output at %s', (outputPath) => {
-    const root = makeRoot();
+  ])('refuses output at %s', async (outputPath) => {
+    const root = await makeRoot();
     const outputDir = join(root, outputPath);
-    mkdirSync(outputDir, { recursive: true });
+    await mkdir(outputDir, { recursive: true });
 
     expect(findStaticOutputProblem(root, outputDir)).toMatch(/overlaps the staging directory/);
   });
 
-  it('refuses output under .void/deploy that the build has not written yet', () => {
-    const root = makeRoot();
+  it('refuses output under .void/deploy that the build has not written yet', async () => {
+    const root = await makeRoot();
 
     expect(
       findStaticOutputProblem(root, join(root, '.void/deploy/cloudflare/assets/dist')),
     ).toMatch(/overlaps the staging directory/);
   });
 
-  it('refuses the project root with a hint to move the site into a folder', () => {
-    const root = makeRoot();
-    writeFileSync(join(root, 'index.html'), '<h1>Home</h1>');
+  it('refuses the project root with a hint to move the site into a folder', async () => {
+    const root = await makeRoot();
+    await writeFile(join(root, 'index.html'), '<h1>Home</h1>');
 
     expect(findStaticOutputProblem(root, root)).toMatch(
       /is the project root .*void deploy --dir public/s,
     );
   });
 
-  it('refuses output that contains the project', () => {
-    const parent = makeRoot();
+  it('refuses output that contains the project', async () => {
+    const parent = await makeRoot();
     const root = join(parent, 'site');
-    mkdirSync(root);
+    await mkdir(root);
 
     expect(findStaticOutputProblem(root, parent)).toMatch(/contains the project .*such as dist/s);
   });
 
-  it('refuses output that reaches the staging directory through a symlink', () => {
-    const root = makeRoot();
+  it('refuses output that reaches the staging directory through a symlink', async () => {
+    const root = await makeRoot();
     const target = join(root, '.void/deploy/cloudflare/assets/public');
-    mkdirSync(target, { recursive: true });
+    await mkdir(target, { recursive: true });
     const outputDir = join(root, 'public');
-    symlinkSync(target, outputDir, 'junction');
+    await symlink(target, outputDir, 'junction');
 
     expect(findStaticOutputProblem(root, outputDir)).toMatch(/overlaps the staging directory/);
   });
 
-  it('refuses the project root reached through a symlinked alias', () => {
-    const root = makeRoot();
-    const alias = join(makeRoot(), 'alias');
-    symlinkSync(root, alias, 'junction');
+  it('refuses the project root reached through a symlinked alias', async () => {
+    const root = await makeRoot();
+    const alias = join(await makeRoot(), 'alias');
+    await symlink(root, alias, 'junction');
 
     expect(findStaticOutputProblem(root, alias)).toMatch(/is the project root/);
     expect(findStaticOutputProblem(alias, root)).toMatch(/is the project root/);
@@ -105,12 +106,12 @@ describe('findStaticOutputProblem', () => {
 
   // macOS and Windows temp folders are usually case-insensitive; Linux CI's aren't, and there
   // `.VOID` and `.void` are different folders that can't overlap.
-  it.skipIf(!isCaseInsensitive(tmpdir()))(
+  it.skipIf(!(await isCaseInsensitive(tmpdir())))(
     'refuses output inside a differently cased staging directory',
-    () => {
-      const root = makeRoot();
+    async () => {
+      const root = await makeRoot();
       const outputDir = join(root, '.void/Deploy/cloudflare/assets/public');
-      mkdirSync(outputDir, { recursive: true });
+      await mkdir(outputDir, { recursive: true });
 
       expect(
         findStaticOutputProblem(root, join(root, '.VOID/deploy/cloudflare/assets/public')),
@@ -118,10 +119,13 @@ describe('findStaticOutputProblem', () => {
     },
   );
 
-  it.each(['dist', 'public', '.void-old', 'site/.void'])('allows output at %s', (outputPath) => {
-    const root = makeRoot();
-    mkdirSync(join(root, '.void/deploy/cloudflare/assets'), { recursive: true });
+  it.each(['dist', 'public', '.void-old', 'site/.void'])(
+    'allows output at %s',
+    async (outputPath) => {
+      const root = await makeRoot();
+      await mkdir(join(root, '.void/deploy/cloudflare/assets'), { recursive: true });
 
-    expect(findStaticOutputProblem(root, join(root, outputPath))).toBeNull();
-  });
+      expect(findStaticOutputProblem(root, join(root, outputPath))).toBeNull();
+    },
+  );
 });

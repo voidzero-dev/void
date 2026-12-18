@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateManifestShape } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -19,7 +19,7 @@ import {
 } from '../../src/cli/package.ts';
 import type { InferredBindings } from '../../src/inference/walk.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-package-test');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-package-test');
 
 function makeBindings(overrides: Partial<InferredBindings> = {}): InferredBindings {
   return {
@@ -34,13 +34,13 @@ function makeBindings(overrides: Partial<InferredBindings> = {}): InferredBindin
   };
 }
 
-beforeEach(() => {
-  mkdirSync(TMP, { recursive: true });
+beforeEach(async () => {
+  await mkdir(TMP, { recursive: true });
 });
 
-afterEach(() => {
-  rmSync(TMP, { recursive: true, force: true });
-  rmSync(join(import.meta.dirname, 'outside-secret.txt'), { force: true });
+afterEach(async () => {
+  await rm(TMP, { recursive: true, force: true });
+  await rm(join(import.meta.dirname, 'outside-secret.txt'), { force: true });
 });
 
 describe('worker packaging', () => {
@@ -140,10 +140,10 @@ describe('worker packaging', () => {
     expect(buildVoidManifest({ bindings: makeBindings() }).sandbox).toBeUndefined();
   });
 
-  it('keeps the manifest workerMain aligned with uploaded worker modules', () => {
-    writeFileSync(join(TMP, 'index.mjs'), 'export default { fetch() {} };');
-    writeFileSync(join(TMP, 'index.js.map'), '{}');
-    writeFileSync(join(TMP, 'wrangler.json'), JSON.stringify({ main: 'index.mjs' }));
+  it('keeps the manifest workerMain aligned with uploaded worker modules', async () => {
+    await writeFile(join(TMP, 'index.mjs'), 'export default { fetch() {} };');
+    await writeFile(join(TMP, 'index.js.map'), '{}');
+    await writeFile(join(TMP, 'wrangler.json'), JSON.stringify({ main: 'index.mjs' }));
 
     const manifest = buildVoidManifest({
       bindings: makeBindings(),
@@ -159,11 +159,11 @@ describe('worker packaging', () => {
     expect(workerFiles.has('wrangler.json')).toBe(false);
   });
 
-  it('excludes generated compressed variants when packaging a prebuilt Node target', () => {
+  it('excludes generated compressed variants when packaging a prebuilt Node target', async () => {
     const variant = '.void-precompressed/br/assets/entry.js';
-    mkdirSync(join(TMP, '.void-precompressed/br/assets'), { recursive: true });
-    writeFileSync(join(TMP, variant), 'compressed bytes');
-    writeFileSync(join(TMP, 'index.js'), 'export default {};');
+    await mkdir(join(TMP, '.void-precompressed/br/assets'), { recursive: true });
+    await writeFile(join(TMP, variant), 'compressed bytes');
+    await writeFile(join(TMP, 'index.js'), 'export default {};');
 
     expect([...collectWorkerFiles(TMP, { excludePrecompressed: true }).keys()]).toEqual([
       'index.js',
@@ -469,9 +469,9 @@ describe('readWranglerHtmlHandling', () => {
 
 describe('collectAndHashAssets', () => {
   it('collects files with hashes and sizes', async () => {
-    mkdirSync(join(TMP, 'assets'), { recursive: true });
-    writeFileSync(join(TMP, 'index.html'), '<html>hello</html>');
-    writeFileSync(join(TMP, 'assets', 'app.js'), "console.log('hi')");
+    await mkdir(join(TMP, 'assets'), { recursive: true });
+    await writeFile(join(TMP, 'index.html'), '<html>hello</html>');
+    await writeFile(join(TMP, 'assets', 'app.js'), "console.log('hi')");
 
     const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
@@ -486,10 +486,10 @@ describe('collectAndHashAssets', () => {
   const chunk = 3 * 512 * 1024;
   it.each([0, 1, 2, 3, 4, chunk - 1, chunk, chunk + 1, chunk + 2, 2 * chunk + 1])(
     'streams a %d-byte file to the same hash as computeAssetHash',
-    (size) => {
+    async (size) => {
       const bytes = randomBytes(size);
       const file = join(TMP, 'asset.woff2');
-      writeFileSync(file, bytes);
+      await writeFile(file, bytes);
 
       expect(hashAssetFile(file)).toEqual({
         blake3: computeAssetHash(bytes, file),
@@ -500,7 +500,7 @@ describe('collectAndHashAssets', () => {
   );
 
   it('emits { blake3, md5, size, hash } per entry', async () => {
-    writeFileSync(join(TMP, 'a.js'), 'hello\n');
+    await writeFile(join(TMP, 'a.js'), 'hello\n');
 
     const { assetManifest } = await collectAndHashAssets(TMP);
 
@@ -526,10 +526,10 @@ describe('collectAndHashAssets', () => {
   });
 
   it('excludes _headers, _redirects, and .assetsignore from manifest', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '_headers'), '/* X-Frame-Options: DENY');
-    writeFileSync(join(TMP, '_redirects'), '/old /new 301');
-    writeFileSync(join(TMP, '.assetsignore'), '');
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '_headers'), '/* X-Frame-Options: DENY');
+    await writeFile(join(TMP, '_redirects'), '/old /new 301');
+    await writeFile(join(TMP, '.assetsignore'), '');
 
     const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
@@ -538,10 +538,10 @@ describe('collectAndHashAssets', () => {
   });
 
   it('excludes macOS .DS_Store metadata files from manifest', async () => {
-    mkdirSync(join(TMP, 'assets'), { recursive: true });
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '.DS_Store'), 'metadata');
-    writeFileSync(join(TMP, 'assets', '.DS_Store'), 'metadata');
+    await mkdir(join(TMP, 'assets'), { recursive: true });
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '.DS_Store'), 'metadata');
+    await writeFile(join(TMP, 'assets', '.DS_Store'), 'metadata');
 
     const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
@@ -550,11 +550,11 @@ describe('collectAndHashAssets', () => {
   });
 
   it('excludes dotenv files from manifest', async () => {
-    mkdirSync(join(TMP, 'nested'), { recursive: true });
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '.env.local'), 'SECRET_TOKEN=should-not-be-public');
-    writeFileSync(join(TMP, '.env.production.local'), 'PROD_SECRET=should-not-be-public');
-    writeFileSync(join(TMP, 'nested', '.env'), 'NESTED_SECRET=should-not-be-public');
+    await mkdir(join(TMP, 'nested'), { recursive: true });
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '.env.local'), 'SECRET_TOKEN=should-not-be-public');
+    await writeFile(join(TMP, '.env.production.local'), 'PROD_SECRET=should-not-be-public');
+    await writeFile(join(TMP, 'nested', '.env'), 'NESTED_SECRET=should-not-be-public');
 
     const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
@@ -563,11 +563,11 @@ describe('collectAndHashAssets', () => {
   });
 
   it('honors custom .assetsignore patterns', async () => {
-    mkdirSync(join(TMP, 'secret'), { recursive: true });
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, 'draft.txt'), 'draft');
-    writeFileSync(join(TMP, 'secret', 'key.pem'), 'secret');
-    writeFileSync(join(TMP, '.assetsignore'), '*.txt\nsecret/');
+    await mkdir(join(TMP, 'secret'), { recursive: true });
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, 'draft.txt'), 'draft');
+    await writeFile(join(TMP, 'secret', 'key.pem'), 'secret');
+    await writeFile(join(TMP, '.assetsignore'), '*.txt\nsecret/');
 
     const { assetManifest } = await collectAndHashAssets(TMP);
 
@@ -577,9 +577,9 @@ describe('collectAndHashAssets', () => {
 
 describe('_worker.js safety guard (collectAndHashAssets)', () => {
   it('throws when a static asset is a symlink', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
-    symlinkSync('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
+    await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
 
     await expect(collectAndHashAssets(TMP)).rejects.toThrow(
       'deploy: Refusing to upload symlink as an asset',
@@ -587,10 +587,10 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
   });
 
   it('allows symlinks excluded by .assetsignore', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
-    symlinkSync('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
-    writeFileSync(join(TMP, '.assetsignore'), 'linked-secret.txt');
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
+    await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
+    await writeFile(join(TMP, '.assetsignore'), 'linked-secret.txt');
 
     const { assetManifest, assetPaths } = await collectAndHashAssets(TMP);
 
@@ -599,9 +599,9 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
   });
 
   it('allows symlinks excluded by deploy ignore patterns', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
-    symlinkSync('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(import.meta.dirname, 'outside-secret.txt'), 'secret');
+    await symlink('../outside-secret.txt', join(TMP, 'linked-secret.txt'));
 
     const { assetManifest, assetPaths } = await collectAndHashAssets(TMP, undefined, {
       ignorePatterns: ['/linked-secret.txt'],
@@ -612,8 +612,8 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
   });
 
   it('throws when _worker.js file exists without .assetsignore', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '_worker.js'), 'export default {}');
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '_worker.js'), 'export default {}');
 
     await expect(collectAndHashAssets(TMP)).rejects.toThrow(
       'deploy: Refusing to upload _worker.js file as an asset',
@@ -621,9 +621,9 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
   });
 
   it('throws when _worker.js directory exists without .assetsignore', async () => {
-    mkdirSync(join(TMP, '_worker.js'), { recursive: true });
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '_worker.js', 'index.js'), 'export default {}');
+    await mkdir(join(TMP, '_worker.js'), { recursive: true });
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '_worker.js', 'index.js'), 'export default {}');
 
     await expect(collectAndHashAssets(TMP)).rejects.toThrow(
       'deploy: Refusing to upload _worker.js directory as an asset',
@@ -631,9 +631,9 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
   });
 
   it('allows _worker.js when .assetsignore exists (even if empty)', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '_worker.js'), 'export default {}');
-    writeFileSync(join(TMP, '.assetsignore'), '');
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '_worker.js'), 'export default {}');
+    await writeFile(join(TMP, '.assetsignore'), '');
 
     const { assetManifest } = await collectAndHashAssets(TMP);
     // _worker.js is included because .assetsignore doesn't exclude it
@@ -641,18 +641,18 @@ describe('_worker.js safety guard (collectAndHashAssets)', () => {
   });
 
   it('excludes _worker.js when .assetsignore lists it', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '_worker.js'), 'export default {}');
-    writeFileSync(join(TMP, '.assetsignore'), '_worker.js');
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '_worker.js'), 'export default {}');
+    await writeFile(join(TMP, '.assetsignore'), '_worker.js');
 
     const { assetManifest } = await collectAndHashAssets(TMP);
     expect(Object.keys(assetManifest)).toEqual(['/index.html']);
   });
 
   it('lets framework deploys ignore co-located worker control files during preflight', async () => {
-    writeFileSync(join(TMP, 'index.html'), '<html></html>');
-    writeFileSync(join(TMP, '_worker.js'), 'export default {}');
-    writeFileSync(join(TMP, '_routes.json'), '{}');
+    await writeFile(join(TMP, 'index.html'), '<html></html>');
+    await writeFile(join(TMP, '_worker.js'), 'export default {}');
+    await writeFile(join(TMP, '_routes.json'), '{}');
 
     const { assetManifest } = await collectAndHashAssets(TMP, undefined, {
       ignorePatterns: ['/_worker.js', '/_routes.json'],

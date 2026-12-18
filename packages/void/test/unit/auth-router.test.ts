@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -27,18 +27,18 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 }));
 
 let root: string;
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   mocks.account.mockReset();
   mocks.keyringRead.mockReset();
-  root = mkdtempSync(join(tmpdir(), 'void-auth-router-'));
+  root = await mkdtemp(join(tmpdir(), 'void-auth-router-'));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, 'registry'));
   vi.stubEnv('VOID_API_URL', undefined);
   vi.stubEnv('VOID_TOKEN', undefined);
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  rmSync(root, { force: true, recursive: true });
+  await rm(root, { force: true, recursive: true });
 });
 
 describe('void auth destination routing', () => {

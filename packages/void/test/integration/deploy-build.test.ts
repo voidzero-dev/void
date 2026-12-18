@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -10,14 +10,14 @@ import { captureOutput } from '../helpers/cli-command.ts';
 let dir: string;
 let output: ReturnType<typeof captureOutput>;
 
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'void-deploy-build-'));
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'void-deploy-build-'));
   output = captureOutput();
 });
 
-afterEach(() => {
+afterEach(async () => {
   output.restore();
-  rmSync(dir, { recursive: true, force: true });
+  await rm(dir, { recursive: true, force: true });
 });
 
 function logger(
@@ -37,16 +37,16 @@ function logger(
 }
 
 /** A shell command that runs `source` with this Node, quoted for sh and cmd alike. */
-function nodeCommand(source: string): string {
+async function nodeCommand(source: string): Promise<string> {
   const script = join(dir, 'build.mjs');
-  writeFileSync(script, source);
+  await writeFile(script, source);
   return `"${process.execPath}" "${script}"`;
 }
 
 it('shows one summary line and saves the build output next to the deploy log', async () => {
   const cliLog = logger();
   await runDeployBuild({
-    command: nodeCommand(
+    command: await nodeCommand(
       [
         "console.log('note: You are running `vp build` as a Vite+ built-in command.');",
         'for (let i = 0; i < 200; i++) console.log(`dist/assets/chunk-${i}.js  1.00 kB`);',
@@ -63,9 +63,9 @@ it('shows one summary line and saves the build output next to the deploy log', a
   expect(shown).toMatch(/Built in \d/);
   expect(shown).not.toContain('chunk-0.js');
   expect(shown).not.toContain('Vite+ built-in command');
-  const saved = readFileSync(join(dir, 'deploy.build.log'), 'utf8');
+  const saved = await readFile(join(dir, 'deploy.build.log'), 'utf8');
   if (process.platform !== 'win32') {
-    expect(statSync(join(dir, 'deploy.build.log')).mode & 0o077).toBe(0);
+    expect((await stat(join(dir, 'deploy.build.log'))).mode & 0o077).toBe(0);
   }
   expect(saved).toContain('Vite+ built-in command');
   expect(saved).toContain('chunk-199.js');
@@ -75,7 +75,7 @@ it('shows one summary line and saves the build output next to the deploy log', a
 
 it("says how long the project's build usually takes", async () => {
   await runDeployBuild({
-    command: nodeCommand(''),
+    command: await nodeCommand(''),
     label: 'vp build',
     cwd: dir,
     env: process.env,
@@ -88,7 +88,7 @@ it("says how long the project's build usually takes", async () => {
 it('prints the output of a failed build and exits with its code', async () => {
   const cliLog = logger();
   const run = runDeployBuild({
-    command: nodeCommand(
+    command: await nodeCommand(
       [
         "console.log('transforming...');",
         'console.error(\'[vite]: Rollup failed to resolve import "missing" from "pages/index.tsx".\');',
@@ -114,7 +114,7 @@ it('prints the output of a failed build and exits with its code', async () => {
 it('with --debug, runs the build in the open and keeps its exit code', async () => {
   const cliLog = logger(true);
   await runDeployBuild({
-    command: nodeCommand(''),
+    command: await nodeCommand(''),
     label: 'vp build',
     cwd: dir,
     env: process.env,
@@ -124,7 +124,7 @@ it('with --debug, runs the build in the open and keeps its exit code', async () 
   expect(cliLog.records.map(([msg]) => msg)).toEqual(['build_start', 'build_end']);
 
   const failure = runDeployBuild({
-    command: nodeCommand('process.exit(4);'),
+    command: await nodeCommand('process.exit(4);'),
     label: 'vp build',
     cwd: dir,
     env: process.env,

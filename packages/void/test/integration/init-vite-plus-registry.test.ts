@@ -1,19 +1,19 @@
-import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import crossSpawn from 'cross-spawn';
 import { expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { configureVitePlusScaffold } from '../../src/cli/init-vite-plus.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 
 it('installs the tested Vite+ pair even when newer CLI and core releases are available', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-vite-plus-registry-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-vite-plus-registry-'));
   const tested = JSON.parse(
-    readFileSync(new URL(import.meta.resolve('vite-plus/package.json')), 'utf8'),
+    await readFile(new URL(import.meta.resolve('vite-plus/package.json')), 'utf8'),
   ) as { version: string; dependencies: { vite: string } };
   const coreName = '@voidzero-dev/vite-plus-core';
   const coreVersion = tested.dependencies.vite.slice(`npm:${coreName}@`.length);
@@ -33,14 +33,16 @@ it('installs the tested Vite+ pair even when newer CLI and core releases are ava
     },
     ...[coreVersion, patchCore, newerCore].map((version) => ({ name: coreName, version })),
   ];
-  const archives = releases.map((manifest, index) => {
-    const directory = join(root, `release-${index}`);
-    mkdirSync(join(directory, 'package'), { recursive: true });
-    writeFileSync(join(directory, 'package/package.json'), JSON.stringify(manifest));
-    const archive = join(directory, 'package.tgz');
-    execFileSync('tar', ['-czf', archive, '-C', directory, 'package']);
-    return readFileSync(archive);
-  });
+  const archives = await Promise.all(
+    releases.map(async (manifest, index) => {
+      const directory = join(root, `release-${index}`);
+      await mkdir(join(directory, 'package'), { recursive: true });
+      await writeFile(join(directory, 'package/package.json'), JSON.stringify(manifest));
+      const archive = join(directory, 'package.tgz');
+      await execFileAsync('tar', ['-czf', archive, '-C', directory, 'package']);
+      return await readFile(archive);
+    }),
+  );
   const server = createServer((request, response) => {
     const pathname = decodeURIComponent(new URL(request.url!, 'http://localhost').pathname);
     if (pathname.startsWith('/archive/')) {
@@ -85,7 +87,7 @@ it('installs the tested Vite+ pair even when newer CLI and core releases are ava
   const origin = `http://127.0.0.1:${address.port}`;
   try {
     const project = join(root, 'app');
-    mkdirSync(project);
+    await mkdir(project);
     const manifest = {
       private: true,
       devDependencies: {
@@ -94,8 +96,8 @@ it('installs the tested Vite+ pair even when newer CLI and core releases are ava
       },
     };
     configureVitePlusScaffold(project, 'npm', manifest);
-    writeFileSync(join(project, 'package.json'), JSON.stringify(manifest));
-    writeFileSync(join(root, 'npmrc'), '');
+    await writeFile(join(project, 'package.json'), JSON.stringify(manifest));
+    await writeFile(join(root, 'npmrc'), '');
     const child = crossSpawn(
       'npm',
       [
@@ -128,21 +130,21 @@ it('installs the tested Vite+ pair even when newer CLI and core releases are ava
     } finally {
       clearTimeout(timeout);
     }
-    const installed = (name: string) =>
-      JSON.parse(readFileSync(join(project, 'node_modules', name, 'package.json'), 'utf8')) as {
+    const installed = async (name: string) =>
+      JSON.parse(await readFile(join(project, 'node_modules', name, 'package.json'), 'utf8')) as {
         version: string;
         dependencies?: Record<string, string>;
       };
-    expect(installed('vite-plus').version).toBe(tested.version);
-    expect(installed('vite').version).toBe(coreVersion);
-    expect(installed('vite-plus').dependencies?.vite).toBe(
-      `npm:${coreName}@${installed('vite').version}`,
+    expect((await installed('vite-plus')).version).toBe(tested.version);
+    expect((await installed('vite')).version).toBe(coreVersion);
+    expect((await installed('vite-plus')).dependencies?.vite).toBe(
+      `npm:${coreName}@${(await installed('vite')).version}`,
     );
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => {
       server.close(() => resolve());
     });
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

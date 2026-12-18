@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { assert, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -177,7 +177,7 @@ export function defineSharedIslandHmrTests({
   it('island component HMR updates without full page reload', { retry: 2 }, async () => {
     const base = getBase();
     const counterFile = getCounterFile();
-    const original = readFileSync(counterFile, 'utf8');
+    const original = await readFile(counterFile, 'utf8');
 
     const context = await getBrowser().newContext();
     const page = await context.newPage();
@@ -199,7 +199,7 @@ export function defineSharedIslandHmrTests({
         (window as HmrWindow).__hmr_marker = true;
       });
 
-      writeFileSync(counterFile, original.replace('Count: ', 'Total: '));
+      await writeFile(counterFile, original.replace('Count: ', 'Total: '));
 
       await page.waitForFunction(
         () => document.querySelector('[data-testid="count"]')?.textContent?.startsWith('Total:'),
@@ -212,7 +212,7 @@ export function defineSharedIslandHmrTests({
       );
     } finally {
       await page.context().close();
-      writeFileSync(counterFile, original);
+      await writeFile(counterFile, original);
       await waitForServer(`${base}/blog`, 10_000, { expectBody: 'Count:' });
     }
   });
@@ -220,14 +220,14 @@ export function defineSharedIslandHmrTests({
   it('island file edit triggers reload with updated content', { retry: 2 }, async () => {
     const base = getBase();
     const islandFile = getIslandFile();
-    const original = readFileSync(islandFile, 'utf8');
+    const original = await readFile(islandFile, 'utf8');
 
     try {
       const initialRes = await fetch(`${base}/blog`);
       expect(initialRes.status).toBe(200);
       expect(await initialRes.text()).toContain('<h1>Blog</h1>');
 
-      writeFileSync(islandFile, original.replace('<h1>Blog</h1>', '<h1>Blog Updated</h1>'));
+      await writeFile(islandFile, original.replace('<h1>Blog</h1>', '<h1>Blog Updated</h1>'));
 
       // Every request while the edit lands must succeed.
       const start = Date.now();
@@ -247,7 +247,7 @@ export function defineSharedIslandHmrTests({
       expect(updatedHtml).toContain('<h1>Blog Updated</h1>');
       expect(updatedHtml).toContain('data-island=');
     } finally {
-      writeFileSync(islandFile, original);
+      await writeFile(islandFile, original);
       await waitForServer(`${base}/blog`, 10_000, { expectBody: '<h1>Blog</h1>' });
     }
   });
@@ -278,7 +278,7 @@ export function defineSharedPagePrefetchHmrTest({
   it('calls the edited prefetch after a hot update', { retry: 2 }, async () => {
     const base = getBase();
     const pageFile = getPageFile();
-    const original = readFileSync(pageFile, 'utf8');
+    const original = await readFile(pageFile, 'utf8');
     assert(original.includes('Email:'), 'The users/[id] page shows "Email:".');
     assert(original.includes('id: params.id'), 'The users/[id] prefetch records params.id.');
 
@@ -320,7 +320,7 @@ export function defineSharedPagePrefetchHmrTest({
       await page.waitForFunction(() => document.body.textContent?.includes('Email: '));
       await expect.poll(() => prefetchedIds('/users/1'), { timeout: 5000 }).toEqual(['1']);
 
-      writeFileSync(
+      await writeFile(
         pageFile,
         original.replace('Email:', 'Mail:').replace('id: params.id', "id: 'edited-' + params.id"),
       );
@@ -338,7 +338,7 @@ export function defineSharedPagePrefetchHmrTest({
       expect(await page.evaluate(() => (window as HmrWindow).__hmr_marker === true)).toBe(true);
     } finally {
       await page.context().close();
-      writeFileSync(pageFile, original);
+      await writeFile(pageFile, original);
       await waitForServer(`${base}/users/1`, 10_000, { expectBody: 'Email:' });
     }
   });
@@ -373,7 +373,7 @@ export function defineSharedClientPropsDevTests({
   }
 
   async function restore(original: string) {
-    writeFileSync(getPageFile(), original);
+    await writeFile(getPageFile(), original);
     await waitForServer(`${getBase()}/client-props/ada`, 10_000, { expectBody: 'Refresh' });
   }
 
@@ -383,8 +383,8 @@ export function defineSharedClientPropsDevTests({
     async () => {
       const pageFile = getPageFile();
       const helperFile = join(dirname(pageFile), '_helper.ts');
-      const original = readFileSync(pageFile, 'utf8');
-      const helper = readFileSync(helperFile, 'utf8');
+      const original = await readFile(pageFile, 'utf8');
+      const helper = await readFile(helperFile, 'utf8');
       const edited = original.replace(/source: (["'])client\1/, 'source: $1client-edited$1');
       assert(edited !== original, 'clientProps returns source "client".');
       assert(helper.includes('clientVisits = 2'), 'The helper sets clientVisits = 2.');
@@ -398,14 +398,14 @@ export function defineSharedClientPropsDevTests({
         });
       try {
         let update = hotUpdated();
-        writeFileSync(pageFile, edited);
+        await writeFile(pageFile, edited);
         await update;
         await page.click('a[href="/client-props/bob"]');
         await page.getByRole('heading', { name: 'Profile bob', exact: true }).waitFor();
         expect(await source()).toBe('client-edited');
 
         update = hotUpdated();
-        writeFileSync(helperFile, helper.replace('clientVisits = 2', 'clientVisits = 3'));
+        await writeFile(helperFile, helper.replace('clientVisits = 2', 'clientVisits = 3'));
         await update;
         await page.goBack();
         await page.getByRole('heading', { name: 'Profile ada', exact: true }).waitFor();
@@ -414,7 +414,7 @@ export function defineSharedClientPropsDevTests({
         expect(await page.evaluate(() => (window as HmrWindow).__hmr_marker === true)).toBe(true);
       } finally {
         await page.context().close();
-        writeFileSync(helperFile, helper);
+        await writeFile(helperFile, helper);
         await restore(original);
       }
     },
@@ -422,7 +422,7 @@ export function defineSharedClientPropsDevTests({
 
   it('reloads open tabs when a page adds or removes clientProps', { retry: 2 }, async () => {
     const pageFile = getPageFile();
-    const original = readFileSync(pageFile, 'utf8');
+    const original = await readFile(pageFile, 'utf8');
     assert(original.includes('export const clientProps'), 'The page exports clientProps.');
     const page = await open('/client-props');
     const source = () => page.getByTestId('client-props-source').textContent();
@@ -431,7 +431,7 @@ export function defineSharedClientPropsDevTests({
         timeout: 15_000,
       });
     try {
-      writeFileSync(pageFile, original.replace('export const clientProps', 'const clientProps'));
+      await writeFile(pageFile, original.replace('export const clientProps', 'const clientProps'));
       await reloaded();
       await page.waitForSelector('#app[data-hydrated="true"]');
       await page.click('a[href="/client-props/ada"]');
@@ -441,7 +441,7 @@ export function defineSharedClientPropsDevTests({
       await page.evaluate(() => {
         (window as HmrWindow).__hmr_marker = true;
       });
-      writeFileSync(pageFile, original);
+      await writeFile(pageFile, original);
       await reloaded();
       await page.waitForSelector('#app[data-hydrated="true"]');
       await page.click('a[href="/client-props/bob"]');

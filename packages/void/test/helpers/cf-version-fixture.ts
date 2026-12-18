@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -16,12 +16,12 @@ type PreparedOutput = NonNullable<Awaited<ReturnType<typeof prepareCfBuildOutput
 const outputRoots = new WeakMap<PreparedOutput, string>();
 const cleanups: Array<() => unknown> = [];
 const pinnedCfVersion: string = (
-  JSON.parse(readFileSync(fileURLToPath(import.meta.resolve('cf/package.json')), 'utf8')) as {
+  JSON.parse(await readFile(fileURLToPath(import.meta.resolve('cf/package.json')), 'utf8')) as {
     version: string;
   }
 ).version;
 const voidVersion: string = (
-  JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+  JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
     version: string;
   }
 ).version;
@@ -45,9 +45,11 @@ afterAll(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) {
     await cleanup();
   }
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** Serve a fake Cloudflare API until the test ends and return its base URL. */
@@ -102,26 +104,26 @@ async function output(
   config: Record<string, unknown> = {},
   additionalAsset = false,
 ): Promise<PreparedOutput> {
-  const root = mkdtempSync(join(tmpdir(), 'void-cf-runner-test-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-cf-runner-test-'));
   roots.push(root);
   const worker = join(root, 'dist', 'ssr');
-  mkdirSync(worker, { recursive: true });
-  writeFileSync(join(worker, 'index.js'), 'export default { fetch: () => new Response("ok") };');
+  await mkdir(worker, { recursive: true });
+  await writeFile(join(worker, 'index.js'), 'export default { fetch: () => new Response("ok") };');
   const assets = config.assets as { directory?: string } | undefined;
   if (assets?.directory) {
     const directory = join(worker, assets.directory);
-    mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, 'index.html'), '<h1>Public</h1>');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'index.html'), '<h1>Public</h1>');
     if (additionalAsset) {
-      writeFileSync(join(directory, 'module.js'), 'export const ready = true;');
-      writeFileSync(join(directory, 'style.css'), 'body { color: red; }');
-      writeFileSync(join(directory, 'image.png'), Buffer.from([137, 80, 78, 71]));
-      writeFileSync(join(directory, 'opaque.unknown'), 'opaque');
+      await writeFile(join(directory, 'module.js'), 'export const ready = true;');
+      await writeFile(join(directory, 'style.css'), 'body { color: red; }');
+      await writeFile(join(directory, 'image.png'), Buffer.from([137, 80, 78, 71]));
+      await writeFile(join(directory, 'opaque.unknown'), 'opaque');
     }
-    writeFileSync(join(directory, 'private.txt'), 'Never upload this');
-    writeFileSync(join(directory, '.assetsignore'), 'private.txt\n');
+    await writeFile(join(directory, 'private.txt'), 'Never upload this');
+    await writeFile(join(directory, '.assetsignore'), 'private.txt\n');
   }
-  writeFileSync(
+  await writeFile(
     join(worker, 'wrangler.json'),
     JSON.stringify({
       name: 'void-test',

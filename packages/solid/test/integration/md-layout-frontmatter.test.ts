@@ -1,7 +1,7 @@
 // The Markdown plugin source needs its ambient module declarations in this package's typecheck.
 // eslint-disable-next-line typescript/triple-slash-reference -- env.d.ts has no exports to import.
 /// <reference path="../../../md/src/env.d.ts" />
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createServer } from 'vite';
 import solid from 'vite-plugin-solid';
@@ -24,17 +24,20 @@ type IslandRenderer = {
 };
 
 it('a layout reads the frontmatter of the Markdown page it wraps', async () => {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '__tmp_md_frontmatter_');
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    '__tmp_md_frontmatter_',
+  );
   const pages = join(root, 'pages');
-  mkdirSync(pages);
-  writeFileSync(
+  await mkdir(pages);
+  await writeFile(
     join(pages, 'layout.tsx'),
     `import { useFrontmatter } from "@void/md";
 export default function Layout(props) {
   return <div><p id="fm">{useFrontmatter().title}</p>{props.children}</div>;
 }`,
   );
-  writeFileSync(join(pages, 'index.md'), '---\ntitle: Hello from frontmatter\n---\n\n# Body\n');
+  await writeFile(join(pages, 'index.md'), '---\ntitle: Hello from frontmatter\n---\n\n# Body\n');
 
   const server = await createServer({
     root,
@@ -66,32 +69,32 @@ export default function Layout(props) {
     expect(html).not.toContain('__void_frontmatter');
   } finally {
     await server.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 it('an island reads the same frontmatter in the browser as on the server', async () => {
-  const root = createPackageFixtureDir(
+  const root = await createPackageFixtureDir(
     join(import.meta.dirname, '../..'),
     '__tmp_md_island_frontmatter_',
   );
-  mkdirSync(join(root, 'pages'));
-  mkdirSync(join(root, 'components'));
-  writeFileSync(
+  await mkdir(join(root, 'pages'));
+  await mkdir(join(root, 'components'));
+  await writeFile(
     join(root, 'pages/layout.island.tsx'),
     `import Title from "../components/Title" with { island: "load" };
 export default function Layout(props) {
   return <div><Title />{props.children}</div>;
 }`,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'components/Title.tsx'),
     `import { useFrontmatter } from "@void/md";
 export default function Title() {
   return <p id="island-fm">{String(useFrontmatter().title)}</p>;
 }`,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'pages', 'index.md'),
     '---\ntitle: Hello from frontmatter\n---\n\n# Body\n',
   );
@@ -113,6 +116,6 @@ export default function Title() {
     expect(visit.diagnostics()).not.toContain('pageerror');
   } finally {
     await visit?.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

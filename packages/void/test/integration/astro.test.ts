@@ -1,14 +1,5 @@
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import {
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +7,7 @@ import { PGlite } from '@electric-sql/pglite';
 import type spawn from 'cross-spawn';
 import { createServer } from 'pglite-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -23,6 +15,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 const PLAYGROUND = 'playground/astro';
@@ -34,62 +27,66 @@ type WranglerFixtureConfig = {
   kv_namespaces?: Array<{ binding: string }>;
 };
 
-function readWranglerConfig(root: string): WranglerFixtureConfig {
+async function readWranglerConfig(root: string): Promise<WranglerFixtureConfig> {
   return JSON.parse(
-    readFileSync(join(root, '.void-wrangler.jsonc'), 'utf8'),
+    await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'),
   ) as WranglerFixtureConfig;
 }
 
-it('builds the Astro Worker from the config that void init sets up', () => {
-  const playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+it('builds the Astro Worker from the config that void init sets up', async () => {
+  const playground = await createIsolatedPlayground(ROOT, PLAYGROUND);
   const { root } = playground;
-  const init = () => {
+  const init = async () => {
     const cli = join(ROOT, 'packages/void/dist/cli/cli.mjs');
-    execFileSync(process.execPath, [cli, 'init', '--deploy', 'none', '--no-install'], {
+    await execFileAsync(process.execPath, [cli, 'init', '--deploy', 'none', '--no-install'], {
       cwd: root,
       stdio: 'pipe',
     });
-    return ['astro.config.mjs', 'package.json'].map((file) =>
-      readFileSync(join(root, file), 'utf8'),
+    return await Promise.all(
+      ['astro.config.mjs', 'package.json'].map((file) => readFile(join(root, file), 'utf8')),
     );
   };
   try {
-    writeFileSync(
+    await writeFile(
       join(root, 'astro.config.mjs'),
       "import { defineConfig } from 'astro/config';\n\nexport default defineConfig({});\n",
     );
     // A new app asks for Astro with a caret range, and has no adapter yet.
-    const read = (file: string) =>
-      JSON.parse(readFileSync(join(root, file), 'utf8')) as Record<string, unknown>;
-    const astro = String(read('node_modules/astro/package.json').version);
+    const read = async (file: string) =>
+      JSON.parse(await readFile(join(root, file), 'utf8')) as Record<string, unknown>;
+    const astro = String((await read('node_modules/astro/package.json')).version);
     const dependencies = { astro: `^${astro}` };
-    writeFileSync(
+    await writeFile(
       join(root, 'package.json'),
-      JSON.stringify({ ...read('package.json'), dependencies }, null, 2),
+      JSON.stringify({ ...(await read('package.json')), dependencies }, null, 2),
     );
-    const setup = init();
+    const setup = await init();
     expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
-    expect(init()).toEqual(setup);
-    execFileSync(process.execPath, [join(root, 'node_modules/astro/bin/astro.mjs'), 'build'], {
-      cwd: root,
-      stdio: 'pipe',
-      env: { ...process.env, ASTRO_DISABLE_UPDATE_CHECK: 'true', VOID_INSPECTOR_PORT: 'false' },
-    });
-    expect(existsSync(join(root, 'dist/server/entry.mjs'))).toBe(true);
+    expect(await init()).toEqual(setup);
+    await execFileAsync(
+      process.execPath,
+      [join(root, 'node_modules/astro/bin/astro.mjs'), 'build'],
+      {
+        cwd: root,
+        stdio: 'pipe',
+        env: { ...process.env, ASTRO_DISABLE_UPDATE_CHECK: 'true', VOID_INSPECTOR_PORT: 'false' },
+      },
+    );
+    expect(await pathExists(join(root, 'dist/server/entry.mjs'))).toBe(true);
     // The Worker has the bindings of void.config.ts only if the adapter reads the generated file.
     const worker = JSON.parse(
-      readFileSync(join(root, 'dist/server/wrangler.json'), 'utf8'),
+      await readFile(join(root, 'dist/server/wrangler.json'), 'utf8'),
     ) as WranglerFixtureConfig;
     expect(worker.d1_databases?.map((database) => database.binding)).toContain('DB');
     expect(worker.kv_namespaces?.map((namespace) => namespace.binding)).toContain('KV');
   } finally {
-    playground.cleanup();
+    await playground.cleanup();
   }
 });
 
-describe('playground/astro dev', () => {
+describe('playground/astro dev', async () => {
   const sourceGitignorePath = join(ROOT, PLAYGROUND, '.gitignore');
-  const sourceGitignore = readFileSync(sourceGitignorePath, 'utf8');
+  const sourceGitignore = await readFile(sourceGitignorePath, 'utf8');
   let playground: IsolatedPlayground;
   let child: ReturnType<typeof spawn> | undefined;
 
@@ -121,8 +118,8 @@ describe('playground/astro dev', () => {
   };
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, PLAYGROUND);
-    writeFileSync(
+    playground = await createIsolatedPlayground(ROOT, PLAYGROUND);
+    await writeFile(
       join(playground.root, 'src/pages/flags.astro'),
       [
         '---',
@@ -133,7 +130,7 @@ describe('playground/astro dev', () => {
       ].join('\n'),
     );
     // Dev must generate the inferred binding config itself in a fresh fixture.
-    rmSync(join(playground.root, '.void-wrangler.jsonc'), { force: true });
+    await rm(join(playground.root, '.void-wrangler.jsonc'), { force: true });
     await startDev();
   });
 
@@ -143,18 +140,18 @@ describe('playground/astro dev', () => {
         await killChild(child);
       }
     } finally {
-      playground?.cleanup();
-      expect(readFileSync(sourceGitignorePath, 'utf8')).toBe(sourceGitignore);
+      await playground?.cleanup();
+      expect(await readFile(sourceGitignorePath, 'utf8')).toBe(sourceGitignore);
     }
   });
 
-  it('syncs wrangler config with compat flag and inferred bindings', () => {
-    const wranglerConfig = readWranglerConfig(playground.root);
+  it('syncs wrangler config with compat flag and inferred bindings', async () => {
+    const wranglerConfig = await readWranglerConfig(playground.root);
 
     expect(wranglerConfig.compatibility_flags?.includes('nodejs_als')).toBe(true);
     expect(wranglerConfig.d1_databases?.some((b) => b.binding === 'DB')).toBe(true);
     expect(wranglerConfig.kv_namespaces?.some((b) => b.binding === 'KV')).toBe(true);
-    expect(existsSync(join(playground.root, 'wrangler.jsonc'))).toBe(false);
+    expect(await pathExists(join(playground.root, 'wrangler.jsonc'))).toBe(false);
   });
 
   it('renders home page with SSR', async () => {
@@ -189,7 +186,7 @@ describe('playground/astro dev', () => {
 
   // An app without middleware gets Void's dev middleware, which answers the trigger.
   it('runs a cron through the dev trigger endpoint', async () => {
-    const token = readFileSync(join(playground.root, '.void/dev-trigger-token'), 'utf8').trim();
+    const token = (await readFile(join(playground.root, '.void/dev-trigger-token'), 'utf8')).trim();
     const response = await fetch(`${DEV_BASE}/__void/scheduled`, {
       method: 'POST',
       headers: { 'x-void-dev-trigger': token },
@@ -295,10 +292,10 @@ export const onRequest = defineMiddleware((_context, next) => next());
     await once(pgServer, 'listening');
     const { port } = pgServer.address() as AddressInfo;
 
-    playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+    playground = await createIsolatedPlayground(ROOT, PLAYGROUND);
     const root = playground.root;
     const configPath = join(root, 'void.config.ts');
-    let config = readFileSync(configPath, 'utf8')
+    let config = (await readFile(configPath, 'utf8'))
       .replace('defineConfig({', "defineConfig({\n  database: 'pg',")
       .replace(
         "compatibility_flags: ['nodejs_als']",
@@ -310,12 +307,12 @@ export const onRequest = defineMiddleware((_context, next) => next());
         "name: 'playground-astro',",
         "name: 'playground-astro',\n    main: './src/worker.ts',",
       );
-      mkdirSync(join(root, 'src'), { recursive: true });
-      writeFileSync(join(root, 'src/worker.ts'), ownWorkerEntry);
+      await mkdir(join(root, 'src'), { recursive: true });
+      await writeFile(join(root, 'src/worker.ts'), ownWorkerEntry);
     }
-    writeFileSync(configPath, config);
-    rmSync(join(root, 'db/migrations'), { recursive: true, force: true });
-    writeFileSync(
+    await writeFile(configPath, config);
+    await rm(join(root, 'db/migrations'), { recursive: true, force: true });
+    await writeFile(
       join(root, 'db/schema.ts'),
       `import { pgTable, serial, text } from 'void/schema-pg';
 
@@ -326,8 +323,8 @@ export const users = pgTable('users', {
 });
 `,
     );
-    mkdirSync(join(root, 'src/pages/api'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'src/pages/api'), { recursive: true });
+    await writeFile(
       join(root, 'src/pages/api/users.ts'),
       `import { users } from '@schema';
 import { db } from 'void/db';
@@ -339,7 +336,7 @@ export async function GET() {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'src/pages/api/user-counts.ts'),
       `import { users } from '@schema';
 import { db } from 'void/db';
@@ -357,7 +354,7 @@ export async function GET() {
     );
     // The import the jobs guide shows. The package entry is Void's Vite plugin, which workerd
     // cannot load; the dev trigger dispatch imports every cron with the Worker entry.
-    writeFileSync(
+    await writeFile(
       join(root, 'crons/tick.ts'),
       `import { defineScheduled } from 'void';
 
@@ -366,12 +363,12 @@ export const cron = '*/5 * * * *';
 export default defineScheduled(async () => {});
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, '.env'),
       `DATABASE_URL=postgresql://postgres@127.0.0.1:${port}/postgres\n`,
     );
     // An app's own middleware must not hide the dev trigger endpoints.
-    writeFileSync(join(root, 'src/middleware.ts'), USER_MIDDLEWARE);
+    await writeFile(join(root, 'src/middleware.ts'), USER_MIDDLEWARE);
 
     dev = await start('dev');
   });
@@ -385,7 +382,7 @@ export default defineScheduled(async () => {});
       await once(pgServer, 'close');
     }
     await pglite?.close();
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('queries PostgreSQL through void/db from an API route in dev', async () => {
@@ -404,7 +401,7 @@ export default defineScheduled(async () => {});
   });
 
   it('runs a cron that imports defineScheduled from void in dev', async () => {
-    const token = readFileSync(join(playground.root, '.void/dev-trigger-token'), 'utf8').trim();
+    const token = (await readFile(join(playground.root, '.void/dev-trigger-token'), 'utf8')).trim();
     const response = await fetch(`${dev.base}/__void/scheduled`, {
       method: 'POST',
       headers: { 'x-void-dev-trigger': token },
@@ -412,14 +409,16 @@ export default defineScheduled(async () => {});
     });
     const result = { status: response.status, body: await response.text() };
     expect(result, dev.output().slice(-4000)).toEqual({ status: 200, body: '{"ok":true}' });
-    expect(readFileSync(join(playground.root, 'src/middleware.ts'), 'utf8')).toBe(USER_MIDDLEWARE);
+    expect(await readFile(join(playground.root, 'src/middleware.ts'), 'utf8')).toBe(
+      USER_MIDDLEWARE,
+    );
   });
 
   it('runs every query of a request on one connection in the built Worker', async () => {
     // Stop dev so the build and preview run on their own.
     await killChild(dev.child);
     child = undefined;
-    execFileSync(
+    await execFileAsync(
       process.execPath,
       [join(playground.root, 'node_modules/astro/bin/astro.mjs'), 'build'],
       {
@@ -429,7 +428,7 @@ export default defineScheduled(async () => {});
       },
     );
     // A plain build moves Wrangler's deploy config aside; `astro preview` puts it back.
-    expect(existsSync(join(playground.root, '.wrangler/deploy/config.json'))).toBe(false);
+    expect(await pathExists(join(playground.root, '.wrangler/deploy/config.json'))).toBe(false);
     const server = await start('preview');
     try {
       for (const _request of [1, 2]) {
@@ -464,10 +463,10 @@ describe('playground/astro build', () => {
     VOID_INSPECTOR_PORT: 'false',
   });
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(ROOT, PLAYGROUND);
     const root = playground.root;
-    writeFileSync(
+    await writeFile(
       join(root, '.env'),
       Object.entries(LOCAL_ENV)
         .map(([name, value]) => `${name}=${value}\n`)
@@ -475,9 +474,9 @@ describe('playground/astro build', () => {
     );
     // Astro's own prefix is PUBLIC_, so the build has VITE_ values only when the app adds it.
     // Vite also puts each define of an `import.meta.env.*` key in the env object, over its value.
-    const config = readFileSync(join(root, 'astro.config.mjs'), 'utf8');
+    const config = await readFile(join(root, 'astro.config.mjs'), 'utf8');
     expect(config).toContain('vite: {');
-    writeFileSync(
+    await writeFile(
       join(root, 'astro.config.mjs'),
       config.replace(
         'vite: {',
@@ -489,8 +488,8 @@ describe('playground/astro build', () => {
     },`,
       ),
     );
-    mkdirSync(join(root, 'src/pages/api'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'src/pages/api'), { recursive: true });
+    await writeFile(
       join(root, 'src/pages/api/env.ts'),
       `import { env } from 'void/env';
 
@@ -505,31 +504,36 @@ export const GET = () =>
   });
 `,
     );
-    execFileSync(process.execPath, [astro(), 'build'], {
+    await execFileAsync(process.execPath, [astro(), 'build'], {
       cwd: root,
       stdio: 'pipe',
       env: { ...env(), ...SHELL_ENV, VITE_ORIGIN: ORIGIN, VITE_OVERRIDDEN: ORIGIN },
     });
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
-  it('keeps private .env and build-shell values out of the build output', () => {
+  it('keeps private .env and build-shell values out of the build output', async () => {
     // A canary that `void/env` no longer names would pass without testing anything.
-    const envModule = readFileSync(fileURLToPath(import.meta.resolve('#self/env')), 'utf8');
+    const envModule = await readFile(fileURLToPath(import.meta.resolve('#self/env')), 'utf8');
     for (const name of Object.keys({ ...LOCAL_ENV, ...SHELL_ENV })) {
       expect(envModule, name).toContain(name);
     }
     const dist = join(playground.root, 'dist');
     // Local development reads .dev.vars, and a deploy leaves it out of the upload.
-    const files = readdirSync(dist, { recursive: true, encoding: 'utf8' }).filter(
-      (file) => !file.endsWith('.dev.vars') && statSync(join(dist, file)).isFile(),
+    const candidates = (await readdir(dist, { recursive: true, encoding: 'utf8' })).filter(
+      (file) => !file.endsWith('.dev.vars'),
     );
+    const isFile = await Promise.all(
+      candidates.map(async (file) => (await stat(join(dist, file))).isFile()),
+    );
+    const files = candidates.filter((_, index) => isFile[index]);
     expect(files.some((file) => file.endsWith('.mjs'))).toBe(true);
-    const found = files.flatMap((file) => {
-      const content = readFileSync(join(dist, file), 'utf8');
+    const contents = await Promise.all(files.map((file) => readFile(join(dist, file), 'utf8')));
+    const found = files.flatMap((file, index) => {
+      const content = contents[index];
       return Object.entries({ ...LOCAL_ENV, ...SHELL_ENV })
         .filter(([, value]) => content.includes(value))
         .map(([name]) => `${name} in ${file}`);

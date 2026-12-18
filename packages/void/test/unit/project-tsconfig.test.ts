@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -10,34 +10,34 @@ import {
 describe('ensureProjectTsconfig', () => {
   let root: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     root = join(
       tmpdir(),
       `void-tsconfig-test-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     );
-    mkdirSync(join(root, '.void'), { recursive: true });
+    await mkdir(join(root, '.void'), { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
   });
 
-  function readTsconfig() {
-    return JSON.parse(readFileSync(join(root, '.void', 'tsconfig.json'), 'utf8')) as {
+  async function readTsconfig() {
+    return JSON.parse(await readFile(join(root, '.void', 'tsconfig.json'), 'utf8')) as {
       files: Array<string>;
       compilerOptions: { paths: Record<string, Array<string>> };
     };
   }
 
-  it('uses sourceDir conventions for route, queue, and schema paths', () => {
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-    mkdirSync(join(root, 'src', 'routes'), { recursive: true });
-    mkdirSync(join(root, 'src', 'queues'), { recursive: true });
-    mkdirSync(join(root, 'src', 'db'), { recursive: true });
-    writeFileSync(join(root, 'src', 'db', 'schema.ts'), 'export const users = {};');
+  it('uses sourceDir conventions for route, queue, and schema paths', async () => {
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    await mkdir(join(root, 'src', 'routes'), { recursive: true });
+    await mkdir(join(root, 'src', 'queues'), { recursive: true });
+    await mkdir(join(root, 'src', 'db'), { recursive: true });
+    await writeFile(join(root, 'src', 'db', 'schema.ts'), 'export const users = {};');
 
     ensureProjectTsconfig(root, undefined, true, true);
-    const tsconfig = readTsconfig();
+    const tsconfig = await readTsconfig();
 
     expect(tsconfig.files).toEqual(
       expect.arrayContaining(['routes.d.ts', 'queues.d.ts', 'db.d.ts']),
@@ -46,92 +46,92 @@ describe('ensureProjectTsconfig', () => {
     expect(tsconfig.compilerOptions.paths['@schema/*']).toEqual(['../src/db/schema/*']);
   });
 
-  it('excludes routes.d.ts when no routes/ directory', () => {
+  it('excludes routes.d.ts when no routes/ directory', async () => {
     ensureProjectTsconfig(root);
-    const tsconfig = readTsconfig();
+    const tsconfig = await readTsconfig();
     expect(tsconfig.files).not.toContain('routes.d.ts');
   });
 
-  it('includes routes.d.ts when hasRouteTypes is explicitly true', () => {
+  it('includes routes.d.ts when hasRouteTypes is explicitly true', async () => {
     ensureProjectTsconfig(root, true);
-    const tsconfig = readTsconfig();
+    const tsconfig = await readTsconfig();
     expect(tsconfig.files).toContain('routes.d.ts');
     expect(tsconfig.compilerOptions.paths['void/routes']).toEqual(['./routes.d.ts']);
   });
 
-  it('excludes md.d.ts when file does not exist', () => {
+  it('excludes md.d.ts when file does not exist', async () => {
     ensureProjectTsconfig(root);
-    const tsconfig = readTsconfig();
+    const tsconfig = await readTsconfig();
     expect(tsconfig.files).not.toContain('md.d.ts');
     expect(tsconfig.compilerOptions?.paths?.['@void/md/pages']).toBeUndefined();
   });
 
-  it('does not rewrite tsconfig.json when generated content is unchanged', () => {
+  it('does not rewrite tsconfig.json when generated content is unchanged', async () => {
     const tsconfigPath = join(root, '.void', 'tsconfig.json');
     const oldTime = new Date('2024-01-01T00:00:00.000Z');
 
     ensureProjectTsconfig(root);
-    utimesSync(tsconfigPath, oldTime, oldTime);
+    await utimes(tsconfigPath, oldTime, oldTime);
 
     ensureProjectTsconfig(root);
-    expect(statSync(tsconfigPath).mtimeMs).toBe(oldTime.getTime());
+    expect((await stat(tsconfigPath)).mtimeMs).toBe(oldTime.getTime());
 
-    mkdirSync(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'routes'), { recursive: true });
     ensureProjectTsconfig(root);
-    expect(statSync(tsconfigPath).mtimeMs).not.toBe(oldTime.getTime());
+    expect((await stat(tsconfigPath)).mtimeMs).not.toBe(oldTime.getTime());
   });
 
-  it('lists auth.d.ts only when the generated file already exists', () => {
-    writeFileSync(
+  it('lists auth.d.ts only when the generated file already exists', async () => {
+    await writeFile(
       join(root, 'auth.ts'),
       'import { defineAuth } from "void/auth";\nexport default defineAuth({});\n',
     );
     ensureProjectTsconfig(root);
-    expect(readTsconfig().files).not.toContain('auth.d.ts');
+    expect((await readTsconfig()).files).not.toContain('auth.d.ts');
 
-    writeFileSync(join(root, '.void', 'auth.d.ts'), 'export {};\n');
+    await writeFile(join(root, '.void', 'auth.d.ts'), 'export {};\n');
     ensureProjectTsconfig(root);
-    expect(readTsconfig().files).toContain('auth.d.ts');
+    expect((await readTsconfig()).files).toContain('auth.d.ts');
 
-    rmSync(join(root, '.void', 'auth.d.ts'));
+    await rm(join(root, '.void', 'auth.d.ts'));
     ensureProjectTsconfig(root);
-    expect(readTsconfig().files).not.toContain('auth.d.ts');
+    expect((await readTsconfig()).files).not.toContain('auth.d.ts');
   });
 
-  it('maps @auth-schema only while the generated auth schema exists', () => {
+  it('maps @auth-schema only while the generated auth schema exists', async () => {
     const authSchema = join(root, '.void', 'better-auth-schema.ts');
     ensureProjectTsconfig(root);
-    expect(readTsconfig().compilerOptions?.paths?.['@auth-schema']).toBeUndefined();
+    expect((await readTsconfig()).compilerOptions?.paths?.['@auth-schema']).toBeUndefined();
 
-    writeFileSync(authSchema, 'export const userTable = {};\n');
+    await writeFile(authSchema, 'export const userTable = {};\n');
     ensureProjectTsconfig(root);
-    expect(readTsconfig().compilerOptions.paths['@auth-schema']).toEqual([
+    expect((await readTsconfig()).compilerOptions.paths['@auth-schema']).toEqual([
       './better-auth-schema.ts',
     ]);
 
-    rmSync(authSchema);
+    await rm(authSchema);
     ensureProjectTsconfig(root);
-    expect(readTsconfig().compilerOptions?.paths?.['@auth-schema']).toBeUndefined();
+    expect((await readTsconfig()).compilerOptions?.paths?.['@auth-schema']).toBeUndefined();
   });
 
-  it('adds @auth-schema to an existing tsconfig once the auth schema is written', () => {
+  it('adds @auth-schema to an existing tsconfig once the auth schema is written', async () => {
     ensureProjectTsconfig(root, true, true, false);
-    writeFileSync(join(root, '.void', 'better-auth-schema.ts'), 'export const userTable = {};\n');
+    await writeFile(join(root, '.void', 'better-auth-schema.ts'), 'export const userTable = {};\n');
     syncAuthTypesInProjectTsconfig(root);
-    expect(readTsconfig().compilerOptions.paths).toEqual({
+    expect((await readTsconfig()).compilerOptions.paths).toEqual({
       'void/db': ['./db.d.ts'],
       'void/routes': ['./routes.d.ts'],
       '@auth-schema': ['./better-auth-schema.ts'],
     });
   });
 
-  it('combines routes, queues, and md when all present', () => {
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'queues'), { recursive: true });
-    writeFileSync(join(root, '.void', 'md.d.ts'), 'export default [];');
+  it('combines routes, queues, and md when all present', async () => {
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'queues'), { recursive: true });
+    await writeFile(join(root, '.void', 'md.d.ts'), 'export default [];');
 
     ensureProjectTsconfig(root, undefined, true);
-    const tsconfig = readTsconfig();
+    const tsconfig = await readTsconfig();
 
     expect(tsconfig.files).toContain('routes.d.ts');
     expect(tsconfig.files).toContain('db.d.ts');

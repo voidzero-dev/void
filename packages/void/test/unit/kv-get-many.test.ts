@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -12,9 +12,9 @@ let root: string;
 let t: TestEnv;
 
 beforeAll(async () => {
-  root = mkdtempSync(join(tmpdir(), 'void-kv-get-many-'));
-  writeFileSync(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
-  writeFileSync(
+  root = await mkdtemp(join(tmpdir(), 'void-kv-get-many-'));
+  await writeFile(join(root, 'package.json'), '{ "name": "fixture", "type": "module" }');
+  await writeFile(
     join(root, 'void.config.ts'),
     'export default { inference: { bindings: { kv: true } } };\n',
   );
@@ -23,7 +23,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await t.dispose();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 describe('kv.get(keys) against Miniflare KV', () => {

@@ -1,12 +1,4 @@
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -23,7 +15,7 @@ import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
 // Page code shares its imports with server code: a page module imports `defer` beside its
 // loader. The browser bundle must load without server-only modules such as node:async_hooks.
 // Expand Windows short names like RUNNER~1 so Vite sees the same root for both HTML inputs.
-const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-browser-imports-')));
+const root = await realpath(await mkdtemp(join(tmpdir(), 'void-browser-imports-')));
 const handlerFile = fileURLToPath(new URL('../../dist/runtime/handler/index.mjs', import.meta.url));
 
 /** The Void plugin points bare `void` at the handler entry, in the browser as on the server. */
@@ -40,20 +32,22 @@ const pages = {
   'void/handler': `import { defer, requestLocal } from 'void/handler';\ndocument.body.dataset.loaded = typeof defer + ' ' + typeof requestLocal;\n`,
 };
 
-function writeApp(): void {
-  mkdirSync(join(root, 'node_modules'), { recursive: true });
-  symlinkSync(
+async function writeApp(): Promise<void> {
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await symlink(
     join(import.meta.dirname, '..', '..'),
     join(root, 'node_modules', 'void'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  for (const [index, [specifier, source]] of Object.entries(pages).entries()) {
-    writeFileSync(join(root, `page${index}.ts`), source);
-    writeFileSync(
-      join(root, `page${index}.html`),
-      `<!doctype html><title>${specifier}</title><script type="module" src="./page${index}.ts"></script>`,
-    );
-  }
+  await Promise.all(
+    Array.from(Object.entries(pages).entries(), async ([index, [specifier, source]]) => {
+      await writeFile(join(root, `page${index}.ts`), source);
+      await writeFile(
+        join(root, `page${index}.html`),
+        `<!doctype html><title>${specifier}</title><script type="module" src="./page${index}.ts"></script>`,
+      );
+    }),
+  );
 }
 
 const input = Object.keys(pages).map((_specifier, index) => join(root, `page${index}.html`));
@@ -61,13 +55,13 @@ const input = Object.keys(pages).map((_specifier, index) => join(root, `page${in
 let browser: Browser;
 
 beforeAll(async () => {
-  writeApp();
+  await writeApp();
   browser = await launchPagesBrowser();
 }, 60_000);
 
 afterAll(async () => {
   await browser?.close();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 async function expectPagesToLoad(origin: string): Promise<void> {
@@ -109,10 +103,10 @@ describe('void and void/handler in the browser', () => {
       plugins: [voidRedirect],
       build: { outDir, rollupOptions: { input } },
     });
-    const server: Server = createHttpServer((request, response) => {
+    const server: Server = createHttpServer(async (request, response) => {
       const path = new URL(request.url ?? '/', 'http://localhost').pathname;
       try {
-        const body = readFileSync(join(outDir, path));
+        const body = await readFile(join(outDir, path));
         response.writeHead(200, { 'content-type': CONTENT_TYPES[extname(path)] ?? 'text/plain' });
         response.end(body);
       } catch {

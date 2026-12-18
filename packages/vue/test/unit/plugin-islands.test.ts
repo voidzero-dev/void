@@ -1,11 +1,11 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile as fsWriteFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { islandsPlugin } from '../../src/plugin-islands.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_islands_plugin__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_islands_plugin__');
 const PAGES_DIR = join(TMP, 'pages');
 type HookWithHandler<T> = { handler: T };
 type MockServer = {
@@ -28,10 +28,10 @@ type IslandsPluginHooks = {
   load?: ((id: string) => string | undefined) | HookWithHandler<(id: string) => string | undefined>;
 };
 
-function writeFile(relativePath: string, content: string): void {
+async function writeFile(relativePath: string, content: string): Promise<void> {
   const full = join(PAGES_DIR, relativePath);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, content);
+  await mkdir(join(full, '..'), { recursive: true });
+  await fsWriteFile(full, content);
 }
 
 /** Extract the plugin's buildStart and load hooks, simulating a minimal Vite lifecycle. */
@@ -87,18 +87,18 @@ function setupPlugin(options?: { dev?: boolean }) {
 }
 
 describe('islandsPlugin — layout island import scanning', () => {
-  beforeEach(() => {
-    mkdirSync(PAGES_DIR, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(PAGES_DIR, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('pre-scans island imports from island layouts into the manifest', async () => {
     // Island layout with an island import — component lives outside the
     // island directory (files under an island layout must use .island suffix)
-    writeFile(
+    await writeFile(
       'blog/layout.island.vue',
       `<script setup>
 import Counter from "../_components/Counter.vue" with { island: "load" }
@@ -106,13 +106,13 @@ import Counter from "../_components/Counter.vue" with { island: "load" }
 <template><slot /></template>`,
     );
     // Island page under the layout (required by scan rules)
-    writeFile(
+    await writeFile(
       'blog/index.island.vue',
       `<script setup></script>
 <template><div>Blog</div></template>`,
     );
     // The island component itself (under _ prefix so scanPages ignores it)
-    writeFile(
+    await writeFile(
       '_components/Counter.vue',
       `<script setup>
 import { ref } from "vue"
@@ -130,14 +130,14 @@ const count = ref(0)
   });
 
   it('pre-scans island imports from island pages into the manifest', async () => {
-    writeFile(
+    await writeFile(
       'index.island.vue',
       `<script setup>
 import Toggle from "./Toggle.vue" with { island: "idle" }
 </script>
 <template><Toggle /></template>`,
     );
-    writeFile(
+    await writeFile(
       'Toggle.vue',
       `<script setup>
 import { ref } from "vue"
@@ -155,22 +155,22 @@ const on = ref(false)
   });
 
   it('includes island imports from both pages and layouts', async () => {
-    writeFile(
+    await writeFile(
       'app/layout.island.vue',
       `<script setup>
 import Nav from "../_components/Nav.vue" with { island: "load" }
 </script>
 <template><Nav /><slot /></template>`,
     );
-    writeFile(
+    await writeFile(
       'app/index.island.vue',
       `<script setup>
 import Widget from "../_components/Widget.vue" with { island: "idle" }
 </script>
 <template><Widget /></template>`,
     );
-    writeFile('_components/Nav.vue', `<template><nav>Nav</nav></template>`);
-    writeFile('_components/Widget.vue', `<template><div>Widget</div></template>`);
+    await writeFile('_components/Nav.vue', `<template><nav>Nav</nav></template>`);
+    await writeFile('_components/Widget.vue', `<template><div>Widget</div></template>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -182,15 +182,15 @@ import Widget from "../_components/Widget.vue" with { island: "idle" }
   });
 
   it('pre-scans island imports from named island layouts into the manifest', async () => {
-    writeFile(
+    await writeFile(
       '_layouts/sidebar.island.vue',
       `<script setup>
 import Clock from "../_components/Clock.vue" with { island: "load" }
 </script>
 <template><Clock /><slot /></template>`,
     );
-    writeFile('_components/Clock.vue', `<template><span>12:00</span></template>`);
-    writeFile(
+    await writeFile('_components/Clock.vue', `<template><span>12:00</span></template>`);
+    await writeFile(
       'index.island.vue',
       `<script>
 export const layout = "sidebar"
@@ -208,9 +208,9 @@ export const layout = "sidebar"
 
   it('picks up named layouts added after buildStart in dev mode', async () => {
     // Start with a markdown page WITHOUT a layout reference
-    writeFile('layout.island.vue', `<template><slot /></template>`);
-    writeFile('blog/layout.island.vue', `<template><slot /></template>`);
-    writeFile(
+    await writeFile('layout.island.vue', `<template><slot /></template>`);
+    await writeFile('blog/layout.island.vue', `<template><slot /></template>`);
+    await writeFile(
       'blog/hello.md',
       `---
 title: Hello
@@ -226,8 +226,11 @@ title: Hello
     const rendererBefore = loadRenderer();
     expect(rendererBefore).not.toContain('_layouts/article');
 
-    writeFile('_layouts/article.island.vue', `<template><article><slot /></article></template>`);
-    writeFile(
+    await writeFile(
+      '_layouts/article.island.vue',
+      `<template><article><slot /></article></template>`,
+    );
+    await writeFile(
       'blog/hello.md',
       `---
 layout: article
@@ -251,19 +254,19 @@ title: Hello
 
   it('skips non-island layouts during pre-scan', async () => {
     // Regular (non-island) layout — should NOT be scanned
-    writeFile(
+    await writeFile(
       'layout.vue',
       `<script setup>
 import Sidebar from "./Sidebar.vue" with { island: "load" }
 </script>
 <template><slot /></template>`,
     );
-    writeFile(
+    await writeFile(
       'index.island.vue',
       `<script setup></script>
 <template><div>Home</div></template>`,
     );
-    writeFile('Sidebar.vue', `<template><aside>Sidebar</aside></template>`);
+    await writeFile('Sidebar.vue', `<template><aside>Sidebar</aside></template>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -274,23 +277,23 @@ import Sidebar from "./Sidebar.vue" with { island: "load" }
 });
 
 describe('islandsPlugin — environment suffixes', () => {
-  beforeEach(() => {
-    mkdirSync(PAGES_DIR, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(PAGES_DIR, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('registers no .dev island page in a build', async () => {
-    writeFile(
+    await writeFile(
       'x.dev.island.vue',
       `<script setup>
 import Toggle from "./Toggle.vue" with { island: "load" }
 </script>
 <template><Toggle /></template>`,
     );
-    writeFile('Toggle.vue', `<template><button>Toggle</button></template>`);
+    await writeFile('Toggle.vue', `<template><button>Toggle</button></template>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -299,22 +302,22 @@ import Toggle from "./Toggle.vue" with { island: "load" }
   });
 
   it('registers the .prod island page of a .dev + .prod pair in a build', async () => {
-    writeFile(
+    await writeFile(
       'x.dev.island.vue',
       `<script setup>
 import Toggle from "./Toggle.vue" with { island: "load" }
 </script>
 <template><Toggle /></template>`,
     );
-    writeFile(
+    await writeFile(
       'x.prod.island.vue',
       `<script setup>
 import Counter from "./Counter.vue" with { island: "load" }
 </script>
 <template><Counter /></template>`,
     );
-    writeFile('Toggle.vue', `<template><button>Toggle</button></template>`);
-    writeFile('Counter.vue', `<template><button>Counter</button></template>`);
+    await writeFile('Toggle.vue', `<template><button>Toggle</button></template>`);
+    await writeFile('Counter.vue', `<template><button>Counter</button></template>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -325,22 +328,22 @@ import Counter from "./Counter.vue" with { island: "load" }
   });
 
   it('registers the .dev island page of a .dev + .prod pair in dev', async () => {
-    writeFile(
+    await writeFile(
       'x.dev.island.vue',
       `<script setup>
 import Toggle from "./Toggle.vue" with { island: "load" }
 </script>
 <template><Toggle /></template>`,
     );
-    writeFile(
+    await writeFile(
       'x.prod.island.vue',
       `<script setup>
 import Counter from "./Counter.vue" with { island: "load" }
 </script>
 <template><Counter /></template>`,
     );
-    writeFile('Toggle.vue', `<template><button>Toggle</button></template>`);
-    writeFile('Counter.vue', `<template><button>Counter</button></template>`);
+    await writeFile('Toggle.vue', `<template><button>Toggle</button></template>`);
+    await writeFile('Counter.vue', `<template><button>Counter</button></template>`);
 
     const { buildStart, loadClientEntry } = setupPlugin({ dev: true });
     await buildStart();

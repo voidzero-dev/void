@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -8,10 +8,13 @@ import { expect, it } from 'vite-plus/test';
 /** Bundles `contents`, whose `./` imports name files in `src`, and runs it in workerd. */
 async function runSnapshotWorker(contents: string) {
   const root = resolve(import.meta.dirname, '../../src');
-  const temporary = mkdtempSync(join(tmpdir(), 'void-durable-snapshot-'));
+  const temporary = await mkdtemp(join(tmpdir(), 'void-durable-snapshot-'));
   let runtime: Miniflare | undefined;
   try {
-    writeFileSync(join(temporary, 'worker.ts'), contents.replaceAll("from './", `from '${root}/`));
+    await writeFile(
+      join(temporary, 'worker.ts'),
+      contents.replaceAll("from './", `from '${root}/`),
+    );
     await build({
       configFile: false,
       logLevel: 'silent',
@@ -41,7 +44,7 @@ async function runSnapshotWorker(contents: string) {
     return await response.json();
   } finally {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   }
 }
 

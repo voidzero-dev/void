@@ -18,7 +18,7 @@ describe('playground/tanstack-start dev', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
     // Another process can answer on the port before this server starts,
     // so only this app's page counts as ready.
     const server = await startServer(
@@ -36,7 +36,7 @@ describe('playground/tanstack-start dev', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('applies env.ts to server routes', async () => {

@@ -1,11 +1,12 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const repository = join(import.meta.dirname, '../../../..');
 
@@ -32,17 +33,17 @@ async function runAppTests(root: string, args: Array<string> = []) {
   return { code, output };
 }
 
-function writeTest(root: string, source: string, name = 'app.test.ts'): void {
-  mkdirSync(join(root, 'tests'), { recursive: true });
-  writeFileSync(join(root, 'tests', name), source);
+async function writeTest(root: string, source: string, name = 'app.test.ts'): Promise<void> {
+  await mkdir(join(root, 'tests'), { recursive: true });
+  await writeFile(join(root, 'tests', name), source);
 }
 
 describe('vp test in a Void app', () => {
   let playground: IsolatedPlayground;
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(repository, 'playground/react-pages');
-    writeTest(
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(repository, 'playground/react-pages');
+    await writeTest(
       playground.root,
       `import { Hono } from 'hono';
 import { describe, expect, it } from 'vite-plus/test';
@@ -70,8 +71,8 @@ describe('app', () => {
     );
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('runs the tests without starting the Worker or migrating the local database', async () => {
@@ -80,15 +81,15 @@ describe('app', () => {
     expect(code, output).toBe(0);
     expect(output).toContain('3 passed');
     expect(output).not.toMatch(/Applied \d+ migration/);
-    expect(existsSync(join(playground.root, '.void/v3'))).toBe(false);
+    expect(await pathExists(join(playground.root, '.void/v3'))).toBe(false);
   });
 
   it('runs them with nodejs_compat and in another mode', async () => {
     const configPath = join(playground.root, 'void.config.ts');
-    const config = readFileSync(configPath, 'utf8');
+    const config = await readFile(configPath, 'utf8');
     const compatibilityDate = "compatibility_date: '2026-02-24',";
     expect(config).toContain(compatibilityDate);
-    writeFileSync(
+    await writeFile(
       configPath,
       config.replace(
         compatibilityDate,
@@ -103,7 +104,7 @@ describe('app', () => {
   });
 
   it('runs the schema-aware void/db against migrated D1 from void/testing', async () => {
-    writeTest(
+    await writeTest(
       playground.root,
       `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
 import { users } from '@schema';
@@ -153,14 +154,14 @@ it('sets the user for one run', async () => {
 
     expect(code, output).toBe(0);
     expect(output).toContain('3 passed');
-    expect(existsSync(join(playground.root, '.void/v3'))).toBe(false);
+    expect(await pathExists(join(playground.root, '.void/v3'))).toBe(false);
   });
 });
 
 it('typechecks and serves a built Pages app through void/testing in vp test', async () => {
-  const { root, cleanup } = createIsolatedPlayground(repository, 'playground/react-pages');
+  const { root, cleanup } = await createIsolatedPlayground(repository, 'playground/react-pages');
   try {
-    writeTest(
+    await writeTest(
       root,
       `import { expect, it } from 'vite-plus/test';
 import { createTestApp, type TestApp, type TestAppLog, type TestAppOptions } from 'void/testing';
@@ -177,12 +178,12 @@ it('serves the home page and the health route', async () => {
 });
 `,
     );
-    execFileSync('vp', ['build'], { cwd: root, env: appTestEnv, stdio: 'pipe' });
-    writeFileSync(
+    await execFileAsync('vp', ['build'], { cwd: root, env: appTestEnv, stdio: 'pipe' });
+    await writeFile(
       join(root, 'tsconfig.test.json'),
       JSON.stringify({ extends: './tsconfig.json', include: ['tests/app.test.ts'] }),
     );
-    execFileSync(
+    await execFileAsync(
       process.execPath,
       [join(repository, 'node_modules/tsrs/bin/tsrs'), '--project', 'tsconfig.test.json'],
       { cwd: root, env: appTestEnv, stdio: 'pipe' },
@@ -191,16 +192,16 @@ it('serves the home page and the health route', async () => {
     expect(code, output).toBe(0);
     expect(output).toContain('1 passed');
   } finally {
-    cleanup();
+    await cleanup();
   }
 }, 60_000);
 
 describe('vp test with rooms in a Void app', () => {
   let playground: IsolatedPlayground;
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(repository, 'playground/websockets');
-    writeTest(
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(repository, 'playground/websockets');
+    await writeTest(
       playground.root,
       `import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
 import { createTestEnv, type TestEnv } from 'void/testing';
@@ -241,8 +242,8 @@ it('tells the room when a member leaves', async () => {
     );
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('runs the app room as a Durable Object', async () => {
@@ -257,10 +258,10 @@ it('tells the room when a member leaves', async () => {
 describe('vp test in a framework app', () => {
   let playground: IsolatedPlayground;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // Void turns on nodejs_compat for TanStack Start, React Router and vinext apps.
-    playground = createIsolatedPlayground(repository, 'playground/tanstack-start');
-    writeTest(
+    playground = await createIsolatedPlayground(repository, 'playground/tanstack-start');
+    await writeTest(
       playground.root,
       `import { expect, it } from 'vite-plus/test';
 import * as schema from '@schema';
@@ -272,8 +273,8 @@ it('imports the schema', () => {
     );
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('runs the tests', async () => {

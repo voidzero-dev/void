@@ -1,22 +1,22 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import {
   decodeCloudflareOperationResult,
   encodeCloudflareOperation,
 } from '../../src/cli/cloudflare-process.ts';
 
-it('passes the validated custom D1 migration pattern to cf', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-cf-d1-pattern-test-'));
+it('passes the validated custom D1 migration pattern to cf', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'void-cf-d1-pattern-test-'));
   try {
     const config = join(directory, 'wrangler.json');
     const capture = join(directory, 'cf-args.json');
     const preload = join(directory, 'capture-cf.mjs');
-    writeFileSync(
+    await writeFile(
       config,
       JSON.stringify({
         d1_databases: [
@@ -29,7 +29,7 @@ it('passes the validated custom D1 migration pattern to cf', () => {
         ],
       }),
     );
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -49,7 +49,7 @@ syncBuiltinESMExports();
       'cli',
       'cloudflare-operation-process.ts',
     );
-    const result = spawnSync(
+    const result = await spawnAsync(
       process.execPath,
       [
         '--import',
@@ -67,7 +67,7 @@ syncBuiltinESMExports();
       },
     );
     expect(result.status, result.stderr).toBe(0);
-    expect((JSON.parse(readFileSync(capture, 'utf8')) as Array<string>).slice(1)).toEqual([
+    expect((JSON.parse(await readFile(capture, 'utf8')) as Array<string>).slice(1)).toEqual([
       'd1',
       'migrations',
       'list',
@@ -80,22 +80,27 @@ syncBuiltinESMExports();
       'd1_migrations',
     ]);
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
 // Runs the operation process with cf replaced, and returns cf's argv and the decoded result.
-function runWithCf(operation: CloudflareOperation, cfStdout: string, cfStatus = 0, cfStderr = '') {
-  const directory = mkdtempSync(join(tmpdir(), 'void-cf-d1-time-travel-test-'));
+async function runWithCf(
+  operation: CloudflareOperation,
+  cfStdout: string,
+  cfStatus = 0,
+  cfStderr = '',
+) {
+  const directory = await mkdtemp(join(tmpdir(), 'void-cf-d1-time-travel-test-'));
   try {
     const config = join(directory, 'wrangler.json');
     const capture = join(directory, 'cf-args.json');
     const preload = join(directory, 'capture-cf.mjs');
-    writeFileSync(
+    await writeFile(
       config,
       JSON.stringify({ d1_databases: [{ binding: 'DB', database_id: 'database-id' }] }),
     );
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -119,7 +124,7 @@ syncBuiltinESMExports();
       'cli',
       'cloudflare-operation-process.ts',
     );
-    const child = spawnSync(
+    const child = await spawnAsync(
       process.execPath,
       [
         '--import',
@@ -139,7 +144,7 @@ syncBuiltinESMExports();
       },
     );
     return {
-      cfArgs: (JSON.parse(readFileSync(capture, 'utf8')) as Array<string>).slice(1),
+      cfArgs: (JSON.parse(await readFile(capture, 'utf8')) as Array<string>).slice(1),
       result: decodeCloudflareOperationResult({
         status: child.status,
         stdout: child.stdout,
@@ -147,14 +152,14 @@ syncBuiltinESMExports();
       }),
     };
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }
 
 const bookmark = '00000085-0000024c-00004ef2-0a83ea2fceebc654de0640c422be4653';
 
-it('takes the D1 Time Travel bookmark through cf by database id', () => {
-  const { cfArgs, result } = runWithCf(
+it('takes the D1 Time Travel bookmark through cf by database id', async () => {
+  const { cfArgs, result } = await runWithCf(
     { type: 'd1.time-travel.bookmark', database: 'DB', configPath: '' },
     JSON.stringify({ bookmark }),
   );
@@ -163,20 +168,23 @@ it('takes the D1 Time Travel bookmark through cf by database id', () => {
   expect(result.data).toEqual({ bookmark });
 });
 
-it.each(['""', '"00000085-0000024c; rm -rf ~"'])('rejects the malformed bookmark %s', (value) => {
-  const { result } = runWithCf(
-    { type: 'd1.time-travel.bookmark', database: 'DB', configPath: '' },
-    `{"bookmark":${value}}`,
-  );
-  expect(result.status).not.toBe(0);
-  expect(result.stderr).toContain('D1 Time Travel bookmark was malformed.');
-  expect(result.data).toBeUndefined();
-});
+it.each(['""', '"00000085-0000024c; rm -rf ~"'])(
+  'rejects the malformed bookmark %s',
+  async (value) => {
+    const { result } = await runWithCf(
+      { type: 'd1.time-travel.bookmark', database: 'DB', configPath: '' },
+      `{"bookmark":${value}}`,
+    );
+    expect(result.status).not.toBe(0);
+    expect(result.stderr).toContain('D1 Time Travel bookmark was malformed.');
+    expect(result.data).toBeUndefined();
+  },
+);
 
-it('restores through cf without its prompt and returns the bookmark that undoes it', () => {
+it('restores through cf without its prompt and returns the bookmark that undoes it', async () => {
   const previous = '00000085-0000024c-00004ef1-1b94fb3fdffcd765ef1751d533cf5764';
   const restored = '00000085-0000024c-00004ef3-2ca50c40e00de876f02862e644d08875';
-  const { cfArgs, result } = runWithCf(
+  const { cfArgs, result } = await runWithCf(
     {
       type: 'd1.time-travel.restore',
       database: 'DB',
@@ -197,8 +205,8 @@ it('restores through cf without its prompt and returns the bookmark that undoes 
   expect(result.data).toEqual({ previousBookmark: previous });
 });
 
-it("reports a failed restore with cf's reason and no data", () => {
-  const { result } = runWithCf(
+it("reports a failed restore with cf's reason and no data", async () => {
+  const { result } = await runWithCf(
     { type: 'd1.time-travel.restore', database: 'DB', target: { bookmark }, configPath: '' },
     '',
     1,
@@ -211,8 +219,8 @@ it("reports a failed restore with cf's reason and no data", () => {
 
 it.each(['Restored.', JSON.stringify({ previous_bookmark: 'a b;rm' })])(
   'reports a restore by timestamp as done when cf returns no valid previous bookmark (%s)',
-  (stdout) => {
-    const { cfArgs, result } = runWithCf(
+  async (stdout) => {
+    const { cfArgs, result } = await runWithCf(
       {
         type: 'd1.time-travel.restore',
         database: 'DB',

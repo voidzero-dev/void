@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -561,10 +561,10 @@ describe('release pack writes in workerd', () => {
   /** Runs `body` as a Worker's fetch handler beside the real writer and an R2 bucket. */
   async function inWorkerd(body: string) {
     const root = resolve(import.meta.dirname, '../../src');
-    const temporary = mkdtempSync(join(tmpdir(), 'void-release-pack-'));
+    const temporary = await mkdtemp(join(tmpdir(), 'void-release-pack-'));
     let runtime: Miniflare | undefined;
     try {
-      writeFileSync(
+      await writeFile(
         join(temporary, 'worker.ts'),
         `import { writeReleasePack } from ${JSON.stringify(join(root, 'provisioning/release-pack.ts'))};
 export default { async fetch(request, env) { ${body} } };`,
@@ -597,7 +597,7 @@ export default { async fetch(request, env) { ${body} } };`,
       return await (await runtime.dispatchFetch('http://localhost/')).json();
     } finally {
       await runtime?.dispose();
-      rmSync(temporary, { recursive: true, force: true });
+      await rm(temporary, { recursive: true, force: true });
     }
   }
 
