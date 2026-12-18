@@ -21,6 +21,7 @@ import { createSpinner } from './output.ts';
 import { collectAndHashAssets, buildVoidManifest, buildStaticManifest } from './package.ts';
 import type { StaticPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
+import { findStaticOutputProblem } from './static-output.ts';
 import type { DeployManifest, DevRedirectRule, HeaderRule } from './types.ts';
 
 /**
@@ -91,6 +92,11 @@ export async function runStaticDeploy(
 ): Promise<void> {
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
+  // Before the build and preflight, so a refused layout sends the platform nothing.
+  const outputProblem = findStaticOutputProblem(root, preset.outputDir);
+  if (outputProblem) {
+    throw new Error(outputProblem);
+  }
 
   // Build (if needed)
   const { buildCommand } = preset;

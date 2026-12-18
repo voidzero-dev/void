@@ -1,5 +1,6 @@
-import { readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import { execFileAsync } from '../../../../test/child-process.ts';
 import {
@@ -15,7 +16,7 @@ import { resolveCloudflareStaticPreset } from '../../src/cli/deploy-cloudflare-s
 import { readConfig } from '../../src/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 
-it('deploys an existing module Worker with its own handlers, bindings and module rules', async () => {
+async function workerFixture() {
   const fixture = await createIsolatedPlayground(
     join(import.meta.dirname, '../../../..'),
     'playground/websockets',
@@ -27,6 +28,11 @@ it('deploys an existing module Worker with its own handlers, bindings and module
       await rm(join(root, name), { recursive: true, force: true });
     }),
   );
+  return root;
+}
+
+it('deploys an existing module Worker with its own handlers, bindings and module rules', async () => {
+  const root = await workerFixture();
   const cloudflare = {
     name: 'module-worker',
     account_id: 'a'.repeat(32),
@@ -57,7 +63,10 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
   );
   await writeFile(join(root, 'style.min.css'), 'body{}');
-  await writeFile(join(root, 'hello.min.js'), 'plain text');
+  const text = 'plain text'.repeat(100_000);
+  await writeFile(join(root, 'hello.min.js'), text);
+  await mkdir(join(root, 'more'));
+  await writeFile(join(root, 'more/FONT.min.woff2'), new Uint8Array([4]));
   await writeFile(join(root, 'font.min.woff2'), new Uint8Array([0, 255, 1]));
   await writeFile(
     join(root, 'worker.ts'),
@@ -66,14 +75,15 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     import css from './style.min.css';
     import text from './hello.min.js';
     import font from './font.min.woff2';
+    import other from './more/FONT.min.woff2';
     export class Room extends DurableObject {}
-    export class Greeting extends WorkerEntrypoint { hello() { return text } }
+    export class Greeting extends WorkerEntrypoint { hello() { return text.length } }
     export default {
       async fetch(req,env,ctx) {
         if (new URL(req.url).pathname === '/__void/ready') {
           return Response.json({ ready: true, versionId: env.VERSION.id, owner: 'app' });
         }
-        return Response.json([env.MESSAGE, css, await ctx.exports.Greeting.hello(), font instanceof ArrayBuffer, ...new Uint8Array(font), typeof env.ASSETS.get]);
+        return Response.json([env.MESSAGE, css, await ctx.exports.Greeting.hello(), font instanceof ArrayBuffer, ...new Uint8Array(font), ...new Uint8Array(other), typeof env.ASSETS.get]);
       },
       scheduled() {},
       queue() {}
@@ -118,20 +128,150 @@ it('deploys an existing module Worker with its own handlers, bindings and module
   );
   onTestFinished(() => output.dispose());
   await output.verifySettings?.();
+  const worker = (await readBuildOutput(output.directory)).workers.default;
+  const {
+    bundleDir,
+    config: { manifest },
+  } = worker;
+  if (!bundleDir || !manifest) {
+    throw new Error('Missing Worker bundle');
+  }
+  const modules = Object.entries(manifest.modules);
+  const contents = async (type: string) =>
+    await Promise.all(
+      modules
+        .filter(([, file]) => file.type === type)
+        .map(async ([name]) => await readFile(join(bundleDir, name))),
+    );
+  expect(
+    (await contents('text')).map((bytes) => bytes.toString().length).sort((a, b) => a - b),
+  ).toEqual([6, text.length]);
+  const names = modules.map(([name]) => name.toLowerCase());
+  expect(new Set(names).size).toBe(names.length);
+  expect(
+    (await contents('data')).map((bytes) => [...bytes]).sort((a, b) => a.length - b.length),
+  ).toEqual([[4], [0, 255, 1]]);
+  expect((await readFile(join(bundleDir, manifest.mainModule))).length).toBeLessThan(
+    text.length / 10,
+  );
   const server = await startServer((port) => spawnFixtureServer(root, 'preview', port), 30_000);
   onTestFinished(() => killChild(server.child));
   expect(await (await fetch(server.base + '/')).json()).toEqual([
     'hello',
     'body{}',
-    'plain text',
+    text.length,
     true,
     0,
     255,
     1,
+    4,
     'function',
   ]);
   expect(await (await fetch(server.base + '/__void/ready')).json()).toMatchObject({
     ready: true,
     owner: 'app',
   });
+}, 60_000);
+
+async function assetFixture(directory = './prebuilt') {
+  const root = await workerFixture();
+  const cloudflare = {
+    name: 'prebuilt-worker',
+    account_id: 'a'.repeat(32),
+    main: 'worker.ts',
+    compatibility_date: '2026-02-24',
+    assets: {
+      directory,
+      binding: 'SITE',
+      run_worker_first: true,
+      html_handling: 'none',
+    },
+  };
+  await writeFile(join(root, 'void.config.ts'), 'export default ' + JSON.stringify({ cloudflare }));
+  await writeFile(
+    join(root, 'vite.config.ts'),
+    "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
+  );
+  await writeFile(
+    join(root, 'worker.ts'),
+    'export default {fetch(req, env) {return env.SITE.fetch(req)}}',
+  );
+  const build = async () =>
+    await execFileAsync('vp', ['build'], {
+      cwd: root,
+      env: { ...process.env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
+      stdio: 'pipe',
+    });
+  return { root, build, cloudflare };
+}
+
+it('stages prebuilt assets for an existing Worker and rejects a missing source', async () => {
+  const { root, build, cloudflare } = await assetFixture();
+  await mkdir(join(root, 'prebuilt/nested'), { recursive: true });
+  await writeFile(join(root, 'prebuilt/nested/file.txt'), 'prebuilt content');
+  await build();
+  const prepare = () =>
+    prepareNativeWorkerDeploy(root, join(root, 'dist/ssr/wrangler.json'), cloudflare.account_id);
+  const { output } = await prepare();
+  onTestFinished(() => output.dispose());
+  if (!output.assetsDirectory) {
+    throw new Error('Missing assets');
+  }
+  expect(await readFile(join(output.assetsDirectory, 'nested/file.txt'), 'utf8')).toBe(
+    'prebuilt content',
+  );
+  expect(await readFile(join(root, 'dist/client/nested/file.txt'), 'utf8')).toBe(
+    'prebuilt content',
+  );
+  const built = (await readBuildOutput(root)).workers.default;
+  expect(built.config.assets?.runWorkerFirst).toBe(true);
+  if (!built.assetsDir) {
+    throw new Error('Missing asset directory');
+  }
+  await writeFile(join(built.assetsDir, '.DS_Store'), 'ignored');
+  await rm(join(built.assetsDir, 'nested/file.txt'));
+  await expect(prepare().then(({ output }) => output.dispose())).rejects.toThrow(/empty/i);
+  await rm(join(root, 'prebuilt/nested/file.txt'));
+  await expect(build()).rejects.toThrow(/empty/i);
+  await rm(join(root, 'prebuilt'), { recursive: true });
+  await expect(build()).rejects.toThrow(/prebuilt/);
+}, 60_000);
+
+it('rejects a public input directory that contains previous Worker output', async () => {
+  const { root, build } = await assetFixture('dist');
+  await mkdir(join(root, 'dist/ssr'), { recursive: true });
+  await writeFile(join(root, 'dist/ssr/index.js'), 'previous build');
+  await expect(build()).rejects.toThrow(/overlap/i);
+}, 60_000);
+
+it('lets Vite build its client from a clean checkout', async () => {
+  const { root, build } = await assetFixture('dist/client');
+  await writeFile(join(root, 'index.html'), '<main>From Vite</main>');
+  await build();
+  expect(await readFile(join(root, 'dist/client/index.html'), 'utf8')).toContain('From Vite');
+}, 60_000);
+
+it('checks the real path of a prebuilt directory', async () => {
+  const { root, build } = await assetFixture('alias');
+  await mkdir(join(root, 'dist/ssr'), { recursive: true });
+  await writeFile(join(root, 'dist/ssr/index.js'), 'previous build');
+  await symlink(join(root, 'dist'), join(root, 'alias'), 'junction');
+  await expect(build()).rejects.toThrow(/overlap/i);
+}, 60_000);
+
+it('keeps the Vite fallback build for a public directory without HTML', async () => {
+  const { root, build } = await assetFixture('dist/client');
+  await mkdir(join(root, 'public'), { recursive: true });
+  await writeFile(join(root, 'public/readme.txt'), 'public file');
+  await build();
+  expect(await readFile(join(root, 'dist/client/readme.txt'), 'utf8')).toBe('public file');
+}, 60_000);
+
+it('rejects a nested link from prebuilt assets to previous Worker output', async () => {
+  const { root, build } = await assetFixture();
+  await mkdir(join(root, 'dist/ssr'), { recursive: true });
+  await mkdir(join(root, 'prebuilt'));
+  await writeFile(join(root, 'dist/ssr/index.js'), 'previous build');
+  await symlink(join(root, 'dist/ssr'), join(root, 'prebuilt/old'), 'junction');
+  await expect(build()).rejects.toThrow(/symlink outside/i);
 }, 60_000);

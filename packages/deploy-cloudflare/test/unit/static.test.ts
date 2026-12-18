@@ -221,4 +221,30 @@ describe('Cloudflare static deployment', () => {
     expect(await readFile(join(destinationDirectory, '_headers'), 'utf8')).toBe(headers);
     expect(await pathExists(join(destinationDirectory, '_redirects'))).toBe(false);
   });
+
+  it('leaves out the files the caller excludes, by path relative to the source', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-assets-'));
+    const sourceDirectory = join(root, 'public');
+    const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
+    await mkdir(join(sourceDirectory, 'docs/.git'), { recursive: true });
+    await Promise.all([
+      writeFile(join(sourceDirectory, 'index.html'), '<h1>Home</h1>'),
+      writeFile(join(sourceDirectory, 'docs/index.html'), '<h1>Docs</h1>'),
+      writeFile(join(sourceDirectory, 'docs/.git/HEAD'), 'ref: refs/heads/main'),
+    ]);
+    const seen: Array<string> = [];
+
+    stageCloudflareStaticAssets({
+      sourceDirectory,
+      destinationDirectory,
+      exclude: (path) => {
+        seen.push(path);
+        return path === 'docs/.git';
+      },
+    });
+
+    expect(seen.sort()).toEqual(['docs', 'docs/.git', 'docs/index.html', 'index.html']);
+    expect(await pathExists(join(destinationDirectory, 'docs/index.html'))).toBe(true);
+    expect(await pathExists(join(destinationDirectory, 'docs/.git'))).toBe(false);
+  });
 });
