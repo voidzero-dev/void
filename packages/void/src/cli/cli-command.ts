@@ -44,10 +44,8 @@ type CliCommandFields<Options extends CliOptions, Args extends ReadonlyArray<str
   readonly summary?: string;
   /** Positional arguments: `<name>` required, `[name]` optional, `...` for the rest. */
   readonly args?: Args;
-  /** Arguments that are free text and may start with `-`, such as a flag value. */
+  /** Arguments that are free text, which may start with `-` or be empty, such as a flag value. */
   readonly dashArgs?: ReadonlyArray<ArgName<Args[number]>>;
-  /** Required arguments for which an explicit empty string is a valid value. */
-  readonly allowEmptyArgs?: ReadonlyArray<ArgName<Args[number]>>;
   readonly options?: Options;
   /** Usage lines, when one synopsis built from the arguments doesn't describe the command. */
   readonly usage?: ReadonlyArray<string>;
@@ -66,10 +64,9 @@ type CliCommandFields<Options extends CliOptions, Args extends ReadonlyArray<str
 
 export type CliCommand = Omit<
   CliCommandFields<CliOptions, ReadonlyArray<string>>,
-  'run' | 'dashArgs' | 'allowEmptyArgs'
+  'run' | 'dashArgs'
 > & {
   readonly dashArgs?: ReadonlyArray<string>;
-  readonly allowEmptyArgs?: ReadonlyArray<string>;
   run?(input: CliInput): Promise<void>;
 };
 
@@ -376,17 +373,18 @@ export function parseCliInput(
   const args: Record<string, string | Array<string> | undefined> = {};
   for (const [index, spec] of specs.entries()) {
     const name = spec.replaceAll(/^[<[]|(?:\.\.\.)?[>\]]$/g, '');
-    if (spec.includes('...')) {
-      args[name] = positionals.slice(index);
-    } else {
-      args[name] = positionals[index];
-    }
-    if (
-      spec.startsWith('<') &&
-      (positionals.length <= index ||
-        (positionals[index] === '' && !command.allowEmptyArgs?.includes(name)))
-    ) {
+    const rest = spec.includes('...');
+    const given = rest ? positionals.slice(index) : positionals.slice(index, index + 1);
+    args[name] = rest ? given : given[0];
+    if (spec.startsWith('<') && given.length === 0) {
       throw new Error(`${prefix}: Usage: ${commandUsage(path, command)[0]}.`);
+    }
+    // An empty string is a mistake, such as an unset shell variable, except in free text. An
+    // optional argument must not fall back to its default, such as the linked project.
+    if (given.includes('') && !command.dashArgs?.includes(name)) {
+      throw new Error(
+        `${prefix}: ${spec.replace('...', '')} can't be empty. Usage: ${commandUsage(path, command)[0]}.`,
+      );
     }
   }
   if (!specs.some((spec) => spec.includes('...')) && positionals.length > specs.length) {
