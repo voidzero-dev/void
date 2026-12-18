@@ -1,7 +1,7 @@
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import app from '../../src/index.ts';
-import { setupEnv, teardownEnv } from './helpers.ts';
+import { MemoryKVNamespace, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -11,6 +11,16 @@ beforeAll(async () => {
 afterAll(async () => {
   await teardownEnv();
 });
+
+/**
+ * Routing KV of its own with the platform disabled. The API keeps its read of the flag per
+ * routing binding for a few seconds, so a case that disables the platform must not share one.
+ */
+async function disabledRouting(): Promise<KVNamespace> {
+  const routing = new MemoryKVNamespace();
+  await routing.put(PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE);
+  return routing as unknown as KVNamespace;
+}
 
 describe('platform onboarding pages', () => {
   it('welcomes visitors at the API root with this platform’s connection instructions', async () => {
@@ -42,17 +52,13 @@ describe('platform onboarding pages', () => {
   });
 
   it('keeps the welcome page behind the installation traffic gate', async () => {
-    await env.ROUTING.put(PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE);
-    try {
-      const response = await app.fetch(new Request('https://api.example.com/'), {
-        ...env,
-        PLATFORM_INSTALLATION_ID: 'example-installation',
-      });
-      expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'Platform disabled' });
-    } finally {
-      await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
-    }
+    const response = await app.fetch(new Request('https://api.example.com/'), {
+      ...env,
+      ROUTING: await disabledRouting(),
+      PLATFORM_INSTALLATION_ID: 'example-installation',
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ error: 'Platform disabled' });
   });
 
   it('shows the configured platform identity and connection, ignoring forwarded origins', async () => {

@@ -1,4 +1,5 @@
 import { isDestructiveSql, tokenizeSql } from '@void/deploy-core';
+import { retry, sleep } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -1631,9 +1632,7 @@ const app = new Hono<ApiEnv>()
             // the one returned to the caller below.
           }
           if (attempt < 2) {
-            await new Promise((resolve) => {
-              setTimeout(resolve, 25 * 2 ** attempt);
-            });
+            await sleep(25 * 2 ** attempt);
           }
         }
         ambiguousCommitOutcome ??= durableReadSucceeded ? 'not_committed' : 'unknown';
@@ -1846,23 +1845,15 @@ const app = new Hono<ApiEnv>()
       }
     } finally {
       if (rollbackLeaseId && releaseRollbackLease) {
-        let releaseError: unknown;
-        let releaseAttemptCompleted = false;
-        for (let attempt = 0; attempt < 3; attempt++) {
-          try {
-            await deleteRollbackLease(context.get('db'), rollbackLeaseId, rollbackOwnerId);
-            releaseAttemptCompleted = true;
-            break;
-          } catch (error) {
-            releaseError = error;
-            if (attempt < 2) {
-              await new Promise((resolve) => {
-                setTimeout(resolve, 25 * 2 ** attempt);
-              });
-            }
-          }
-        }
-        if (!releaseAttemptCompleted) {
+        const leaseId = rollbackLeaseId;
+        const releaseError = await retry(
+          () => deleteRollbackLease(context.get('db'), leaseId, rollbackOwnerId),
+          { delays: [25, 50], retryOn: () => true },
+        ).then(
+          () => undefined,
+          (error: unknown) => ({ error }),
+        );
+        if (releaseError) {
           await updateRollbackLeaseState(
             context.get('db'),
             rollbackLeaseId,
@@ -1874,7 +1865,7 @@ const app = new Hono<ApiEnv>()
             // Preserve the running fence if PostgreSQL remains unavailable.
           });
           leaseReleaseError = new AggregateError(
-            [releaseError],
+            [releaseError.error],
             'rollback finished but its project lease could not be released; retry the rollback',
           );
         }

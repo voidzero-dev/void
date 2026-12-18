@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'pathslash';
-import { glob } from 'tinyglobby';
 import { normalizePath } from 'vite';
 import type { Logger, Plugin, ResolvedConfig, ViteDevServer } from 'vite';
 import { pageFileEnvironment, resolvePagesDir } from 'void/pages';
+import { hasDotSegment, listSourceFiles, onProjectChange } from 'void/pages-islands-plugin';
 import type { CompileOptions } from './compile.ts';
 import { emitReactComponent } from './emit-react.ts';
 import { emitSolidComponent } from './emit-solid.ts';
@@ -71,18 +71,21 @@ function mdRouteName(file: string, env: 'dev' | 'prod' | null): string {
 }
 
 /** The Markdown files that `environment` keeps, relative to `pagesDir`. */
-async function listMdFiles(pagesDir: string, environment: 'dev' | 'prod'): Promise<Array<string>> {
-  const mdFiles = await glob('**/*.md', { cwd: pagesDir });
+function listMdFiles(pagesDir: string, environment: 'dev' | 'prod'): Array<string> {
   // Skip pages for the other environment, so their scripts are not added either.
-  return mdFiles.filter((file) => {
+  return listSourceFiles(pagesDir).filter((file) => {
+    if (!file.endsWith('.md') || hasDotSegment(file)) {
+      return false;
+    }
     const fileEnv = pageFileEnvironment(file);
     return !fileEnv || fileEnv === environment;
   });
 }
 
 /** Whether any page has client code. Without it, pages would load an empty client entry. */
-async function hasMdClientCode(pagesDir: string, environment: 'dev' | 'prod'): Promise<boolean> {
-  for (const file of await listMdFiles(pagesDir, environment)) {
+function hasMdClientCode(pagesDir: string, environment: 'dev' | 'prod'): boolean {
+  const files = listMdFiles(pagesDir, environment);
+  for (const file of files) {
     if (extractScript(readFileSync(join(pagesDir, file), 'utf8')).clientCode) {
       return true;
     }
@@ -127,7 +130,7 @@ export function voidMarkdown(options?: MarkdownOptions): Array<Plugin> {
       return [];
     }
 
-    const liveFiles = await listMdFiles(pagesDir, mdEnvironment);
+    const liveFiles = listMdFiles(pagesDir, mdEnvironment);
     const pages = await Promise.all(
       liveFiles.map(async (file): Promise<MdPage | undefined> => {
         const path = '/' + mdRouteName(file, pageFileEnvironment(file));
@@ -200,7 +203,7 @@ export function voidMarkdown(options?: MarkdownOptions): Array<Plugin> {
         if (!existsSync(pagesDir)) {
           return;
         }
-        if (await hasMdClientCode(pagesDir, mdEnvironment)) {
+        if (hasMdClientCode(pagesDir, mdEnvironment)) {
           return {
             environments: {
               client: {
@@ -244,8 +247,8 @@ export function voidMarkdown(options?: MarkdownOptions): Array<Plugin> {
         const normalizedPagesDir = normalizePath(pagesDir);
         const isInPagesDir = (file: string) =>
           file === normalizedPagesDir || file.startsWith(normalizedPagesDir + '/');
-        const handleMdChange = async (file: string) => {
-          if (!file.endsWith('.md') || !isInPagesDir(normalizePath(file))) {
+        onProjectChange(server, async ({ path }) => {
+          if (!path.endsWith('.md') || !isInPagesDir(path)) {
             return;
           }
           try {
@@ -274,10 +277,7 @@ export function voidMarkdown(options?: MarkdownOptions): Array<Plugin> {
           if (clientMod) {
             server.moduleGraph.invalidateModule(clientMod);
           }
-        };
-        server.watcher.on('change', handleMdChange);
-        server.watcher.on('add', handleMdChange);
-        server.watcher.on('unlink', handleMdChange);
+        });
       },
 
       resolveId: {

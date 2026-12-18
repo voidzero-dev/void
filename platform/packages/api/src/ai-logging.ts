@@ -1,3 +1,4 @@
+import { retry } from '@void/deploy-core/async';
 import type { BuiltinPlanId } from '@void/platform/plans';
 import { eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -169,28 +170,15 @@ function isKvRateLimited(error: unknown): boolean {
   return error instanceof Error && error.message.includes('429');
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 /** Runs one KV write, retrying a 429 while the caller still holds the project lock. */
 async function withKvRetry(
   step: AiLoggingPublishError['step'],
   write: () => Promise<void>,
 ): Promise<void> {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await write();
-      return;
-    } catch (error) {
-      const delay = KV_RATE_LIMIT_RETRY_MS[attempt];
-      if (!isKvRateLimited(error) || delay === undefined) {
-        throw new AiLoggingPublishError(step, error);
-      }
-      await sleep(delay);
-    }
+  try {
+    await retry(write, { delays: KV_RATE_LIMIT_RETRY_MS, retryOn: isKvRateLimited });
+  } catch (error) {
+    throw new AiLoggingPublishError(step, error);
   }
 }
 

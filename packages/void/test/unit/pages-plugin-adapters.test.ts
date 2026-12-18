@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -281,6 +281,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: Object.fromEntries(
         ['client', 'void_worker'].map((name, index) => [
@@ -295,7 +296,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
           },
         ]),
       ),
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
 
     const added = await write(`added.${adapter.extension}`);
@@ -324,6 +325,57 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     await events.get('unlink')!(added);
     expect(await handler(plugin.load)(moduleIds[0])).not.toContain(`added.${adapter.extension}`);
     expect(await handler(plugin.load)(moduleIds[1])).not.toContain(`added.${adapter.extension}`);
+  });
+
+  // A watching dev server lists pages from memory, kept current by the watcher's events.
+  it('keeps the page scan current from a watched project', async () => {
+    const { plugin, pagesDir, write } = await setup();
+    const project = root!;
+    await write(`index.${adapter.extension}`);
+    await mkdir(join(project, 'content'));
+    await writeFile(join(project, 'content', `linked.${adapter.extension}`), '');
+    await symlink(join(project, 'content'), join(pagesDir, 'docs'), 'dir');
+    await handler(plugin.config)({}, { command: 'serve' });
+    const events = new Map<string, (path: string) => Promise<void> | void>();
+    const watcher = {
+      on(event: string, callback: (path: string) => Promise<void> | void) {
+        events.set(event, callback);
+      },
+      close: async () => {},
+    };
+    plugin.configureServer({
+      watcher,
+      environments: {},
+      config: { root: project, server: { watch: {} }, logger: { error: vi.fn() } },
+    });
+    const renderer = () => handler(plugin.load)('\0virtual:void-pages-renderer');
+    try {
+      await handler(plugin.buildStart)();
+      expect(await renderer()).toContain(`docs/linked.${adapter.extension}`);
+
+      // The second page's event arrives while the first one's rescan runs. The watched tree only
+      // learns of a file from its event, so both files can be written first.
+      const first = await write(`first.${adapter.extension}`);
+      const second = await write(`second.${adapter.extension}`);
+      await Promise.all([events.get('add')!(first), events.get('add')!(second)]);
+      expect(await renderer()).toContain(`first.${adapter.extension}`);
+      expect(await renderer()).toContain(`second.${adapter.extension}`);
+
+      await rm(first);
+      await events.get('unlink')!(first);
+      expect(await renderer()).not.toContain(`first.${adapter.extension}`);
+
+      // Deleting a link's target sends no event for the link, which then dangles.
+      await rm(join(project, 'content'), { recursive: true });
+      await events.get('unlink')!(join(project, 'content', `linked.${adapter.extension}`));
+      await events.get('unlinkDir')!(join(project, 'content'));
+      const after = await write(`after.${adapter.extension}`);
+      await events.get('add')!(after);
+      expect(await renderer()).toContain(`after.${adapter.extension}`);
+      expect(await renderer()).not.toContain(`docs/linked.${adapter.extension}`);
+    } finally {
+      await watcher.close();
+    }
   });
 
   it('makes only browser page modules record hot updates in the dev client', async () => {

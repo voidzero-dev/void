@@ -35,7 +35,6 @@ function createMiddleware(): Middleware {
         middleware = fn;
       },
     },
-    watcher: { on() {} },
   });
   if (!middleware) {
     throw new Error('Expected middleware to be registered.');
@@ -59,7 +58,6 @@ function createConfiguredPlugin(address = '::', resolvedLocalUrl?: string) {
       use() {},
     },
     resolvedUrls: resolvedLocalUrl ? { local: [resolvedLocalUrl] } : undefined,
-    watcher: { on() {} },
   });
   return plugin;
 }
@@ -127,21 +125,53 @@ async function postCollector(
   return response;
 }
 
+type FakeModuleNode = {
+  id: string;
+  url: string;
+  transformResult: { code: string } | null;
+};
+
+/**
+ * A client environment that serves modules like Vite: `transformRequest` stores the served
+ * code on the module node, and editing a file invalidates the module and notifies the watcher.
+ */
 function createCollector({
-  nodes,
-  transforms,
-  resolve,
+  modules,
+  transforms = {},
+  base = '/',
 }: {
-  nodes: Map<string, { id: string; url: string }>;
-  transforms: Record<string, string>;
-  resolve: (specifier: string) => Promise<{ id: string } | undefined>;
+  /** Served (post import analysis) code by module URL. */
+  modules: Record<string, { id: string; code?: string }>;
+  /** Transform output for requests that have no module node, such as `?inline`. */
+  transforms?: Record<string, string>;
+  base?: string;
 }) {
   let middleware: Middleware | undefined;
   const transformCalls: Array<string> = [];
-  const [assetPlugin, edgePlugin] = pagesDevCssAssetsPlugin('/root', 'secret');
-  const configureServer = assetPlugin.configureServer as (server: unknown) => void;
+  const warnings: Array<string> = [];
+  const watchers = new Map<string, Array<(file: string) => void>>();
+  const sources = new Map<string, string>();
+  const nodes = new Map<string, FakeModuleNode>();
+  for (const [url, { id, code = '' }] of Object.entries(modules)) {
+    sources.set(url, code);
+    nodes.set(url, { id, url, transformResult: null });
+  }
+  const nodeForRequest = (url: string) =>
+    nodes.get(url) ?? nodes.get(url.replace(/^\0/, '/@id/__x00__'));
+
+  const [plugin] = pagesDevCssAssetsPlugin('/root', 'secret');
+  const configureServer = plugin.configureServer as (server: unknown) => void;
   configureServer({
-    config: { logger: { warn() {}, warnOnce() {} }, server: {} },
+    config: {
+      base,
+      logger: {
+        warn() {},
+        warnOnce(message: string) {
+          warnings.push(message);
+        },
+      },
+      server: {},
+    },
     environments: {
       client: {
         moduleGraph: {
@@ -149,7 +179,12 @@ function createCollector({
         },
         transformRequest: async (url: string) => {
           transformCalls.push(url);
-          return { code: transforms[url] ?? '' };
+          const node = nodeForRequest(url);
+          if (!node) {
+            return { code: transforms[url] ?? '' };
+          }
+          node.transformResult ??= { code: sources.get(node.url) ?? '' };
+          return node.transformResult;
         },
       },
     },
@@ -158,17 +193,26 @@ function createCollector({
         middleware = fn;
       },
     },
-    watcher: { on() {} },
+    watcher: {
+      on(event: string, listener: (file: string) => void) {
+        watchers.set(event, [...(watchers.get(event) ?? []), listener]);
+      },
+    },
   });
-  const transform = edgePlugin.transform as (
-    this: unknown,
-    code: string,
-    id: string,
-  ) => Promise<void>;
   return {
     transformCalls,
-    transform: (code: string, id: string) =>
-      transform.call({ environment: { name: 'client' }, resolve }, code, id),
+    warnings,
+    /** Changes a file on disk: Vite invalidates its module and the watcher reports it. */
+    edit(url: string, code: string) {
+      sources.set(url, code);
+      const node = nodes.get(url);
+      if (node) {
+        node.transformResult = null;
+      }
+      for (const listener of watchers.get('change') ?? []) {
+        listener(`/root${url}`);
+      }
+    },
     async collect(rootPhases: Array<Array<string>>): Promise<{ assets: unknown }> {
       const response = await postCollector(middleware!, { rootPhases });
       return JSON.parse(response.body) as { assets: unknown };
@@ -177,33 +221,6 @@ function createCollector({
 }
 
 describe('pages dev CSS assets', () => {
-  it('resolves transformed component imports and re-exports in source order', async () => {
-    const [, plugin] = pagesDevCssAssetsPlugin('/root', 'secret');
-    const transform = plugin.transform as (
-      this: unknown,
-      code: string,
-      id: string,
-    ) => Promise<void>;
-    const resolve = vi.fn(async (source: string) => ({ id: `/root/${source}` }));
-    await transform.call(
-      { environment: { name: 'client' }, resolve },
-      `import './first.css';
-       export * from './second.js';
-       import('./lazy.css');
-       export { value } from './third.js';
-       export {} from './fourth.js';
-       import './last.css';`,
-      '/root/page.vue?vue&type=script&lang.ts',
-    );
-    expect(resolve.mock.calls.map(([source]) => source)).toEqual([
-      './first.css',
-      './second.js',
-      './third.js',
-      './fourth.js',
-      './last.css',
-    ]);
-  });
-
   it('preserves existing Vite client URLs during normalization', () => {
     expect(normalizeDevCssUrl('/@fs/Users/me/app/src/page.css', '/Users/me/app')).toBe(
       '/@fs/Users/me/app/src/page.css',
@@ -440,42 +457,27 @@ export default __vite__css;`;
     expect(code).not.toContain('const INTERNAL_ORIGIN = "http://localhost:6199"');
   });
 
-  it('collects CSS through ordered static edges and ignores dynamic imports', async () => {
+  it('collects CSS through static imports in served code and ignores dynamic imports', async () => {
     const collector = createCollector({
-      nodes: new Map([
-        ['/src/page.ts', { id: '/root/src/page.ts', url: '/src/page.ts' }],
-        ['/src/component.ts', { id: '/root/src/component.ts', url: '/src/component.ts' }],
-        ['/src/static.css', { id: '/root/wrong.css', url: '/src/static.css' }],
-        ['/src/dynamic.css', { id: '/root/src/dynamic.css', url: '/src/dynamic.css' }],
-      ]),
-      transforms: {
-        '/src/static.css':
-          '// const __vite__id = "/root/comment.css"\n' +
-          `const note = '__vite__id = "/root/string.css"';\n` +
-          'const __vite__id = "/root/src/static.css"\nconst __vite__css = ".static{}"',
-        '/src/static.css?inline=': 'export default ".static{}"',
-        '/src/dynamic.css':
-          'const __vite__id = "/root/src/dynamic.css"\nconst __vite__css = ".dynamic{}"',
-        '/src/dynamic.css?inline=': 'export default ".dynamic{}"',
-      },
-      resolve: async (specifier) => {
-        if (specifier === './component.ts') {
-          return { id: '/root/src/component.ts' };
-        }
-        if (specifier === './static.css') {
-          return { id: '/root/src/static.css' };
-        }
-        if (specifier === './dynamic.css') {
-          return { id: '/root/src/dynamic.css' };
-        }
+      modules: {
+        '/src/page.ts': {
+          id: '/root/src/page.ts',
+          code: 'import "/src/component.ts"; import("/src/dynamic.css");',
+        },
+        '/src/component.ts': { id: '/root/src/component.ts', code: 'import "/src/static.css";' },
+        '/src/static.css': {
+          id: '/root/wrong.css',
+          code:
+            '// const __vite__id = "/root/comment.css"\n' +
+            `const note = '__vite__id = "/root/string.css"';\n` +
+            'const __vite__id = "/root/src/static.css"\nconst __vite__css = ".static{}"',
+        },
+        '/src/dynamic.css': {
+          id: '/root/src/dynamic.css',
+          code: 'const __vite__id = "/root/src/dynamic.css"\nconst __vite__css = ".dynamic{}"',
+        },
       },
     });
-
-    await collector.transform(
-      'import "./component.ts"; import("./dynamic.css");',
-      '/root/src/page.ts',
-    );
-    await collector.transform('import "./static.css";', '/root/src/component.ts');
 
     const body = await collector.collect([['/src/page.ts']]);
 
@@ -485,26 +487,147 @@ export default __vite__css;`;
     expect(collector.transformCalls).not.toContain('/src/dynamic.css');
   });
 
+  it('follows imports and re-exports in source order', async () => {
+    const css = (name: string) => ({
+      id: `/root/src/${name}.css`,
+      code: `const __vite__css = ".${name}{}"`,
+    });
+    const collector = createCollector({
+      modules: {
+        '/src/page.vue': {
+          id: '/root/src/page.vue',
+          code: `import '/src/first.css';
+            export * from '/src/second.js';
+            import('/src/lazy.css');
+            export { value } from '/src/third.js';
+            export {} from '/src/fourth.js';
+            import '/src/last.css';`,
+        },
+        '/src/second.js': { id: '/root/src/second.js', code: 'import "/src/second.css";' },
+        '/src/third.js': { id: '/root/src/third.js', code: 'import "/src/third.css";' },
+        '/src/fourth.js': { id: '/root/src/fourth.js', code: 'import "/src/fourth.css";' },
+        '/src/first.css': css('first'),
+        '/src/second.css': css('second'),
+        '/src/third.css': css('third'),
+        '/src/fourth.css': css('fourth'),
+        '/src/lazy.css': css('lazy'),
+        '/src/last.css': css('last'),
+      },
+    });
+
+    const body = (await collector.collect([['/src/page.vue']])) as {
+      assets: Array<{ url: string }>;
+    };
+
+    expect(body.assets.map((asset) => asset.url)).toEqual([
+      '/src/first.css',
+      '/src/second.css',
+      '/src/third.css',
+      '/src/fourth.css',
+      '/src/last.css',
+    ]);
+  });
+
+  it('reads served import URLs without base, HMR timestamps or the import query', async () => {
+    const collector = createCollector({
+      base: '/app/',
+      modules: {
+        '/src/page.ts': {
+          id: '/root/src/page.ts',
+          code:
+            'import { createHotContext as __vite__createHotContext } from "/app/@vite/client";' +
+            'import "/app/src/component.ts?t=1700000000000";' +
+            'import data from "/app/src/data.json?import";' +
+            'import "https://cdn.example.com/widget.js";' +
+            'import "/app/src/page.css?t=1700000000000";',
+        },
+        '/src/component.ts': { id: '/root/src/component.ts' },
+        '/src/data.json': { id: '/root/src/data.json', code: 'export default {}' },
+        '/src/page.css': { id: '/root/src/page.css', code: 'const __vite__css = ".page{}"' },
+      },
+    });
+
+    const body = await collector.collect([['/src/page.ts']]);
+
+    expect(body.assets).toEqual([
+      { url: '/src/page.css', id: '/root/src/page.css', css: '.page{}' },
+    ]);
+    expect(collector.transformCalls).toEqual([
+      '/src/page.ts',
+      '/src/component.ts',
+      '/src/data.json',
+      '/src/page.css',
+    ]);
+    expect(collector.warnings).toEqual([]);
+  });
+
+  it('reuses collected CSS until a module it read is transformed again', async () => {
+    const collector = createCollector({
+      modules: {
+        '/src/page.ts': { id: '/root/src/page.ts', code: 'import "/src/component.ts";' },
+        '/src/component.ts': { id: '/root/src/component.ts', code: 'import "/src/page.css";' },
+        '/src/page.css': {
+          id: '/root/src/page.css',
+          code: 'const __vite__css = ".page{color:red}"',
+        },
+        '/src/extra.css': { id: '/root/src/extra.css', code: 'const __vite__css = ".extra{}"' },
+        '/src/other.ts': { id: '/root/src/other.ts', code: 'import "/src/extra.css";' },
+      },
+    });
+    const red = [{ url: '/src/page.css', id: '/root/src/page.css', css: '.page{color:red}' }];
+
+    expect((await collector.collect([['/src/page.ts']])).assets).toEqual(red);
+    const transformCount = collector.transformCalls.length;
+
+    collector.edit('/src/other.ts', 'import "/src/page.css";');
+    expect((await collector.collect([['/src/page.ts']])).assets).toEqual(red);
+    expect(collector.transformCalls).toHaveLength(transformCount);
+
+    collector.edit('/src/page.css', 'const __vite__css = ".page{color:blue}"');
+    expect((await collector.collect([['/src/page.ts']])).assets).toEqual([
+      { url: '/src/page.css', id: '/root/src/page.css', css: '.page{color:blue}' },
+    ]);
+
+    collector.edit('/src/component.ts', 'import "/src/page.css"; import "/src/extra.css";');
+    expect((await collector.collect([['/src/page.ts']])).assets).toEqual([
+      { url: '/src/page.css', id: '/root/src/page.css', css: '.page{color:blue}' },
+      { url: '/src/extra.css', id: '/root/src/extra.css', css: '.extra{}' },
+    ]);
+  });
+
+  it('warns once and keeps collecting when a module has no readable served code', async () => {
+    const collector = createCollector({
+      modules: {
+        '/src/broken.ts': { id: '/root/src/broken.ts', code: 'import "/src/hidden.css" +;' },
+        '/src/page.ts': { id: '/root/src/page.ts', code: 'import "/src/page.css";' },
+        '/src/page.css': { id: '/root/src/page.css', code: 'const __vite__css = ".page{}"' },
+      },
+    });
+
+    const body = await collector.collect([['/src/broken.ts', '/src/page.ts']]);
+
+    expect(body.assets).toEqual([
+      { url: '/src/page.css', id: '/root/src/page.css', css: '.page{}' },
+    ]);
+    expect(collector.warnings).toEqual([
+      '[void] Missing ordered static import metadata for /src/broken.ts; skipping broad dev CSS traversal.',
+    ]);
+  });
+
   it('uses Svelte style transform CSS without appending inline', async () => {
     const styleUrl = '/src/page.svelte?svelte&type=style&lang.css';
     const collector = createCollector({
-      nodes: new Map([
-        ['/src/page.ts', { id: '/root/src/page.ts', url: '/src/page.ts' }],
-        [styleUrl, { id: `/root${styleUrl}`, url: styleUrl }],
-      ]),
-      transforms: {
-        [styleUrl]:
-          'const __vite__id = "/root/src/page.svelte?svelte&type=style&lang.css"\n' +
-          'const __vite__css = ".svelte-page{color:red}"',
-        [`${styleUrl}&inline=`]: 'export default function Component() {}',
+      modules: {
+        '/src/page.ts': { id: '/root/src/page.ts', code: `import "${styleUrl}";` },
+        [styleUrl]: {
+          id: `/root${styleUrl}`,
+          code:
+            'const __vite__id = "/root/src/page.svelte?svelte&type=style&lang.css"\n' +
+            'const __vite__css = ".svelte-page{color:red}"',
+        },
       },
-      resolve: async () => ({ id: `/root${styleUrl}` }),
+      transforms: { [`${styleUrl}&inline=`]: 'export default function Component() {}' },
     });
-
-    await collector.transform(
-      'import "./page.svelte?svelte&type=style&lang.css";',
-      '/root/src/page.ts',
-    );
 
     const body = await collector.collect([['/src/page.ts']]);
 
@@ -520,18 +643,15 @@ export default __vite__css;`;
 
   it('unwraps virtual /@id roots before transforming them', async () => {
     const collector = createCollector({
-      nodes: new Map([
-        [
-          '/@id/__x00__virtual:void-pages-client',
-          { id: '\0virtual:void-pages-client', url: '/@id/__x00__virtual:void-pages-client' },
-        ],
-        ['/src/page.css', { id: '/root/src/page.css', url: '/src/page.css' }],
-      ]),
+      modules: {
+        '/@id/__x00__virtual:void-pages-client': {
+          id: '\0virtual:void-pages-client',
+          code: 'import "/src/page.css";',
+        },
+        '/src/page.css': { id: '/root/src/page.css' },
+      },
       transforms: { '/src/page.css?inline=': 'export default ".page{}"' },
-      resolve: async () => ({ id: '/root/src/page.css' }),
     });
-
-    await collector.transform('import "./page.css";', '\0virtual:void-pages-client');
 
     const body = await collector.collect([['/@id/__x00__virtual:void-pages-client']]);
 
@@ -543,20 +663,17 @@ export default __vite__css;`;
 
   it('skips optimized deps and continues collecting route CSS', async () => {
     const collector = createCollector({
-      nodes: new Map([
-        ['/src/page.ts', { id: '/root/src/page.ts', url: '/src/page.ts' }],
-        ['/src/page.css', { id: '/root/src/page.css', url: '/src/page.css' }],
-      ]),
-      transforms: { '/src/page.css?inline=': 'export default ".page{}"' },
-      resolve: async (specifier) => {
-        if (specifier === './page.css') {
-          return { id: '/root/src/page.css' };
-        }
-        return { id: '/node_modules/.vite/deps/react.js?v=123' };
+      modules: {
+        '/src/page.ts': {
+          id: '/root/src/page.ts',
+          code:
+            'import __vite__cjsImport0_react from "/node_modules/.vite/deps/react.js?v=123";' +
+            'import "/src/page.css";',
+        },
+        '/src/page.css': { id: '/root/src/page.css' },
       },
+      transforms: { '/src/page.css?inline=': 'export default ".page{}"' },
     });
-
-    await collector.transform('import "react"; import "./page.css";', '/root/src/page.ts');
 
     const body = await collector.collect([['/src/page.ts']]);
 

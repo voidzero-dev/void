@@ -1,9 +1,9 @@
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { processCronFiresBatch } from './cron-fires-queue.ts';
 import type { CronFireMessage } from './cron-fires-queue.ts';
 import { processDeploymentBatch } from './deployment-execution.ts';
 import type { ApiEnv } from './env.ts';
 import { armFastMaintenance } from './fast-maintenance.ts';
+import { platformDisabled } from './platform-gate.ts';
 import { processUsageEventBatch } from './usage-queue.ts';
 
 type PlatformQueueProcessors = Readonly<{
@@ -43,8 +43,7 @@ export async function processPlatformQueue(
   const blocked =
     env.PLATFORM_TRAFFIC_STATE === 'staging' ||
     env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-    (env.PLATFORM_INSTALLATION_ID !== undefined &&
-      (await env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE);
+    (await platformDisabled(env));
   if (blocked) {
     // Cron invocations are time-bound actions rather than stored user data.
     // Running an old firing after a long disable would be more surprising and

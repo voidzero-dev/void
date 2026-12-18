@@ -1,6 +1,8 @@
+import { mapPool } from '@void/deploy-core/async';
 import { computeAssetStreamHashes } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
-import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import { getR2Object } from '../worker-upload.ts';
 
 export const APPROVED_ASSETS_OUT_OF_TIME =
@@ -9,14 +11,14 @@ export const APPROVED_ASSETS_OUT_OF_TIME =
 /**
  * Hashes every uploaded asset with BLAKE3 and compares it with the digest the
  * approved artifact declared. Returns false when any asset differs; throws when
- * one is missing, the manifest disagrees about its size, or `deadline` passes.
+ * one is missing, the manifest disagrees about its size, or `budget` runs out.
  */
 export async function verifyApprovedAssets(input: {
   readonly bucket: R2Bucket;
   readonly projectId: string;
   readonly manifest: Readonly<Record<string, AssetManifestEntry>>;
   readonly declaredSizeByHash: ReadonlyMap<string, number | null>;
-  readonly deadline: number | undefined;
+  readonly budget: InvocationBudget | undefined;
 }): Promise<boolean> {
   const pathsByHash = new Map<string, Array<string>>();
   for (const [path, entry] of Object.entries(input.manifest)) {
@@ -27,15 +29,11 @@ export async function verifyApprovedAssets(input: {
       pathsByHash.set(entry.hash, [path]);
     }
   }
-  const signal =
-    input.deadline === undefined
-      ? undefined
-      : AbortSignal.timeout(Math.max(0, input.deadline - Date.now()));
+  const signal = input.budget?.signal;
   let differs = false;
   try {
-    await uploadPool(
+    await mapPool(
       [...pathsByHash],
-      R2_CONCURRENCY,
       async ([hash, paths], _index, reads) => {
         if (differs) {
           return;
@@ -59,7 +57,7 @@ export async function verifyApprovedAssets(input: {
           differs = true;
         }
       },
-      signal,
+      { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
     );
   } catch (err) {
     // Only the deadline itself is out of time, not a failure that stopped the other reads.

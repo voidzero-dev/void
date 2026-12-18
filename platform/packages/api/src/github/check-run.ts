@@ -1,5 +1,6 @@
 import type { ApiEnv } from '../env.ts';
-import { GITHUB_API_BASE, GITHUB_API_VERSION, getInstallationToken } from './installation-token.ts';
+import { getInstallationToken } from './installation-token.ts';
+import { GITHUB_API_BASE, githubFailureLog, logGitHubRejection, requestGitHub } from './request.ts';
 
 /**
  * GitHub Check Run helper. Both functions are BEST-EFFORT and NEVER throw: a
@@ -74,52 +75,7 @@ export function preservedCheckRunConclusion(raw: unknown): CheckRunConclusion {
  */
 export const VOID_BUILD_CHECK_RUN_NAME = 'Void Build';
 
-// Same retry shape as `getBranchHeadComparisonStatus` (compare): up to 2 extra
-// attempts with a short fixed delay on transient 5xx/network/token-mint. A 4xx
-// is definitive and returns immediately.
-const CHECK_RUN_RETRY_ATTEMPTS = 2;
-const CHECK_RUN_RETRY_DELAY_MS = 250;
-
 type CheckRunCreateResponse = Readonly<{ id?: number | string }>;
-
-type FailureReason =
-  | 'token-mint-failed'
-  | 'network-error'
-  | 'http-4xx'
-  | 'http-5xx'
-  | 'text-rejected-retry'
-  | 'exhausted';
-
-function errInfo(err: unknown) {
-  if (err instanceof Error) {
-    return { name: err.name, message: err.message };
-  }
-  return { message: String(err) };
-}
-
-// area:'github' distinguishes from the deploy-pipeline logger (area:'deploy').
-// `phase` differentiates create vs complete.
-function logFailure(
-  phase: 'check-run-create' | 'check-run-complete',
-  reason: FailureReason,
-  fields: Record<string, unknown>,
-): void {
-  try {
-    console.warn(
-      JSON.stringify({
-        ts: Date.now(),
-        lvl: 'warn',
-        area: 'github',
-        phase,
-        reason,
-        msg: `${phase} failed: ${reason}`,
-        ...fields,
-      }),
-    );
-  } catch {
-    console.warn(`${phase} failed: ${reason}`);
-  }
-}
 
 /**
  * POST `/repos/{repoFullName}/check-runs` to create an `in_progress` check run.
@@ -157,85 +113,36 @@ export async function createCheckRun(
     output: { title: opts.title, summary: opts.summary },
   });
 
-  for (let attempt = 0; attempt <= CHECK_RUN_RETRY_ATTEMPTS; attempt++) {
-    let token: string;
-    try {
-      token = await getInstallationToken(env, installationId);
-    } catch (err) {
-      logFailure('check-run-create', 'token-mint-failed', {
-        installationId,
-        repoFullName,
-        headSha: opts.headSha,
-        externalId: opts.externalId,
-        attempt,
-        err: errInfo(err),
-      });
-      if (attempt < CHECK_RUN_RETRY_ATTEMPTS) {
-        await new Promise((r) => {
-          setTimeout(r, CHECK_RUN_RETRY_DELAY_MS);
-        });
-      }
-      continue;
-    }
-    try {
-      const res = await fetch(`${GITHUB_API_BASE}/repos/${repoFullName}/check-runs`, {
-        method: 'POST',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'User-Agent': 'void-api',
-          'X-GitHub-Api-Version': GITHUB_API_VERSION,
-        },
-        body,
-      });
-      if (res.ok) {
-        const data = (await res.json().catch(() => ({}))) as CheckRunCreateResponse;
-        if (data.id === undefined || data.id === null) {
-          // 2xx without a usable id — definitive (not worth retrying), but the
-          // run can't be tracked, so report null.
-          logFailure('check-run-create', 'http-4xx', {
-            installationId,
-            repoFullName,
-            externalId: opts.externalId,
-            attempt,
-            status: res.status,
-            body: 'missing id in response',
-          });
-          return null;
-        }
-        return String(data.id);
-      }
-      // Never retry the POST (not idempotent — see the function doc).
-      const errBody = (await res.text().catch(() => '<unreadable>')).slice(0, 500);
-      logFailure('check-run-create', res.status < 500 ? 'http-4xx' : 'http-5xx', {
-        installationId,
-        repoFullName,
-        externalId: opts.externalId,
-        attempt,
-        status: res.status,
-        statusText: res.statusText,
-        body: errBody,
-      });
-      return null;
-    } catch (err) {
-      logFailure('check-run-create', 'network-error', {
-        installationId,
-        repoFullName,
-        externalId: opts.externalId,
-        attempt,
-        err: errInfo(err),
-      });
-      return null;
-    }
-  }
-  logFailure('check-run-create', 'exhausted', {
+  const log = githubFailureLog('check-run-create', {
     installationId,
     repoFullName,
+    headSha: opts.headSha,
     externalId: opts.externalId,
-    attempts: CHECK_RUN_RETRY_ATTEMPTS + 1,
   });
-  return null;
+  return requestGitHub(
+    {
+      url: `${GITHUB_API_BASE}/repos/${repoFullName}/check-runs`,
+      method: 'POST',
+      body,
+      token: () => getInstallationToken(env, installationId),
+      log,
+      // Never retry the POST (not idempotent — see the function doc).
+      once: true,
+    },
+    async (res, attempt) => {
+      if (!res.ok) {
+        return logGitHubRejection(log, res, attempt);
+      }
+      const data = (await res.json().catch(() => ({}))) as CheckRunCreateResponse;
+      if (data.id === undefined || data.id === null) {
+        // 2xx without a usable id — definitive (not worth retrying), but the
+        // run can't be tracked, so report null.
+        log('http-4xx', { attempt, status: res.status, body: 'missing id in response' });
+        return null;
+      }
+      return String(data.id);
+    },
+  );
 }
 
 /**
@@ -266,124 +173,43 @@ export async function completeCheckRun(
     text?: string;
   },
 ): Promise<boolean> {
-  // Cleared by the one-shot 422 fallback below, which rebuilds `body` without
-  // `output.text`.
-  let includeText = Boolean(opts.text);
-  const makeBody = (): string =>
-    JSON.stringify({
-      status: 'completed',
-      conclusion: opts.conclusion,
-      ...(opts.detailsUrl ? { details_url: opts.detailsUrl } : {}),
-      output: {
-        title: opts.title,
-        summary: opts.summary,
-        ...(includeText ? { text: opts.text } : {}),
-      },
-    });
-  let body = makeBody();
-
-  for (let attempt = 0; attempt <= CHECK_RUN_RETRY_ATTEMPTS; attempt++) {
-    let token: string;
-    try {
-      token = await getInstallationToken(env, installationId);
-    } catch (err) {
-      logFailure('check-run-complete', 'token-mint-failed', {
-        installationId,
-        repoFullName,
-        checkRunId,
-        conclusion: opts.conclusion,
-        attempt,
-        err: errInfo(err),
-      });
-      if (attempt < CHECK_RUN_RETRY_ATTEMPTS) {
-        await new Promise((r) => {
-          setTimeout(r, CHECK_RUN_RETRY_DELAY_MS);
-        });
-      }
-      continue;
-    }
-    try {
-      const res = await fetch(
-        `${GITHUB_API_BASE}/repos/${repoFullName}/check-runs/${encodeURIComponent(checkRunId)}`,
-        {
-          method: 'PATCH',
-          headers: {
-            Accept: 'application/vnd.github+json',
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            'User-Agent': 'void-api',
-            'X-GitHub-Api-Version': GITHUB_API_VERSION,
-          },
-          body,
-        },
-      );
-      if (res.ok) {
-        return true;
-      }
-      const errBody = (await res.text().catch(() => '<unreadable>')).slice(0, 500);
-      if (res.status < 500) {
-        if (res.status === 422 && includeText) {
-          // `includeText` gates this to a single fire, and `attempt` is rewound
-          // so the fallback body gets a full attempt even when the 422 landed
-          // on the last one.
-          logFailure('check-run-complete', 'text-rejected-retry', {
-            installationId,
-            repoFullName,
-            checkRunId,
-            conclusion: opts.conclusion,
-            attempt,
-            status: res.status,
-            statusText: res.statusText,
-            body: errBody,
-          });
-          includeText = false;
-          body = makeBody();
-          attempt -= 1;
-          continue;
-        }
-        logFailure('check-run-complete', 'http-4xx', {
-          installationId,
-          repoFullName,
-          checkRunId,
-          conclusion: opts.conclusion,
-          attempt,
-          status: res.status,
-          statusText: res.statusText,
-          body: errBody,
-        });
-        return false;
-      }
-      logFailure('check-run-complete', 'http-5xx', {
-        installationId,
-        repoFullName,
-        checkRunId,
-        conclusion: opts.conclusion,
-        attempt,
-        status: res.status,
-        body: errBody,
-      });
-    } catch (err) {
-      logFailure('check-run-complete', 'network-error', {
-        installationId,
-        repoFullName,
-        checkRunId,
-        conclusion: opts.conclusion,
-        attempt,
-        err: errInfo(err),
-      });
-    }
-    if (attempt < CHECK_RUN_RETRY_ATTEMPTS) {
-      await new Promise((r) => {
-        setTimeout(r, CHECK_RUN_RETRY_DELAY_MS);
-      });
-    }
-  }
-  logFailure('check-run-complete', 'exhausted', {
+  const log = githubFailureLog('check-run-complete', {
     installationId,
     repoFullName,
     checkRunId,
     conclusion: opts.conclusion,
-    attempts: CHECK_RUN_RETRY_ATTEMPTS + 1,
   });
-  return false;
+  const patch = (text: string | undefined) =>
+    requestGitHub(
+      {
+        url: `${GITHUB_API_BASE}/repos/${repoFullName}/check-runs/${encodeURIComponent(checkRunId)}`,
+        method: 'PATCH',
+        body: JSON.stringify({
+          status: 'completed',
+          conclusion: opts.conclusion,
+          ...(opts.detailsUrl ? { details_url: opts.detailsUrl } : {}),
+          output: { title: opts.title, summary: opts.summary, ...(text ? { text } : {}) },
+        }),
+        token: () => getInstallationToken(env, installationId),
+        log,
+      },
+      async (res, attempt) => {
+        if (res.ok) {
+          return true;
+        }
+        if (res.status === 422 && text) {
+          await logGitHubRejection(log, res, attempt, 'text-rejected-retry');
+          return 'text-rejected';
+        }
+        await logGitHubRejection(log, res, attempt);
+        return false;
+      },
+    );
+  const sent = await patch(opts.text);
+  if (sent !== 'text-rejected') {
+    return sent ?? false;
+  }
+  // The text-less fallback gets its own attempts and follows the normal
+  // handling if it also fails.
+  return (await patch(undefined)) === true;
 }

@@ -1,3 +1,4 @@
+import { retry } from '@void/deploy-core/async';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import { and, eq, or, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -164,21 +165,17 @@ export async function runDeploymentPipeline(input: {
         terminalEvent = event;
         return;
       }
-      persistedEvents = persistedEvents.then(async () => {
-        // Intermediate progress is best effort. Retry a transient database
-        // failure once, but never let it poison later events or prevent the
-        // authoritative terminal result from being committed after execution.
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            await appendDeploymentEvent(context.get('db'), preDeployment.id, cutoverOwnerId, event);
-            return;
-          } catch (error) {
-            if (attempt === 1) {
-              logger.warn('progress', 'persist_failed', { event: event.event, err: String(error) });
-            }
-          }
-        }
-      });
+      // Intermediate progress is best effort. Retry a transient database
+      // failure once, but never let it poison later events or prevent the
+      // authoritative terminal result from being committed after execution.
+      persistedEvents = persistedEvents.then(() =>
+        retry(
+          () => appendDeploymentEvent(context.get('db'), preDeployment.id, cutoverOwnerId, event),
+          { delays: [0], retryOn: () => true },
+        ).catch((error: unknown) => {
+          logger.warn('progress', 'persist_failed', { event: event.event, err: String(error) });
+        }),
+      );
       return;
     }
     logger.info('emit', 'ndjson_event', event);
@@ -660,7 +657,7 @@ export async function runDeploymentPipeline(input: {
           projectId,
           manifest: incomingAssetManifest,
           declaredSizeByHash,
-          deadline: execution?.deadline,
+          budget: execution?.budget.uploads,
         });
         if (!verified) {
           emit({
@@ -885,7 +882,7 @@ export async function runDeploymentPipeline(input: {
           // serving manifest under `manifest:{deploymentId}` and the
           // routing entry under `project.slug`.
           return await publishStaticDeployment({
-            deadline: execution?.deadline,
+            budget: execution?.budget.uploads,
             get currentStep() {
               return currentStep;
             },
@@ -1016,7 +1013,7 @@ export async function runDeploymentPipeline(input: {
           set workerUploaded(value: boolean) {
             workerUploaded = value;
           },
-          deadline: execution?.deadline,
+          budget: execution?.budget.uploads,
         });
         const workerBindings = uploadDeploymentWorkerResult.workerBindings;
         const assetConfig = uploadDeploymentWorkerResult.assetConfig;
@@ -1047,7 +1044,7 @@ export async function runDeploymentPipeline(input: {
           workerName,
           actor,
           planLimits,
-          deadline: execution?.deadline,
+          budget: execution?.budget.uploads,
         });
         const migrationsApplied = migrateDeploymentWorkerResult.migrationsApplied;
 
@@ -1136,7 +1133,7 @@ export async function runDeploymentPipeline(input: {
           originalSources,
           migrationsApplied,
           finishOrphanSweep,
-          deadline: execution?.deadline,
+          budget: execution?.budget,
         });
       } catch (err) {
         return await recoverFailedDeployment({
@@ -1177,7 +1174,7 @@ export async function runDeploymentPipeline(input: {
           owner,
           securityScanModules: workerFiles,
           securityScanOriginalSources: originalSources,
-          runDeadline: execution?.deadline,
+          cutover: execution?.budget.cutover,
         });
       }
     } catch (err) {

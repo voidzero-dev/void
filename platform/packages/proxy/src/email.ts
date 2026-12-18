@@ -1,4 +1,5 @@
 import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
+import { BodyTooLarge, deadline, readBytes, within } from '@void/deploy-core/async';
 import { EmailMessage } from 'cloudflare:email';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -956,38 +957,15 @@ export async function requestSendRaw(
   },
   deadlineMs = EMAIL_PROVIDER_DEADLINE_MS,
 ): Promise<SendRawHttpResponse> {
-  const controller = new AbortController();
-  const deadline = Date.now() + Math.min(EMAIL_PROVIDER_DEADLINE_MS, deadlineMs);
+  using signal = deadline(Math.min(EMAIL_PROVIDER_DEADLINE_MS, deadlineMs), {
+    reason: () => new Error('email sending request timed out'),
+  });
   const requestBody = JSON.stringify({
     from: input.from,
     recipients: input.recipients,
     mime_message: input.mimeMessage,
   });
-  const beforeDeadline = async <T>(run: () => Promise<T>): Promise<T> => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      controller.abort();
-      throw new Error('email sending request timed out');
-    }
-    const promise = run();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error('email sending request timed out'));
-          }, remaining);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-    }
-  };
-  const response = await beforeDeadline(() =>
+  const response = await within(signal, (signal) =>
     fetch(
       `https://api.cloudflare.com/client/v4/accounts/${input.accountId}/email/sending/send_raw`,
       {
@@ -998,7 +976,7 @@ export async function requestSendRaw(
           'content-type': 'application/json',
         },
         body: requestBody,
-        signal: controller.signal,
+        signal,
       },
     ),
   );
@@ -1014,41 +992,27 @@ export async function requestSendRaw(
     void response.body?.cancel().catch(() => {});
     throw new Error('email sending API response too large');
   }
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
-  if (!reader) {
+  if (!response.body) {
     throw new Error('email sending API response unreadable');
   }
-  const bytes = new Uint8Array(MAX_SEND_RAW_RESPONSE_BYTES);
-  let size = 0;
+  let bytes: Uint8Array;
   try {
-    for (;;) {
-      const chunk = await beforeDeadline(() => reader.read());
-      if (chunk.done) {
-        break;
-      }
-      if (size + chunk.value.byteLength > bytes.byteLength) {
-        throw new Error('email sending API response too large');
-      }
-      bytes.set(chunk.value, size);
-      size += chunk.value.byteLength;
+    bytes = await readBytes(response.body, { limit: MAX_SEND_RAW_RESPONSE_BYTES, signal });
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      throw new Error('email sending API response too large', { cause: error });
     }
-    if (declared !== null && size !== Number(declared)) {
-      throw new Error('email sending API response length mismatch');
-    }
-    return {
-      ok: true,
-      data: JSON.parse(
-        new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes.subarray(0, size)),
-      ) as unknown,
-    };
-  } finally {
-    void reader.cancel().catch(() => {});
-    try {
-      reader.releaseLock();
-    } catch {
-      // A timed-out read may still be settling after cancellation.
-    }
+    throw error;
   }
+  if (declared !== null && bytes.byteLength !== Number(declared)) {
+    throw new Error('email sending API response length mismatch');
+  }
+  return {
+    ok: true,
+    data: JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes),
+    ) as unknown,
+  };
 }
 
 /** Read one required send_raw address list without discarding schema violations. */

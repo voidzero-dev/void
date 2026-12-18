@@ -1,13 +1,16 @@
+import { mapPool } from '@void/deploy-core/async';
 import { and, eq, getTableColumns, lte, ne, notExists, or, sql } from 'drizzle-orm';
 import { paginatedR2Delete } from './assets.ts';
 import { activeOAuthApproval } from './auth/oauth.ts';
-import { R2_CONCURRENCY } from './concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import { createDb } from './db.ts';
 import type { Db, DbOrTx } from './db.ts';
 import { WORKER_UPLOAD_MAX_AGE_MS } from './deploy/shared.ts';
 import type { WorkerUploadModule } from './deploy/shared.ts';
 import type { DeploymentInput, DeploymentOperation } from './deployment-operation-types.ts';
 import type { ApiEnv } from './env.ts';
+import { InvocationBudget } from './invocation-budget.ts';
+import type { DeploymentRunBudget } from './invocation-budget.ts';
 import {
   deploymentOperations,
   projectDeployCredentials,
@@ -41,6 +44,13 @@ export const DEPLOYMENT_COMPENSATION_RESERVE_MS = 5 * 60 * 1000;
 // failure there leaves compensation that long to restore routing, queues and
 // cron and then move the hosts back. The last 90 seconds are slack.
 export const DEPLOYMENT_CUTOVER_MS = 210 * 1000;
+
+/** The budget of a queued run whose invocation starts now. */
+export function deploymentRunBudget(): DeploymentRunBudget {
+  const uploadsMs = DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS;
+  const cutover = new InvocationBudget(uploadsMs + DEPLOYMENT_CUTOVER_MS);
+  return { uploads: cutover.share(uploadsMs), cutover };
+}
 const MAX_PROGRESS_EVENTS = 1000;
 
 export async function installationDeploymentAdmissionClosed(
@@ -215,31 +225,13 @@ export async function prepareDeploymentInput(
     }
     // The request has not answered yet, so upload the Blobs themselves in
     // parallel. Workers let at most six R2 calls wait for a response at once
-    // (R2_CONCURRENCY); a larger pool would only queue inside the runtime.
+    // (R2_CALLS_AWAITING_HEADERS); a larger pool would only queue inside the runtime.
     // After the first failure no new put starts, and every started put
     // settles before cleanup so none lands under the prefix after it was
     // deleted.
-    let next = 0;
-    let failed = false;
-    const workers = await Promise.allSettled(
-      Array.from({ length: Math.min(R2_CONCURRENCY, files.length) }, async () => {
-        while (!failed && next < files.length) {
-          const index = next++;
-          try {
-            await r2.put(modules[index].key, files[index].content);
-          } catch (error) {
-            failed = true;
-            throw error;
-          }
-        }
-      }),
-    );
-    const rejected = workers.find(
-      (result): result is PromiseRejectedResult => result.status === 'rejected',
-    );
-    if (rejected) {
-      throw rejected.reason;
-    }
+    await mapPool(files, (file, index) => r2.put(modules[index].key, file.content), {
+      concurrency: R2_CALLS_AWAITING_HEADERS,
+    });
     input.modules = modules;
     const digest = await deploymentInputDigest(input);
     await writeDeploymentInputReceipt(r2, prefix, options.appType, files.length);
@@ -609,7 +601,7 @@ export async function processDeploymentBatch(
   batch: MessageBatch<unknown>,
   env: ApiEnv['Bindings'],
 ): Promise<void> {
-  const uploadDeadline = Date.now() + DEPLOYMENT_INVOCATION_MS - DEPLOYMENT_COMPENSATION_RESERVE_MS;
+  const budget = deploymentRunBudget();
   const db = createDb(env.HYPERDRIVE.connectionString);
   for (const message of batch.messages) {
     const body = message.body as { deploymentId?: unknown } | null;
@@ -642,7 +634,7 @@ export async function processDeploymentBatch(
     try {
       if (operation.status === 'recovering' || operation.status === 'cleaning') {
         const { settleExpiredDeployment } = await import('./deployment-recovery.ts');
-        const result = await settleExpiredDeployment(env, db, id, uploadDeadline);
+        const result = await settleExpiredDeployment(env, db, id, budget);
         if (!result.terminal || !result.event) {
           await db
             .update(deploymentOperations)
@@ -663,7 +655,7 @@ export async function processDeploymentBatch(
         );
       } else {
         const { executeQueuedDeployment } = await import('./routes/deploy.ts');
-        await executeQueuedDeployment(env, db, operation, uploadDeadline);
+        await executeQueuedDeployment(env, db, operation, budget);
       }
       const latest = await getDeploymentOperation(db, id);
       if (latest?.status !== 'terminal') {

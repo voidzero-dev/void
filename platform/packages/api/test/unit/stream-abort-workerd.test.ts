@@ -17,7 +17,8 @@ describe('reads stopped by a signal in workerd', () => {
       join(temporary, 'worker.ts'),
       `
 import { verifyApprovedAssets } from ${JSON.stringify(join(src, 'deploy/approved-assets.ts'))};
-import { readStreamBytes } from ${JSON.stringify(join(src, 'worker-upload.ts'))};
+import { InvocationBudget } from ${JSON.stringify(join(src, 'invocation-budget.ts'))};
+import { readR2Bytes } from ${JSON.stringify(join(src, 'worker-upload.ts'))};
 
 /** Runs read on a two-byte body whose second byte is held until the read settles. */
 async function settled(read) {
@@ -44,10 +45,14 @@ export default {
         projectId: 'project',
         manifest: { '/a.txt': { hash: 'hash', size: 2 } },
         declaredSizeByHash: new Map([['hash', 2]]),
-        deadline: Date.now() + 30,
+        budget: new InvocationBudget(30),
       })));
     }
-    return Response.json(await settled((body) => readStreamBytes(body, AbortSignal.timeout(30))));
+    return Response.json(
+      await settled((body) =>
+        readR2Bytes({ get: async () => ({ size: 2, body }) }, 'module', AbortSignal.timeout(30)),
+      ),
+    );
   },
 };
 `,
@@ -91,7 +96,7 @@ export default {
     });
   });
 
-  it('stops a security input read at its signal while a body holds its next byte', async () => {
+  it('stops an R2 object read at its signal while a body holds its next byte', async () => {
     expect(await (await runtime.dispatchFetch('http://localhost/read-bytes')).json()).toEqual({
       outcome: 'The operation was aborted due to timeout',
       fast: true,

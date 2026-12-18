@@ -1,4 +1,7 @@
 import { isRecord } from '@void/deploy-core';
+import { BodyTooLarge, deadline, readBytes } from '@void/deploy-core/async';
+
+const INTERNAL_BODY_DEADLINE_MS = 5000;
 
 export class EmailInternalBodyError extends Error {
   constructor(
@@ -14,54 +17,21 @@ export async function readBoundedInternalJson(
   request: Request,
   maxBytes: number,
 ): Promise<Record<string, unknown>> {
-  const length = Number(request.headers.get('content-length'));
-  if (Number.isFinite(length) && length > maxBytes) {
-    throw new EmailInternalBodyError(413, 'body too large');
-  }
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = request.body?.getReader();
-  if (!reader) {
-    throw new EmailInternalBodyError(400, 'invalid body');
-  }
-  const chunks: Array<Uint8Array> = [];
-  let size = 0,
-    timedOut = false;
-  const deadline = setTimeout(() => {
-    timedOut = true;
-    void reader.cancel().catch(() => {});
-  }, 5000);
+  let bytes: Uint8Array;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (timedOut) {
-        throw new EmailInternalBodyError(408, 'body timed out');
-      }
-      if (done) {
-        break;
-      }
-      size += value.byteLength;
-      if (size > maxBytes) {
-        await reader.cancel();
-        throw new EmailInternalBodyError(413, 'body too large');
-      }
-      chunks.push(value);
-    }
+    using signal = deadline(INTERNAL_BODY_DEADLINE_MS, {
+      reason: () => new EmailInternalBodyError(408, 'body timed out'),
+    });
+    bytes = await readBytes(request, { limit: maxBytes, signal });
   } catch (error) {
-    if (timedOut) {
-      throw new EmailInternalBodyError(408, 'body timed out');
+    if (error instanceof BodyTooLarge) {
+      throw new EmailInternalBodyError(413, 'body too large');
     }
     throw error;
-  } finally {
-    clearTimeout(deadline);
-    reader.releaseLock();
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
   }
   let body: unknown;
   try {
+    // A missing body reads as empty, which is not JSON.
     body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     throw new EmailInternalBodyError(400, 'invalid body');

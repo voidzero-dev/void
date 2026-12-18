@@ -1,9 +1,12 @@
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 
 /**
- * What Void knows about the request an auth instance is created for: the
- * request itself and whether the app runs on Void's dev server. Better Auth
- * calls such as `auth.api.getSession({ headers })` carry neither.
+ * What Void knows about the request being handled: the request itself and
+ * whether the app runs on Void's dev server. Better Auth calls such as
+ * `auth.api.getSession({ headers })` carry neither.
+ *
+ * One auth instance serves many requests, so `request` is the one handled when
+ * it is read: read it in a hook, not when the plugin is created.
  */
 export type VoidAuthRequest = {
   request: Request;
@@ -20,7 +23,7 @@ type RequestBoundPlugin = BetterAuthPlugin & {
 
 /**
  * Marks a plugin that needs the current request: Void replaces it with
- * `bind(request)` for each auth instance it creates. `plugin` is what runs
+ * `bind(request)` in each auth instance it creates. `plugin` is what runs
  * anywhere else, so it should make no assumptions about the request.
  */
 export function withVoidAuthRequest(

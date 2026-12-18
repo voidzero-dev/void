@@ -1,3 +1,4 @@
+import { mapPool } from '@void/deploy-core/async';
 /**
  * The per-project content-addressed Worker module store (design doc 0097).
  *
@@ -9,7 +10,7 @@
  */
 import { and, eq, inArray, notInArray, or, sql } from 'drizzle-orm';
 import { PENDING_UPLOAD_PROTECTION_SECONDS, paginatedR2Delete } from './assets.ts';
-import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import type { Db, Tx } from './db.ts';
 import { TERMINAL_DEPLOYMENT_STATUSES } from './db/deployments.ts';
 import { deploymentOperations, deployments, projects } from './schema.ts';
@@ -192,7 +193,7 @@ export async function findStoredWorkerModules(
   const prefix = workerModulePrefix(projectId);
   const wanted = [...new Set(hashes)].sort();
   const wantedSet = new Set(wanted);
-  const runCount = Math.min(R2_CONCURRENCY, wanted.length);
+  const runCount = Math.min(R2_CALLS_AWAITING_HEADERS, wanted.length);
   const runs = Array.from({ length: runCount }, (_, run) =>
     wanted.slice(
       Math.floor((run * wanted.length) / runCount),
@@ -202,39 +203,45 @@ export async function findStoredWorkerModules(
   const stored = new Map<string, StoredWorkerModule>();
   const startedAt = Date.now();
   let calls = 0;
-  await uploadPool(runs, R2_CONCURRENCY, async (run) => {
-    let next = 0;
-    let cursor: string | undefined;
-    while (next < run.length) {
-      calls++;
-      // Keys are hashes, so dropping the last character of one sorts just before it.
-      const page = await r2.list(
-        cursor ? { prefix, cursor } : { prefix, startAfter: `${prefix}${run[next].slice(0, -1)}` },
-      );
-      for (const object of page.objects) {
-        const hash = workerModuleKeyHash(projectId, object.key);
-        if (hash && wantedSet.has(hash)) {
-          stored.set(hash, {
-            key: object.key,
-            size: object.size,
-            etag: object.etag,
-            uploaded: object.uploaded,
-          });
+  await mapPool(
+    runs,
+    async (run) => {
+      let next = 0;
+      let cursor: string | undefined;
+      while (next < run.length) {
+        calls++;
+        // Keys are hashes, so dropping the last character of one sorts just before it.
+        const page = await r2.list(
+          cursor
+            ? { prefix, cursor }
+            : { prefix, startAfter: `${prefix}${run[next].slice(0, -1)}` },
+        );
+        for (const object of page.objects) {
+          const hash = workerModuleKeyHash(projectId, object.key);
+          if (hash && wantedSet.has(hash)) {
+            stored.set(hash, {
+              key: object.key,
+              size: object.size,
+              etag: object.etag,
+              uploaded: object.uploaded,
+            });
+          }
         }
+        if (!page.truncated) {
+          return;
+        }
+        const settled = next;
+        const last = page.objects.at(-1)?.key;
+        while (last !== undefined && next < run.length && `${prefix}${run[next]}` <= last) {
+          next++;
+        }
+        // A page R2 cut short can settle nothing; starting at the same hash again
+        // would return it again, so follow its cursor instead.
+        cursor = next === settled ? page.cursor : undefined;
       }
-      if (!page.truncated) {
-        return;
-      }
-      const settled = next;
-      const last = page.objects.at(-1)?.key;
-      while (last !== undefined && next < run.length && `${prefix}${run[next]}` <= last) {
-        next++;
-      }
-      // A page R2 cut short can settle nothing; starting at the same hash again
-      // would return it again, so follow its cursor instead.
-      cursor = next === settled ? page.cursor : undefined;
-    }
-  });
+    },
+    { concurrency: R2_CALLS_AWAITING_HEADERS },
+  );
   console.info('[worker-modules] store searched', {
     projectId,
     purpose,
@@ -384,16 +391,20 @@ export async function collectWorkerModules(
     // Read the indexes a few at a time: the project lock is held until this returns.
     const referenced = new Set<string>();
     const unreadable: Array<string> = [];
-    await uploadPool(referencing, R2_CONCURRENCY, async ({ id }) => {
-      const index = await readWorkerModuleIndex(r2, projectId, id);
-      if (index === null) {
-        unreadable.push(id);
-        return;
-      }
-      for (const hash of index.modules) {
-        referenced.add(hash);
-      }
-    });
+    await mapPool(
+      referencing,
+      async ({ id }) => {
+        const index = await readWorkerModuleIndex(r2, projectId, id);
+        if (index === null) {
+          unreadable.push(id);
+          return;
+        }
+        for (const hash of index.modules) {
+          referenced.add(hash);
+        }
+      },
+      { concurrency: R2_CALLS_AWAITING_HEADERS },
+    );
     if (unreadable.length > 0) {
       return skip(`module index unreadable for ${unreadable.sort().join(', ')}`);
     }

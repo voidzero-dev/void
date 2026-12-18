@@ -23,8 +23,8 @@ import {
   TERMINAL_DEPLOYMENT_STATUSES,
 } from '../db.ts';
 import type { Db } from '../db.ts';
-import { DEPLOYMENT_CUTOVER_MS } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
+import { InvocationBudget } from '../invocation-budget.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { requireProjectCapability } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
@@ -527,21 +527,18 @@ export type SandboxDrainDeploymentSettlement = Readonly<{
 const ROLLBACK_LEASE_STALE_MS = 30 * 60 * 1000;
 
 /**
- * When host moves that restore a deployment under a claim must end: before
+ * The time host moves that restore a deployment under a claim may take: until
  * the claim taken at `claimedAt` looks abandoned after `staleMs`, and in a
- * queued run, at its cutover deadline, `DEPLOYMENT_CUTOVER_MS` past the run's
- * upload deadline `runDeadline`. The invocation's last 90 seconds are left
- * for the locked finish.
+ * queued run, no longer than its `cutover` budget. The invocation's last 90
+ * seconds are left for the locked finish.
  */
-export function hostRestoreDeadline(
-  claimedAt: number,
-  runDeadline: number | undefined,
+export function hostRestoreBudget(
+  cutover: InvocationBudget | undefined,
+  claimedAt = Date.now(),
   staleMs = CUTOVER_RECOVERY_STALE_MS,
-): number {
-  const claimEnds = claimedAt + staleMs;
-  return runDeadline === undefined
-    ? claimEnds
-    : Math.min(claimEnds, runDeadline + DEPLOYMENT_CUTOVER_MS);
+): InvocationBudget {
+  const claimLeftMs = claimedAt + staleMs - Date.now();
+  return cutover ? cutover.share(claimLeftMs) : new InvocationBudget(claimLeftMs);
 }
 
 /** What a drain claimed under the lock, to restore outside it. */
@@ -573,13 +570,13 @@ type SandboxDrainClaim = Readonly<{
  * refreshing its compensation, a lease by adopting it. Durable Object hosts
  * then move back outside the lock, and a second locked transaction restores
  * every other surface to PostgreSQL's committed active deployment.
- * `runDeadline` is the upload deadline of the queued run doing this.
+ * `cutover` is the host move budget of the queued run doing this.
  */
 export async function settleDeploymentForSandboxDrain(
   env: ApiEnv['Bindings'],
   db: Db,
   deploymentId: string,
-  options: { expiredInvocation?: boolean; reason?: string; runDeadline?: number } = {},
+  options: { expiredInvocation?: boolean; reason?: string; cutover?: InvocationBudget } = {},
 ): Promise<SandboxDrainDeploymentSettlement> {
   const reason = options.reason ?? 'legacy managed Sandbox drain';
   const initial = await getDeployment(db, deploymentId);
@@ -857,13 +854,13 @@ export async function settleDeploymentForSandboxDrain(
   if ('state' in claimed) {
     settlement = claimed;
   } else {
-    const deadline = hostRestoreDeadline(claimed.claimedAt, options.runDeadline, claimed.staleMs);
+    const budget = hostRestoreBudget(options.cutover, claimed.claimedAt, claimed.staleMs);
     try {
       settlement = await finishAfterHostMoves(
         async () => {
           try {
             await moveDurableObjectHosts(env, db, claimed.projectId, claimed.committed, {
-              deadline,
+              budget,
               owns: claimed.owns,
             });
           } catch (error) {
@@ -882,7 +879,7 @@ export async function settleDeploymentForSandboxDrain(
             );
             return claimed.finish(tx, lastAttempt);
           }),
-        { deploymentId, deadline },
+        { deploymentId, budget },
       );
     } finally {
       // Every move has settled. However the restore ended, a later recovery or
