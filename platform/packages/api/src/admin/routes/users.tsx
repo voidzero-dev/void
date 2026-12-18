@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { deleteCookie } from 'hono/cookie';
+import { clearSessionCookie } from '../../auth/cookies.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import {
@@ -29,7 +29,7 @@ app.post('/:id/role', async (context) => {
     async () => {
       await changeOperatorUserRole(context, userId, role);
       if (context.get('user').id === userId && role === 'user') {
-        deleteCookie(context, 'admin_token', { path: '/' });
+        clearSessionCookie(context, 'admin_token');
         return { response: context.redirect('/', 303), succeeded: true };
       }
       return { response: context.redirect(`/admin/users/${userId}`, 303), succeeded: true };

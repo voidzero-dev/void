@@ -82,7 +82,8 @@ describe('maxProjects', () => {
     const refused = await createProjectAs(user.jwt, 'third-project');
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({
-      error:
+      error: 'project_limit_reached',
+      message:
         'Your plan allows 2 projects. Delete one, or ask a platform administrator for a plan with a higher limit.',
     });
     expect(await env.db.select().from(projects).where(eq(projects.slug, 'third-project'))).toEqual(

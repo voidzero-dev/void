@@ -9,7 +9,11 @@ import {
   inventoryUnmanagedPlatformWorkerTraffic,
   mergePlatformWorkerTrafficConfig,
 } from './platform-installer-resources.ts';
-import { platformWorkerSecretPayload } from './platform-installer-secrets.ts';
+import {
+  platformWorkerSecretPayload,
+  platformWorkerSecretPolicy,
+  PROXY_PLATFORM_KEY_STEP,
+} from './platform-installer-secrets.ts';
 import type {
   InstallationCheckpointWriter,
   InstallerClient,
@@ -378,7 +382,7 @@ export async function uploadInstallationWorkers(input: {
       workerStepStarted = performance.now();
     };
     const action = platformWorkerAction(workerActions, key);
-    const workerSecrets = platformWorkerSecretPayload(
+    const workerSecrets = await platformWorkerSecretPayload(
       key,
       workerDeploymentSecrets,
       plan.account.id,
@@ -433,6 +437,7 @@ export async function uploadInstallationWorkers(input: {
             ? { replaceOutsideChanges: true }
             : {}),
           runner: parallelWorkerUploads ? runAlongsideUploads : runPinnedPlatformWrangler,
+          secretPolicy: platformWorkerSecretPolicy(key, workerDeploymentSecrets, plan),
           workerExisted: action.action !== 'create',
         });
     markWorkerStep('deploy');
@@ -440,11 +445,20 @@ export async function uploadInstallationWorkers(input: {
       workerRollbacks.push(rollback);
     }
     await checkpointWorkerManifest(async () => {
-      const recorded = recordResource(state.manifest, action, action.name, 'created', now());
+      let recorded = recordResource(state.manifest, action, action.name, 'created', now());
+      // The proxy now holds its derived keys, so later upgrades need the root only to replace them.
+      if (key === 'proxy') {
+        recorded = recordInstallationStep(
+          recorded,
+          { completedAt: now(), key: PROXY_PLATFORM_KEY_STEP, resultHash: 'completed' },
+          now(),
+        );
+      }
       if (
         rollback ||
         dependencies.deployWorker ||
-        JSON.stringify(recorded.resources) !== JSON.stringify(state.manifest.resources)
+        JSON.stringify(recorded.resources) !== JSON.stringify(state.manifest.resources) ||
+        recorded.steps.length !== state.manifest.steps.length
       ) {
         await writeManifest(recorded);
       }

@@ -62,7 +62,12 @@ export type Env = Readonly<{
   /** The requests dataset, where Browser Run time is reported for usage pages. */
   ANALYTICS?: AnalyticsEngineDataset;
   AI_GATEWAY_ID?: string;
-  JWT_SECRET: string;
+  /**
+   * The installation's proxy keyring (`ProxyKeyring.serialize`): the tenant token,
+   * proxy-internal and AI usage keys. The proxy never holds the root key; it asks
+   * the API to authorize every bearer.
+   */
+  PLATFORM_PROXY_KEY: string;
   EMAIL_SIGNING_SECRET: string;
   ROUTING: KVNamespace;
 
@@ -85,15 +90,6 @@ export type Env = Readonly<{
    * `readSenderDomain` in `email.ts`.
    */
   EMAIL_SENDER_DOMAIN: string;
-}>;
-
-export type JwtPayload = Readonly<{
-  sub: string;
-  aud: 'api' | 'prerender';
-  exp: number;
-  project?: string;
-  build?: string;
-  credential?: string;
 }>;
 
 export type ProxyEnv = Readonly<{

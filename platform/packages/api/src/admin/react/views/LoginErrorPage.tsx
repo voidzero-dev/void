@@ -25,9 +25,11 @@ export function LoginErrorPage({
           {detail}
         </p>
       ))}
-      <a className="void-auth-button void-auth-button-primary" href="/admin/logout">
-        Start a new sign-in
-      </a>
+      <form method="post" action="/admin/logout">
+        <button className="void-auth-button void-auth-button-primary" type="submit">
+          Start a new sign-in
+        </button>
+      </form>
     </AuthPage>
   );
 }

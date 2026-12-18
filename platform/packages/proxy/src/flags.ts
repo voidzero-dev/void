@@ -30,13 +30,7 @@ flags.post('/evaluate', async (context) => {
   }
 
   try {
-    const appId = await resolveResource(
-      env.API,
-      env.JWT_SECRET,
-      context.get('projectId'),
-      'flagship',
-      FLAGS_BINDING,
-    );
+    const appId = await resolveResource(env, context.get('projectId'), 'flagship', FLAGS_BINDING);
     if (appId === null) {
       return fallback('FLAG_NOT_FOUND');
     }

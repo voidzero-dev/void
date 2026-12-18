@@ -10,7 +10,7 @@ import {
 import { isCI } from 'ci-info';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { getToken, openBrowser } from './auth.ts';
-import { PlatformApiError, PlatformClient } from './client.ts';
+import { PlatformApiError, PlatformClient, hasPlatformErrorCode } from './client.ts';
 import { confirm, isCancel } from './interactive-prompts.ts';
 import { cleanBlock, cleanLine } from './output.ts';
 import type { ProjectSecurityArgs } from './project-security-args.ts';
@@ -727,9 +727,12 @@ function noticeOf(error: unknown): { version: number; notice: Array<string> } | 
   if (!(error instanceof PlatformApiError) || error.status !== 422) {
     return null;
   }
+  if (error.code !== 'provider_notice_not_accepted') {
+    return null;
+  }
   try {
-    const body = JSON.parse(error.body) as { error?: unknown; version?: unknown; notice?: unknown };
-    if (body.error !== 'provider notice not accepted' || typeof body.version !== 'number') {
+    const body = JSON.parse(error.body) as { version?: unknown; notice?: unknown };
+    if (typeof body.version !== 'number') {
       return null;
     }
     const notice = Array.isArray(body.notice)
@@ -742,15 +745,7 @@ function noticeOf(error: unknown): { version: number; notice: Array<string> } | 
 }
 
 function isModelNotAllowed(error: unknown): error is PlatformApiError {
-  if (!(error instanceof PlatformApiError)) {
-    return false;
-  }
-  try {
-    const body = JSON.parse(error.body) as { error?: unknown };
-    return body.error === SECURITY_ERRORS.modelNotAllowed.code;
-  } catch {
-    return false;
-  }
+  return hasPlatformErrorCode(error, SECURITY_ERRORS.modelNotAllowed.code);
 }
 
 function severityChangeLine(

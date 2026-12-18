@@ -92,13 +92,23 @@ describe('names of deleted projects', () => {
     const claimant = await createTestUser(env.db, 'claimant');
     const slugClaim = await createProject(claimant.jwt, 'team-wiki');
     expect(slugClaim.status).toBe(409);
-    expect((await slugClaim.json<{ error: string }>()).error).toMatch(
-      /^this name belonged to a deleted project and is held for its former owner until \d{4}-\d{2}-\d{2}$/,
-    );
+    expect(await slugClaim.json()).toEqual({
+      error: 'project_slug_held',
+      message: expect.stringMatching(
+        /^This name belonged to a deleted project and is held for its former owner until \d{4}-\d{2}-\d{2}\.$/,
+      ),
+    });
     // The alias is a mailbox too: neither a slug nor another alias may take it.
     expect((await createProject(claimant.jwt, 'wiki-mail')).status).toBe(409);
     const own = await createTestProject(env.db, claimant.id, 'claimant-app');
-    expect((await setAlias(claimant.jwt, own.id, 'team-wiki')).status).toBe(409);
+    const aliasClaim = await setAlias(claimant.jwt, own.id, 'team-wiki');
+    expect(aliasClaim.status).toBe(409);
+    expect(await aliasClaim.json()).toEqual({
+      error: 'email_alias_held',
+      message: expect.stringMatching(
+        /^This name belonged to a deleted project and is held for its former owner until \d{4}-\d{2}-\d{2}\.$/,
+      ),
+    });
     expect((await setAlias(claimant.jwt, own.id, 'wiki-mail')).status).toBe(409);
   });
 

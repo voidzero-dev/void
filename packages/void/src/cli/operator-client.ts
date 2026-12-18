@@ -1,6 +1,7 @@
 import { deadline } from '@void/deploy-core/async';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { ensurePlatformAccessToken } from './cf-access.ts';
+import { platformErrorCode } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
 
 const OPERATOR_READ_TIMEOUT_MS: number = 30_000;
@@ -142,15 +143,16 @@ export class OperatorClient {
     }
     const result = data as Record<string, unknown>;
     if (!response.ok) {
+      const code = platformErrorCode(result);
       throw new OperatorClientError(
         typeof result.message === 'string'
           ? result.message
           : typeof result.error === 'string'
-            ? result.error === 'Platform disabled' && result.reason === 'maintenance'
+            ? code === 'platform_disabled' && result.reason === 'maintenance'
               ? `Operator request failed (HTTP ${response.status}): the platform is paused for an upgrade or repair. Retry when it finishes.`
-              : `Operator request failed (HTTP ${response.status}): ${result.error}.${result.error === 'Platform disabled' ? ' Run `void platform enable`.' : ''}`
+              : `Operator request failed (HTTP ${response.status}): ${result.error}.${code === 'platform_disabled' ? ' Run `void platform enable`.' : ''}`
             : `Operator request failed (HTTP ${response.status}).`,
-        typeof result.error === 'string' ? result.error : 'request_failed',
+        code ?? 'request_failed',
         response.status,
         result.details,
       );

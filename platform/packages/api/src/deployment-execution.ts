@@ -13,7 +13,7 @@ import { InvocationBudget } from './invocation-budget.ts';
 import type { DeploymentRunBudget } from './invocation-budget.ts';
 import {
   deploymentOperations,
-  projectDeployCredentials,
+  projectCredentials,
   projects,
   securityScans,
   users,
@@ -330,17 +330,18 @@ export async function assertDeploymentExecutionAuthority(
     return;
   }
   const [credential] = await db
-    .select({ id: projectDeployCredentials.id })
-    .from(projectDeployCredentials)
-    .innerJoin(projects, eq(projects.id, projectDeployCredentials.project_id))
+    .select({ id: projectCredentials.id })
+    .from(projectCredentials)
+    .innerJoin(projects, eq(projects.id, projectCredentials.project_id))
     .where(
       and(
-        eq(projectDeployCredentials.id, operation.payload.credentialId),
-        eq(projectDeployCredentials.project_id, operation.project_id),
-        eq(projectDeployCredentials.issued_by, operation.actor_id),
+        eq(projectCredentials.id, operation.payload.credentialId),
+        eq(projectCredentials.kind, 'ci'),
+        eq(projectCredentials.project_id, operation.project_id),
+        eq(projectCredentials.issued_by, operation.actor_id),
         eq(projects.user_id, operation.actor_id),
-        sql`${projectDeployCredentials.revoked_at} IS NULL`,
-        sql`${projectDeployCredentials.expires_at} > now()`,
+        sql`${projectCredentials.revoked_at} IS NULL`,
+        sql`${projectCredentials.expires_at} > now()`,
       ),
     )
     .limit(1);

@@ -1,5 +1,7 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from 'vite-plus/test';
+import { hmacSignState } from '../../src/auth/hmac.ts';
 import { getDeployment, getProject } from '../../src/db.ts';
 import { replayDeploymentCutover } from '../../src/deploy/recovery.ts';
 import { settleExpiredDeployment } from '../../src/deployment-recovery.ts';
@@ -517,7 +519,11 @@ test.each([
       cf_id: '25832cb0ce3d4f60b1e538911a4629f4',
       binding_name: 'emails',
     });
-    const heldToken = await deriveProxyToken(env.JWT_SECRET, project.id, held);
+    // Generation 0 is the legacy raw-root HMAC, which nothing derives any more.
+    const heldToken =
+      held === 0
+        ? await hmacSignState(project.id, env.JWT_SECRET)
+        : await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, held);
     const consumerBodies: Array<unknown> = [];
     mockCfApi({
       listWorkerBindings: () =>

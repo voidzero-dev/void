@@ -141,7 +141,10 @@ describe('project secrets API', () => {
         env,
       );
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: 'reserved binding name' });
+      expect(await res.json()).toEqual({
+        error: 'reserved_binding_name',
+        message: expect.stringContaining('is reserved'),
+      });
     },
   );
 
@@ -257,7 +260,7 @@ describe('project secrets API', () => {
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual(
       expect.objectContaining({
-        error: 'secret stored but live propagation failed',
+        error: 'secret_propagation_failed',
         name: 'API_KEY',
         liveUpdated: false,
       }),
@@ -370,6 +373,6 @@ describe('project secrets API', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid secret name' });
+    expect(await res.json()).toEqual({ error: 'invalid_secret_name', message: expect.any(String) });
   });
 });

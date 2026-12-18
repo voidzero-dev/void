@@ -174,15 +174,9 @@ vi.mock('../../src/db.ts', () => ({
   }),
 }));
 
-// deploy-token.ts — deterministic fakes (mirror the unit harness).
-vi.mock('../../src/auth/deploy-token.ts', () => ({
-  signDeployToken: vi.fn(async () => 'deploy-token'),
-  DEPLOY_TOKEN_HARD_MAX_MINUTES: 60,
-  deployTokenTtlSecondsForBuildMinutes: (timeoutMinutes: number) => {
-    const buildMinutes = timeoutMinutes > 0 ? timeoutMinutes : Infinity;
-    const cappedMinutes = Math.min(buildMinutes, 60);
-    return cappedMinutes * 60 + 5 * 60;
-  },
+// project-credentials.ts — a deterministic fake (mirrors the unit harness).
+vi.mock('../../src/auth/project-credentials.ts', () => ({
+  issueProjectCredential: vi.fn(async () => ({ token: 'deploy-token', credential: {} })),
 }));
 
 // installation-token.ts — provide a REAL `getInstallationToken` (so the un-mocked
@@ -199,7 +193,7 @@ vi.mock('../../src/github/installation-token.ts', () => ({
   getBranchHeadComparisonStatus: vi.fn(async () => 'identical'),
 }));
 
-import { signDeployToken } from '../../src/auth/deploy-token.ts';
+import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
 import { BuildManager } from '../../src/build-manager.ts';
 import type { BuildConfig } from '../../src/build-types.ts';
 import { getBuild, markBuildTerminalIfActive } from '../../src/db.ts';
@@ -492,7 +486,7 @@ describe('BuildManager check-run lifecycle — create', () => {
     await m.startBuild(makeConfig());
 
     expect(posts).toHaveLength(0);
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(dbState.checkRunIds.has('b1')).toBe(false);
   });
 
@@ -889,7 +883,7 @@ describe('BuildManager check-run lifecycle — cancel during create (post-create
     expect(patches[0].body).toMatchObject({ status: 'completed', conclusion: 'cancelled' });
     // NO container started and NO deploy token minted — the recheck returned early.
     expect(containerCalls.started).toBe(0);
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     // Local status synced to the recorded terminal outcome.
     expect(ctx._kv.get('buildConfig')).toMatchObject({ status: 'cancelled' });
   });
@@ -1131,7 +1125,7 @@ describe('BuildManager check-run lifecycle — requeue/create-cancel id reuse', 
     expect(patches[0].body).toMatchObject({ status: 'completed', conclusion: 'cancelled' });
     // Recheck returned early: no container, no deploy token.
     expect(containerCalls.started).toBe(0);
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     // Proof BOTH persists failed — the PATCH could only have come from the in-hand id.
     expect(putRejected).toBe(true);
     expect(ctx._kv.get('checkRunId')).toBeUndefined();
@@ -1228,7 +1222,7 @@ describe('BuildManager check-run lifecycle — pre-start terminalize finalizes a
     expect(patches[0].body).toMatchObject({ status: 'completed', conclusion: 'cancelled' });
     // No container, no deploy token — the recheck returned early.
     expect(containerCalls.started).toBe(0);
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
   });
 
   // Non-identical head branch: a missed newer-push leaves a stale queued

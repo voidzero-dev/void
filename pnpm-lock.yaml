@@ -1177,6 +1177,9 @@ importers:
       shiki:
         specifier: 'catalog:'
         version: 4.6.1
+      valibot:
+        specifier: ^1.5.0
+        version: 1.6.0(typescript@7.0.2)
       void:
         specifier: workspace:*
         version: link:../../../packages/void

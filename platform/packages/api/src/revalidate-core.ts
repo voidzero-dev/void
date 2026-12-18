@@ -10,6 +10,7 @@ import {
 } from '@void/isr';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import type { Context } from 'hono';
+import { apiError } from './api-error.ts';
 import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import { getDomainsByProjectId } from './db.ts';
 import type { Db } from './db.ts';
@@ -224,7 +225,12 @@ export async function runRevalidate(
   }
 
   if (!body.paths || !Array.isArray(body.paths) || body.paths.length === 0) {
-    return context.json({ error: 'provide `paths` array or `all: true`' }, 400);
+    return apiError(
+      context,
+      400,
+      'revalidate_paths_required',
+      'Send a non-empty `paths` array, or `all: true` to purge every cached page.',
+    );
   }
 
   // Purge specific paths. Keys are host-scoped, so resolve the

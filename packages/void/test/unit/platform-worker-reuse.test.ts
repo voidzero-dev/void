@@ -7,7 +7,8 @@ import {
   parseCloudflareVersionMessage,
   readCloudflareTriggerConfig,
 } from '@void/deploy-cloudflare';
-import { expect, it, vi } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import type { PlatformWorkerSecretPolicy } from '../../src/cli/platform-installer-secrets.ts';
 import { PlatformWorkerRecoveryIncompleteError } from '../../src/cli/platform-installer-types.ts';
 
 // Record the waits before deployment history is read again, and do not wait.
@@ -37,6 +38,8 @@ const NEXT_VERSION = '22222222-2222-4222-8222-222222222222';
 
 async function attemptReuse(input: {
   acquireUploadSlot?: () => Promise<(failure?: unknown) => void>;
+  /** Names of the secrets the active version holds. */
+  activeSecrets?: ReadonlyArray<string>;
   annotationHash?: string;
   missingAnnotationHash?: boolean;
   mutateScriptAtUpload?: boolean;
@@ -54,6 +57,7 @@ async function attemptReuse(input: {
     'previous' | 'activated' | 'competing' | 'empty' | 'older' | Error
   >;
   reuseMatchingVersion?: boolean;
+  secretPolicy?: PlatformWorkerSecretPolicy;
   secrets?: Record<string, string> | null;
   triggerFailure?: boolean;
   lateVersionDrift?: boolean;
@@ -69,6 +73,8 @@ async function attemptReuse(input: {
   const retainNewWorker = vi.fn(async () => {});
   let uploadedScript: string | null = null;
   let uploadedHash: string | null = null;
+  let uploadedConfig: Record<string, unknown> | null = null;
+  let uploadedSecrets: Record<string, string> | null = null;
   try {
     const main = join(directory, 'worker.js');
     const configPath = join(directory, 'wrangler.json');
@@ -102,7 +108,10 @@ async function attemptReuse(input: {
         ),
       },
       resources: {
-        bindings: [{ name: 'PLATFORM_OWNERSHIP_MARKER', type: 'plain_text', text: marker }],
+        bindings: [
+          { name: 'PLATFORM_OWNERSHIP_MARKER', type: 'plain_text', text: marker },
+          ...(input.activeSecrets ?? []).map((name) => ({ name, type: 'secret_text' })),
+        ],
       },
     };
     const deployment = {
@@ -230,6 +239,15 @@ async function attemptReuse(input: {
         return { status: input.triggerFailure ? 1 : 0, stderr: '', stdout: '', data: '' };
       }
       if (args.type === 'versions.upload') {
+        uploadedConfig = JSON.parse(await readFile(args.configPath!, 'utf8')) as Record<
+          string,
+          unknown
+        >;
+        uploadedSecrets = args.secretsFilePath
+          ? (JSON.parse(await readFile(args.secretsFilePath, 'utf8')) as Record<string, string>)
+          : null;
+        const uploadMetadata = parseCloudflareVersionMessage(args.message);
+        uploadedHash = uploadMetadata?.schema === 2 ? (uploadMetadata.contentHash ?? null) : null;
         if (input.postActivationHeads) {
           return { status: 0, stderr: '', stdout: '', data: { versionId: NEXT_VERSION } };
         }
@@ -265,6 +283,7 @@ async function attemptReuse(input: {
         ? {}
         : { reuseMatchingVersion: input.reuseMatchingVersion }),
       ...(input.waitForPriorWorker ? { waitForPriorWorker: input.waitForPriorWorker } : {}),
+      ...(input.secretPolicy ? { secretPolicy: input.secretPolicy } : {}),
       inspectNewWorker: async () => 'owned',
       managedRoutes: [],
       onStaged: async () => {},
@@ -296,6 +315,8 @@ async function attemptReuse(input: {
       retainNewWorker,
       uploadedScript,
       uploadedHash,
+      uploadedConfig: uploadedConfig as Record<string, unknown> | null,
+      uploadedSecrets: uploadedSecrets as Record<string, string> | null,
       expectedHash: originalHash,
       ...outcome,
     };
@@ -622,3 +643,111 @@ it.each([{ triggerFailure: true }, { lateVersionDrift: true }])(
     expect(run.retainNewWorker).toHaveBeenCalledOnce();
   },
 );
+
+describe('a Worker secret policy', () => {
+  const ROOT_MISSING = 'VOID_PLATFORM_JWT_SECRET is required to deploy the proxy Worker';
+
+  function proxyPolicy(
+    overrides: Partial<PlatformWorkerSecretPolicy> = {},
+    derive = vi.fn(async () => 'v1.derived-proxy-key'),
+  ) {
+    return {
+      derive,
+      policy: {
+        derived: { PLATFORM_PROXY_KEY: derive },
+        rederive: false,
+        retired: ['JWT_SECRET'],
+        ...overrides,
+      },
+    };
+  }
+
+  it('drops the retired root and sends the key to a proxy that predates it', async () => {
+    const { derive, policy } = proxyPolicy();
+    const run = await attemptReuse({
+      activeSecrets: ['CF_ACCOUNT_ID', 'CF_API_TOKEN', 'JWT_SECRET'],
+      secretPolicy: policy,
+    });
+
+    expect(String(run.error)).toContain('upload reached');
+    expect(derive).toHaveBeenCalledOnce();
+    expect(run.uploadedSecrets).toEqual({ PLATFORM_PROXY_KEY: 'v1.derived-proxy-key' });
+    // Every other secret is inherited by name from the active version, which still holds the
+    // root for a rollback; cf keeps no secret by type, so JWT_SECRET is not carried forward.
+    expect(run.uploadedConfig).toMatchObject({
+      secrets: { required: ['CF_ACCOUNT_ID', 'CF_API_TOKEN'] },
+      unsafe: { metadata: { keep_bindings: [] } },
+    });
+    expect(run.calls).not.toContain('triggers.deploy');
+  });
+
+  it('drops a retired root by itself without needing the root', async () => {
+    const { derive, policy } = proxyPolicy(
+      {},
+      vi.fn(async () => {
+        throw new Error(ROOT_MISSING);
+      }),
+    );
+    const run = await attemptReuse({
+      activeSecrets: ['CF_API_TOKEN', 'JWT_SECRET', 'PLATFORM_PROXY_KEY'],
+      secretPolicy: policy,
+    });
+
+    expect(String(run.error)).toContain('upload reached');
+    expect(derive).not.toHaveBeenCalled();
+    expect(run.uploadedSecrets).toBeNull();
+    expect(run.uploadedConfig).toMatchObject({
+      secrets: { required: ['CF_API_TOKEN', 'PLATFORM_PROXY_KEY'] },
+    });
+    // Nothing secret is sent, so the version is fingerprinted and a later run can reuse it.
+    expect(run.uploadedHash).toBe(run.expectedHash);
+  });
+
+  it.each([{ directApi: false }, { directApi: true }])(
+    'reuses an unchanged proxy that already holds its key without the root: %j',
+    async ({ directApi }) => {
+      const { derive, policy } = proxyPolicy(
+        {},
+        vi.fn(async () => {
+          throw new Error(ROOT_MISSING);
+        }),
+      );
+      const run = await attemptReuse({
+        activeSecrets: ['CF_API_TOKEN', 'PLATFORM_PROXY_KEY'],
+        directApi,
+        secretPolicy: policy,
+      });
+
+      expect(run.error).toBeNull();
+      expect(derive).not.toHaveBeenCalled();
+      expect(run.calls).not.toContain('versions.upload');
+      expect(run.calls).toContain('triggers.deploy');
+    },
+  );
+
+  it('sends the key again when the root is rewritten', async () => {
+    const { derive, policy } = proxyPolicy({ rederive: true });
+    const run = await attemptReuse({
+      activeSecrets: ['CF_API_TOKEN', 'PLATFORM_PROXY_KEY'],
+      secretPolicy: policy,
+    });
+
+    expect(String(run.error)).toContain('upload reached');
+    expect(derive).toHaveBeenCalledOnce();
+    expect(run.uploadedSecrets).toEqual({ PLATFORM_PROXY_KEY: 'v1.derived-proxy-key' });
+    expect(run.uploadedConfig).not.toHaveProperty('secrets');
+  });
+
+  it('fails before uploading when the proxy needs its key and the root is missing', async () => {
+    const { policy } = proxyPolicy(
+      {},
+      vi.fn(async () => {
+        throw new Error(ROOT_MISSING);
+      }),
+    );
+    const run = await attemptReuse({ activeSecrets: ['JWT_SECRET'], secretPolicy: policy });
+
+    expect(String(run.error)).toContain(ROOT_MISSING);
+    expect(run.calls).not.toContain('versions.upload');
+  });
+});

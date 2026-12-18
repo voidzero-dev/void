@@ -86,7 +86,9 @@ type FakeVersion = {
   bindsScheduler: boolean;
   declaresScheduler: boolean;
   resources: {
-    bindings: Array<{ name: string; text: string; type: string }>;
+    bindings: Array<
+      { name: string; text: string; type: 'plain_text' } | { name: string; type: 'secret_text' }
+    >;
     script_runtime?: { migration_tag: string };
   };
 };
@@ -142,11 +144,37 @@ async function createFakeCloudflare() {
     null;
   const ok = (data?: unknown) => ({ status: 0, stderr: '', stdout: '', data });
   const failed = (stderr: string) => ({ status: 1, stderr, stdout: '' });
+  // The secret names a new version carries, as cf uploads them: it keeps the active
+  // version's secrets by type unless the config clears `keep_bindings`, in which case only
+  // the `secrets.required` names are inherited, and adds the names in the secrets file.
+  const versionSecretNames = async (
+    name: string,
+    operation: CloudflareOperation,
+    config: Record<string, unknown>,
+  ): Promise<Array<string>> => {
+    const entry = workers.get(name);
+    const activeId = entry?.deployments[0]?.versions[0]?.version_id;
+    const active = (activeId ? entry.versions.get(activeId) : undefined)?.resources.bindings
+      .filter((binding) => binding.type === 'secret_text')
+      .map((binding) => binding.name);
+    const keepBindings = (config.unsafe as { metadata?: { keep_bindings?: Array<string> } })
+      ?.metadata?.keep_bindings;
+    const inherited =
+      keepBindings?.length === 0
+        ? ((config.secrets as { required?: Array<string> } | undefined)?.required ?? [])
+        : (active ?? []);
+    const uploaded =
+      'secretsFilePath' in operation && operation.secretsFilePath
+        ? Object.keys(JSON.parse(await readFile(operation.secretsFilePath, 'utf8')))
+        : [];
+    return [...new Set([...inherited, ...uploaded])];
+  };
   const storeVersion = async (
     name: string,
     operation: CloudflareOperation,
   ): Promise<FakeVersion> => {
     const config = (await configOf(operation))!;
+    const secretNames = await versionSecretNames(name, operation, config);
     const vars = (config.vars ?? {}) as Record<string, string>;
     const migrations = Array.isArray(config.migrations)
       ? (config.migrations as Array<{ tag: string; new_sqlite_classes?: Array<string> }>)
@@ -171,6 +199,7 @@ async function createFakeCloudflare() {
             text: vars.PLATFORM_OWNERSHIP_MARKER ?? '',
             type: 'plain_text',
           },
+          ...secretNames.map((secret) => ({ name: secret, type: 'secret_text' as const })),
         ],
         ...(tag ? { script_runtime: { migration_tag: tag } } : {}),
       },
@@ -442,12 +471,16 @@ async function createFakeCloudflare() {
     const active = entry?.deployments[0]?.versions[0]?.version_id;
     const version = active ? entry.versions.get(active) : undefined;
     return Object.fromEntries(
-      (version?.resources.bindings ?? []).map((binding) => [binding.name, binding.text]),
+      (version?.resources.bindings ?? [])
+        .flatMap((binding) => (binding.type === 'plain_text' ? [binding] : []))
+        .map((binding) => [binding.name, binding.text]),
     );
   };
 
   const client = {
     apiBaseUrl,
+    getKvValue: async (_account: string, namespace: string, key: string) =>
+      kv.get(`${namespace}/${key}`) ?? null,
     createAiGateway: create('ai-gateway'),
     createDispatchNamespace: create('dispatch'),
     createDnsRecord: async (): Promise<never> => {
@@ -1646,7 +1679,8 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     providerReads: 0,
     processLaunches: 34,
     peakParallelUploads: 2,
-    apiCalls: 262,
+    // Includes the signup allowlist read that converts any GitHub username grants.
+    apiCalls: 263,
     checkpointWrites: 28,
   });
 });

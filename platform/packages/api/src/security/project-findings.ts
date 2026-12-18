@@ -35,7 +35,7 @@ export const SECURITY_COMMENT_MAX_CHARS = 4000;
 
 class SecurityFindingNotFoundError extends SecurityApiError {
   constructor() {
-    super(404, 'finding not found', 'No finding with that id in this project.');
+    super(404, 'finding_not_found', 'No finding with that id in this project.');
     this.name = 'SecurityFindingNotFoundError';
   }
 }
@@ -631,7 +631,7 @@ export function parseSecuritySeverityEdit(value: unknown): SecuritySeverity | nu
 }
 
 function notEditable(label: string, why: string): SecurityApiError {
-  return new SecurityApiError(409, 'finding severity not editable', `${label}: ${why}`, {
+  return new SecurityApiError(409, 'finding_severity_not_editable', `${label}: ${why}`, {
     id: label,
   });
 }

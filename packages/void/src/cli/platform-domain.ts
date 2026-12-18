@@ -30,7 +30,7 @@ import {
   selectAuthoritativePlatformManifest,
   verifyPlatformInstallationOwnership,
 } from './platform-management.ts';
-import { createPlatformInstallPlan } from './platform-plan.ts';
+import { createPlatformInstallPlan, platformSharedSiteWarning } from './platform-plan.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import {
   acquirePlatformLifecycleLock,
@@ -242,6 +242,7 @@ export async function activatePlatformDomain(
     installationId?: string;
     ready?: boolean;
     error?: string;
+    message?: string;
   } | null;
   if (!body || typeof body !== 'object' || response.status === 404) {
     throw new Error(
@@ -254,9 +255,12 @@ export async function activatePlatformDomain(
     body.installationId !== manifest.id ||
     typeof body.ready !== 'boolean'
   ) {
-    throw new Error(
-      `platform: ${body.error ?? 'The running platform could not prepare domain protection. Update or repair the platform, then rerun this command.'}`,
-    );
+    // Platforms before 1.19 put the sentence in `error`; newer ones put a code there.
+    const reason =
+      body.message ??
+      body.error ??
+      'The running platform could not prepare domain protection. Update or repair the platform, then rerun this command.';
+    throw new Error(`platform: ${reason}`);
   }
   return body.ready;
 }
@@ -333,6 +337,8 @@ export async function runPlatformDomainCommand(args: DomainArgs): Promise<void> 
       candidate,
       { authoritativeProvisionIntents: true },
     );
+    // The plan carries the new domain, so this warns before apps move onto the platform's site.
+    const sharedSite = platformSharedSiteWarning(plan);
     note(
       [
         `Applications: *.${domain}`,
@@ -342,6 +348,7 @@ export async function runPlatformDomainCommand(args: DomainArgs): Promise<void> 
           .filter((action) => action.kind === 'zone' || action.kind === 'dns-record')
           .map((action) => `${action.action} ${action.kind}: ${action.name}`),
         ...createApplicationRoutes(target).map((route) => `route ${route.pattern}`),
+        ...(sharedSite ? [`Warning: ${sharedSite}`] : []),
       ].join('\n'),
       'Application domain plan',
     );

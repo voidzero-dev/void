@@ -11,18 +11,18 @@ import {
 } from '../../src/cli/github-cmd.ts';
 
 describe('describeConnectError', () => {
-  it('returns already-connected message for 409 / "project already connected"', () => {
-    const msg = describeConnectError(409, 'project already connected');
+  it('returns already-connected message for 409 / project_already_connected', () => {
+    const msg = describeConnectError(409, 'project_already_connected');
     expect(msg).toBe('This project is already connected to a GitHub repository.');
   });
 
-  it('returns not-active message for 409 / "installation is not active"', () => {
-    const msg = describeConnectError(409, 'installation is not active');
+  it('returns not-active message for 409 / installation_inactive', () => {
+    const msg = describeConnectError(409, 'installation_inactive');
     expect(msg).toBe('Installation is not active. Re-install the GitHub App and try again.');
   });
 
-  it('returns not-accessible message for 400 / "repository not accessible by installation"', () => {
-    const msg = describeConnectError(400, 'repository not accessible by installation');
+  it('returns not-accessible message for 400 / repository_not_accessible', () => {
+    const msg = describeConnectError(400, 'repository_not_accessible');
     expect(msg).toBe(
       'Repository not accessible by this installation. Check the App has access to it.',
     );
@@ -33,13 +33,13 @@ describe('describeConnectError', () => {
     expect(msg).toBeNull();
   });
 
-  it('returns not-found message for 404 / "project not found"', () => {
-    const msg = describeConnectError(404, 'project not found');
+  it('returns not-found message for 404 / project_not_found', () => {
+    const msg = describeConnectError(404, 'project_not_found');
     expect(msg).toBe('Project or installation not found.');
   });
 
-  it('returns not-found message for 404 / "installation not found"', () => {
-    const msg = describeConnectError(404, 'installation not found');
+  it('returns not-found message for 404 / installation_not_found', () => {
+    const msg = describeConnectError(404, 'installation_not_found');
     expect(msg).toBe('Project or installation not found.');
   });
 
@@ -48,20 +48,20 @@ describe('describeConnectError', () => {
   });
 
   it('returns null for an unrecognised 409 code', () => {
-    expect(describeConnectError(409, 'some other conflict')).toBeNull();
+    expect(describeConnectError(409, 'some_other_conflict')).toBeNull();
   });
 });
 
 describe('describeUpdateError', () => {
-  it('returns a connect-first message for 404 / "connection not found"', () => {
-    const msg = describeUpdateError(404, 'connection not found');
+  it('returns a connect-first message for 404 / github_connection_not_found', () => {
+    const msg = describeUpdateError(404, 'github_connection_not_found');
     expect(msg).toBe(
       'This project is not connected to a GitHub repository. Run `void github connect` first.',
     );
   });
 
   it('falls back to the connect mapping for other 404 codes', () => {
-    expect(describeUpdateError(404, 'project not found')).toBe(
+    expect(describeUpdateError(404, 'project_not_found')).toBe(
       'Project or installation not found.',
     );
   });
