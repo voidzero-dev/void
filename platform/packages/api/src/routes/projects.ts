@@ -1286,7 +1286,7 @@ const app = new Hono<ApiEnv>()
               assetManifestId: targetHasAssets ? target.id : undefined,
               assetConfig: targetHasAssets ? manifest?.assetConfig : undefined,
               zeroTrust,
-              appCalls: await publishAppCallRouting(tx, context.env, project, manifest),
+              appCalls: await publishAppCallRouting(context.env, project, manifest),
             });
           }
 

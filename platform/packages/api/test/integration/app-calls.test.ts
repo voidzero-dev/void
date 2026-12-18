@@ -8,7 +8,11 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { appCallBindings, resolveAppCallRouting } from '../../src/app-calls.ts';
+import {
+  appCallBindings,
+  publishAppCallRouting,
+  withAppCallProjects,
+} from '../../src/app-calls.ts';
 import { deleteProjectCascade, getDeployment, getProject } from '../../src/db.ts';
 import { replayDeploymentCutover } from '../../src/deploy/recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
@@ -166,14 +170,16 @@ describe('app-to-app calls on the platform', () => {
 
     const result = await deploy(project, user.jwt, { version: 12, ...fields });
 
+    expect(result.status).toBe(409);
+    expect(result.body).toContain('"error":"app_call_project_not_found"');
     expect(result.body).toContain('missing-app');
     expect(result.body).toContain('first, then deploy this app again');
     expect(result.uploads).toEqual([]);
     expect(await env.ROUTING.get('caller-app')).toBeNull();
   });
 
-  // A preview deploy needs a preview approval (oauth.test.ts); both of its paths through
-  // upload and cutover ask these two functions, with the preview's own project row.
+  // A preview deploy needs a preview approval (oauth.test.ts); its paths through admission,
+  // upload and cutover ask these three functions, with the preview's own project row.
   it('gives a preview deployment no app bindings and no app-call routing', async () => {
     const user = await createTestUser(env.db);
     await createTestProject(env.db, user.id, 'inbox-prod');
@@ -188,23 +194,9 @@ describe('app-to-app calls on the platform', () => {
       callers: { dashboard: { project: 'dashboard-prod' } },
     };
 
-    expect(await appCallBindings(env.db, preview, manifest, undefined)).toEqual([]);
-    expect(await resolveAppCallRouting(env.db, preview, manifest, 'fail')).toEqual({});
-  });
-
-  it('leaves out a caller deleted since the deployment when it is published again', async () => {
-    const user = await createTestUser(env.db);
-    const { id } = await createTestProject(env.db, user.id, 'inbox-prod');
-    const inbox = await getProject(env.db, id);
-    if (!inbox) {
-      throw new Error('project is missing');
-    }
-    const manifest = { callers: { gone: { project: 'deleted-app' } } };
-
-    await expect(resolveAppCallRouting(env.db, inbox, manifest, 'fail')).rejects.toThrow(
-      'Deploy "deleted-app" first',
-    );
-    expect(await resolveAppCallRouting(env.db, inbox, manifest, 'skip')).toEqual({});
+    expect(await withAppCallProjects(env.db, preview, manifest)).toBe(manifest);
+    expect(appCallBindings(preview, manifest, undefined)).toEqual([]);
+    expect(await publishAppCallRouting(env, preview, manifest)).toEqual({});
   });
 });
 
@@ -249,6 +241,8 @@ describe('app calls to a project name taken by another account', () => {
     const result = await deploy(inbox, owner.jwt, callerManifest, cf);
 
     expect(result.body).toContain('"event":"error"');
+    expect(result.status).toBe(409);
+    expect(result.body).toContain('"error":"app_call_project_changed"');
     expect(result.body).toContain('dashboard-prod');
     expect(result.uploads).toEqual([]);
     expect((await routingEntry('inbox-prod'))?.appCallers).toEqual({ [dashboard.id]: 'dashboard' });
@@ -286,6 +280,8 @@ describe('app calls to a project name taken by another account', () => {
     const result = await deploy(dashboard, owner.jwt, appsManifest, cf);
 
     expect(result.body).toContain('"event":"error"');
+    expect(result.status).toBe(409);
+    expect(result.body).toContain('"error":"app_call_project_changed"');
     expect(result.body).toContain('inbox-prod');
     expect(JSON.stringify(result.uploads)).not.toContain(taken.id);
   });
@@ -384,45 +380,26 @@ describe('app calls to a project name taken by another account', () => {
     expect(JSON.stringify(routing)).not.toContain(taken.id);
   });
 
-  // The upload stores what it resolved with the deployment. A manifest field of the same shape
-  // sent by the client must never be what a deploy or a later rollback publishes.
+  // Production deployments store the project ID resolved from each slug beside it. A deploy that
+  // sends one itself is refused, so a stored ID is always one the platform resolved.
   it.each([
-    [
-      'callers',
-      { callers: { dashboard: { project: 'dashboard-prod', projectId: 'PLANTED' } } },
-      'inbox-prod',
-    ],
-    [
-      'apps',
-      { apps: { inbox: { project: 'inbox-prod', projectId: 'PLANTED' } } },
-      'dashboard-prod',
-    ],
-  ])('never publishes a project ID the client sent in %s', async (_, fields, deployingSlug) => {
+    ['callers', { callers: { dashboard: { project: 'dashboard-prod', projectId: 'PLANTED' } } }],
+    ['apps', { apps: { dashboard: { project: 'dashboard-prod', projectId: 'PLANTED' } } }],
+  ])('refuses a deploy that sends its own project ID in %s', async (_, fields) => {
     const owner = await createTestUser(env.db, 'owner');
-    const attacker = await createTestUser(env.db, 'other-owner');
-    const planted = await createTestProject(env.db, attacker.id, 'planted-app');
-    const projects = {
-      'inbox-prod': await createTestProject(env.db, owner.id, 'inbox-prod'),
-      'dashboard-prod': await createTestProject(env.db, owner.id, 'dashboard-prod'),
-    };
-    const deploying = projects[deployingSlug as keyof typeof projects];
-    const cf = mockCfApi();
+    const otherOwner = await createTestUser(env.db, 'other-owner');
+    const planted = await createTestProject(env.db, otherOwner.id, 'planted-app');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    await createTestProject(env.db, owner.id, 'dashboard-prod');
     const manifest = JSON.parse(
       JSON.stringify({ version: 12, ...fields }).replaceAll('PLANTED', planted.id),
-    );
+    ) as TestManifest;
 
-    const first = await deploy(deploying, owner.jwt, manifest, cf);
-    if (first.deploymentId) {
-      expect((await deploy(deploying, owner.jwt, { version: 12 }, cf)).status).toBe(200);
-      expect((await rollback(deploying, owner.jwt, first.deploymentId)).status).toBe(200);
-    }
+    const result = await deploy(inbox, owner.jwt, manifest);
 
-    expect(JSON.stringify(first.uploads)).not.toContain(planted.id);
-    expect(JSON.stringify(await routingEntry(deployingSlug))).not.toContain(planted.id);
-    expect(
-      [...cf.state.hostScripts.values()].some((script) =>
-        JSON.stringify(script.bindings).includes(planted.id),
-      ),
-    ).toBe(false);
+    expect(result.status).toBe(400);
+    expect(result.body).toContain('"error":"invalid_manifest"');
+    expect(result.uploads).toEqual([]);
+    expect(JSON.stringify(await routingEntry('inbox-prod'))).not.toContain(planted.id);
   });
 });
