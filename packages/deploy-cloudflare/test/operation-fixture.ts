@@ -316,7 +316,8 @@ function operationFixtureArgs(operation: CloudflareOperation): Array<string> {
     case 'email.sending.enable':
       return ['email', 'sending', 'enable', operation.domain, ...config, '--env='];
     default:
-      throw new Error(`Fixture has no argument shape for ${operation.type}.`);
+      // Operations with no Wrangler command keep their type as the command.
+      return [...operation.type.split('.'), ...target];
   }
 }
 
