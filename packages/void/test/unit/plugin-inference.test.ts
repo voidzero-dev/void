@@ -1,7 +1,8 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { readConfig } from '../../src/config.ts';
@@ -15,42 +16,42 @@ import { getHookHandler } from '../helpers/vite-hooks.ts';
 
 const tempDirs: Array<string> = [];
 
-function createTempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-inference-'));
+async function createTempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-inference-'));
   tempDirs.push(root);
-  mkdirSync(join(root, 'src'), { recursive: true });
+  await mkdir(join(root, 'src'), { recursive: true });
   return root;
 }
 
-function writeCompatConfig(root: string): void {
-  writeFileSync(
+async function writeCompatConfig(root: string): Promise<void> {
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' } }),
   );
 }
 
 describe('inferProjectBindings', () => {
-  it('infers bindings used only in named Worker exports', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('infers bindings used only in named Worker exports', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'worker.exports.ts'),
       "import { kv } from 'void/kv'; export class Greeting { hello() { return kv.get('message'); } }",
     );
     expect(inferProjectBindings(root).needsKV).toBe(true);
   });
 
-  it('infers namespace auth use across the project without mistaking fetch aliases for auth', () => {
-    const root = createTempRoot();
+  it('infers namespace auth use across the project without mistaking fetch aliases for auth', async () => {
+    const root = await createTempRoot();
     const file = join(root, 'src/client.ts');
-    writeFileSync(file, 'import { type auth, fetch as authFetch } from "void/client";');
+    await writeFile(file, 'import { type auth, fetch as authFetch } from "void/client";');
     expect(inferProjectBindings(root).needsAuth).toBe(false);
-    writeFileSync(file, 'import * as client from "void/client"; client.auth.signOut();');
+    await writeFile(file, 'import * as client from "void/client"; client.auth.signOut();');
     expect(inferProjectBindings(root).needsAuth).toBe(true);
   });
 
-  it('retains resources used only through destructuring and bracket access', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('retains resources used only through destructuring and bracket access', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src/handler.ts'),
       `
       export const handler = ({ env: { DB, KV } }) => [DB, KV];
@@ -69,16 +70,16 @@ describe('inferProjectBindings', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it('infers bindings from src/main.ssr.tsx', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('infers bindings from src/main.ssr.tsx', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src', 'main.ssr.tsx'),
       `
       export async function render(request, env) {
@@ -104,17 +105,17 @@ describe('inferProjectBindings', () => {
 
   it.each(['ts', 'tsx', 'jsx'])(
     'filters route-only bindings in .%s for the selected environment',
-    (ext) => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'routes', 'api'), { recursive: true });
-      writeFileSync(
+    async (ext) => {
+      const root = await createTempRoot();
+      await mkdir(join(root, 'routes', 'api'), { recursive: true });
+      await writeFile(
         join(root, 'routes', 'api', `debug.dev.${ext}`),
         `
       import { storage } from "void/storage";
       export const GET = async () => Response.json(await storage.list());
       `,
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'routes', 'api', `events.dev.ws.${ext}`),
         "import { defineLiveStream } from 'void/live';",
       );
@@ -130,16 +131,16 @@ describe('inferProjectBindings', () => {
 
   it.each(['tsx', 'jsx'])(
     'infers JSX bindings from .server.%s companions under sourceDir',
-    (serverExt) => {
-      const root = createTempRoot();
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-      mkdirSync(join(root, 'src/routes'), { recursive: true });
-      mkdirSync(join(root, 'src/pages'), { recursive: true });
-      writeFileSync(
+    async (serverExt) => {
+      const root = await createTempRoot();
+      await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+      await mkdir(join(root, 'src/routes'), { recursive: true });
+      await mkdir(join(root, 'src/pages'), { recursive: true });
+      await writeFile(
         join(root, `src/routes/report.prod.${serverExt}`),
         `import { kv } from 'void/kv'; export const GET = () => <p>{kv.get('report')}</p>;`,
       );
-      writeFileSync(
+      await writeFile(
         join(root, `src/pages/report.server.${serverExt}`),
         `import { storage } from 'void/storage'; export const loader = () => <p>{storage.list()}</p>;`,
       );
@@ -155,74 +156,82 @@ describe('inferProjectBindings', () => {
     },
   );
 
-  it.each(['', 'src', 'app'])('infers .well-known bindings under sourceDir=%s', (sourceDir) => {
-    const root = createTempRoot();
-    if (sourceDir) {
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir }));
-    }
-    const routesDir = join(root, sourceDir, 'routes', '.well-known');
-    mkdirSync(join(routesDir, '_helpers'), { recursive: true });
-    writeFileSync(
-      join(routesDir, 'status.dev.tsx'),
-      "import { kv } from 'void/kv'; export const GET = () => <p>{kv.get('status')}</p>;",
-    );
-    writeFileSync(
-      join(routesDir, 'status.prod.jsx'),
-      "import { storage } from 'void/storage'; export const GET = () => <p>{storage.list()}</p>;",
-    );
-    writeFileSync(
-      join(routesDir, 'events.dev.ws.jsx'),
-      "import { db } from 'void/db'; export default defineWebSocket({ onMessage: () => <p>{db.select()}</p> });",
-    );
-    writeFileSync(
-      join(routesDir, '_helpers', 'stream.prod.tsx'),
-      "import { defineLiveStream } from 'void/live'; export const Stream = () => <p>Stream</p>;",
-    );
+  it.each(['', 'src', 'app'])(
+    'infers .well-known bindings under sourceDir=%s',
+    async (sourceDir) => {
+      const root = await createTempRoot();
+      if (sourceDir) {
+        await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir }));
+      }
+      const routesDir = join(root, sourceDir, 'routes', '.well-known');
+      await mkdir(join(routesDir, '_helpers'), { recursive: true });
+      await writeFile(
+        join(routesDir, 'status.dev.tsx'),
+        "import { kv } from 'void/kv'; export const GET = () => <p>{kv.get('status')}</p>;",
+      );
+      await writeFile(
+        join(routesDir, 'status.prod.jsx'),
+        "import { storage } from 'void/storage'; export const GET = () => <p>{storage.list()}</p>;",
+      );
+      await writeFile(
+        join(routesDir, 'events.dev.ws.jsx'),
+        "import { db } from 'void/db'; export default defineWebSocket({ onMessage: () => <p>{db.select()}</p> });",
+      );
+      await writeFile(
+        join(routesDir, '_helpers', 'stream.prod.tsx'),
+        "import { defineLiveStream } from 'void/live'; export const Stream = () => <p>Stream</p>;",
+      );
 
-    expect(inferProjectBindings(root, { environment: 'dev' })).toMatchObject({
-      needsKV: true,
-      needsR2: false,
-      needsD1: true,
-      needsLive: true,
-    });
-    expect(inferProjectBindings(root, { environment: 'prod' })).toMatchObject({
-      needsKV: false,
-      needsR2: true,
-      needsD1: false,
-      needsLive: true,
-    });
-    expect(inferProjectBindings(root)).toMatchObject({
-      needsKV: true,
-      needsR2: true,
-      needsD1: true,
-      needsLive: true,
-    });
-  });
+      expect(inferProjectBindings(root, { environment: 'dev' })).toMatchObject({
+        needsKV: true,
+        needsR2: false,
+        needsD1: true,
+        needsLive: true,
+      });
+      expect(inferProjectBindings(root, { environment: 'prod' })).toMatchObject({
+        needsKV: false,
+        needsR2: true,
+        needsD1: false,
+        needsLive: true,
+      });
+      expect(inferProjectBindings(root)).toMatchObject({
+        needsKV: true,
+        needsR2: true,
+        needsD1: true,
+        needsLive: true,
+      });
+    },
+  );
 
-  it('ignores nested node_modules during binding inference', () => {
-    const root = createTempRoot();
+  it('ignores nested node_modules during binding inference', async () => {
+    const root = await createTempRoot();
     const fixture = join(root, 'src', 'fixtures', 'example');
     const dependency = join(fixture, 'node_modules', 'dependency');
 
-    mkdirSync(dependency, { recursive: true });
-    writeFileSync(join(fixture, 'app.ts'), "import { kv } from 'void/kv';");
-    writeFileSync(join(dependency, 'index.ts'), "import { db } from 'void/db';");
+    await mkdir(dependency, { recursive: true });
+    await writeFile(join(fixture, 'app.ts'), "import { kv } from 'void/kv';");
+    await writeFile(join(dependency, 'index.ts'), "import { db } from 'void/db';");
 
     expect(inferProjectBindings(root)).toMatchObject({ needsKV: true, needsD1: false });
   });
 
-  it('keeps unrelated hidden directories out of .well-known inference', () => {
-    const root = createTempRoot();
-    for (const directory of [
-      'routes/.cache',
-      'routes/.well-known/.cache',
-      'routes/nested/.well-known',
-      'pages/.well-known',
-    ]) {
-      mkdirSync(join(root, directory), { recursive: true });
-      writeFileSync(join(root, directory, 'hidden.tsx'), "import { storage } from 'void/storage';");
-    }
-    writeFileSync(
+  it('keeps unrelated hidden directories out of .well-known inference', async () => {
+    const root = await createTempRoot();
+    await Promise.all(
+      [
+        'routes/.cache',
+        'routes/.well-known/.cache',
+        'routes/nested/.well-known',
+        'pages/.well-known',
+      ].map(async (directory) => {
+        await mkdir(join(root, directory), { recursive: true });
+        await writeFile(
+          join(root, directory, 'hidden.tsx'),
+          "import { storage } from 'void/storage';",
+        );
+      }),
+    );
+    await writeFile(
       join(root, 'routes/.well-known/status.tsx'),
       "import { kv } from 'void/kv'; export const GET = () => <p>Status</p>;",
     );
@@ -231,11 +240,11 @@ describe('inferProjectBindings', () => {
     expect(inferProjectBindings(root, undefined, ['pages']).needsKV).toBe(false);
   });
 
-  it('infers .well-known bindings in the configured source fallback with custom scan directories', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'app' }));
-    mkdirSync(join(root, 'app/routes/.well-known'), { recursive: true });
-    writeFileSync(
+  it('infers .well-known bindings in the configured source fallback with custom scan directories', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'app' }));
+    await mkdir(join(root, 'app/routes/.well-known'), { recursive: true });
+    await writeFile(
       join(root, 'app/routes/.well-known/status.prod.jsx'),
       "import { kv } from 'void/kv'; export const GET = () => <p>Status</p>;",
     );
@@ -244,19 +253,19 @@ describe('inferProjectBindings', () => {
     expect(inferProjectBindings(root, { environment: 'dev' }, ['server']).needsKV).toBe(false);
   });
 
-  it.each(['tsx', 'jsx'])('keeps bindings from underscored route helpers in .%s', (ext) => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes/_components'), { recursive: true });
-    mkdirSync(join(root, 'routes/components'), { recursive: true });
-    writeFileSync(
+  it.each(['tsx', 'jsx'])('keeps bindings from underscored route helpers in .%s', async (ext) => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes/_components'), { recursive: true });
+    await mkdir(join(root, 'routes/components'), { recursive: true });
+    await writeFile(
       join(root, `routes/_components/Toolbar.prod.${ext}`),
       "import { kv } from 'void/kv'; export const Toolbar = () => <p>Toolbar</p>;",
     );
-    writeFileSync(
+    await writeFile(
       join(root, `routes/components/_Toolbar.dev.${ext}`),
       "import { storage } from 'void/storage'; export const Toolbar = () => <p>Toolbar</p>;",
     );
-    writeFileSync(
+    await writeFile(
       join(root, `routes/_helper.prod.ws.${ext}`),
       "import { db } from 'void/db'; export const helper = () => <p>Helper</p>;",
     );
@@ -270,28 +279,28 @@ describe('inferProjectBindings', () => {
     }
   });
 
-  it('keeps bindings from non-route files with environment-like suffixes', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'queues'), { recursive: true });
-    writeFileSync(join(root, 'queues', 'sync.dev.ts'), "import { storage } from 'void/storage';");
-    mkdirSync(join(root, 'pages'), { recursive: true });
-    writeFileSync(join(root, 'pages', 'helper.dev.server.tsx'), "import { kv } from 'void/kv';");
+  it('keeps bindings from non-route files with environment-like suffixes', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'queues'), { recursive: true });
+    await writeFile(join(root, 'queues', 'sync.dev.ts'), "import { storage } from 'void/storage';");
+    await mkdir(join(root, 'pages'), { recursive: true });
+    await writeFile(join(root, 'pages', 'helper.dev.server.tsx'), "import { kv } from 'void/kv';");
 
     const result = inferProjectBindings(root, { environment: 'prod' });
     expect(result.needsR2).toBe(true);
     expect(result.needsKV).toBe(true);
   });
 
-  it('filters Void page files and companions by environment with filterPages', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages/_lib'), { recursive: true });
-    writeFileSync(join(root, 'pages/debug.dev.tsx'), 'export default () => null;');
-    writeFileSync(
+  it('filters Void page files and companions by environment with filterPages', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages/_lib'), { recursive: true });
+    await writeFile(join(root, 'pages/debug.dev.tsx'), 'export default () => null;');
+    await writeFile(
       join(root, 'pages/debug.dev.server.ts'),
       "import { db } from 'void/db'; export const loader = () => db.select();",
     );
-    writeFileSync(join(root, 'pages/_lib/x.dev.ts'), "import { kv } from 'void/kv';");
+    await writeFile(join(root, 'pages/_lib/x.dev.ts'), "import { kv } from 'void/kv';");
     const infer = (environment?: 'dev' | 'prod', filterPages = true) =>
       inferProjectBindings(root, { environment, filterPages }, ['pages']);
 
@@ -308,12 +317,12 @@ describe('inferProjectBindings', () => {
     expect(analyze('prod')).toBe(false);
   });
 
-  it('filters a dev-only boundary and its .server companion by environment', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
-    writeFileSync(join(root, 'pages/index.tsx'), 'export default () => null;');
-    writeFileSync(join(root, 'pages/_error.dev.tsx'), 'export default () => null;');
-    writeFileSync(
+  it('filters a dev-only boundary and its .server companion by environment', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
+    await writeFile(join(root, 'pages/index.tsx'), 'export default () => null;');
+    await writeFile(join(root, 'pages/_error.dev.tsx'), 'export default () => null;');
+    await writeFile(
       join(root, 'pages/_error.dev.server.ts'),
       "import { db } from 'void/db'; export const head = () => ({ title: String(db) });",
     );
@@ -324,12 +333,15 @@ describe('inferProjectBindings', () => {
     expect(analyze('prod')).toBe(false);
   });
 
-  it('keeps the bindings of .dev page files in a framework app', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { nuxt: '1.0.0' } }));
-    writeFileSync(join(root, 'pages/debug.dev.vue'), '<template><div /></template>');
-    writeFileSync(
+  it('keeps the bindings of .dev page files in a framework app', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
+    await writeFile(
+      join(root, 'package.json'),
+      JSON.stringify({ dependencies: { nuxt: '1.0.0' } }),
+    );
+    await writeFile(join(root, 'pages/debug.dev.vue'), '<template><div /></template>');
+    await writeFile(
       join(root, 'pages/debug.dev.server.ts'),
       "import { db } from 'void/db'; export const loader = () => db.select();",
     );
@@ -342,9 +354,9 @@ describe('inferProjectBindings', () => {
     ).toBe(true);
   });
 
-  it('detects auth from void/client import with auth specifier in src/', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('detects auth from void/client import with auth specifier in src/', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src', 'App.tsx'),
       `
       import { auth } from "void/client";
@@ -358,9 +370,9 @@ describe('inferProjectBindings', () => {
     expect(result.needsAuth).toBe(true);
   });
 
-  it('detects auth from framework-specific void/client subpaths in src/', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('detects auth from framework-specific void/client subpaths in src/', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src', 'App.tsx'),
       `
       import { auth } from "void/client/react";
@@ -374,17 +386,17 @@ describe('inferProjectBindings', () => {
     expect(result.needsAuth).toBe(true);
   });
 
-  it('detects live from the documented src/live.ts module', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    writeFileSync(
+  it('detects live from the documented src/live.ts module', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(
       join(root, 'src', 'live.ts'),
       `
       import { defineLiveStream } from "void/live";
       export const live = defineLiveStream({ id: "app" });
       `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'routes', 'live.ts'),
       `
       import { defineHandler } from "void";
@@ -398,10 +410,10 @@ describe('inferProjectBindings', () => {
     expect(result.needsLive).toBe(true);
   });
 
-  it('infers resources used only by Durable Object modules', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'durable-objects'), { recursive: true });
-    writeFileSync(
+  it('infers resources used only by Durable Object modules', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'durable-objects'), { recursive: true });
+    await writeFile(
       join(root, 'durable-objects', 'agent.ts'),
       `
       import { createAi } from 'void/ai';
@@ -420,13 +432,13 @@ describe('inferProjectBindings', () => {
     });
   });
 
-  it('infers bindings from active Workflow definitions and helpers within the selected scan directories', () => {
-    const root = createTempRoot();
+  it('infers bindings from active Workflow definitions and helpers within the selected scan directories', async () => {
+    const root = await createTempRoot();
     const jobs = join(root, 'workflows/order');
     const dependency = join(jobs, 'node_modules/mailer');
-    mkdirSync(dependency, { recursive: true });
-    writeFileSync(join(dependency, 'index.js'), "import 'void/ai';");
-    writeFileSync(
+    await mkdir(dependency, { recursive: true });
+    await writeFile(join(dependency, 'index.js'), "import 'void/ai';");
+    await writeFile(
       join(jobs, '_read.cjs'),
       `const { db } = require('void/db');
       const { fetch } = require('void/client');
@@ -434,14 +446,14 @@ describe('inferProjectBindings', () => {
       exports.test = require => require('void/ai');`,
     );
     expect(inferProjectBindings(root).needsD1).toBe(false);
-    writeFileSync(
+    await writeFile(
       join(jobs, 'summary.cts'),
       `import { defineWorkflow } from 'void/workflows';
       import { kv } from 'void/kv';
       import { read } from './_read.cjs';
       export default defineWorkflow({ async run(event, step, { env }) { return [kv, read(env)]; } });`,
     );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
     for (const dirs of [undefined, ['.'], ['workflows/order']]) {
       expect(inferProjectBindings(root, undefined, dirs)).toMatchObject({
         needsKV: true,
@@ -455,22 +467,22 @@ describe('inferProjectBindings', () => {
       needsKV: false,
       needsD1: false,
     });
-    writeFileSync(join(jobs, '_auth.cjs'), "exports.auth = require('void/client').auth;");
+    await writeFile(join(jobs, '_auth.cjs'), "exports.auth = require('void/client').auth;");
     expect(inferProjectBindings(root).needsAuth).toBe(true);
   });
 
-  it('detects live from a stream module outside the default directories only when scanned', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'lib'), { recursive: true });
-    writeFileSync(
+  it('detects live from a stream module outside the default directories only when scanned', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'lib'), { recursive: true });
+    await writeFile(
       join(root, 'lib', 'live.ts'),
       `
       import { defineLiveStream } from "void/live";
       export const live = defineLiveStream({ id: "app" });
       `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'routes', 'live.ts'),
       `
       import { defineHandler } from "void";
@@ -483,10 +495,10 @@ describe('inferProjectBindings', () => {
     expect(inferProjectBindings(root, undefined, ['routes', 'lib']).needsLive).toBe(true);
   });
 
-  it('detects auth from void/auth import in routes/', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes', 'api'), { recursive: true });
-    writeFileSync(
+  it('detects auth from void/auth import in routes/', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes', 'api'), { recursive: true });
+    await writeFile(
       join(root, 'routes', 'api', 'profile.ts'),
       `
       import { requireAuth } from "void/auth";
@@ -501,9 +513,9 @@ describe('inferProjectBindings', () => {
     expect(result.needsAuth).toBe(true);
   });
 
-  it('does not detect auth from void/client with only fetch', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('does not detect auth from void/client with only fetch', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src', 'App.tsx'),
       `
       import { fetch } from "void/client";
@@ -517,10 +529,10 @@ describe('inferProjectBindings', () => {
     expect(result.needsAuth).toBe(false);
   });
 
-  it('detects bindings from pages/ .server.ts files', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'pages'), { recursive: true });
-    writeFileSync(
+  it('detects bindings from pages/ .server.ts files', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'pages'), { recursive: true });
+    await writeFile(
       join(root, 'pages', 'index.server.ts'),
       `
       import { db } from "void/db";
@@ -534,9 +546,9 @@ describe('inferProjectBindings', () => {
     expect(result.needsD1).toBe(true);
   });
 
-  it('does not scan src/ twice in framework mode', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('does not scan src/ twice in framework mode', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src', 'App.tsx'),
       `
       import { auth } from "void/client";
@@ -548,10 +560,10 @@ describe('inferProjectBindings', () => {
     expect(result.needsAuth).toBe(true);
   });
 
-  it('detects bindings from .astro frontmatter', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'src', 'pages'), { recursive: true });
-    writeFileSync(
+  it('detects bindings from .astro frontmatter', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'src', 'pages'), { recursive: true });
+    await writeFile(
       join(root, 'src', 'pages', 'smoke.astro'),
       `---
 import { db } from "void/db";
@@ -567,10 +579,10 @@ const row = await Astro.locals.runtime.env.DB.prepare("SELECT 1").first();
     expect(result.needsKV).toBe(true);
   });
 
-  it('ignores env.* references outside Astro frontmatter', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'src', 'pages'), { recursive: true });
-    writeFileSync(
+  it('ignores env.* references outside Astro frontmatter', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'src', 'pages'), { recursive: true });
+    await writeFile(
       join(root, 'src', 'pages', 'index.astro'),
       `
 <script>
@@ -586,16 +598,16 @@ const row = await Astro.locals.runtime.env.DB.prepare("SELECT 1").first();
 });
 
 describe('detectFramework', () => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it('detects vinext-pages when no app/ directory', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('detects vinext-pages when no app/ directory', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { vinext: '^0.0.5', react: '^19.0.0' } }),
     );
@@ -603,10 +615,10 @@ describe('detectFramework', () => {
     expect(result).toEqual({ name: 'vinext-pages', class: 'a' });
   });
 
-  it('detects vinext-app when app/ directory exists', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'app'));
-    writeFileSync(
+  it('detects vinext-app when app/ directory exists', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'app'));
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { vinext: '^0.0.5', react: '^19.0.0' } }),
     );
@@ -614,9 +626,9 @@ describe('detectFramework', () => {
     expect(result).toEqual({ name: 'vinext-app', class: 'a' });
   });
 
-  it('detects vinext-pages from devDependencies', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('detects vinext-pages from devDependencies', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ devDependencies: { vinext: '^0.0.5' } }),
     );
@@ -626,9 +638,9 @@ describe('detectFramework', () => {
 
   it.each(['@tanstack/react-start', '@tanstack/solid-start'])(
     'detects tanstack-start from %s',
-    (dependency) => {
-      const root = createTempRoot();
-      writeFileSync(
+    async (dependency) => {
+      const root = await createTempRoot();
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ dependencies: { [dependency]: '^1.0.0' } }),
       );
@@ -637,10 +649,10 @@ describe('detectFramework', () => {
     },
   );
 
-  it('lets framework-mode configResolved run without touching websocket TDZ state', () => {
-    const root = createTempRoot();
-    writeCompatConfig(root);
-    writeFileSync(
+  it('lets framework-mode configResolved run without touching websocket TDZ state', async () => {
+    const root = await createTempRoot();
+    await writeCompatConfig(root);
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
     );
@@ -664,23 +676,23 @@ describe('detectFramework', () => {
     }
   });
 
-  it('does not create void.json during plugin construction', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  it('does not create void.json during plugin construction', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     try {
       voidPlugin();
-      expect(existsSync(join(root, 'void.json'))).toBe(false);
-      expect(existsSync(join(root, 'void.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'void.json'))).toBe(false);
+      expect(await pathExists(join(root, 'void.config.ts'))).toBe(false);
     } finally {
       cwd.mockRestore();
     }
   });
 
   it('pins framework default compatibility before syncing wrangler config', async () => {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { astro: '^5.0.0' } }),
     );
@@ -692,7 +704,7 @@ describe('detectFramework', () => {
       const config = getHookHandler(compatPlugin?.config);
 
       expect(compatPlugin).toBeTruthy();
-      expect(existsSync(join(root, 'void.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'void.config.ts'))).toBe(false);
 
       await config.call(
         {} as ThisParameterType<typeof config>,
@@ -702,30 +714,30 @@ describe('detectFramework', () => {
 
       // The adapter reads the root Wrangler file by default, so the date and the dev
       // flags land there, not in a new void.config.ts.
-      expect(existsSync(join(root, 'void.json'))).toBe(false);
-      expect(existsSync(join(root, 'void.config.ts'))).toBe(false);
-      expect(existsSync(join(root, '.void-wrangler.jsonc'))).toBe(false);
-      expect(JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8'))).toMatchObject({
+      expect(await pathExists(join(root, 'void.json'))).toBe(false);
+      expect(await pathExists(join(root, 'void.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, '.void-wrangler.jsonc'))).toBe(false);
+      expect(JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8'))).toMatchObject({
         compatibility_date: LATEST_KNOWN_COMPAT_DATE,
         compatibility_flags: ['nodejs_als'],
       });
 
       // A second run reads the pinned date and leaves the root file alone.
-      const written = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+      const written = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
       await config.call(
         {} as ThisParameterType<typeof config>,
         {},
         { command: 'serve', mode: 'development' },
       );
-      expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(written);
+      expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(written);
     } finally {
       cwd.mockRestore();
     }
   });
 
-  it('keeps Nuxt SSR WebSockets on their dedicated port', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('keeps Nuxt SSR WebSockets on their dedicated port', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', dependencies: { nuxt: '^4.0.0' } }),
     );
@@ -758,8 +770,8 @@ describe('detectFramework', () => {
   });
 
   it('persists default compatibility in void.config.ts during build startup', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+    const root = await createTempRoot();
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     try {
@@ -774,8 +786,8 @@ describe('detectFramework', () => {
         {} as ThisParameterType<typeof buildStart>,
         {} as Parameters<typeof buildStart>[0],
       );
-      expect(existsSync(join(root, 'void.json'))).toBe(false);
-      expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
+      expect(await pathExists(join(root, 'void.json'))).toBe(false);
+      expect(await pathExists(join(root, 'wrangler.jsonc'))).toBe(false);
       expect(readConfig(root)).toEqual({
         worker: { compatibility_date: LATEST_KNOWN_COMPAT_DATE },
       });
@@ -793,12 +805,12 @@ describe('detectFramework', () => {
     },
     { kind: 'class B/C server builds', dependencies: { '@sveltejs/kit': '^2.0.0' }, compat: false },
   ])('externalizes Cloudflare builtins for $kind', async ({ dependencies, compat }) => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     if (compat) {
-      writeCompatConfig(root);
+      await writeCompatConfig(root);
     }
     if (dependencies) {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies }));
+      await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies }));
     }
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
 
@@ -826,9 +838,9 @@ describe('detectFramework', () => {
     }
   });
 
-  it('fails client builds that import server-only state runtimes', () => {
-    const root = createTempRoot();
-    writeCompatConfig(root);
+  it('fails client builds that import server-only state runtimes', async () => {
+    const root = await createTempRoot();
+    await writeCompatConfig(root);
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     try {
@@ -857,9 +869,9 @@ describe('detectFramework', () => {
     }
   });
 
-  it('does not add Cloudflare builtin externalization for node targets', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
+  it('does not add Cloudflare builtin externalization for node targets', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
 
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
 
@@ -873,18 +885,18 @@ describe('detectFramework', () => {
     }
   });
 
-  it('wires void/live for explicit Cloudflare targets', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'cloudflare' }));
-    writeFileSync(
+  it('wires void/live for explicit Cloudflare targets', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'cloudflare' }));
+    await writeFile(
       join(root, 'src', 'live.ts'),
       `
       import { defineLiveStream } from "void/live";
       export const live = defineLiveStream({ id: "app" });
       `,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'routes', 'live.ts'),
       `
       import { defineHandler } from "void";
@@ -898,7 +910,7 @@ describe('detectFramework', () => {
 
     try {
       voidPlugin();
-      const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
+      const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
       expect(entry).toContain('VoidLiveStreamDurableObject');
       expect(entry).toContain('export { VoidLiveStreamDurableObject };');
       expect(entry).toContain('__setLiveBindingName("VOID_LIVE");');
@@ -907,12 +919,15 @@ describe('detectFramework', () => {
     }
   });
 
-  it('exports convention-based typed Durable Objects from the worker entry', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'durable-objects'), { recursive: true });
-    writeFileSync(join(root, 'routes', 'index.ts'), 'export const GET = () => new Response("ok");');
-    writeFileSync(
+  it('exports convention-based typed Durable Objects from the worker entry', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'durable-objects'), { recursive: true });
+    await writeFile(
+      join(root, 'routes', 'index.ts'),
+      'export const GET = () => new Response("ok");',
+    );
+    await writeFile(
       join(root, 'durable-objects', 'shopping-cart.ts'),
       'export default { class: class ShoppingCart {}, __bind() {} }',
     );
@@ -920,7 +935,7 @@ describe('detectFramework', () => {
 
     try {
       voidPlugin();
-      const entry = readFileSync(join(root, '.void', 'entry.ts'), 'utf8');
+      const entry = await readFile(join(root, '.void', 'entry.ts'), 'utf8');
       expect(entry).toContain('/durable-objects/shopping-cart.ts');
       expect(entry).toContain('__voidDurableObject0.__bind("SHOPPING_CART")');
       expect(entry).toContain(
@@ -936,17 +951,17 @@ describe('detectFramework', () => {
     ['void.json', { target: 'node' }, 'requires target: "cloudflare"'],
   ] as const)(
     'rejects Workflows on unsupported targets configured by %s',
-    (config, settings, error) => {
-      const root = createTempRoot();
-      writeFileSync(join(root, config), JSON.stringify(settings));
+    async (config, settings, error) => {
+      const root = await createTempRoot();
+      await writeFile(join(root, config), JSON.stringify(settings));
       const dir = join(root, 'workflows');
-      mkdirSync(dir);
+      await mkdir(dir);
       const file = join(dir, 'job.ts');
-      writeFileSync(file, 'export const run = () => {};');
+      await writeFile(file, 'export const run = () => {};');
       const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
       try {
         expect(() => voidPlugin()).not.toThrow();
-        writeFileSync(
+        await writeFile(
           file,
           "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
         );
@@ -957,14 +972,14 @@ describe('detectFramework', () => {
     },
   );
 
-  it('rejects typed Durable Object modules in framework adapter mode', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'durable-objects'), { recursive: true });
-    writeFileSync(
+  it('rejects typed Durable Object modules in framework adapter mode', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'durable-objects'), { recursive: true });
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'durable-objects', 'counter.ts'),
       'export default { class: class Counter {}, __bind() {} }',
     );
@@ -979,11 +994,11 @@ describe('detectFramework', () => {
     }
   });
 
-  it('rejects void/live on non-Cloudflare targets', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
-    writeFileSync(
+  it('rejects void/live on non-Cloudflare targets', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
+    await writeFile(
       join(root, 'routes', 'live.ts'),
       `
       import { defineLiveStream } from "void/live";
@@ -1003,14 +1018,14 @@ describe('detectFramework', () => {
   // Inbound handlers compile through `routingPlugin`, which the framework
   // branches never install. Without this guard the build succeeds and every
   // handler in `email/` is dead code.
-  it('rejects an email/ handler directory in framework adapter mode', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('rejects an email/ handler directory in framework adapter mode', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
     );
-    mkdirSync(join(root, 'email'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'email'), { recursive: true });
+    await writeFile(
       join(root, 'email', '_default.ts'),
       `
       import { defineEmail } from "void/email";
@@ -1034,16 +1049,16 @@ describe('detectFramework', () => {
   // receive mail. Same shape as the live / sandbox / durable-objects guards
   // in the node-target branch.
   for (const target of ['node', 'bun', 'deno'] as const) {
-    it(`rejects an email/ handler directory with target: "${target}"`, () => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'routes'), { recursive: true });
-      mkdirSync(join(root, 'email'), { recursive: true });
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ target }));
-      writeFileSync(
+    it(`rejects an email/ handler directory with target: "${target}"`, async () => {
+      const root = await createTempRoot();
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await mkdir(join(root, 'email'), { recursive: true });
+      await writeFile(join(root, 'void.json'), JSON.stringify({ target }));
+      await writeFile(
         join(root, 'routes', 'index.ts'),
         'export const GET = () => new Response("ok");',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'email', '_default.ts'),
         `
         import { defineEmail } from "void/email";
@@ -1063,11 +1078,14 @@ describe('detectFramework', () => {
     });
   }
 
-  it('still builds a non-Cloudflare target without an email/ directory', () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
-    writeFileSync(join(root, 'routes', 'index.ts'), 'export const GET = () => new Response("ok");');
+  it('still builds a non-Cloudflare target without an email/ directory', async () => {
+    const root = await createTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
+    await writeFile(
+      join(root, 'routes', 'index.ts'),
+      'export const GET = () => new Response("ok");',
+    );
 
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
 
@@ -1079,13 +1097,13 @@ describe('detectFramework', () => {
   });
 
   // Outbound is a binding, not a compiled export, so it stays supported.
-  it('allows sendEmail without an email/ directory in framework adapter mode', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('allows sendEmail without an email/ directory in framework adapter mode', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'src', 'mailer.ts'),
       `
       import { sendEmail } from "void/email";
@@ -1102,13 +1120,13 @@ describe('detectFramework', () => {
     }
   });
 
-  it('rejects void/live in framework adapter mode', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('rejects void/live in framework adapter mode', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ dependencies: { '@sveltejs/kit': '^2.0.0' } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'src', 'live.ts'),
       `
       import { defineLiveStream } from "void/live";

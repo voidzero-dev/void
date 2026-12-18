@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CustomTypesConfig } from 'pg';
@@ -127,10 +127,10 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 
 const roots: Array<string> = [];
 
-function createProjectRoot(
+async function createProjectRoot(
   options: { database?: 'pg' | 'mysql'; d1Binding?: string } = {},
-): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-db-execute-remote-'));
+): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-db-execute-remote-'));
   roots.push(root);
 
   const voidConfig: Record<string, unknown> = options.database
@@ -139,7 +139,7 @@ function createProjectRoot(
   if (options.d1Binding) {
     voidConfig.inference = { bindings: { db: options.d1Binding } };
   }
-  writeFileSync(join(root, 'void.json'), JSON.stringify(voidConfig));
+  await writeFile(join(root, 'void.json'), JSON.stringify(voidConfig));
 
   return root;
 }
@@ -185,15 +185,17 @@ describe('void db execute --remote (D1)', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     if (originalFetch) {
       globalThis.fetch = originalFetch;
     }
-    for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it.each([false, true])(
@@ -202,7 +204,11 @@ describe('void db execute --remote (D1)', () => {
       mockReadDeploymentPlatform.mockReturnValue('cloudflare');
       mockExecuteD1.mockResolvedValue([{ answer: 42 }]);
       const sql = (large ? '/*' + 'comment '.repeat(4096) + '*/ ' : '') + 'SELECT 42 AS answer';
-      await runDbCommand(createProjectRoot(), { action: 'execute', command: sql, remote: true });
+      await runDbCommand(await createProjectRoot(), {
+        action: 'execute',
+        command: sql,
+        remote: true,
+      });
       expect(mockExecuteD1).toHaveBeenCalledWith(mockD1Context, sql);
       expect(mockImportD1).not.toHaveBeenCalled();
       expect(vi.mocked(console.log).mock.calls.flat().join(' ')).toContain('42');
@@ -211,13 +217,13 @@ describe('void db execute --remote (D1)', () => {
 
   // D1's maximum SQL statement length decides between the query API and a D1 import.
   const D1_STATEMENT_LIMIT = 100_000;
-  function directD1File(sql: string, tty: boolean): string {
+  async function directD1File(sql: string, tty: boolean): Promise<string> {
     mockReadDeploymentPlatform.mockReturnValue('cloudflare');
     mockImportD1.mockResolvedValue(undefined);
     mockExecuteD1.mockResolvedValue([{ answer: 42 }]);
     Object.defineProperty(process.stdin, 'isTTY', { value: tty, configurable: true });
-    const root = createProjectRoot();
-    writeFileSync(join(root, 'input.sql'), sql);
+    const root = await createProjectRoot();
+    await writeFile(join(root, 'input.sql'), sql);
     return root;
   }
   // A read-only SELECT padded with a leading comment to exactly `bytes` UTF-8 bytes.
@@ -233,7 +239,7 @@ describe('void db execute --remote (D1)', () => {
     async (bytes) => {
       const sql = selectOfSize(bytes);
       expect(Buffer.byteLength(sql)).toBe(bytes);
-      const root = directD1File(sql, true);
+      const root = await directD1File(sql, true);
       await runDbCommand(root, { action: 'execute', file: 'input.sql', remote: true });
       expect(mockExecuteD1).toHaveBeenCalledWith(mockD1Context, sql);
       expect(mockImportD1).not.toHaveBeenCalled();
@@ -246,7 +252,7 @@ describe('void db execute --remote (D1)', () => {
   it('imports a direct D1 --file over the statement limit after a warning and a TTY prompt', async () => {
     const { log } = await import('@voidzero-dev/vite-plus-prompts');
     const sql = selectOfSize(D1_STATEMENT_LIMIT + 1);
-    const root = directD1File(sql, true);
+    const root = await directD1File(sql, true);
     await runDbCommand(root, { action: 'execute', file: 'input.sql', remote: true });
     expect(vi.mocked(log.warn).mock.calls.flat().join(' ')).toContain('cannot serve queries');
     expect(mockConfirm).toHaveBeenCalledTimes(1);
@@ -256,7 +262,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('cancels a large direct D1 --file import when the prompt is declined', async () => {
-    const root = directD1File(selectOfSize(D1_STATEMENT_LIMIT + 1), true);
+    const root = await directD1File(selectOfSize(D1_STATEMENT_LIMIT + 1), true);
     mockConfirm.mockResolvedValue(false);
     await expect(
       runDbCommand(root, { action: 'execute', file: 'input.sql', remote: true }),
@@ -268,7 +274,7 @@ describe('void db execute --remote (D1)', () => {
   it('warns and imports a large direct D1 --file without a prompt outside a TTY', async () => {
     const { log } = await import('@voidzero-dev/vite-plus-prompts');
     const sql = 'INSERT INTO samples VALUES (1);\n'.repeat(4000);
-    const root = directD1File(sql, false);
+    const root = await directD1File(sql, false);
     await runDbCommand(root, { action: 'execute', file: 'input.sql', remote: true });
     expect(vi.mocked(log.warn).mock.calls.flat().join(' ')).toContain('cannot serve queries');
     expect(mockConfirm).not.toHaveBeenCalled();
@@ -276,7 +282,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('POSTs to /d1/query with correct URL, body, and auth headers', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
     await runDbCommand(root, { action: 'execute', command: 'SELECT 1', remote: true });
@@ -300,7 +306,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('sends custom platform credentials only to its pinned proxy', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const proxyOrigin = 'https://void-company-proxy.example.workers.dev';
     mockGetProxyUrl.mockReturnValue(proxyOrigin);
     vi.stubEnv(
@@ -330,7 +336,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('renews a verified Access challenge and retries D1 once at the original proxy', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const proxyOrigin = 'https://proxy.example.com';
     mockGetProxyUrl.mockReturnValue(proxyOrigin);
     vi.stubEnv(
@@ -382,7 +388,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('does not retry a proxy Access challenge for scoped CI service credentials', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const proxyOrigin = 'https://proxy.example.com';
     mockGetProxyUrl.mockReturnValue(proxyOrigin);
     vi.stubEnv(
@@ -412,7 +418,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('uses the D1 binding name from getResources when available', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     mockGetResources.mockResolvedValue([{ type: 'd1', binding_name: 'MY_DB' }]);
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
@@ -423,7 +429,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('prefers the configured D1 binding over other D1 resources', async () => {
-    const root = createProjectRoot({ d1Binding: 'MAIN_DB' });
+    const root = await createProjectRoot({ d1Binding: 'MAIN_DB' });
     mockGetResources.mockResolvedValue([
       { type: 'd1', binding_name: 'DB' },
       { type: 'd1', binding_name: 'MAIN_DB' },
@@ -437,7 +443,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('keeps the configured binding when several D1 resources do not match it', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     mockGetResources.mockResolvedValue([
       { type: 'd1', binding_name: 'OLD_A' },
       { type: 'd1', binding_name: 'OLD_B' },
@@ -451,7 +457,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('falls back to binding DB when getResources has no d1 resource', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     mockGetResources.mockResolvedValue([{ type: 'kv', binding_name: 'KV_STORE' }]);
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
@@ -462,7 +468,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('uses the configured d1 binding from void.json as fallback when getResources throws', async () => {
-    const root = createProjectRoot({ d1Binding: 'MY_CUSTOM_DB' });
+    const root = await createProjectRoot({ d1Binding: 'MY_CUSTOM_DB' });
     mockGetResources.mockRejectedValue(new Error('network error'));
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
@@ -473,7 +479,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('renders a table when results are returned', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const rows = [{ id: 1, name: 'Alice' }];
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: rows, success: true }));
 
@@ -487,7 +493,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('errors when not logged in', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     mockGetToken.mockReturnValue(null);
 
     await expect(
@@ -497,7 +503,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('errors when no project is linked', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     mockReadProjectConfig.mockReturnValue(null);
 
     await expect(
@@ -507,9 +513,9 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('sends --file SQL to the D1 proxy like inline SQL', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const fileSql = 'INSERT INTO t VALUES (1);\nINSERT INTO t VALUES (2);\n';
-    writeFileSync(join(root, 'seed.sql'), fileSql);
+    await writeFile(join(root, 'seed.sql'), fileSql);
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
@@ -521,7 +527,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('errors on proxy non-OK response', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     fetchMock.mockResolvedValueOnce(new Response('Internal Server Error', { status: 500 }));
 
     await expect(
@@ -530,7 +536,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('prompts for confirmation on destructive statement in TTY', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     mockConfirm.mockResolvedValue(true);
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
@@ -543,7 +549,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('aborts when user declines destructive confirmation', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     mockConfirm.mockResolvedValue(false);
 
@@ -576,7 +582,7 @@ describe('void db execute --remote (D1)', () => {
     ['/* leading */ EXPLAIN ANALYZE DELETE FROM users', true],
     ['WITH cte AS (SELECT 1) SELECT * FROM cte', true],
   ])('confirmation prompt for %j in TTY: %s', async (command, prompts) => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
@@ -586,7 +592,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('skips confirmation for UPDATE when not in TTY (non-interactive)', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     Object.defineProperty(process.stdin, 'isTTY', { value: false, configurable: true });
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
@@ -596,7 +602,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('skips the destructive prompt in a TTY with --yes', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
     fetchMock.mockResolvedValueOnce(jsonResponse({ results: [], success: true }));
 
@@ -613,7 +619,7 @@ describe('void db execute --remote (D1)', () => {
 
   it('imports a large direct D1 --file in a TTY without a prompt with --yes', async () => {
     const sql = selectOfSize(D1_STATEMENT_LIMIT + 1);
-    const root = directD1File(sql, true);
+    const root = await directD1File(sql, true);
     await runDbCommand(root, { action: 'execute', file: 'input.sql', remote: true, yes: true });
     expect(mockConfirm).not.toHaveBeenCalled();
     expect(mockImportD1).toHaveBeenCalledWith(mockD1Context, sql);
@@ -634,7 +640,7 @@ describe('void db execute --remote (D1)', () => {
       mockExecuteD1Statements.mockResolvedValue(results);
       const sql = 'select 1 as a; select 2 as b';
 
-      await runDbCommand(createProjectRoot(), {
+      await runDbCommand(await createProjectRoot(), {
         action: 'execute',
         command: sql,
         remote: true,
@@ -653,7 +659,7 @@ describe('void db execute --remote (D1)', () => {
       Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
       mockExecuteD1Statements.mockResolvedValue([{ results: [], success: true, meta: {} }]);
 
-      await runDbCommand(createProjectRoot(), {
+      await runDbCommand(await createProjectRoot(), {
         action: 'execute',
         command: 'DELETE FROM users',
         remote: true,
@@ -665,7 +671,7 @@ describe('void db execute --remote (D1)', () => {
     });
 
     it('refuses a direct D1 import, which returns no results, before asking or importing', async () => {
-      const root = directD1File(selectOfSize(D1_STATEMENT_LIMIT + 1), true);
+      const root = await directD1File(selectOfSize(D1_STATEMENT_LIMIT + 1), true);
 
       await expect(
         runDbCommand(root, { action: 'execute', file: 'input.sql', remote: true, json: true }),
@@ -683,7 +689,7 @@ describe('void db execute --remote (D1)', () => {
         jsonResponse({ results: [{ id: 1, name: null }], success: true, meta }),
       );
 
-      await runDbCommand(createProjectRoot(), {
+      await runDbCommand(await createProjectRoot(), {
         action: 'execute',
         command: 'SELECT id, name FROM users',
         remote: true,
@@ -695,7 +701,7 @@ describe('void db execute --remote (D1)', () => {
 
     it('refuses several statements through the platform proxy before sending them', async () => {
       await expect(
-        runDbCommand(createProjectRoot(), {
+        runDbCommand(await createProjectRoot(), {
           action: 'execute',
           command: 'SELECT 1; SELECT 2',
           remote: true,
@@ -712,7 +718,7 @@ describe('void db execute --remote (D1)', () => {
       const sql =
         "CREATE TRIGGER log_users AFTER INSERT ON users BEGIN INSERT INTO log VALUES ('a;b'); UPDATE users SET seen = 1; END;";
 
-      await runDbCommand(createProjectRoot(), {
+      await runDbCommand(await createProjectRoot(), {
         action: 'execute',
         command: sql,
         remote: true,
@@ -728,7 +734,7 @@ describe('void db execute --remote (D1)', () => {
       mockGetToken.mockReturnValue(null);
 
       await expect(
-        runDbCommand(createProjectRoot(), {
+        runDbCommand(await createProjectRoot(), {
           action: 'execute',
           command: 'SELECT 1',
           remote: true,
@@ -745,7 +751,7 @@ describe('void db execute --remote (D1)', () => {
   });
 
   it('runs execute without --remote against the local database, not the proxy', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     // No local database exists, so the local path exits.
     await expect(runDbCommand(root, { action: 'execute', command: 'SELECT 1' })).rejects.toThrow(
       'process.exit:1',
@@ -779,18 +785,20 @@ describe('void db execute --remote (PostgreSQL)', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
     if (originalFetch) {
       globalThis.fetch = originalFetch;
     }
-    for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('fetches the database URL via getDatabaseUrl and connects with it', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     const dbUrl = 'postgres://user:pass@host:5432/mydb';
     mockGetDatabaseUrl.mockResolvedValue({ url: dbUrl });
     mockPgQuery.mockResolvedValue({ rows: [] });
@@ -808,7 +816,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('renders a table when rows are returned', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'postgres://host/db' });
     mockPgQuery.mockResolvedValue({ rows: [{ id: 1, name: 'Bob' }] });
 
@@ -826,7 +834,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('surfaces a friendly error on 404 (database URL not stored)', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
 
     // Simulate the PlatformApiError that getDatabaseUrl throws on 404
     const { PlatformApiError } = await import('../../src/cli/client.ts');
@@ -849,7 +857,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('re-throws non-404 errors from getDatabaseUrl', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
 
     const { PlatformApiError } = await import('../../src/cli/client.ts');
     mockGetDatabaseUrl.mockRejectedValue(new PlatformApiError('test', 403, '{}'));
@@ -864,7 +872,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('reads MySQL BIGINT values past 2^53 as strings with --json only', async () => {
-    const root = createProjectRoot({ database: 'mysql' });
+    const root = await createProjectRoot({ database: 'mysql' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'mysql://host/db' });
     mockMySqlQuery.mockResolvedValue([[{ id: '9007199254740993' }], [{ name: 'id' }]]);
 
@@ -889,7 +897,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it("groups a MySQL CALL's results by the server's sql_mode", async () => {
-    const root = createProjectRoot({ database: 'mysql' });
+    const root = await createProjectRoot({ database: 'mysql' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'mysql://host/db' });
     const header = { fieldCount: 0, affectedRows: 0, insertId: 0 };
     mockMySqlQuery.mockImplementation((sql) =>
@@ -930,7 +938,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('reads MySQL dates as text and drops URL options that change the output with --json only', async () => {
-    const root = createProjectRoot({ database: 'mysql' });
+    const root = await createProjectRoot({ database: 'mysql' });
     const url =
       'mysql://user:p%40ss@host:3306/db?debug=true&ssl=%7B%22rejectUnauthorized%22%3Atrue%7D&rowsAsArray=true&bigNumberStrings=true';
     mockGetDatabaseUrl.mockResolvedValue({ url });
@@ -973,7 +981,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('refuses MySQL SQL whose CALL results it cannot group, before running it', async () => {
-    const root = createProjectRoot({ database: 'mysql' });
+    const root = await createProjectRoot({ database: 'mysql' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'mysql://host/db' });
     mockMySqlQuery.mockImplementation((sql) =>
       Promise.resolve(
@@ -1007,7 +1015,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('runs MySQL SQL without the comments after its last statement with --json only', async () => {
-    const root = createProjectRoot({ database: 'mysql' });
+    const root = await createProjectRoot({ database: 'mysql' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'mysql://host/db' });
     const header = { fieldCount: 0, affectedRows: 0, insertId: 0 };
     mockMySqlQuery.mockImplementation(() =>
@@ -1030,7 +1038,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('keeps PostgreSQL numeric arrays and JSON numbers exact with --json only', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'postgres://host/db' });
     const parserFor = (oid: number) => {
       const options = mockPgClient.mock.lastCall?.[0] as { types?: CustomTypesConfig } | undefined;
@@ -1045,7 +1053,7 @@ describe('void db execute --remote (PostgreSQL)', () => {
   });
 
   it('prints every statement of a multi-statement query with --json', async () => {
-    const root = createProjectRoot({ database: 'pg' });
+    const root = await createProjectRoot({ database: 'pg' });
     mockGetDatabaseUrl.mockResolvedValue({ url: 'postgres://host/db' });
     // node-postgres resolves to an array of results for several statements.
     mockPgQuery.mockResolvedValue([

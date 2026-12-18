@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PLATFORM_API_SUBREQUEST_LIMIT } from '@void/platform';
 import { expect, it } from 'vite-plus/test';
@@ -11,12 +11,14 @@ type HostedConfig = WorkerConfig & {
   env: Record<'production' | 'staging', WorkerConfig & { vars: Record<string, string> }>;
 };
 
-function readConfig(path: string): HostedConfig {
-  return parseJsoncObject(readFileSync(resolve(import.meta.dirname, path), 'utf8')) as HostedConfig;
+async function readConfig(path: string): Promise<HostedConfig> {
+  return parseJsoncObject(
+    await readFile(resolve(import.meta.dirname, path), 'utf8'),
+  ) as HostedConfig;
 }
 
-const config = readConfig('../../wrangler.jsonc');
-const proxyConfig = readConfig('../../../proxy/wrangler.jsonc');
+const config = await readConfig('../../wrangler.jsonc');
+const proxyConfig = await readConfig('../../../proxy/wrangler.jsonc');
 
 it.each([
   ['default', config.vars, 'https://api.void.cloud', 'void-cron-fires'],

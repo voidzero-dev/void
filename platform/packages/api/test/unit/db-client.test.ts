@@ -106,18 +106,18 @@ describe('createDb transactions', () => {
   it('reports a connection lost during a transaction instead of the failed rollback', async () => {
     const db = createDb('postgres://user:password@hyperdrive.invalid/void');
     let uncaught: Array<unknown> = [];
-    const failure = await db
-      .transaction(async (tx) => {
+    let failure: unknown = null;
+    try {
+      await db.transaction(async (tx) => {
         await tx.execute(sql`SELECT id FROM projects WHERE id = ${'prj_1'} FOR UPDATE`);
         // A slow Cloudflare call runs here while the transaction waits, and the
         // database closes the connection.
         uncaught = dropConnection(clients[0], new Error('Connection terminated unexpectedly'));
         await tx.execute(sql`SELECT 1`);
-      })
-      .then(
-        () => null,
-        (error: unknown) => error,
-      );
+      });
+    } catch (error) {
+      failure = error;
+    }
 
     expect(uncaught).toEqual([]);
     expect(queries.at(-1)).toBe('rollback');
@@ -134,15 +134,15 @@ describe('createDb transactions', () => {
   it('keeps the callback error when the rollback fails without a recorded connection error', async () => {
     const db = createDb('postgres://user:password@hyperdrive.invalid/void');
     class Refused extends Error {}
-    const failure = await db
-      .transaction(async () => {
+    let failure: unknown = null;
+    try {
+      await db.transaction(async () => {
         clients[0]._queryable = false;
         throw new Refused('deployment canceled');
-      })
-      .then(
-        () => null,
-        (error: unknown) => error,
-      );
+      });
+    } catch (error) {
+      failure = error;
+    }
 
     expect(failure).toBeInstanceOf(Refused);
     expect((failure as Error).message).toBe('deployment canceled');

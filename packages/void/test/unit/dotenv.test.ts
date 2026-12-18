@@ -1,4 +1,4 @@
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtemp, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
@@ -116,10 +116,10 @@ describe('parseDotenvFile', () => {
     expect(parseDotenvFile('/definitely/not/a/real/path/.env')).toEqual({});
   });
 
-  it('reads an on-disk file and expands', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-dotenv-'));
+  it('reads an on-disk file and expands', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-dotenv-'));
     const file = join(root, '.env');
-    writeFileSync(file, 'HOST=api.example.com\nURL=https://${HOST}\n');
+    await writeFile(file, 'HOST=api.example.com\nURL=https://${HOST}\n');
     expect(parseDotenvFile(file)).toEqual({
       HOST: 'api.example.com',
       URL: 'https://api.example.com',
@@ -247,10 +247,10 @@ describe('expandDotenv — security', () => {
 });
 
 describe('scanWranglerDotenvKeys', () => {
-  it('reads keys the way Wrangler does, including export and colon forms', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'void-dotenv-scan-'));
+  it('reads keys the way Wrangler does, including export and colon forms', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'void-dotenv-scan-'));
     const file = join(dir, '.env');
-    writeFileSync(
+    await writeFile(
       file,
       [
         '# COMMENTED=1',

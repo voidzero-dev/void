@@ -26,8 +26,8 @@ import {
 const workspaceRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 /** A copy of playground/spa with no local env or crons, plus the planted route. */
-export function prepareSecuritySmokeFixture() {
-  const fixture = createIsolatedPlayground(workspaceRoot, 'playground/spa');
+export async function prepareSecuritySmokeFixture() {
+  const fixture = await createIsolatedPlayground(workspaceRoot, 'playground/spa');
   try {
     rmSync(join(fixture.root, '.env'), { force: true });
     rmSync(join(fixture.root, 'crons'), { recursive: true, force: true });
@@ -36,7 +36,7 @@ export function prepareSecuritySmokeFixture() {
     });
     return fixture;
   } catch (error) {
-    fixture.cleanup();
+    await fixture.cleanup();
     throw error;
   }
 }
@@ -96,7 +96,7 @@ if (import.meta.main) {
   process.on('SIGINT', onSignal);
   process.on('SIGTERM', onSignal);
   const noHeaderWait = new Agent({ headersTimeout: 0, bodyTimeout: 0 });
-  let fixture: ReturnType<typeof prepareSecuritySmokeFixture> | undefined;
+  let fixture: Awaited<ReturnType<typeof prepareSecuritySmokeFixture>> | undefined;
   try {
     process.exitCode = await runSecuritySmoke({
       api: createApi({
@@ -116,7 +116,7 @@ if (import.meta.main) {
       slug,
       signal: stop.signal,
       async deploy(slug) {
-        fixture = prepareSecuritySmokeFixture();
+        fixture = await prepareSecuritySmokeFixture();
         const env = {
           ...process.env,
           VOID_TOKEN: target.token,
@@ -139,7 +139,7 @@ if (import.meta.main) {
       log,
     });
   } finally {
-    fixture?.cleanup();
+    await fixture?.cleanup();
     await noHeaderWait.close();
   }
 }

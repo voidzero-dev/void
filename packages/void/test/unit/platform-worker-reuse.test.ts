@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
@@ -66,7 +66,7 @@ async function attemptReuse(input: {
   workerExisted?: boolean;
 }) {
   const workerExisted = input.workerExisted !== false;
-  const directory = mkdtempSync(join(tmpdir(), 'void-worker-reuse-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-worker-reuse-'));
   const calls: Array<string> = [];
   const onTrafficPublished = vi.fn(async () => {});
   const onUnsafeTraffic = vi.fn(async () => {});
@@ -88,13 +88,13 @@ async function attemptReuse(input: {
       vars: { PLATFORM_OWNERSHIP_MARKER: marker, VERSION: 'one' },
       workers_dev: true,
     };
-    writeFileSync(main, 'export default { fetch() { return new Response("one"); } };');
-    writeFileSync(configPath, JSON.stringify(config));
+    await writeFile(main, 'export default { fetch() { return new Response("one"); } };');
+    await writeFile(configPath, JSON.stringify(config));
     const originalHash = platformWorkerUploadFingerprint(config);
     expect(originalHash).toMatch(/^[a-f0-9]{64}$/);
     const triggers = readCloudflareTriggerConfig(configPath);
     if (input.changeScript) {
-      writeFileSync(main, 'export default { fetch() { return new Response("two"); } };');
+      await writeFile(main, 'export default { fetch() { return new Response("two"); } };');
     }
     const desiredConfig = input.changeConfig
       ? { ...config, vars: { ...config.vars, VERSION: 'two' } }
@@ -239,12 +239,12 @@ async function attemptReuse(input: {
         return { status: input.triggerFailure ? 1 : 0, stderr: '', stdout: '', data: '' };
       }
       if (args.type === 'versions.upload') {
-        uploadedConfig = JSON.parse(readFileSync(args.configPath!, 'utf8')) as Record<
+        uploadedConfig = JSON.parse(await readFile(args.configPath!, 'utf8')) as Record<
           string,
           unknown
         >;
         uploadedSecrets = args.secretsFilePath
-          ? (JSON.parse(readFileSync(args.secretsFilePath, 'utf8')) as Record<string, string>)
+          ? (JSON.parse(await readFile(args.secretsFilePath, 'utf8')) as Record<string, string>)
           : null;
         const uploadMetadata = parseCloudflareVersionMessage(args.message);
         uploadedHash = uploadMetadata?.schema === 2 ? (uploadMetadata.contentHash ?? null) : null;
@@ -252,11 +252,11 @@ async function attemptReuse(input: {
           return { status: 0, stderr: '', stdout: '', data: { versionId: NEXT_VERSION } };
         }
         if (input.mutateScriptAtUpload) {
-          writeFileSync(main, 'export default { fetch() { return new Response("changed"); } };');
-          const uploadConfig = JSON.parse(readFileSync(args.configPath!, 'utf8')) as {
+          await writeFile(main, 'export default { fetch() { return new Response("changed"); } };');
+          const uploadConfig = JSON.parse(await readFile(args.configPath!, 'utf8')) as {
             main: string;
           };
-          uploadedScript = readFileSync(uploadConfig.main, 'utf8');
+          uploadedScript = await readFile(uploadConfig.main, 'utf8');
           const metadata = parseCloudflareVersionMessage(args.message);
           uploadedHash = metadata?.schema === 2 ? (metadata.contentHash ?? null) : null;
         }
@@ -298,10 +298,14 @@ async function attemptReuse(input: {
       runner,
       workerExisted,
     });
-    const outcome = await operation.then(
-      (value) => ({ error: null, value }),
-      (error: unknown) => ({ error, value: null }),
-    );
+    let outcome:
+      | { error: null; value: Awaited<typeof operation> }
+      | { error: unknown; value: null };
+    try {
+      outcome = { error: null, value: await operation };
+    } catch (error) {
+      outcome = { error, value: null };
+    }
     return {
       calls,
       onTrafficPublished,
@@ -317,7 +321,7 @@ async function attemptReuse(input: {
       ...outcome,
     };
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }
 

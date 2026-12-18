@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -22,8 +22,8 @@ vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vi
 const roots: Array<string> = [];
 let printed: Array<string> = [];
 
-function temporaryRoot(prefix: string): string {
-  const root = mkdtempSync(join(tmpdir(), prefix));
+async function temporaryRoot(prefix: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix));
   roots.push(root);
   return root;
 }
@@ -38,7 +38,7 @@ beforeEach(async () => {
   vi.spyOn(console, 'log').mockImplementation((...args) => {
     printed.push(args.join(' '));
   });
-  const registry = temporaryRoot('void-keychain-registry-');
+  const registry = await temporaryRoot('void-keychain-registry-');
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', registry);
   vi.stubEnv('VOID_API_URL', 'https://platform.example.test');
   vi.stubEnv('VOID_TOKEN', '');
@@ -54,24 +54,26 @@ beforeEach(async () => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('an unreadable keychain', () => {
   it('lets the dev server start without AI credentials, and says why once', async () => {
-    const root = temporaryRoot('void-keychain-dev-');
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-    writeFileSync(
+    const root = await temporaryRoot('void-keychain-dev-');
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ worker: { compatibility_date: '2026-02-24' } }),
     );
-    mkdirSync(join(root, 'routes/api'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'routes/api'), { recursive: true });
+    await writeFile(
       join(root, 'routes/api/chat.ts'),
       "import { ai } from 'void/ai';\n\nexport const POST = () => ai;\n",
     );
@@ -91,14 +93,14 @@ describe('an unreadable keychain', () => {
   });
 
   it('lets a linked project prerender without platform bindings, and says why', async () => {
-    const root = temporaryRoot('void-keychain-prerender-');
+    const root = await temporaryRoot('void-keychain-prerender-');
     const workerDir = join(root, 'dist', 'ssr');
-    mkdirSync(workerDir, { recursive: true });
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await writeFile(
       join(workerDir, 'wrangler.json'),
       JSON.stringify({ main: 'index.js', compatibility_date: '2026-02-12' }),
     );
-    writeFileSync(
+    await writeFile(
       join(workerDir, 'index.js'),
       `export default {
   async fetch(request) {
@@ -129,7 +131,7 @@ describe('an unreadable keychain', () => {
         projectId: 'project-id',
       }),
     ).resolves.toEqual({ paths: ['/'], rendered: ['/'], failed: [] });
-    expect(readFileSync(join(clientDir, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+    expect(await readFile(join(clientDir, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
     expect(output()).toContain(keychainError);
   }, 60_000);
 });

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,13 +23,13 @@ const PROJECT_TOKEN = 'project-token';
 const DEV_TOKEN = 'dev-trigger-token';
 const CRON_SECRET = 'cron-secret';
 
-const directory = mkdtempSync(join(tmpdir(), 'void-credential-entry-'));
+const directory = await mkdtemp(join(tmpdir(), 'void-credential-entry-'));
 const runtimes: Array<Miniflare> = [];
 
-function write(path: string, contents: string): void {
+async function write(path: string, contents: string): Promise<void> {
   const file = join(directory, path);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, contents);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, contents);
 }
 
 // Every credential the registry knows, under today's and planned names, plus one under the prefix.
@@ -69,7 +69,7 @@ async function buildVoidWorker(name: string, dev: boolean): Promise<Miniflare> {
     'queues/emails.ts': 'export default async function () {}\n',
   };
   for (const [path, contents] of Object.entries(files)) {
-    write(join(name, path), contents);
+    await write(join(name, path), contents);
   }
   const scan: ScanResult = {
     routes: [
@@ -89,7 +89,7 @@ async function buildVoidWorker(name: string, dev: boolean): Promise<Miniflare> {
   };
   const runtimeEnvPath = source('env/runtime.ts');
   const routeTable = join(root, 'generated-routes.ts');
-  writeFileSync(
+  await writeFile(
     routeTable,
     compileRouteTable(
       scan,
@@ -113,7 +113,7 @@ async function buildVoidWorker(name: string, dev: boolean): Promise<Miniflare> {
     ),
   );
   const entry = join(root, 'worker.ts');
-  writeFileSync(entry, compileWorkerEntry({ hasQueues: true, runtimeEnvPath }));
+  await writeFile(entry, compileWorkerEntry({ hasQueues: true, runtimeEnvPath }));
   const output = join(root, 'output');
   await build({
     configFile: false,
@@ -170,7 +170,7 @@ const post = (headers: Record<string, string>, body: unknown): MiniflareRequestI
 afterAll(async () => {
   await Promise.all(runtimes.map((runtime) => runtime.dispose()));
   if (!process.env.KEEP_CREDENTIAL_ENTRY) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -299,13 +299,13 @@ describe('the runtime entry takes credentials before app middleware', () => {
 });
 
 /** Workerd options for a wrapped framework Worker in `<name>/worker`: every module, the wrapper first. */
-function frameworkOptions(name: string, bindings: Record<string, string>) {
+async function frameworkOptions(name: string, bindings: Record<string, string>) {
   const workerDir = join(directory, name, 'worker');
   return convertV4MiniflareOptions({
     compatibilityDate: '2026-07-01',
     compatibilityFlags: ['nodejs_compat'],
     modulesRoot: workerDir,
-    modules: readdirSync(workerDir)
+    modules: (await readdir(workerDir))
       .filter((file) => file.endsWith('.mjs'))
       .sort((x, y) => Number(y === 'index.mjs') - Number(x === 'index.mjs'))
       .map((file) => ({ type: 'ESModule' as const, path: join(workerDir, file) })),
@@ -315,9 +315,9 @@ function frameworkOptions(name: string, bindings: Record<string, string>) {
 }
 
 /** Writes a framework's own Worker, which answers every request with the headers it received. */
-function writeFrameworkWorker(name: string): string {
+async function writeFrameworkWorker(name: string): Promise<string> {
   const root = join(directory, name);
-  write(
+  await write(
     `${name}/worker/index.mjs`,
     `export default {
   fetch(request) {
@@ -327,8 +327,8 @@ function writeFrameworkWorker(name: string): string {
 };
 `,
   );
-  mkdirSync(join(root, 'node_modules'), { recursive: true });
-  symlinkSync(
+  await mkdir(join(root, 'node_modules'), { recursive: true });
+  await symlink(
     join(import.meta.dirname, '..', '..'),
     join(root, 'node_modules', 'void'),
     process.platform === 'win32' ? 'junction' : 'dir',
@@ -338,11 +338,12 @@ function writeFrameworkWorker(name: string): string {
 
 describe('the framework wrapper takes credentials before the framework', () => {
   let framework: Miniflare;
-  const bindings = (extra: Record<string, string>) => frameworkOptions('framework', extra);
+  const bindings = async (extra: Record<string, string>) =>
+    await frameworkOptions('framework', extra);
 
   beforeAll(async () => {
-    const root = writeFrameworkWorker('framework');
-    write(
+    const root = await writeFrameworkWorker('framework');
+    await write(
       'framework/crons/sync.ts',
       `export default async function (controller, env) {
   await env.EVENTS.put('cron', controller.cron);
@@ -353,7 +354,7 @@ describe('the framework wrapper takes credentials before the framework', () => {
       crons: [{ name: 'sync', filePath: 'sync.ts', crons: ['0 * * * *'] }],
       queues: [],
     });
-    framework = new Miniflare(bindings({ CRON_SECRET }));
+    framework = new Miniflare(await bindings({ CRON_SECRET }));
     runtimes.push(framework);
     await framework.ready;
   }, 120_000);
@@ -378,7 +379,7 @@ describe('the framework wrapper takes credentials before the framework', () => {
   });
 
   it('takes only the project token once a platform sets one', async () => {
-    await framework.setOptions(bindings({ CRON_SECRET, __VOID_PROXY_TOKEN: PROJECT_TOKEN }));
+    await framework.setOptions(await bindings({ CRON_SECRET, __VOID_PROXY_TOKEN: PROJECT_TOKEN }));
     expect((await scheduled(CRON_SECRET)).status).toBe(401);
     expect((await scheduled(PROJECT_TOKEN)).status).toBe(200);
   });
@@ -386,7 +387,7 @@ describe('the framework wrapper takes credentials before the framework', () => {
 
 describe('a platform framework Worker with no jobs, queues or migrations', () => {
   it('hides the project token on a proxy binding call from the framework', async () => {
-    const root = writeFrameworkWorker('framework-plain');
+    const root = await writeFrameworkWorker('framework-plain');
     // What both managed framework deploys pass for such an app.
     await generateWrapper(join(root, 'worker'), 'index.mjs', root, {
       crons: [],
@@ -394,7 +395,7 @@ describe('a platform framework Worker with no jobs, queues or migrations', () =>
       readiness: true,
     });
     const framework = new Miniflare(
-      frameworkOptions('framework-plain', { __VOID_PROXY_TOKEN: PROJECT_TOKEN }),
+      await frameworkOptions('framework-plain', { __VOID_PROXY_TOKEN: PROJECT_TOKEN }),
     );
     runtimes.push(framework);
     // The proxy sends a binding operation to the project's Worker with the project token.

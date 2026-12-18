@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '@voidzero-dev/vite-plus-prompts';
@@ -20,16 +20,16 @@ vi.mock('../../src/cli/keyring.ts', () => ({
 
 const roots: Array<string> = [];
 
-function rootWithPlatform(
+async function rootWithPlatform(
   platform: 'cloudflare' | 'void',
   metadata: Record<string, unknown> = {},
-): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-project-team-'));
+): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-project-team-'));
   roots.push(root);
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, 'registry'));
   connect('https://api.example.test', 'Test platform');
-  mkdirSync(join(root, '.void'));
-  writeFileSync(
+  await mkdir(join(root, '.void'));
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({
       platform,
@@ -62,19 +62,21 @@ beforeEach(() => {
   vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('project team target selection', () => {
   it('fails clearly before contacting a direct Cloudflare target', async () => {
     await expect(
-      runProjectCommand(rootWithPlatform('cloudflare'), {
+      runProjectCommand(await rootWithPlatform('cloudflare'), {
         subcommand: 'team',
         action: 'list',
         projectSlug: '',
@@ -85,7 +87,7 @@ describe('project team target selection', () => {
   });
 
   it('allows account invitation responses from a direct Cloudflare project directory', async () => {
-    const root = rootWithPlatform('cloudflare');
+    const root = await rootWithPlatform('cloudflare');
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     const fetchMock = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
@@ -120,9 +122,9 @@ describe('project team target selection', () => {
     async (platform) => {
       const platformA = 'https://platform-a.example.test';
       const platformB = 'https://platform-b.example.test';
-      const root = rootWithPlatform(platform, { platformUrl: platformA });
+      const root = await rootWithPlatform(platform, { platformUrl: platformA });
       const projectPath = join(root, '.void', 'project.json');
-      const originalProject = readFileSync(projectPath, 'utf8');
+      const originalProject = await readFile(projectPath, 'utf8');
       connect(platformA, 'Platform A');
       connect(platformB, 'Platform B');
       keyring.read.mockImplementation((service: string, account: string) => {
@@ -143,8 +145,8 @@ describe('project team target selection', () => {
       });
       vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
 
-      chmodSync(projectPath, 0o444);
-      chmodSync(join(root, '.void'), 0o555);
+      await chmod(projectPath, 0o444);
+      await chmod(join(root, '.void'), 0o555);
       try {
         await runProjectCommand(root, { subcommand: 'team', action: 'pending' });
         await runProjectCommand(root, {
@@ -157,10 +159,10 @@ describe('project team target selection', () => {
           action: 'decline',
           invitationId: 'pinv_1',
         });
-        expect(readFileSync(projectPath, 'utf8')).toBe(originalProject);
+        expect(await readFile(projectPath, 'utf8')).toBe(originalProject);
       } finally {
-        chmodSync(join(root, '.void'), 0o755);
-        chmodSync(projectPath, 0o644);
+        await chmod(join(root, '.void'), 0o755);
+        await chmod(projectPath, 0o644);
       }
 
       expect(fetchMock.mock.calls.map(([input]) => String(input))).toEqual([
@@ -181,7 +183,7 @@ describe('project team target selection', () => {
     async (platform) => {
       const platformA = 'https://platform-a.example.test';
       const platformB = 'https://platform-b.example.test';
-      const root = rootWithPlatform(platform, { platformUrl: platformA });
+      const root = await rootWithPlatform(platform, { platformUrl: platformA });
       vi.stubEnv('VOID_TOKEN', 'void-cloud-token');
       vi.stubEnv('VOID_API_URL', undefined);
       connect(platformA, 'Platform A');
@@ -202,7 +204,7 @@ describe('project team target selection', () => {
   );
 
   it('uses an explicit environment origin and its matching token over saved project and active connections', async () => {
-    const root = rootWithPlatform('void', { platformUrl: 'https://platform-a.example.test' });
+    const root = await rootWithPlatform('void', { platformUrl: 'https://platform-a.example.test' });
     connect('https://platform-b.example.test', 'Platform B');
     connect('https://platform-c.example.test', 'Platform C');
     vi.stubEnv('VOID_API_URL', 'https://platform-c.example.test/');
@@ -229,7 +231,7 @@ describe('project team target selection', () => {
   it('never falls back to the linked project token when the active platform has no login', async () => {
     const platformA = 'https://platform-a.example.test';
     const platformB = 'https://platform-b.example.test';
-    const root = rootWithPlatform('void', { platformUrl: platformA });
+    const root = await rootWithPlatform('void', { platformUrl: platformA });
     connect(platformA, 'Platform A');
     connect(platformB, 'Platform B');
     keyring.read.mockImplementation((service: string, account: string) =>
@@ -252,7 +254,7 @@ describe('project team target selection', () => {
   it('uses the linked Void platform project for member listing', async () => {
     const platformA = 'https://platform-a.example.test';
     const platformB = 'https://platform-b.example.test';
-    const root = rootWithPlatform('void', { platformUrl: platformA });
+    const root = await rootWithPlatform('void', { platformUrl: platformA });
     connect(platformA, 'Platform A');
     connect(platformB, 'Platform B');
     keyring.read.mockImplementation((service: string, account: string) => {
@@ -286,7 +288,7 @@ describe('project team target selection', () => {
   });
 
   it('prints platform warnings before the member list', async () => {
-    const root = rootWithPlatform('void');
+    const root = await rootWithPlatform('void');
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     let warnings: Array<string> | undefined = ['stuck \u001b[31mred'];
@@ -325,7 +327,7 @@ describe('project team target selection', () => {
   });
 
   it('resolves an explicit project override before acting', async () => {
-    const root = rootWithPlatform('void');
+    const root = await rootWithPlatform('void');
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     const fetchMock = vi
@@ -361,7 +363,7 @@ describe('project team target selection', () => {
   });
 
   it('scrubs control characters from invitation confirmation output', async () => {
-    const root = rootWithPlatform('void');
+    const root = await rootWithPlatform('void');
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubGlobal(
@@ -401,7 +403,7 @@ describe('project team target selection', () => {
   it.each(['failed', 'not_configured', 'rate_limited'])(
     'shows recovery instructions when invitation email is %s',
     async (status) => {
-      const root = rootWithPlatform('void');
+      const root = await rootWithPlatform('void');
       vi.stubEnv('VOID_TOKEN', 'test-token');
       vi.stubEnv('VOID_API_URL', 'https://api.example.test');
       vi.stubGlobal(
@@ -468,7 +470,7 @@ describe('project team target selection', () => {
   ])(
     'explains $error with a recovery action',
     async ({ error, code, status, message, recovery }) => {
-      const root = rootWithPlatform('void');
+      const root = await rootWithPlatform('void');
       vi.stubEnv('VOID_TOKEN', 'test-token');
       vi.stubEnv('VOID_API_URL', 'https://api.example.test');
       vi.stubGlobal(
@@ -496,7 +498,7 @@ describe('project team target selection', () => {
     ['forbidden', 'This deployment token cannot respond to invitations. Use your platform login.'],
     ['account_suspended', 'This account is suspended. Contact the platform administrator.'],
   ])('preserves the server explanation for invitation rejection %s', async (code, message) => {
-    const root = rootWithPlatform('void');
+    const root = await rootWithPlatform('void');
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     const body = JSON.stringify({ error: code, message });
@@ -516,7 +518,7 @@ describe('project team target selection', () => {
   });
 
   it('explains an existing-member conflict from an older API', async () => {
-    const root = rootWithPlatform('void');
+    const root = await rootWithPlatform('void');
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubGlobal(

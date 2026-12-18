@@ -1,12 +1,16 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import type { Browser } from 'playwright';
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test';
 import { compile } from '../../src/compile.ts';
 
-const css = ['reset.css', 'prose.css', 'code.css']
-  .map((name) => readFileSync(new URL(`../../src/theme/${name}`, import.meta.url), 'utf8'))
-  .join('\n');
+const css = (
+  await Promise.all(
+    ['reset.css', 'prose.css', 'code.css'].map((name) =>
+      readFile(new URL(`../../src/theme/${name}`, import.meta.url), 'utf8'),
+    ),
+  )
+).join('\n');
 
 let browser: Browser;
 let html: string;

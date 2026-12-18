@@ -1,10 +1,11 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { createServer } from 'vite';
 import type { PluginOption } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { getMiniflareDatabasePath } from '../../src/migrations/runner.ts';
 import { migrationPlugin } from '../../src/plugin-migration.ts';
 
@@ -69,11 +70,11 @@ type ConfigureServerHook =
   | ((server: unknown) => Promise<void> | void)
   | HookWithHandler<(server: unknown) => Promise<void> | void>;
 
-function createProjectRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-migrations-'));
+async function createProjectRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-migrations-'));
   const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(migrationsDir, { recursive: true });
-  writeFileSync(
+  await mkdir(migrationsDir, { recursive: true });
+  await writeFile(
     join(migrationsDir, '001_create_users.sql'),
     'CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT NOT NULL);',
   );
@@ -81,10 +82,12 @@ function createProjectRoot(): string {
   return root;
 }
 
-afterEach(() => {
-  for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 async function runConfigureServer(
@@ -104,30 +107,30 @@ async function runConfigureServer(
 
 describe('migrationPlugin persistence roots', () => {
   it('uses .void by default', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const plugin = migrationPlugin(root, 'sqlite');
 
     await runConfigureServer(plugin);
 
     const dbPath = getMiniflareDatabasePath(join(root, '.void'), 'local');
-    expect(existsSync(dbPath)).toBe(true);
+    expect(await pathExists(dbPath)).toBe(true);
   });
 
   it('supports custom persist root for framework mode', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const persistRoot = join(root, '.wrangler', 'state');
     const plugin = migrationPlugin(root, 'sqlite', 'local', persistRoot);
 
     await runConfigureServer(plugin);
 
     const dbPath = getMiniflareDatabasePath(persistRoot, 'local');
-    expect(existsSync(dbPath)).toBe(true);
+    expect(await pathExists(dbPath)).toBe(true);
   });
 });
 
 describe("migrationPlugin in Vitest's server", () => {
   it('applies migrations only in other dev servers, whatever the mode', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const dbPath = getMiniflareDatabasePath(join(root, '.void'), 'local');
     const startServer = async (mode: string, plugins: Array<PluginOption>) => {
       const server = await createServer({
@@ -143,17 +146,17 @@ describe("migrationPlugin in Vitest's server", () => {
     // Vitest adds plugins of its own to the server that runs the tests.
     for (const mode of ['test', 'staging']) {
       await startServer(mode, [{ name: 'vitest:config' }, migrationPlugin(root, 'sqlite')]);
-      expect(existsSync(dbPath)).toBe(false);
+      expect(await pathExists(dbPath)).toBe(false);
     }
     // A server that a test starts has none, even in mode `test`.
     await startServer('test', [migrationPlugin(root, 'sqlite')]);
-    expect(existsSync(dbPath)).toBe(true);
+    expect(await pathExists(dbPath)).toBe(true);
   });
 });
 
 describe('migrationPlugin Better Auth config', () => {
   it("loads the auth config through the dev server's runner, so a restarted server reads it again", async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     const authImporter = vi.fn();
     authImporters.length = 0;
 
@@ -179,14 +182,14 @@ describe('migrationPlugin with MySQL and Better Auth', () => {
   ])(
     'runs Better Auth migrations under the migration lock (migration files: $files, DATABASE_URL from $url)',
     async ({ files, url }) => {
-      const root = createProjectRoot();
+      const root = await createProjectRoot();
       if (!files) {
-        rmSync(join(root, 'db'), { recursive: true });
+        await rm(join(root, 'db'), { recursive: true });
       }
       if (url === 'shell') {
         vi.stubEnv('DATABASE_URL', 'mysql://root@127.0.0.1:3306/app');
       } else {
-        writeFileSync(join(root, '.env'), 'DATABASE_URL=mysql://root@127.0.0.1:3306/app\n');
+        await writeFile(join(root, '.env'), 'DATABASE_URL=mysql://root@127.0.0.1:3306/app\n');
       }
       mysqlQueries.length = 0;
 
@@ -245,14 +248,14 @@ describe('migrationPlugin with MySQL and Better Auth', () => {
   ])(
     'holds the lock of the database each step changes ($name)',
     async ({ files, shell, env, steps }) => {
-      const root = createProjectRoot();
+      const root = await createProjectRoot();
       if (files === 'none') {
-        rmSync(join(root, 'db'), { recursive: true });
+        await rm(join(root, 'db'), { recursive: true });
       } else if (files === 'empty') {
-        rmSync(join(root, 'db', 'migrations', '001_create_users.sql'));
+        await rm(join(root, 'db', 'migrations', '001_create_users.sql'));
       }
       if (env) {
-        writeFileSync(join(root, '.env'), `DATABASE_URL=mysql://root@127.0.0.1:3306/${env}\n`);
+        await writeFile(join(root, '.env'), `DATABASE_URL=mysql://root@127.0.0.1:3306/${env}\n`);
       }
       vi.stubEnv('DATABASE_URL', `mysql://root@127.0.0.1:3306/${shell}`);
       mysqlSteps.length = 0;
@@ -273,8 +276,8 @@ describe('migrationPlugin with MySQL and Better Auth', () => {
   );
 
   it('reports the applied files when Better Auth migrations fail afterwards', async () => {
-    const root = createProjectRoot();
-    writeFileSync(join(root, '.env'), 'DATABASE_URL=mysql://root@127.0.0.1:3306/app\n');
+    const root = await createProjectRoot();
+    await writeFile(join(root, '.env'), 'DATABASE_URL=mysql://root@127.0.0.1:3306/app\n');
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     authFailure.error = new Error('Better Auth migration failed');
     let lines: Array<string>;
@@ -314,15 +317,18 @@ describe('migrationPlugin with destructive migrations', () => {
   // Like `void db migrate`, dev applies none of the pending files when one of them is
   // destructive without the pragma, and the dev server still starts.
   it('applies no SQLite migrations when a pending file is destructive without the pragma', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     await runConfigureServer(migrationPlugin(root, 'sqlite'));
     const dbPath = getMiniflareDatabasePath(join(root, '.void'), 'local');
     const seed = new DatabaseSync(dbPath);
     seed.exec("INSERT INTO users (name) VALUES ('a'), ('b'), ('c');");
     seed.close();
     const migrationsDir = join(root, 'db', 'migrations');
-    writeFileSync(join(migrationsDir, '002_create_posts.sql'), 'CREATE TABLE posts (id INTEGER);');
-    writeFileSync(join(migrationsDir, '003_wipe_users.sql'), 'DELETE FROM users;');
+    await writeFile(
+      join(migrationsDir, '002_create_posts.sql'),
+      'CREATE TABLE posts (id INTEGER);',
+    );
+    await writeFile(join(migrationsDir, '003_wipe_users.sql'), 'DELETE FROM users;');
 
     const lines = await captureConsoleLog(() =>
       runConfigureServer(migrationPlugin(root, 'sqlite')),
@@ -350,9 +356,9 @@ describe('migrationPlugin with destructive migrations', () => {
   });
 
   it('runs no MySQL migration or Better Auth step when a pending file is destructive without the pragma', async () => {
-    const root = createProjectRoot();
-    writeFileSync(join(root, 'db', 'migrations', '001_create_users.sql'), 'DELETE FROM users;');
-    writeFileSync(join(root, '.env'), 'DATABASE_URL=mysql://root@127.0.0.1:3306/app\n');
+    const root = await createProjectRoot();
+    await writeFile(join(root, 'db', 'migrations', '001_create_users.sql'), 'DELETE FROM users;');
+    await writeFile(join(root, '.env'), 'DATABASE_URL=mysql://root@127.0.0.1:3306/app\n');
     mysqlQueries.length = 0;
 
     const lines = await captureConsoleLog(() =>
@@ -377,8 +383,8 @@ describe('migrationPlugin with destructive migrations', () => {
 
 describe('migrationPlugin with PostgreSQL and Better Auth', () => {
   it('reports a missing DATABASE_URL instead of logging success', async () => {
-    const root = createProjectRoot();
-    rmSync(join(root, 'db'), { recursive: true });
+    const root = await createProjectRoot();
+    await rm(join(root, 'db'), { recursive: true });
     vi.stubEnv('DATABASE_URL', undefined);
     mysqlSteps.length = 0;
 
@@ -403,9 +409,9 @@ describe('migrationPlugin with PostgreSQL and Better Auth', () => {
 
   // An empty DATABASE_URL in the shell counts as unset, so the one in .env is used.
   it('uses DATABASE_URL from .env when the shell value is empty', async () => {
-    const root = createProjectRoot();
-    rmSync(join(root, 'db'), { recursive: true });
-    writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://localhost/app\n');
+    const root = await createProjectRoot();
+    await rm(join(root, 'db'), { recursive: true });
+    await writeFile(join(root, '.env'), 'DATABASE_URL=postgres://localhost/app\n');
     vi.stubEnv('DATABASE_URL', '');
     mysqlSteps.length = 0;
 

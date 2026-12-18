@@ -1,16 +1,14 @@
-import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  rm,
+  symlink,
+  writeFile,
+  realpath,
+} from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +19,8 @@ import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createServer as createPgServer } from 'pglite-server';
 import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareCfFrameworkBuildOutput } from '../../src/cli/cf-build-output.ts';
 import { bundleEntry } from '../../src/cli/wrapper.ts';
 import { voidPlugin } from '../../src/index.ts';
@@ -34,11 +34,13 @@ const TIMEOUT_MS = (process.platform === 'win32' ? 3 : 1) * 60_000;
 const COMPATIBILITY_DATE = '2026-02-24';
 
 const roots: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 type KitApp = { root: string; compatibilityDate: string };
@@ -58,14 +60,14 @@ async function buildKitServer(
   }: { hoisted?: boolean; compatibilityDate?: string; kit?: 2 | 3; listsDriver?: boolean } = {},
 ): Promise<KitApp> {
   // Windows runners report a short-name temp path, which Vite refuses to serve.
-  const parent = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-kit-worker-')));
+  const parent = await realpath(await mkdtemp(join(tmpdir(), 'void-kit-worker-')));
   roots.push(parent);
   const root = join(parent, 'app');
-  const write = (path: string, content: string) => {
-    mkdirSync(join(root, path, '..'), { recursive: true });
-    writeFileSync(join(root, path), content);
+  const write = async (path: string, content: string) => {
+    await mkdir(join(root, path, '..'), { recursive: true });
+    await writeFile(join(root, path), content);
   };
-  write(
+  await write(
     'package.json',
     JSON.stringify({ type: 'module', dependencies: { '@sveltejs/kit': '*', 'db-dep': '*' } }),
   );
@@ -77,48 +79,50 @@ async function buildKitServer(
     const hoistedDir = fileURLToPath(
       new URL('../../../../node_modules/.pnpm/node_modules', import.meta.url),
     );
-    const link = (name: string) => {
+    const link = async (name: string) => {
       const source = join(hoistedDir, name);
       // Old installs can leave links to optional packages unavailable on this OS or CPU.
-      if (!existsSync(source)) {
+      if (!(await pathExists(source))) {
         return;
       }
-      symlinkSync(realpathSync.native(source), join(parent, 'node_modules', name), 'junction');
+      await symlink(await realpath(source), join(parent, 'node_modules', name), 'junction');
     };
-    mkdirSync(join(parent, 'node_modules'));
-    for (const name of readdirSync(hoistedDir)) {
-      if (name.startsWith('@')) {
-        mkdirSync(join(parent, 'node_modules', name));
-        for (const scoped of readdirSync(join(hoistedDir, name))) {
-          link(join(name, scoped));
+    await mkdir(join(parent, 'node_modules'));
+    await Promise.all(
+      (await readdir(hoistedDir)).map(async (name) => {
+        if (name.startsWith('@')) {
+          await mkdir(join(parent, 'node_modules', name));
+          await Promise.all(
+            (await readdir(join(hoistedDir, name))).map((scoped) => link(join(name, scoped))),
+          );
+        } else if (!name.startsWith('.')) {
+          await link(name);
         }
-      } else if (!name.startsWith('.')) {
-        link(name);
-      }
-    }
+      }),
+    );
   } else {
     // pnpm links the app's own dependencies, and keeps theirs, such as void's driver, hidden.
-    mkdirSync(join(root, 'node_modules'), { recursive: true });
-    symlinkSync(
+    await mkdir(join(root, 'node_modules'), { recursive: true });
+    await symlink(
       fileURLToPath(new URL('../..', import.meta.url)),
       join(root, 'node_modules/void'),
       'junction',
     );
     if (listsDriver) {
       // Vite then resolves them from the app root.
-      for (const name of ['drizzle-orm', database === 'mysql' ? 'mysql2' : 'pg']) {
-        symlinkSync(
-          realpathSync.native(
-            fileURLToPath(new URL(`../../node_modules/${name}`, import.meta.url)),
-          ),
-          join(root, 'node_modules', name),
-          'junction',
-        );
-      }
+      await Promise.all(
+        ['drizzle-orm', database === 'mysql' ? 'mysql2' : 'pg'].map(async (name) => {
+          await symlink(
+            await realpath(fileURLToPath(new URL(`../../node_modules/${name}`, import.meta.url))),
+            join(root, 'node_modules', name),
+            'junction',
+          );
+        }),
+      );
     }
   }
   // An app dependency whose workerd build imports a `cloudflare:` module, as capnweb's does.
-  write(
+  await write(
     'node_modules/cf-dep/package.json',
     JSON.stringify({
       name: 'cf-dep',
@@ -126,18 +130,18 @@ async function buildKitServer(
       exports: { workerd: './worker.js', default: './node.js' },
     }),
   );
-  write(
+  await write(
     'node_modules/cf-dep/worker.js',
     "import { connect } from 'cloudflare:sockets';\nexport const runtime = typeof connect;\n",
   );
-  write('node_modules/cf-dep/node.js', "export const runtime = 'node';\n");
+  await write('node_modules/cf-dep/node.js', "export const runtime = 'node';\n");
   // An installed package that queries the app's database through void/db.
-  write(
+  await write(
     'node_modules/db-dep/package.json',
     JSON.stringify({ name: 'db-dep', type: 'module', peerDependencies: { void: '*' } }),
   );
-  write('node_modules/db-dep/index.js', "export { db as packageDb } from 'void/db';\n");
-  write(
+  await write('node_modules/db-dep/index.js', "export { db as packageDb } from 'void/db';\n");
+  await write(
     'void.json',
     JSON.stringify({
       database,
@@ -145,7 +149,7 @@ async function buildKitServer(
     }),
   );
   // An app's schema imports drizzle's table builders through void.
-  write(
+  await write(
     'db/schema.ts',
     database === 'pg'
       ? "import { pgTable, integer } from 'void/schema-pg';\nexport const users = pgTable('users', { id: integer('id') });\n"
@@ -156,13 +160,13 @@ async function buildKitServer(
     kit === 2
       ? '.svelte-kit/generated/server/internal.js'
       : '.svelte-kit/generated/build/server.js';
-  write(
+  await write(
     hooksModule,
     'export async function get_hooks() {\n  let handle;\n  return { handle };\n}\n',
   );
   // workerd has no node:tty at this compatibility date, and a Worker never calls this.
-  write('src/terminal.cjs', "exports.isTerminal = () => require('tty').isatty(1);\n");
-  write(
+  await write('src/terminal.cjs', "exports.isTerminal = () => require('tty').isatty(1);\n");
+  await write(
     'src/route.js',
     `import { runtime } from 'cf-dep';
 import { packageDb } from 'db-dep';
@@ -183,7 +187,7 @@ export async function GET(request) {
 }
 `,
   );
-  write(
+  await write(
     'src/entry.js',
     `import { get_hooks } from '../${hooksModule}';
 
@@ -210,11 +214,11 @@ export default {
   });
   // Kit's analyse step imports the server nodes in a Node worker.
   const output = join(root, 'build/server');
-  const modules = readdirSync(output, { recursive: true })
+  const modules = (await readdir(output, { recursive: true }))
     .map(String)
     .filter((file) => file.endsWith('.js'))
     .map((file) => pathToFileURL(join(output, file)).href);
-  const analyse = spawnSync(
+  const analyse = await spawnAsync(
     process.execPath,
     [
       '--input-type=module',
@@ -226,11 +230,13 @@ export default {
   );
   expect(analyse.status, analyse.stderr).toBe(0);
   // The output holds void/db's drizzle-orm and driver, even where Node could load the app's.
-  for (const file of modules) {
-    expect(readFileSync(new URL(file), 'utf8')).not.toMatch(
-      /^(?:import|export)\b[^;]*?\bfrom\s*["'](?:drizzle-orm|pg|mysql2)(?:\/[^"']*)?["']/m,
-    );
-  }
+  await Promise.all(
+    modules.map(async (file) => {
+      expect(await readFile(new URL(file), 'utf8')).not.toMatch(
+        /^(?:import|export)\b[^;]*?\bfrom\s*["'](?:drizzle-orm|pg|mysql2)(?:\/[^"']*)?["']/m,
+      );
+    }),
+  );
   return { root, compatibilityDate };
 }
 
@@ -244,8 +250,8 @@ async function packageWorker(
     const { outputDir, entryFilename } = await bundleEntry(root, entry);
     return { directory: outputDir, mainModule: entryFilename, async dispose() {} };
   }
-  mkdirSync(join(root, 'public'));
-  writeFileSync(
+  await mkdir(join(root, 'public'));
+  await writeFile(
     join(root, 'wrangler.json'),
     JSON.stringify({
       name: 'kit-worker',
@@ -276,7 +282,7 @@ async function fetchRoute(
   compatibilityDate: string,
   connectionString: string,
 ): Promise<Array<unknown>> {
-  const modules = readdirSync(worker.directory, { recursive: true })
+  const modules = (await readdir(worker.directory, { recursive: true }))
     .map(String)
     .filter((file) => /\.m?js$/.test(file))
     .sort((a, b) => Number(b === worker.mainModule) - Number(a === worker.mainModule))

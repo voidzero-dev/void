@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
@@ -10,16 +10,16 @@ const MIGRATION = '0057_github_authority_constraints';
 
 type JournalEntry = { tag: string; idx: number; when: number };
 
-function readJournal(): Array<JournalEntry> {
+async function readJournal(): Promise<Array<JournalEntry>> {
   return (
-    JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+    JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
       entries: Array<JournalEntry>;
     }
   ).entries;
 }
 
 async function applyMigration(db: PGlite, tag: string): Promise<void> {
-  for (let statement of readFileSync(resolve(root, `${tag}.sql`), 'utf8').split(
+  for (let statement of (await readFile(resolve(root, `${tag}.sql`), 'utf8')).split(
     '--> statement-breakpoint',
   )) {
     statement = statement.trim();
@@ -31,7 +31,7 @@ async function applyMigration(db: PGlite, tag: string): Promise<void> {
 }
 
 it('removes rows without authority and then enforces GitHub authority constraints', async () => {
-  const journal = readJournal();
+  const journal = await readJournal();
   expect(journal.find((entry) => entry.tag === MIGRATION)?.idx).toBe(57);
   const db = new PGlite();
   try {
@@ -135,23 +135,25 @@ it('removes rows without authority and then enforces GitHub authority constraint
 
 // 0.23.0 and 0.24.0 only create connections with an authorizer and repository id, and
 // deletes the connections a user authorized before deleting that user.
-it('allows upgrading the 0.23.0 and 0.24.0 schema to the GitHub authority constraints', () => {
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+it('allows upgrading the 0.23.0 and 0.24.0 schema to the GitHub authority constraints', async () => {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
-  const previous = readJournal().filter((entry) => entry.idx < 57);
+  const previous = (await readJournal()).filter((entry) => entry.idx < 57);
   expect(previous.at(-1)?.tag).toBe('0056_email_shared_recipients');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('3e3458ba1268853dc8e9a887270863557c2a4c5a5210f8615d247bf1f4bf6bcc');
   expect(

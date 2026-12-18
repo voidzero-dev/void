@@ -1,10 +1,10 @@
-import { spawnSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { appendFileSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFile, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from './child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -56,12 +56,14 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
 
   beforeAll(async () => {
     // The playground's installed dependencies, with the starter's own files in place of its app.
-    fixture = createIsolatedPlayground(ROOT, `playground/${framework}-pages`);
-    for (const entry of readdirSync(fixture.root)) {
-      if (entry !== 'node_modules' && entry !== 'package.json') {
-        rmSync(join(fixture.root, entry), { recursive: true, force: true });
-      }
-    }
+    fixture = await createIsolatedPlayground(ROOT, `playground/${framework}-pages`);
+    await Promise.all(
+      (await readdir(fixture.root)).map(async (entry) => {
+        if (entry !== 'node_modules' && entry !== 'package.json') {
+          await rm(join(fixture.root, entry), { recursive: true, force: true });
+        }
+      }),
+    );
     const starter = createPagesStarterTemplate({
       framework,
       starterMode: 'static',
@@ -85,16 +87,18 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
       'public/static.html': STATIC_HTML,
       'routes/legacy.ts': `import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) => c.html('<!doctype html><title>legacy</title>'));\n`,
     };
-    for (const [path, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(fixture.root, path)), { recursive: true });
-      writeFileSync(join(fixture.root, path), content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([path, content]) => {
+        await mkdir(dirname(join(fixture.root, path)), { recursive: true });
+        await writeFile(join(fixture.root, path), content);
+      }),
+    );
     browser = await launchPagesBrowser();
   }, 60_000);
 
   afterAll(async () => {
     await browser?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   async function openPage(): Promise<{ page: Page; violations: () => Promise<Array<string>> }> {
@@ -129,7 +133,10 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
 
     beforeAll(async () => {
       if (mode === 'preview') {
-        const build = spawnSync('vp', ['run', 'build'], { cwd: fixture.root, encoding: 'utf8' });
+        const build = await spawnAsync('vp', ['run', 'build'], {
+          cwd: fixture.root,
+          encoding: 'utf8',
+        });
         buildOutput = `${build.stdout}${build.stderr}`;
         expect(build.status, buildOutput).toBe(0);
       }
@@ -190,7 +197,7 @@ export function defineCspStarterContract({ framework, aboutPage }: CspStarterFra
         const { page, violations } = await openPage();
         try {
           await page.goto(server.base, { waitUntil: 'networkidle' });
-          appendFileSync(
+          await appendFile(
             join(fixture.root, 'pages/style.css'),
             '\n#welcome-title { color: rgb(1, 2, 3); }\n',
           );

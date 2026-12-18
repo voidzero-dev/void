@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ async function uploadMetadata(
   config: Record<string, unknown>,
   secrets: Record<string, string>,
 ): Promise<Record<string, unknown>> {
-  const directory = mkdtempSync(join(tmpdir(), 'void-worker-secret-inheritance-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-worker-secret-inheritance-'));
   const uploads: Array<{ url: string; body: string }> = [];
   // A synthetic credential and a loopback server: nothing can reach a real account.
   const server = createServer((request, response) => {
@@ -58,12 +58,12 @@ async function uploadMetadata(
   });
   try {
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/client/v4`;
-    writeFileSync(
+    await writeFile(
       join(directory, 'worker.mjs'),
       'export default { fetch() { return new Response("local test"); } };',
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         name: 'void-proxy',
@@ -77,7 +77,7 @@ async function uploadMetadata(
       }),
     );
     const secretsFilePath = join(directory, 'secrets.json');
-    writeFileSync(secretsFilePath, JSON.stringify(secrets));
+    await writeFile(secretsFilePath, JSON.stringify(secrets));
     const [command, ...prefix] = resolveCloudflareOperationArgv();
     const output = await new Promise<string>((resolve) => {
       const child = execFile(
@@ -119,7 +119,7 @@ async function uploadMetadata(
       server.close((error) => (error ? reject(error) : resolve()));
       server.closeAllConnections();
     });
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }
 

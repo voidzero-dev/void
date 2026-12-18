@@ -1,14 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { cp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { delimiter, dirname, join } from 'node:path';
@@ -19,6 +11,7 @@ import {
   createPackageFixtureDir,
   killChild,
 } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { readGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { readConfig } from '../../src/config.ts';
@@ -34,36 +27,38 @@ const migrations = [
 ];
 const roots: Array<string> = [];
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }),
+  );
 });
 
-function project(parent: string, name: string): string {
+async function project(parent: string, name: string): Promise<string> {
   const root = join(parent, name);
-  mkdirSync(join(root, 'routes'), { recursive: true });
-  mkdirSync(join(root, 'durable-objects'));
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(
+  await mkdir(join(root, 'routes'), { recursive: true });
+  await mkdir(join(root, 'durable-objects'));
+  await mkdir(join(root, 'node_modules'));
+  await symlink(
     packageRoot,
     join(root, 'node_modules/void'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'package.json'),
     '{"private":true,"type":"module","devDependencies":{"void":"*","vite-plus":"*"}}',
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'vite.config.ts'),
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  writeFileSync(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
-  writeFileSync(
+  await writeFile(join(root, 'routes/index.ts'), "export const GET = () => new Response('ok');");
+  await writeFile(
     join(root, 'routes/chat.ws.ts'),
     "import { defineWebSocket } from 'void/ws'; export default defineWebSocket({});",
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'durable-objects/counter.ts'),
     "import { defineDurableState } from 'void/durable'; export default defineDurableState({ initialState: { count: 0 }, methods: { increment(ctx) { return ++ctx.state.count; } } });",
   );
@@ -144,16 +139,16 @@ async function deploy(
   }
 }
 
-function readJson(root: string, path: string) {
-  return JSON.parse(readFileSync(join(root, path), 'utf8')) as Record<string, unknown>;
+async function readJson(root: string, path: string) {
+  return JSON.parse(await readFile(join(root, path), 'utf8')) as Record<string, unknown>;
 }
 
 it('builds a Worker with a plain directory guard and no Containers probe', async () => {
-  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-directory-guard-');
+  const parent = await createPackageFixtureDir(packageRoot, 'cloudflare-directory-guard-');
   roots.push(parent);
   const name = 'directory-guard';
-  const root = project(parent, name);
-  writeFileSync(join(root, 'routes/_middleware.ts'), 'export default (_c, next) => next();');
+  const root = await project(parent, name);
+  await writeFile(join(root, 'routes/_middleware.ts'), 'export default (_c, next) => next();');
 
   await withProvider(async (api, requests) => {
     const output = await deploy(root, api);
@@ -172,15 +167,17 @@ it('builds a Worker with a plain directory guard and no Containers probe', async
 });
 
 it('reuses a committed KV create after the first deploy loses its reply and the project moves', async () => {
-  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-seed-');
+  const parent = await createPackageFixtureDir(packageRoot, 'cloudflare-seed-');
   roots.push(parent);
-  const original = project(parent, 'first-worker');
-  const copy = project(parent, 'relocated');
+  const original = await project(parent, 'first-worker');
+  const copy = await project(parent, 'relocated');
   const route =
     "import { kv } from 'void/kv'; export const GET = async () => new Response(await kv.get('key'));";
-  for (const root of [original, copy]) {
-    writeFileSync(join(root, 'routes/index.ts'), route);
-  }
+  await Promise.all(
+    [original, copy].map(async (root) => {
+      await writeFile(join(root, 'routes/index.ts'), route);
+    }),
+  );
 
   await withProvider(async (api, requests, titles) => {
     const output = await deploy(original, api);
@@ -192,19 +189,23 @@ it('reuses a committed KV create after the first deploy loses its reply and the 
       cloudflare: { name: 'first-worker' },
       worker: { compatibility_date: LATEST_KNOWN_COMPAT_DATE },
     });
-    expect(readFileSync(join(original, '.gitignore'), 'utf8').split(/\r?\n/)).toContain(
+    expect((await readFile(join(original, '.gitignore'), 'utf8')).split(/\r?\n/)).toContain(
       '.void-wrangler.jsonc',
     );
-    expect(readJson(original, 'void.lock.json').resolved).toMatchObject({
+    expect((await readJson(original, 'void.lock.json')).resolved).toMatchObject({
       account_id: account,
       migrations,
     });
-    expect(readJson(original, 'void.lock.json').resolved).not.toHaveProperty('kv_namespaces');
-    expect(existsSync(join(original, 'wrangler.jsonc'))).toBe(false);
+    expect((await readJson(original, 'void.lock.json')).resolved).not.toHaveProperty(
+      'kv_namespaces',
+    );
+    expect(await pathExists(join(original, 'wrangler.jsonc'))).toBe(false);
 
-    for (const name of ['void.config.ts', 'void.lock.json', '.gitignore']) {
-      cpSync(join(original, name), join(copy, name));
-    }
+    await Promise.all(
+      ['void.config.ts', 'void.lock.json', '.gitignore'].map(async (name) => {
+        await cp(join(original, name), join(copy, name));
+      }),
+    );
     expect(await deploy(copy, api)).toContain(
       'Could not verify existing Cloudflare Worker "first-worker"',
     );
@@ -218,15 +219,15 @@ it('reuses a committed KV create after the first deploy loses its reply and the 
       kv_namespaces: [{ binding: 'KV', id: kvId }],
       migrations,
     };
-    expect(readJson(copy, 'void.lock.json').resolved).toMatchObject(expected);
+    expect((await readJson(copy, 'void.lock.json')).resolved).toMatchObject(expected);
     expect(readGeneratedDeployConfig(copy).config).toMatchObject(expected);
   });
 });
 
 it('migrates an authored Wrangler config before deploying its Worker', async () => {
-  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-migrate-');
+  const parent = await createPackageFixtureDir(packageRoot, 'cloudflare-migrate-');
   roots.push(parent);
-  const root = project(parent, 'authored');
+  const root = await project(parent, 'authored');
   const cloudflare = {
     name: 'legacy-worker',
     account_id: account,
@@ -241,7 +242,7 @@ it('migrates an authored Wrangler config before deploying its Worker', async () 
     migrations,
   };
   const original = `// Authored configuration\n${JSON.stringify(cloudflare, null, 2)}\n`;
-  writeFileSync(join(root, 'wrangler.jsonc'), original);
+  await writeFile(join(root, 'wrangler.jsonc'), original);
 
   await withProvider(async (api, requests) => {
     const output = await deploy(root, api);
@@ -252,12 +253,12 @@ it('migrates an authored Wrangler config before deploying its Worker', async () 
       `GET /client/v4/accounts/${account}/workers/scripts/legacy-worker/deployments`,
       `GET /client/v4/accounts/${account}/workers/scripts/legacy-worker/deployments`,
     ]);
-    expect(readFileSync(join(root, '.void/config-migration/wrangler.jsonc'), 'utf8')).toBe(
+    expect(await readFile(join(root, '.void/config-migration/wrangler.jsonc'), 'utf8')).toBe(
       original,
     );
-    expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
+    expect(await pathExists(join(root, 'wrangler.jsonc'))).toBe(false);
     expect(readConfig(root).cloudflare).toEqual(cloudflare);
-    expect(readJson(root, 'void.lock.json').resolved).toMatchObject(cloudflare);
+    expect((await readJson(root, 'void.lock.json')).resolved).toMatchObject(cloudflare);
     expect(readGeneratedDeployConfig(root).config).toMatchObject(cloudflare);
   });
 });
@@ -275,29 +276,29 @@ it.each([
     }),
   ],
 ])('stops before provisioning when only %s exists', async (file, contents) => {
-  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-orphan-');
+  const parent = await createPackageFixtureDir(packageRoot, 'cloudflare-orphan-');
   roots.push(parent);
-  const root = project(parent, 'orphan');
+  const root = await project(parent, 'orphan');
   const path = join(root, file);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, contents);
+  await mkdir(dirname(path), { recursive: true });
+  await writeFile(path, contents);
 
   await withProvider(async (api, requests) => {
     expect(await deploy(root, api)).toContain(
       'Restore void.config.ts from version control or a backup.',
     );
     expect(requests).toEqual([]);
-    expect(readFileSync(path, 'utf8')).toBe(contents);
-    expect(existsSync(join(root, 'void.config.ts'))).toBe(false);
+    expect(await readFile(path, 'utf8')).toBe(contents);
+    expect(await pathExists(join(root, 'void.config.ts'))).toBe(false);
   });
 });
 
 it('uses the managed fallback only while the seed from a failed deploy is unchanged', async () => {
-  const parent = createPackageFixtureDir(packageRoot, 'cloudflare-account-failure-');
+  const parent = await createPackageFixtureDir(packageRoot, 'cloudflare-account-failure-');
   roots.push(parent);
-  const root = project(parent, 'account-failure');
-  rmSync(join(root, 'routes/chat.ws.ts'));
-  rmSync(join(root, 'durable-objects'), { recursive: true });
+  const root = await project(parent, 'account-failure');
+  await rm(join(root, 'routes/chat.ws.ts'));
+  await rm(join(root, 'durable-objects'), { recursive: true });
 
   await withProvider(async (api, requests) => {
     // The deploy runs with CLOUDFLARE_API_TOKEN set, which browser sign-in can't replace.
@@ -305,14 +306,14 @@ it('uses the managed fallback only while the seed from a failed deploy is unchan
       'The Cloudflare credentials in CLOUDFLARE_API_TOKEN were rejected',
     );
     expect(readConfig(root).cloudflare?.name).toBe('account-failure');
-    expect(existsSync(join(root, 'void.lock.json'))).toBe(false);
+    expect(await pathExists(join(root, 'void.lock.json'))).toBe(false);
     const calls = requests.length;
     const configPath = join(root, 'void.config.ts');
-    const source = readFileSync(configPath, 'utf8').replaceAll('\n', '\r\n');
-    writeFileSync(configPath, source);
+    const source = (await readFile(configPath, 'utf8')).replaceAll('\n', '\r\n');
+    await writeFile(configPath, source);
     expect(await deploy(root, api, { args: ['deploy'] })).toContain('platform: No connection to');
 
-    writeFileSync(configPath, source.replace('"account-failure"', '"existing-worker"'));
+    await writeFile(configPath, source.replace('"account-failure"', '"existing-worker"'));
     expect(await deploy(root, api, { args: ['deploy'] })).toContain(
       'without a deployment destination',
     );

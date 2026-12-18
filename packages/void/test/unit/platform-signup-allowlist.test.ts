@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -74,18 +74,18 @@ function savedAllowlist(): Array<PlatformSignupAllowlistEntry> {
   return JSON.parse(kv.get(ALLOWLIST_KEY) ?? '[]') as Array<PlatformSignupAllowlistEntry>;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
   kv = new Map();
-  directory = mkdtempSync(join(tmpdir(), 'void-signup-allowlist-'));
+  directory = await mkdtemp(join(tmpdir(), 'void-signup-allowlist-'));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
   vi.stubGlobal('fetch', vi.fn(fakeServices));
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  rmSync(directory, { force: true, recursive: true });
+  await rm(directory, { force: true, recursive: true });
 });
 
 describe('signup allowlist conversion at upgrade', () => {

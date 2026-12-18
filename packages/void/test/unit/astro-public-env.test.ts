@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -10,23 +10,25 @@ import { createAstroPublicEnvPlugin, findImportMetaEnv } from '../../src/plugin-
 const CODE = 'const values = import.meta.env;\n';
 const tempDirs: Array<string> = [];
 
-afterEach(() => {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    tempDirs.splice(0).map(async (dir) => {
+      await rm(dir, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** A real `env/public.mjs` and a symlinked directory that points to it. */
-function createEnvPublicFile() {
-  const root = mkdtempSync(join(tmpdir(), 'void-astro-public-env-'));
+async function createEnvPublicFile() {
+  const root = await mkdtemp(join(tmpdir(), 'void-astro-public-env-'));
   tempDirs.push(root);
   const real = join(root, 'real');
-  mkdirSync(join(real, 'env'), { recursive: true });
+  await mkdir(join(real, 'env'), { recursive: true });
   const file = join(real, 'env', 'public.mjs');
-  writeFileSync(file, CODE);
+  await writeFile(file, CODE);
   const linked = join(root, 'linked');
   // A junction needs no extra rights on Windows.
-  symlinkSync(real, linked, 'junction');
+  await symlink(real, linked, 'junction');
   return { file, linkedFile: join(linked, 'env', 'public.mjs'), root };
 }
 
@@ -81,8 +83,8 @@ describe('findImportMetaEnv', () => {
 });
 
 describe('void:astro-public-env', () => {
-  it('replaces the read with VITE_ values, where a define wins and stays code', () => {
-    const { file } = createEnvPublicFile();
+  it('replaces the read with VITE_ values, where a define wins and stays code', async () => {
+    const { file } = await createEnvPublicFile();
     const code = transform(file, {
       id: file,
       env: { VITE_A: 'from env', VITE_B: 'kept', STRIPE_KEY: 'sk_secret', registry: 'sk_reg' },
@@ -105,19 +107,19 @@ describe('void:astro-public-env', () => {
     );
   });
 
-  it('matches the module through a symlinked path', () => {
-    const { file, linkedFile } = createEnvPublicFile();
+  it('matches the module through a symlinked path', async () => {
+    const { file, linkedFile } = await createEnvPublicFile();
     expect(transform(file, { id: linkedFile, env: { VITE_A: 'a' } })).toBe(
       'const values = ({"VITE_A": "a"});\n',
     );
   });
 
-  it('leaves the client build and other env/public.mjs files alone', () => {
-    const { file, root } = createEnvPublicFile();
+  it('leaves the client build and other env/public.mjs files alone', async () => {
+    const { file, root } = await createEnvPublicFile();
     expect(transform(file, { id: file, environment: 'client' })).toBeUndefined();
     const other = join(root, 'other', 'env', 'public.mjs');
-    mkdirSync(join(root, 'other', 'env'), { recursive: true });
-    writeFileSync(other, CODE);
+    await mkdir(join(root, 'other', 'env'), { recursive: true });
+    await writeFile(other, CODE);
     expect(transform(file, { id: other })).toBeUndefined();
   });
 });

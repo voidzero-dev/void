@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import { readProjectPaths } from '../../src/project-paths.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
@@ -12,10 +12,12 @@ import { scanWebSocketRoutesSync } from '../../src/router/websocket.ts';
 const voidDist = join(import.meta.dirname, '..', '..', 'dist');
 const roots: Array<string> = [];
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 const schema = `const schema = {
@@ -83,18 +85,20 @@ plain.actions.missing();
  * real route files, so codegen and the public handle types cannot drift apart
  * without failing here.
  */
-function typecheck(
+async function typecheck(
   routes: Record<string, string>,
   files: Record<string, string>,
   transformDts?: (dts: string) => string,
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'void-room-action-types-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-room-action-types-'));
   roots.push(root);
   const routesDir = join(root, 'routes');
-  for (const [path, content] of Object.entries(routes)) {
-    mkdirSync(dirname(join(routesDir, path)), { recursive: true });
-    writeFileSync(join(routesDir, path), content);
-  }
+  await Promise.all(
+    Object.entries(routes).map(async ([path, content]) => {
+      await mkdir(dirname(join(routesDir, path)), { recursive: true });
+      await writeFile(join(routesDir, path), content);
+    }),
+  );
 
   const websockets = scanWebSocketRoutesSync(root, readProjectPaths(root));
   const { dts } = generateRouteTypes(
@@ -137,27 +141,29 @@ function typecheck(
     'routes-base.d.ts': 'export {};',
     ...files,
   };
-  for (const [path, content] of Object.entries(all)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(all).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
 
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
   );
-  return spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+  return await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
     encoding: 'utf8',
   });
 }
 
 describe('getRoom() against generated route types', () => {
-  it('requires calls to satisfy both development and production action signatures', () => {
+  it('requires calls to satisfy both development and production action signatures', async () => {
     const roomRoute = (actions: string) => `import { defineRoom } from 'void/ws';
 ${schema}
 export default defineRoom({ messages: { client: schema, server: schema }, actions: { ${actions} } });
 `;
-    const result = typecheck(
+    const result = await typecheck(
       {
         'relay/[accountId].dev.ws.ts': roomRoute(`
           revoke(context, sessionId: string) { return 'dev' as const; },
@@ -188,8 +194,8 @@ const devOnly: Promise<'dev'> = room.actions.revoke('session_1', 4001);
     expect(result.status).toBe(0);
   });
 
-  it('accepts the actions the generated declarations expose', () => {
-    const result = typecheck(
+  it('accepts the actions the generated declarations expose', async () => {
+    const result = await typecheck(
       {
         'relay/[accountId].ws.ts': relayRoute,
         'plain.ws.ts': plainRoute,
@@ -201,8 +207,8 @@ const devOnly: Promise<'dev'> = room.actions.revoke('session_1', 4001);
     expect(result.status).toBe(0);
   });
 
-  it('types a room route pattern params with WebSocketParams', () => {
-    const result = typecheck(
+  it('types a room route pattern params with WebSocketParams', async () => {
+    const result = await typecheck(
       {
         'hosts/[host].ws.ts': `import { defineRoom, type WebSocketParams } from 'void/ws';
 ${schema}
@@ -236,8 +242,8 @@ type Missing = WebSocketParams<'/missing/[host]'>;
     expect(result.status).toBe(0);
   });
 
-  it('catches a declaration that drops the generated actions', () => {
-    const result = typecheck(
+  it('catches a declaration that drops the generated actions', async () => {
+    const result = await typecheck(
       {
         'relay/[accountId].ws.ts': relayRoute,
         'plain.ws.ts': plainRoute,

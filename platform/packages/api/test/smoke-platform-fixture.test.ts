@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { analyzeApplicationSync } from '../../../../packages/void/src/application-analysis.ts';
 import { readConfig } from '../../../../packages/void/src/config.ts';
 import { hasEmailHandlers } from '../../../../packages/void/src/router/email.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareKitchenSinkPlatformFixture } from '../../../scripts/kitchen-sink-platform-fixture.ts';
 
 // The CLI manifest builder runs in Node; keep its Node types out of the API's Worker context.
@@ -39,15 +40,15 @@ console.log(JSON.stringify(buildVoidManifest({
 }
 
 describe('hosted kitchen-sink smoke fixture', () => {
-  let fixture: ReturnType<typeof prepareKitchenSinkPlatformFixture>;
+  let fixture: Awaited<ReturnType<typeof prepareKitchenSinkPlatformFixture>>;
 
-  beforeAll(() => {
-    fixture = prepareKitchenSinkPlatformFixture();
+  beforeAll(async () => {
+    fixture = await prepareKitchenSinkPlatformFixture();
   });
 
   afterAll(() => fixture?.cleanup());
 
-  it('omits inbound email from the default hosted manifest while preserving authentication', () => {
+  it('omits inbound email from the default hosted manifest while preserving authentication', async () => {
     const config = readConfig(fixture.root);
     const application = analyzeApplicationSync(fixture.root, { config, environment: 'prod' });
     expect(application.email).toEqual({ addresses: [], defaultHandler: undefined });
@@ -56,18 +57,22 @@ describe('hosted kitchen-sink smoke fixture', () => {
     const manifest = readDeployManifest(fixture.root);
     expect(manifest.auth).toBe(true);
     expect(manifest.emailProtocolVersion).toBeUndefined();
-    for (const path of ['email/_default.ts', 'email/support+[ticket].ts']) {
-      expect(existsSync(resolve(fixture.root, path))).toBe(false);
-      expect(
-        existsSync(resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path)),
-      ).toBe(true);
-    }
+    await Promise.all(
+      ['email/_default.ts', 'email/support+[ticket].ts'].map(async (path) => {
+        expect(await pathExists(resolve(fixture.root, path))).toBe(false);
+        expect(
+          await pathExists(
+            resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path),
+          ),
+        ).toBe(true);
+      }),
+    );
   });
 
-  it('preserves outbound email inference without requiring an inbound recipient', () => {
-    const senderFixture = prepareKitchenSinkPlatformFixture();
+  it('preserves outbound email inference without requiring an inbound recipient', async () => {
+    const senderFixture = await prepareKitchenSinkPlatformFixture();
     try {
-      writeFileSync(
+      await writeFile(
         resolve(senderFixture.root, 'routes/api/sender.ts'),
         `import { sendEmail } from 'void/email';
 export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', text: 'Test' });`,
@@ -81,63 +86,79 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
       expect(manifest.auth).toBe(true);
       expect(manifest.emailProtocolVersion).toBeUndefined();
     } finally {
-      senderFixture.cleanup();
+      await senderFixture.cleanup();
     }
   });
 
-  it('preserves the native Sandbox example while removing its hosted routes and links', () => {
-    for (const path of ['routes/api/sandbox.ts', 'pages/sandbox.vue', 'pages/sandbox.server.ts']) {
-      expect(existsSync(resolve(fixture.root, path))).toBe(false);
-      expect(
-        existsSync(resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path)),
-      ).toBe(true);
-    }
-    for (const path of ['pages/layout.vue', 'pages/index.vue']) {
-      expect(readFileSync(resolve(fixture.root, path), 'utf8')).not.toContain('href="/sandbox"');
-    }
-  });
-
-  it('includes the Sandbox example when explicitly enabled without copying local secrets', () => {
-    const sandboxFixture = prepareKitchenSinkPlatformFixture({ sandbox: true });
-    try {
-      for (const path of [
-        'routes/api/sandbox.ts',
-        'pages/sandbox.vue',
-        'pages/sandbox.server.ts',
-        'lib/sandbox-demo.ts',
-        'routes/api/acceptance/sandbox.ts',
-      ]) {
-        expect(existsSync(resolve(sandboxFixture.root, path))).toBe(true);
-      }
-      for (const path of ['pages/layout.vue', 'pages/index.vue']) {
-        expect(readFileSync(resolve(sandboxFixture.root, path), 'utf8')).toContain(
+  it('preserves the native Sandbox example while removing its hosted routes and links', async () => {
+    await Promise.all(
+      ['routes/api/sandbox.ts', 'pages/sandbox.vue', 'pages/sandbox.server.ts'].map(
+        async (path) => {
+          expect(await pathExists(resolve(fixture.root, path))).toBe(false);
+          expect(
+            await pathExists(
+              resolve(import.meta.dirname, '../../../../playground/kitchen-sink', path),
+            ),
+          ).toBe(true);
+        },
+      ),
+    );
+    await Promise.all(
+      ['pages/layout.vue', 'pages/index.vue'].map(async (path) => {
+        expect(await readFile(resolve(fixture.root, path), 'utf8')).not.toContain(
           'href="/sandbox"',
         );
-      }
-      expect(existsSync(resolve(sandboxFixture.root, '.env'))).toBe(false);
+      }),
+    );
+  });
+
+  it('includes the Sandbox example when explicitly enabled without copying local secrets', async () => {
+    const sandboxFixture = await prepareKitchenSinkPlatformFixture({ sandbox: true });
+    try {
+      await Promise.all(
+        [
+          'routes/api/sandbox.ts',
+          'pages/sandbox.vue',
+          'pages/sandbox.server.ts',
+          'lib/sandbox-demo.ts',
+          'routes/api/acceptance/sandbox.ts',
+        ].map(async (path) => {
+          expect(await pathExists(resolve(sandboxFixture.root, path))).toBe(true);
+        }),
+      );
+      await Promise.all(
+        ['pages/layout.vue', 'pages/index.vue'].map(async (path) => {
+          expect(await readFile(resolve(sandboxFixture.root, path), 'utf8')).toContain(
+            'href="/sandbox"',
+          );
+        }),
+      );
+      expect(await pathExists(resolve(sandboxFixture.root, '.env'))).toBe(false);
     } finally {
-      sandboxFixture.cleanup();
+      await sandboxFixture.cleanup();
     }
   });
 
-  it('adds email sending and inbound acceptance routes only when explicitly enabled', () => {
-    expect(existsSync(resolve(fixture.root, 'routes/api/acceptance/email.ts'))).toBe(false);
-    const emailFixture = prepareKitchenSinkPlatformFixture({ email: true });
+  it('adds email sending and inbound acceptance routes only when explicitly enabled', async () => {
+    expect(await pathExists(resolve(fixture.root, 'routes/api/acceptance/email.ts'))).toBe(false);
+    const emailFixture = await prepareKitchenSinkPlatformFixture({ email: true });
     try {
-      for (const path of [
-        'routes/api/acceptance/email.ts',
-        'lib/email-acceptance.ts',
-        'email/support.ts',
-        'email/support+[ticket].ts',
-        'email/support+vip.ts',
-        'email/_default.ts',
-      ]) {
-        expect(existsSync(resolve(emailFixture.root, path))).toBe(true);
-      }
+      await Promise.all(
+        [
+          'routes/api/acceptance/email.ts',
+          'lib/email-acceptance.ts',
+          'email/support.ts',
+          'email/support+[ticket].ts',
+          'email/support+vip.ts',
+          'email/_default.ts',
+        ].map(async (path) => {
+          expect(await pathExists(resolve(emailFixture.root, path))).toBe(true);
+        }),
+      );
       expect(
-        readFileSync(resolve(emailFixture.root, 'routes/api/acceptance/email.ts'), 'utf8'),
+        await readFile(resolve(emailFixture.root, 'routes/api/acceptance/email.ts'), 'utf8'),
       ).toContain("typeof secret !== 'string' || !secret");
-      expect(existsSync(resolve(emailFixture.root, '.env'))).toBe(false);
+      expect(await pathExists(resolve(emailFixture.root, '.env'))).toBe(false);
       const application = analyzeApplicationSync(emailFixture.root, {
         config: readConfig(emailFixture.root),
         environment: 'prod',
@@ -146,29 +167,31 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
       expect(hasEmailHandlers(application.email)).toBe(true);
       expect(readDeployManifest(emailFixture.root).emailProtocolVersion).toBe(1);
     } finally {
-      emailFixture.cleanup();
+      await emailFixture.cleanup();
     }
   });
 
-  it('adds isolated retry and runtime probes only when explicitly enabled', () => {
-    expect(existsSync(resolve(fixture.root, 'queues/acceptance-queue.ts'))).toBe(false);
-    const runtimeFixture = prepareKitchenSinkPlatformFixture({ runtime: true });
+  it('adds isolated retry and runtime probes only when explicitly enabled', async () => {
+    expect(await pathExists(resolve(fixture.root, 'queues/acceptance-queue.ts'))).toBe(false);
+    const runtimeFixture = await prepareKitchenSinkPlatformFixture({ runtime: true });
     try {
-      for (const path of [
-        'queues/acceptance-queue.ts',
-        'lib/queue-acceptance.ts',
-        'routes/api/acceptance/queue.ts',
-        'routes/api/acceptance/runtime.ts',
-        'routes/ws/acceptance.ws.ts',
-      ]) {
-        expect(existsSync(resolve(runtimeFixture.root, path))).toBe(true);
-      }
+      await Promise.all(
+        [
+          'queues/acceptance-queue.ts',
+          'lib/queue-acceptance.ts',
+          'routes/api/acceptance/queue.ts',
+          'routes/api/acceptance/runtime.ts',
+          'routes/ws/acceptance.ws.ts',
+        ].map(async (path) => {
+          expect(await pathExists(resolve(runtimeFixture.root, path))).toBe(true);
+        }),
+      );
     } finally {
-      runtimeFixture.cleanup();
+      await runtimeFixture.cleanup();
     }
   });
 
-  it('builds the hosted app with its supported bindings and no Sandbox container', () => {
+  it('builds the hosted app with its supported bindings and no Sandbox container', async () => {
     const build = spawn.sync('vp', ['build'], {
       cwd: fixture.root,
       encoding: 'utf8',
@@ -177,7 +200,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
     });
     expect(build.status, `${build.stdout}\n${build.stderr}`).toBe(0);
     const config = JSON.parse(
-      readFileSync(resolve(fixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
+      await readFile(resolve(fixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
     );
     expect(config.containers ?? []).toEqual([]);
     expect(config.durable_objects?.bindings ?? []).not.toContainEqual(
@@ -190,8 +213,8 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
     expect(config.queues.producers.length).toBeGreaterThan(0);
   }, 120_000);
 
-  it('builds and typechecks the opt-in Sandbox and email acceptance app', () => {
-    const acceptanceFixture = prepareKitchenSinkPlatformFixture({
+  it('builds and typechecks the opt-in Sandbox and email acceptance app', async () => {
+    const acceptanceFixture = await prepareKitchenSinkPlatformFixture({
       sandbox: true,
       email: true,
       runtime: true,
@@ -208,7 +231,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
         expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
       }
       const config = JSON.parse(
-        readFileSync(resolve(acceptanceFixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
+        await readFile(resolve(acceptanceFixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
       );
       expect(config.secrets.required).toContain('SECRET_KEY');
       expect(config.queues.consumers).toContainEqual(
@@ -218,7 +241,7 @@ export const POST = () => sendEmail({ to: 'test@example.com', subject: 'Test', t
         expect.objectContaining({ name: 'SANDBOX', class_name: 'SandboxV1' }),
       );
     } finally {
-      acceptanceFixture.cleanup();
+      await acceptanceFixture.cleanup();
     }
   }, 120_000);
 });

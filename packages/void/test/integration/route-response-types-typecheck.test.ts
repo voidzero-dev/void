@@ -1,13 +1,13 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 
-it('preserves tuples and JSON omissions in generated typed fetch responses', () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-route-response-types-'));
+it('preserves tuples and JSON omissions in generated typed fetch responses', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'void-route-response-types-'));
   const voidDist = join(import.meta.dirname, '..', '..', 'dist');
   const { dts } = generateRouteTypes(
     {
@@ -179,21 +179,23 @@ await fetch('/api/serialization', { method: 'POST', body: { name: 42 } });
   };
 
   try {
-    for (const [path, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), content);
-    }
+    await Promise.all(
+      Object.entries(files).map(async ([path, content]) => {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), content);
+      }),
+    );
     const tsrs = join(
       dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
       'bin/tsrs',
     );
-    const result = spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+    const result = await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
       encoding: 'utf8',
       timeout: 30_000,
     });
     expect(result.error).toBeUndefined();
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -28,8 +28,8 @@ const authContext = {
   isNoDefaultValueProvidedError: () => false,
 };
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-cf-session-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-cf-session-'));
   for (const key of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA']) {
     vi.stubEnv(key, root);
   }
@@ -52,14 +52,14 @@ beforeEach(() => {
     };
   });
 });
-afterEach(() => {
+afterEach(async () => {
   setKeyProviderFactoryForTesting(undefined);
   clearCredentialStorageState();
   vi.unstubAllEnvs();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
-function stored(profile = 'default') {
+async function stored(profile = 'default') {
   const auth = createCfAuth(authContext);
   auth.setProfile(profile);
   auth.writeAuthCredentials({
@@ -70,25 +70,25 @@ function stored(profile = 'default') {
   });
   const path = auth.getCredentialStore().path();
   expect(path).toMatch(/\.enc$/);
-  expect(readFileSync(path, 'utf8')).not.toContain(`synthetic-${profile}`);
+  expect(await readFile(path, 'utf8')).not.toContain(`synthetic-${profile}`);
   return { authenticated: true, tokenValid: true, authSource: `OAuth token from ${path}` };
 }
 
-it('borrows a verified encrypted session and persists the store preference', () => {
-  expect(readCfSessionCredential(root, stored())).toBe('synthetic-default');
+it('borrows a verified encrypted session and persists the store preference', async () => {
+  expect(readCfSessionCredential(root, await stored())).toBe('synthetic-default');
   expect(readUserPreferences().keyring_enabled).toBe(true);
 });
 
-it('uses the named profile bound to the project, never another profile', () => {
-  const other = stored();
-  const team = stored('team');
+it('uses the named profile bound to the project, never another profile', async () => {
+  const other = await stored();
+  const team = await stored('team');
   createCfProfileStore({ logger }).bindings.activate('team', root);
   expect(readCfSessionCredential(root, other)).toBeNull();
   expect(readCfSessionCredential(root, team)).toBe('synthetic-team');
 });
 
-it('does not borrow an invalid session or a different credential source', () => {
-  const identity = stored();
+it('does not borrow an invalid session or a different credential source', async () => {
+  const identity = await stored();
   expect(readCfSessionCredential(root, { ...identity, tokenValid: false })).toBeNull();
   expect(readCfSessionCredential(root, { ...identity, authenticated: false })).toBeNull();
   expect(
@@ -96,7 +96,7 @@ it('does not borrow an invalid session or a different credential source', () => 
   ).toBeNull();
 });
 
-it('adopts a legacy plaintext profile through Cloudflare encrypted storage', () => {
+it('adopts a legacy plaintext profile through Cloudflare encrypted storage', async () => {
   writeAuthConfigFile({
     oauth_token: 'synthetic-legacy',
     refresh_token: 'synthetic-refresh',
@@ -112,12 +112,12 @@ it('adopts a legacy plaintext profile through Cloudflare encrypted storage', () 
       authSource: `OAuth token from ${path}`,
     }),
   ).toBe('synthetic-legacy');
-  expect(readFileSync(path, 'utf8')).not.toContain('synthetic-legacy');
+  expect(await readFile(path, 'utf8')).not.toContain('synthetic-legacy');
   expect(readUserPreferences().keyring_enabled).toBe(true);
 });
 
-it('retains the encrypted preference for later compatible CLI logins', () => {
-  stored();
+it('retains the encrypted preference for later compatible CLI logins', async () => {
+  await stored();
   persistCfKeyringPreference(root);
   vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', undefined);
   expect(createCfAuth(authContext).getCredentialStore().kind).toBe('encrypted-file');

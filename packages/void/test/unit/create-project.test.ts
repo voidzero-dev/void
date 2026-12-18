@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -37,8 +37,8 @@ function createClient() {
 describe('promptAndCreateProject', () => {
   let root: string;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'void-create-project-'));
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'void-create-project-'));
     process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'registry');
     savePlatformConnection({
       accountId: null,
@@ -49,16 +49,16 @@ describe('promptAndCreateProject', () => {
       kind: 'connected',
       proxyUrl: 'https://proxy.void.cloud',
     });
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'test-app' }));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'test-app' }));
     mockText.mockReset();
     mockInfo.mockReset();
     mockError.mockReset();
     mockWarn.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.VOID_PLATFORM_REGISTRY_DIR;
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
 
   // The platform registers the owner's own address as a recipient AFTER it
@@ -99,7 +99,7 @@ describe('promptAndCreateProject', () => {
 
     expect(config).toEqual({ projectId: 'proj_new', slug: 'new-app' });
     expect(mockInfo).not.toHaveBeenCalled();
-    expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
       platform: 'void',
       ...config,
       // The platform identity behind the client's API URL, recorded on every new link.
