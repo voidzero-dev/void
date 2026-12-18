@@ -24,7 +24,7 @@ export function appCallDevUrlVariable(app: string): string {
 }
 
 /** A project allowed to call an app: the platform project's slug. */
-export type AppCaller = { project: string };
+export type CallerProject = { project: string };
 
 /**
  * One route an app's router can run for an app call, in the order the router tries them, so the
@@ -41,10 +41,10 @@ export type AppCallRoute = {
 
 /**
  * Who may call an app, and through which routes: `callers` and `appCallRoutes` in its deploy
- * manifest. Dispatch reads them from the routing entry; the native `VoidAppCall` entrypoint and
- * the dev server from `__voidAppCallGate` in the route module.
+ * manifest, which dispatch reads from the routing entry for its early check. The callee's own
+ * route gate decides on the route its router matched.
  */
 export type AppCallGate = {
-  callers: Record<string, AppCaller>;
+  callers: Record<string, CallerProject>;
   appCallRoutes: Array<AppCallRoute>;
 };
