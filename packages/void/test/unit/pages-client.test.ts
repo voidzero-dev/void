@@ -4617,10 +4617,17 @@ describe('superseded navigation commits (#507)', () => {
     });
     const r = await router(page);
     const pageFetch = vi.mocked(fetch);
-    const answerPage = pageFetch.getMockImplementation()!;
+    const answerPage = () =>
+      pageJson({
+        component: 'a',
+        url: '/a',
+        props: {},
+        params: { id: 'other' },
+        query: { tab: 'all' },
+      });
     // The form on the page on screen posts to an action that answers with a conflict.
-    pageFetch.mockImplementation(async (input, init) =>
-      init?.method === 'POST' ? new Response('Conflict', { status: 409 }) : answerPage(input, init),
+    pageFetch.mockImplementation(async (_input, init) =>
+      init?.method === 'POST' ? new Response('Conflict', { status: 409 }) : answerPage(),
     );
 
     const visitA = r.visit('/a');
@@ -4635,6 +4642,8 @@ describe('superseded navigation commits (#507)', () => {
 
     expect(vi.mocked(history.pushState)).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe('/');
+    expect(r.params).toEqual({});
+    expect(r._pageQuery).toEqual({});
     expect(r.url.pathname).toBe('/');
     expect(page.documentStub).toMatchObject({ title: 'Home' });
   });

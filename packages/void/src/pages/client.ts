@@ -864,20 +864,20 @@ export async function createVoidRouter<Component = unknown>(
         }
         const committedUrl = committedRouteUrl(committedPage.pageData.url, currentUrl());
         // A newer visit may have started while the committed page was applied.
-        if (ownsNavigation && activeNavigationId === resource.id) {
+        const settled = ownsNavigation && activeNavigationId === resource.id;
+        if (settled) {
           activeNavigationId = null;
-          setRouteState(
-            committedUrl,
-            restored ? (committedPage.pageData.params ?? {}) : undefined,
-            restored ? committedPage.pageData.query : undefined,
-          );
-          setNavigation(idleNavigationState());
-        } else if (restored && activeNavigationId === null) {
+        }
+        if (settled || (restored && activeNavigationId === null)) {
+          // A superseded render may have exposed its params before it was dropped.
           setRouteState(
             committedUrl,
             committedPage.pageData.params ?? {},
-            committedPage.pageData.query,
+            committedPage.pageData.query ?? {},
           );
+        }
+        if (settled) {
+          setNavigation(idleNavigationState());
         }
       }
     }
