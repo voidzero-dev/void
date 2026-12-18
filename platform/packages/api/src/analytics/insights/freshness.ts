@@ -14,6 +14,7 @@ import { boundedSchedulerCall } from '../custom-reports/scheduler-client.ts';
 import { INSIGHT_TIER_MINUTES, tiersOf } from './capacity.ts';
 import type { InsightTier, InsightsCapacity } from './capacity.ts';
 import {
+  FIVE_MINUTE_READ_MS,
   HOUR_MS,
   TICK_MS,
   addSpan,
@@ -78,8 +79,13 @@ function coreFailing(shard: ShardState): boolean {
   return last !== undefined && shard.coreThrough !== null && last[1] >= shard.coreThrough;
 }
 
-/** The spans queued for catch-up, merged across `shards`, as pending gaps. */
-function pendingGaps(shards: ReadonlyArray<ShardState>): Array<InsightsGap> {
+/**
+ * The spans queued for catch-up, merged across `shards`, as pending gaps. A queued SETTLE
+ * hour is a gap only once reads stop filling it from 5m rows (`FIVE_MINUTE_READ_MS`); before
+ * then a missing 5m row is a CORE gap of its own.
+ */
+function pendingGaps(shards: ReadonlyArray<ShardState>, now: number): Array<InsightsGap> {
+  const settleEnd = floorTo(now, HOUR_MS) - FIVE_MINUTE_READ_MS;
   const gaps: Array<InsightsGap> = [];
   for (const [family, key] of [
     ['core', 'missingCore'],
@@ -92,8 +98,11 @@ function pendingGaps(shards: ReadonlyArray<ShardState>): Array<InsightsGap> {
         spans = addSpan(spans, span);
       }
     }
-    for (const [from, to] of spans) {
-      gaps.push({ family, from, to, pending: true });
+    for (const [from, end] of spans) {
+      const to = family === 'settle' ? Math.min(end, settleEnd) : end;
+      if (from < to) {
+        gaps.push({ family, from, to, pending: true });
+      }
     }
   }
   return gaps;
@@ -156,7 +165,7 @@ export function computeInsightsFreshness(
     nextCoreAt,
     nextDimsAt,
     heldBack,
-    gaps: [...state.gaps, ...pendingGaps(shards)],
+    gaps: [...state.gaps, ...pendingGaps(shards, now)],
   };
 }
 

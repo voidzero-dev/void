@@ -19,6 +19,11 @@ export const ALARM_LAG_MS = 2 * MINUTE_MS;
 export const DRIFT_ALARM_LAG_MS = 5 * MINUTE_MS;
 /** CORE re-reads this much before its tier window, so late rows land. */
 export const CORE_OVERLAP_MS = 10 * MINUTE_MS;
+/**
+ * Reads take 5m core rows only for hours this close to the current one; an older hour needs
+ * SETTLE's 1h row.
+ */
+export const FIVE_MINUTE_READ_MS = 6 * HOUR_MS;
 /** Missed spans older than this are not caught up; they are recorded as gaps. */
 export const CATCH_UP_HORIZON_MS = 24 * HOUR_MS;
 /** One catch-up call covers at most this much (SETTLE groups up to 6 hours by hour). */

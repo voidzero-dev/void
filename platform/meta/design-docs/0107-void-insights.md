@@ -281,9 +281,10 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
   tick (`held: 'time'`), so calls in flight and the Postgres work fit the 15-minute alarm limit.
 - Two watermarks per shard: `coreThrough`/`dimsThrough` say what is scheduled (written or
   queued for catch-up) and plan the lanes; `coreDone`/`dimsDone` and `coreDoneAt` move only on
-  a commit, and reads show those. Queued spans are reported as gaps right away (`pending`), and
-  while the newest CORE window is queued (its calls keep failing past the 10-minute overlap)
-  freshness is held back with reason `failing`.
+  a commit, and reads show those. Queued spans are reported as gaps right away (`pending`),
+  except a queued SETTLE hour while reads still fill it from its 5m rows (the last 6 hours); a
+  missing 5m row there is a CORE gap of its own. While the newest CORE window is queued (its
+  calls keep failing past the 10-minute overlap) freshness is held back with reason `failing`.
 - SETTLE bundle slot k runs at the hh:(5k+2) tick. Phase 4 adds D1-D5 to the bundle (6 calls).
 - Self-hosted installs add the class through the deferred-binding upgrade step that the
   security scheduler uses; the runtime manifest carries `insights: 1`, and rollback below

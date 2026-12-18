@@ -865,9 +865,10 @@ describe('InsightsScheduler', () => {
       coreThrough: HOUR,
       dimsThrough: HOUR,
       heldBack: { reason: 'failing', until: now + 5 * MINUTE_MS },
+      // SETTLE's queued hour is inside the CORE gap; it would count on its own only once
+      // reads stop taking 5m rows for it.
       gaps: [
         { family: 'core', from: HOUR, to: HOUR + 105 * MINUTE_MS, pending: true },
-        { family: 'settle', from: HOUR, to: HOUR + HOUR_MS, pending: true },
         { family: 'dims', from: HOUR, to: HOUR + HOUR_MS, pending: true },
       ],
     });
@@ -883,12 +884,58 @@ describe('InsightsScheduler', () => {
     expect(await response.json()).toMatchObject({
       generatedAt: '2026-12-14T10:02:00Z',
       dataThrough: '2026-12-14T10:00:00Z',
-      gaps: [
-        { from: '2026-12-14T10:00:00Z', to: '2026-12-14T11:45:00Z' },
-        { from: '2026-12-14T10:00:00Z', to: '2026-12-14T11:00:00Z' },
-      ],
+      gaps: [{ from: '2026-12-14T10:00:00Z', to: '2026-12-14T11:45:00Z' }],
       stale: { cachedAt: '2026-12-14T10:02:00Z', reason: 'rate_limited', retryAfterSeconds: 300 },
     });
+  });
+
+  it('a failed SETTLE hour is no gap while reads fill it from its 5m rows', async () => {
+    const owner = await createTestUser(env.db, `owner-${crypto.randomUUID()}`);
+    const project = await createTestProject(env.db, owner.id);
+    const fake = fakeAnalytics();
+    for (let minute = 0; minute < 60; minute += 5) {
+      fake.events.push({ project: project.id, at: HOUR + minute * MINUTE_MS });
+    }
+    // CORE answers; SETTLE (CORE by hour) answers 500 every time.
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      String(init?.body).includes(', 3600) * 3600')
+        ? new Response('down', { status: 500 })
+        : answer(input, init),
+    );
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const state = backfilledState();
+    state.shards[0].settleThrough = HOUR;
+    state.shards[0].dimsThrough = HOUR;
+    const h = schedulerHarness(env, { state });
+    for (let at = HOUR + 2 * MINUTE_MS; at <= HOUR + HOUR_MS + 7 * MINUTE_MS; at += TICK_MS) {
+      await h.tick(at);
+    }
+    // Every 5m row of 10:00-11:00 is written; its SETTLE call is queued for catch-up.
+    expect((await coreRows('5m')).filter((row) => row.requests === 1)).toHaveLength(12);
+    expect(h.state().shards[0].missingSettle).toEqual([[HOUR, HOUR + HOUR_MS]]);
+
+    const freshness = async () =>
+      (
+        await h.scheduler.fetch(
+          new Request(`https://insights-scheduler/freshness?project=${project.id}`),
+        )
+      ).json<InsightsFreshness>();
+    expect(await freshness()).toMatchObject({ heldBack: null, gaps: [] });
+    clearInsightsFreshnessCache();
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/analytics?range=24h`, {
+        headers: { Authorization: `Bearer ${owner.jwt}` },
+      }),
+      h.bound(),
+    );
+    expect(await response.json()).toMatchObject({ gaps: [] });
+
+    // From 17:00 reads take no 5m row of 10:00-11:00, so the hour is a gap until it is read.
+    vi.setSystemTime(HOUR + 7 * HOUR_MS);
+    expect((await freshness()).gaps).toEqual([
+      { family: 'settle', from: HOUR, to: HOUR + HOUR_MS, pending: true },
+    ]);
   });
 
   it('prunes once a UTC day on its own, while paused and before any daily pass', async () => {

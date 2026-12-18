@@ -18,7 +18,7 @@ import { visitTime, visitWindow } from '../visit-queries.ts';
 import type { VisitWindow } from '../visit-queries.ts';
 import { CORE_MEASURES } from './core-query.ts';
 import type { CoreMeasure } from './core-query.ts';
-import { DAY_MS, HOUR_MS, MINUTE_MS } from './plan.ts';
+import { DAY_MS, FIVE_MINUTE_READ_MS, HOUR_MS, MINUTE_MS } from './plan.ts';
 import { rangeStart } from './read.ts';
 
 export const GRAIN_MS: Readonly<Record<InsightCoreGrain, number>> = {
@@ -167,7 +167,7 @@ export function coreSpans(window: VisitWindow, now: number): Array<GrainSpan> {
   const to = now + 1;
   const spans: Array<GrainSpan> = [
     // 5m rows matter only for hours SETTLE has not written yet.
-    { grain: '5m', from: Math.max(from, floorTo(now, HOUR_MS) - 6 * HOUR_MS), to },
+    { grain: '5m', from: Math.max(from, floorTo(now, HOUR_MS) - FIVE_MINUTE_READ_MS), to },
   ];
   if (window.bucketSeconds * 1000 >= DAY_MS) {
     // 1h rows are kept 8 days; older days have 1d rows.
