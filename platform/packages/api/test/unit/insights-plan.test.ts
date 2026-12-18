@@ -19,6 +19,7 @@ import {
   addSpan,
   bundleSlot,
   degradeLadder,
+  insightsDayPlan,
   maxShards,
   mergeShards,
   newShard,
@@ -138,23 +139,31 @@ describe('insights job plan', () => {
     expect(splitShard({ ...shard, lo: 'proj_0000', hi: 'proj_0001' })).toBeNull();
   });
 
-  it('caps shards where the slowest plan still fits the soft cap and the tick cap', () => {
+  it('caps shards where every count up to the cap fits the soft cap and the tick cap', () => {
     const hosted = defaultInsightsCapacity(false);
-    const cap = maxShards(hosted);
-    expect(cap).toBe(37);
-    // The ladder fits the planned peak of 37 shards under the soft cap.
-    expect(degradeLadder(hosted, cap).peak).toBeLessThanOrEqual(hosted.insightsSoftCap);
-    // No tick of the day (hour 0 holds the daily pass) passes the per-tick cap of 75;
-    // with 38 shards a tick of hour 0 would plan 86 calls.
-    const slowest = degradeLadder(hosted, cap).capacity;
-    const busiest = (count: number) =>
-      Math.max(
-        ...Array.from({ length: 288 }, (_, tick) =>
-          plannedCalls(DAY_MS + tick * TICK_MS, count, slowest),
-        ),
-      );
-    expect(busiest(cap)).toBeLessThanOrEqual(75);
-    expect(busiest(cap + 1)).toBe(86);
+    /** The busiest tick and window of the day with the ladder a tick runs at `count`. */
+    const busiest = (capacity: typeof hosted, count: number) => {
+      const plan = insightsDayPlan(capacity, count);
+      return {
+        peak: degradeLadder(capacity, count).peak,
+        tick: Math.max(...plan),
+        window: Math.max(...plan.map((calls, tick) => calls + plan.at(tick - 1)!)),
+      };
+    };
+    for (const softCap of [80, 120, 150]) {
+      const capacity = { ...hosted, insightsSoftCap: softCap };
+      const cap = maxShards(capacity);
+      for (let count = 1; count <= cap; count++) {
+        const load = busiest(capacity, count);
+        expect(load.peak).toBeLessThanOrEqual(softCap);
+        expect(load.tick).toBeLessThanOrEqual(75);
+        expect(load.window).toBeLessThanOrEqual(150);
+      }
+    }
+    // At the hosted defaults 34 shards stop at ladder step 2 (CORE 15m), whose hour 0 plans
+    // 76 calls in one tick; the slowest step would fit.
+    expect(maxShards(hosted)).toBe(33);
+    expect(busiest(hosted, 34)).toMatchObject({ tick: 76 });
     expect(maxShards({ ...hosted, insightsSoftCap: 10 })).toBe(4);
     expect(maxShards({ ...hosted, insightsSoftCap: 1 })).toBe(1);
   });

@@ -358,7 +358,7 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   backfill's day query (CORE grouped by hour over the closed UTC day) and writes that day's 1h
   rows and its 1d row from the answer. It still adds the 1h rows into the 1d row first, so the
   day has a row when that call fails. Cost: 6 calls per shard per day instead of 5 (+1 per
-  shard in hour 0; at the 37-shard cap the busiest tick of hour 0 plans 73 of the 75 calls). A
+  shard in hour 0; at the 33-shard cap the busiest tick of hour 0 plans 75 of the 75 calls). A
   row that reaches AE after the daily pass (about 00:12) is still missed.
 - `x-abr-multiplier` > 1 splits a shard only when the answer holds rows of 2+ projects. One
   busy project is sampled however small its shard, so splitting it would only add shards.
@@ -371,13 +371,18 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   scale (×4 from 2); the list is then marked incomplete with that floor.
 - Shard cap and merges (PR #1270 review: splits were permanent, so past ~38 shards the plan
   passed the soft cap and past 75 the last shards never got CORE). `maxShards` is the most
-  shards whose slowest plan (every ladder step) keeps an ordinary hour within the soft cap and
-  every tick and window of the day (hour 0 holds the daily pass) within the per-tick cap and
-  the scheduled window: 37 at the hosted defaults. A split past it is refused, and the shard is
+  shards for which every count up to it, with the ladder steps a tick takes at that count,
+  keeps an ordinary hour within the soft cap and every tick and window of the day (hour 0
+  holds the daily pass) within the per-tick cap and the scheduled window: 33 at the hosted
+  defaults. The ladder stops at the first step that fits the soft cap, and a less degraded
+  step plans more in hour 0 (34 shards stop at CORE 15m and plan 76 calls in one tick), so
+  checking only the slowest step allowed 37. A split past it is refused, and the shard is
   handled like one that cannot be cut (a DIMS floor; a sampled answer is written as is). Past
   the cap (an older scheduler, a lower soft cap) the neighbours quiet longest merge before the
-  tick. Once a day, from the first tick of hour 1, neighbours whose answers stayed small for 7
-  days (no too-large, sampled or slow answer, none over 2 MiB) merge, one level a day; a
+  tick; a tie (after an upgrade every shard is quiet since the same tick) goes to the narrowest
+  pair by ID prefixes, so the merges spread instead of piling into the first shard. Once a
+  day, from the first tick of hour 1, neighbours whose answers stayed small for 7 days (no
+  too-large, sampled or slow answer, none over 2 MiB) merge, one level a day; a
   merged shard that is too large splits again on its first answer. A joined shard keeps each
   lane's older watermark and both shards' missed spans, so it reads again what only one of
   them had read (the upserts write the same rows). The unused `shardSize` setting is gone.

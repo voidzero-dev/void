@@ -532,25 +532,28 @@ export function insightsDayPlan(
 }
 
 /**
- * The most shards the plan carries: with every degrade step taken, the busiest window of an
- * ordinary hour stays within the soft cap, and no window or tick of the day (hour 0 adds the
- * daily pass) passes the scheduled window or the per-tick cap. Past it, CORE of the last
- * shards would never run, so splits stop here and the quietest neighbours merge back.
+ * The most shards the plan carries: with the ladder steps a tick takes at that count, the
+ * busiest window of an ordinary hour stays within the soft cap, and no window or tick of the
+ * day (hour 0 adds the daily pass) passes the scheduled window or the per-tick cap. The first
+ * count that does not fit ends the search, so every count up to the cap fits. Past it, CORE
+ * of the last shards would never run, so splits stop here and the quietest neighbours merge
+ * back.
  */
 export function maxShards(
   capacity: PlanCapacity & Pick<InsightsCapacity, 'insightsSoftCap' | 'scheduledWindow'>,
 ): number {
-  // A soft cap of 0 makes the ladder take every step, whatever the shard count.
-  const slowest = degradeLadder({ ...capacity, insightsSoftCap: 0 }, 1).capacity;
   const tickCap = Math.floor(capacity.scheduledWindow / 2);
   const fits = (count: number) => {
-    if (plannedPeak(ORDINARY_HOUR, count, slowest, { daily: false }) > capacity.insightsSoftCap) {
+    // The same ladder a tick runs: it stops at the first step that fits the soft cap, so a
+    // less degraded step can plan more in hour 0 than the slowest one.
+    const ladder = degradeLadder(capacity, count);
+    if (ladder.peak > capacity.insightsSoftCap) {
       return false;
     }
     // Hour 0 and the first tick of hour 1 hold every heavier window and tick of the day.
     for (let tick = 0; tick <= 12; tick++) {
-      const calls = plannedCalls(DAY_MS + tick * TICK_MS, count, slowest);
-      const window = calls + plannedCalls(DAY_MS + (tick - 1) * TICK_MS, count, slowest);
+      const calls = plannedCalls(DAY_MS + tick * TICK_MS, count, ladder.capacity);
+      const window = calls + plannedCalls(DAY_MS + (tick - 1) * TICK_MS, count, ladder.capacity);
       if (calls > tickCap || window > capacity.scheduledWindow) {
         return false;
       }
