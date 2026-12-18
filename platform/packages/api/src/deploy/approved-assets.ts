@@ -1,8 +1,10 @@
+import { mapPool } from '@void/deploy-core/async';
 import type { SegmentContentCheck } from '../asset-segments/lifecycle.ts';
 import { readAssetBytes } from '../asset-segments/reader.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import { computeAssetStreamHashes } from '../assets.ts';
 import type { AssetManifestEntry } from '../assets.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import { StaticAssetDisappearedError } from './serving-assets.ts';
 
@@ -89,17 +91,26 @@ export async function verifyApprovedAssets(input: {
   return true;
 }
 
+/** The admission check for an approval deploy, and the segments it verified. */
+export type ApprovedSegmentCheck = Readonly<{
+  check: SegmentContentCheck;
+  /** Keys of the segments `check` found matching, which need no second read. */
+  verified: ReadonlySet<string>;
+}>;
+
 /**
  * The admission check for a deploy a connected app's approval makes: every
  * uploaded segment must hold only assets the approved artifact declares, with
  * bytes whose BLAKE3 matches. Admission runs it before storing anything, so
  * bytes that fail never become a stored asset another deploy could reuse.
+ * Segments are checked as concurrently as other R2 reads, holding at most a
+ * verification batch of bytes beyond the segment in hand.
  */
 export function approvedSegmentContentCheck(input: {
   readonly bucket: R2Bucket;
   readonly manifest: Readonly<Record<string, AssetManifestEntry>>;
   readonly budget: InvocationBudget | undefined;
-}): SegmentContentCheck {
+}): ApprovedSegmentCheck {
   const pathsByHash = new Map<string, Array<string>>();
   for (const [path, entry] of Object.entries(input.manifest)) {
     const paths = pathsByHash.get(entry.hash);
@@ -109,33 +120,46 @@ export function approvedSegmentContentCheck(input: {
       pathsByHash.set(entry.hash, [path]);
     }
   }
-  return async (segments) => {
+  const verified = new Set<string>();
+  const check: SegmentContentCheck = async (segments) => {
     const differs = new Set<string>();
-    for (const [key, locations] of segments) {
-      const manifest: Record<string, AssetManifestEntry> = {};
-      let declared = true;
-      for (const hash of locations.keys()) {
-        const paths = pathsByHash.get(hash);
-        if (!paths) {
-          declared = false;
-          break;
+    await mapPool(
+      [...segments],
+      async ([key, locations]) => {
+        const manifest: Record<string, AssetManifestEntry> = {};
+        for (const hash of locations.keys()) {
+          const paths = pathsByHash.get(hash);
+          if (!paths) {
+            differs.add(key);
+            return;
+          }
+          for (const path of paths) {
+            manifest[path] = input.manifest[path];
+          }
         }
-        for (const path of paths) {
-          manifest[path] = input.manifest[path];
-        }
-      }
-      if (
-        !declared ||
-        !(await verifyApprovedAssets({
+        const matches = await verifyApprovedAssets({
           bucket: input.bucket,
           locations,
           manifest,
           budget: input.budget,
-        }))
-      ) {
-        differs.add(key);
-      }
-    }
+        });
+        (matches ? verified : differs).add(key);
+      },
+      {
+        concurrency: R2_CALLS_AWAITING_HEADERS,
+        weight: {
+          of: ([, locations]) => {
+            let bytes = 0;
+            for (const location of locations.values()) {
+              bytes += location.size;
+            }
+            return bytes;
+          },
+          max: APPROVED_ASSET_BATCH_BYTES,
+        },
+      },
+    );
     return differs;
   };
+  return { check, verified };
 }
