@@ -20,16 +20,10 @@ import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
 import { executeCloudflareOperation } from './cloudflare-executor.ts';
-import { createCloudflareProcessRunner } from './cloudflare-process.ts';
 import type { StatementResult } from './db-execute-results.ts';
 import { findAmbientConfigOverride, findWranglerCiOverrideDotenvFile } from './deploy-transport.ts';
 import { getErrorMessage } from './output.ts';
-import {
-  assertNoTransportRedirectInProjectDotenv,
-  deleteEnvVarCaseAware,
-  provisionEnv,
-  resolvePinnedApiBaseUrl,
-} from './provision.ts';
+import { assertNoTransportRedirectInProjectDotenv, resolvePinnedApiBaseUrl } from './provision.ts';
 import {
   readProvisionedBindingEntry,
   readWranglerCustomDomains,
@@ -751,7 +745,7 @@ function recordPublishedTraffic(
 }
 
 /**
- * Publish an explicit empty Custom Domain set through the pinned cf transport.
+ * Publish an explicit empty Custom Domain set through the Cloudflare API.
  * Trigger deploy omits empty domain sets; this operation must reconcile them
  * explicitly using the same verified browser/API credentials as other commands.
  */
@@ -779,7 +773,7 @@ export function createCloudflareEmptyDomainPublisher(
   };
 }
 
-/** Publish an explicit empty Cron Trigger set through Void's pinned cf transport. */
+/** Publish an explicit empty Cron Trigger set through the Cloudflare API. */
 export function createCloudflareEmptyCronPublisher(
   context: CloudflareOperationContext,
 ): () => Promise<CloudflareCommandResult> {
@@ -863,22 +857,14 @@ function createCloudflareOperationRunner(
   accountId: string,
   apiBaseUrl: string,
 ): CloudflareOperationRunner {
-  const runInChild = createCloudflareProcessRunner({
-    root,
-    accountId,
-    apiBaseUrl,
-    env: () => {
-      const env = provisionEnv({ accountId, apiBaseUrl });
-      deleteEnvVarCaseAware(env, 'WRANGLER_CI_OVERRIDE_NAME');
-      return env;
-    },
-  });
   return (operation, options) =>
-    executeCloudflareOperation(
-      operation,
-      { root, accountId, apiBaseUrl, capture: options.capture, input: options.input },
-      (childOperation) => runInChild(childOperation, options),
-    );
+    executeCloudflareOperation(operation, {
+      root,
+      accountId,
+      apiBaseUrl,
+      capture: options.capture,
+      input: options.input,
+    });
 }
 
 function assertNoOperationConfigOverride(root: string): void {

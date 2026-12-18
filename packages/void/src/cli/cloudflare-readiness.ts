@@ -6,7 +6,7 @@ import {
 } from '@void/deploy-cloudflare';
 import type { CloudflareWorkersDevSubdomainLookup } from '@void/deploy-cloudflare';
 import { dirname, join } from 'pathslash';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import type { DeployWranglerRun } from './deploy-types.ts';
 import type { ComplianceRegion } from './provision.ts';
 

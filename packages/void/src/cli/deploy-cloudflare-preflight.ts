@@ -24,12 +24,12 @@ import { assertSandboxNamespaceConfig, resolveSandboxConfig } from '../sandbox/c
 import { planWorkflows } from '../workflows/config.ts';
 import { requestedWorkflowLimits, workflowSettingsFit } from '../workflows/limits.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import { classifyCloudflareDeployApp } from './cloudflare-deploy/classify.ts';
 import { approvedCloudflareIsrBinding, chooseCloudflareIsr } from './cloudflare-isr.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import { resolveEnvSchemaFactsDefault } from './deploy-artifact-validation.ts';
 import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
 import {

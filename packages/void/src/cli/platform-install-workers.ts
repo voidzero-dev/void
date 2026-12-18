@@ -222,7 +222,6 @@ export async function uploadInstallationWorkers(input: {
   readonly managedRoutes: ReturnType<typeof platformManagedWorkerTraffic>['routes'];
   readonly previousPublicEndpoints: boolean;
   readonly ids: { [k: string]: string };
-  readonly runParallelPinnedPlatformWrangler: typeof runPlatformWrangler;
   readonly runPinnedPlatformWrangler: typeof runPlatformWrangler;
 }): Promise<void> {
   const {
@@ -243,7 +242,6 @@ export async function uploadInstallationWorkers(input: {
     managedRoutes,
     previousPublicEndpoints,
     ids,
-    runParallelPinnedPlatformWrangler,
     runPinnedPlatformWrangler,
   } = input;
   const { plan, workerSecretUpdateIntent, workerCutoverGeneration, workerRollbacks } = state;
@@ -335,7 +333,7 @@ export async function uploadInstallationWorkers(input: {
   // Uploads already hold a slot; every other command waits to run alone.
   const runAlongsideUploads: typeof runPlatformWrangler = async (operation, ...rest) => {
     if (operation.type === 'versions.upload' || operation.type === 'worker.deploy') {
-      return runParallelPinnedPlatformWrangler(operation, ...rest);
+      return runPinnedPlatformWrangler(operation, ...rest);
     }
     await claimProvider(() => {
       if (commandRunning || uploadsRunning > 0) {
@@ -345,7 +343,7 @@ export async function uploadInstallationWorkers(input: {
       return true;
     });
     try {
-      return await runParallelPinnedPlatformWrangler(operation, ...rest);
+      return await runPinnedPlatformWrangler(operation, ...rest);
     } finally {
       commandRunning = false;
       wakeProviderWaiters();

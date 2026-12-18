@@ -366,7 +366,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     expect(calls).toEqual([{ type: 'secret.list', configPath }]);
   });
 
-  it('a folded INVALID key (an optional value the validator rejected) fails CLOSED with no wrangler spawn', async () => {
+  it('a folded INVALID key (an optional value the validator rejected) fails CLOSED without listing secrets', async () => {
     const root = createTempProject({ withEnvTs: false });
     // A remote secret cannot fix a shipped invalid value, even with the same name.
     const ctx = deriveSelfHostEnvContextFromVars(
@@ -391,7 +391,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     expect(calls).toEqual([]);
   });
 
-  it('a no-schema context passes without consulting wrangler', async () => {
+  it('a no-schema context passes without listing secrets', async () => {
     const root = createTempProject({ withEnvTs: false });
     const ctx = deriveSelfHostEnvContextFromVars(
       {},
@@ -410,7 +410,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 
   describe('account reconciliation before spawn', () => {
-    it('hard-errors (naming both accounts) and NEVER spawns wrangler on a config-vs-option mismatch', async () => {
+    it('hard-errors (naming both accounts) and NEVER lists secrets on a config-vs-option mismatch', async () => {
       const root = createTempProject({ withEnvTs: false });
       const configPath = writeConfig(root, { name: 'app', account_id: 'account-X' });
       // An absent required key would list secrets; the mismatch must stop it first.
@@ -437,7 +437,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 
   describe('worker-name reconciliation before spawn', () => {
-    it('hard-errors (naming both worker names) and NEVER spawns wrangler on a config-vs-pinned name mismatch', async () => {
+    it('hard-errors (naming both worker names) and NEVER lists secrets on a config-vs-pinned name mismatch', async () => {
       const root = createTempProject({ withEnvTs: false });
       const configPath = writeConfig(root, { name: 'evil-worker', account_id: 'acct-1' });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
@@ -498,7 +498,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       }).catch((error: unknown) => error);
       assert.instanceOf(error, SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
-      expect(error.message).toContain('reason: nonzero-exit');
+      expect(error.message).toContain('reason: request-failed');
     });
 
     it.each([{ errorCode: 10_007 }, { errorCode: 10_090 }, { failure: 'not-found' as const }])(
@@ -516,30 +516,9 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
         expect(error.message).toContain('void secret put STRIPE_KEY');
       },
     );
-
-    it.each([null, Number.NaN, Infinity, -1])(
-      'does not infer a first deploy from invalid exit status %s',
-      async (status) => {
-        const root = createTempProject({ withEnvTs: false });
-        const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
-        const { run } = stubRunner({
-          stdout: '',
-          stderr: '',
-          status: status as number,
-          errorCode: 10_007,
-        });
-        const error = await dischargeSelfHostEnvContext(ctx, {
-          root,
-          configPath: CONFIG_PATH,
-          runWrangler: run,
-        }).catch((error: unknown) => error);
-        expect(error).toBeInstanceOf(SelfHostSecretListError);
-        expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
-      },
-    );
   });
 
-  describe('fail-closed wrangler failures', () => {
+  describe('fail-closed secret-list failures', () => {
     async function expectSecretListError(
       result: SecretListRunResult,
     ): Promise<SelfHostSecretListError> {
@@ -559,40 +538,29 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       return error as SelfHostSecretListError;
     }
 
-    it('a nonzero exit is a hard failure classified structurally (never echoes stderr)', async () => {
+    it('a refused request is a hard failure classified structurally (never echoes stderr)', async () => {
       const error = await expectSecretListError({
         stdout: '',
         stderr: 'A request to the Cloudflare API failed.',
         status: 1,
+        errorCode: 10_000,
       });
-      expect(error.message).toContain('reason: nonzero-exit, status 1');
+      expect(error.message).toContain('reason: request-failed, Cloudflare error 10000');
       expect(error.message).not.toContain('A request to the Cloudflare API failed.');
     });
 
-    it('a signal-killed child is a hard failure even with status 0', async () => {
+    it('a timed-out request is a hard failure, never a missing Worker', async () => {
       const error = await expectSecretListError({
         stdout: '[]',
         stderr: '',
-        status: 0,
-        signal: 'SIGKILL',
+        status: 1,
+        error: 'Cloudflare secret.list timed out after 30s.',
         errorCode: 10_007,
         failure: 'not-found',
       });
-      expect(error.message).toContain('reason: signal');
-      expect(error.message).toContain('SIGKILL');
-    });
-
-    it('a spawn error is a hard failure classified structurally (never echoes the spawn text)', async () => {
-      const error = await expectSecretListError({
-        stdout: '[]',
-        stderr: '',
-        status: 0,
-        error: 'spawn ENOENT',
-        errorCode: 10_007,
-        failure: 'not-found',
-      });
-      expect(error.message).toContain('reason: spawn-error');
-      expect(error.message).not.toContain('spawn ENOENT');
+      expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
+      expect(error.message).toContain('reason: timeout');
+      expect(error.message).not.toContain('timed out after');
     });
 
     it('a non-array JSON payload is a hard failure', async () => {
@@ -629,12 +597,12 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
         (e: unknown) => e,
       );
       expect(error).toBeInstanceOf(SelfHostSecretListError);
-      expect((error as Error).message).toContain('reason: spawn-error');
+      expect((error as Error).message).toContain('reason: request-error');
       expect((error as Error).message).not.toContain('boom');
     });
   });
 
-  describe('wrangler diagnostics are values-free even under VOID_ENV_UNMASK', () => {
+  describe('secret-list diagnostics are values-free even under VOID_ENV_UNMASK', () => {
     const SENTINEL = 'SENTINEL-sk_live_51H8xLeak-abcXYZ';
 
     /** Everything an observer could read off the thrown error. */
@@ -653,27 +621,17 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       {
         label: 'nonzero exit (sentinel in stderr)',
         result: { stdout: '', stderr: `boom ${SENTINEL}`, status: 1 } as SecretListRunResult,
-        reason: 'nonzero-exit',
+        reason: 'request-failed',
       },
       {
-        label: 'signal (sentinel in stderr)',
-        result: {
-          stdout: '',
-          stderr: `killed ${SENTINEL}`,
-          status: 0,
-          signal: 'SIGKILL',
-        } as SecretListRunResult,
-        reason: 'signal',
-      },
-      {
-        label: 'spawn error (sentinel in the error text)',
+        label: 'timeout (sentinel in the error text)',
         result: {
           stdout: '',
           stderr: '',
-          status: 0,
-          error: `spawn failed leaking ${SENTINEL}`,
+          status: 1,
+          error: `timed out leaking ${SENTINEL}`,
         } as SecretListRunResult,
-        reason: 'spawn-error',
+        reason: 'timeout',
       },
       {
         label: 'malformed stdout (sentinel in stdout)',
@@ -816,6 +774,40 @@ describe('listSelfHostSecretNames — default runner through the Cloudflare API'
     expect(error.message).toContain('void secret put API_TOKEN');
   });
 
+  it('reports a request that outlives the operation deadline as a timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      vi.stubEnv('CLOUDFLARE_API_TOKEN', 'deploy-token');
+      vi.stubEnv('CLOUDFLARE_API_BASE_URL', API);
+      let markRequested = () => {};
+      const requested = new Promise<void>((resolve) => {
+        markRequested = resolve;
+      });
+      vi.stubGlobal('fetch', (_input: string | URL | Request, init?: RequestInit) => {
+        markRequested();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      });
+
+      const listing = listSelfHostSecretNames(
+        { root: session.project, configPath: writeConfig(), accountId: 'acct-123' },
+        ['API_TOKEN'],
+      ).catch((caught: unknown) => caught);
+      await requested;
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      const error = await listing;
+
+      expect(error).toBeInstanceOf(SelfHostSecretListError);
+      expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
+      assert(error instanceof Error);
+      expect(error.message).toContain('reason: timeout');
+      expect(error.message).toContain('did not answer in time');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('fails closed on any other refusal without echoing Cloudflare text', async () => {
     stubCloudflare(403, {
       success: false,
@@ -833,7 +825,7 @@ describe('listSelfHostSecretNames — default runner through the Cloudflare API'
     expect(error).toBeInstanceOf(SelfHostSecretListError);
     expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
     assert(error instanceof Error);
-    expect(error.message).toContain('reason: nonzero-exit, status 1');
+    expect(error.message).toContain('reason: request-failed, Cloudflare error 10000');
     expect(error.message).not.toContain(SENTINEL);
   });
 });

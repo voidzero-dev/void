@@ -36,6 +36,7 @@ export {
   isDefinitiveRefusalStatus,
   type CloudflareApiMessage,
 } from './errors.ts';
+export type { CloudflareApiResult } from './schema.ts';
 export { runCloudflareUploads } from './upload-pool.ts';
 export {
   CLOUDFLARE_ASSET_UPLOAD_CONCURRENCY,

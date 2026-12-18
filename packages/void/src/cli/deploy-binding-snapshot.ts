@@ -21,7 +21,6 @@ import {
   hasSandboxSqliteMigration,
 } from '../sandbox/config.ts';
 import type { BindingIdentitySnapshot, DeployVerification } from './deploy-types.ts';
-import { resolveCloudflareOperationArgv } from './preset.ts';
 import type { DesiredResourceSet, ProvisionDriftEntry } from './provision.ts';
 import {
   readExistingLiveBindingConfig,
@@ -350,13 +349,13 @@ export function reconstructExpectedDurableObjectState(
 }
 
 /**
- * Content hash of the directory holding the Cloudflare operation-process entry that the
- * credentialed deploy runs (the last element of {@link resolveCloudflareOperationArgv}). Returns
- * `undefined` when it cannot be resolved or read, so the caller fails closed.
+ * Content hash of the directory holding Void's CLI code, which runs the credentialed
+ * Cloudflare operations in-process (the last element of `resolveArgv`). Returns `undefined`
+ * when it cannot be resolved or read, so the caller fails closed.
  */
 export function hashWranglerUploader(
   root: string,
-  resolveArgv: (root: string) => Array<string> = resolveCloudflareOperationArgv,
+  resolveArgv: (root: string) => Array<string> = () => [import.meta.filename],
 ): string | undefined {
   let entry: string | undefined;
   try {
@@ -371,11 +370,11 @@ export function hashWranglerUploader(
   return hashDirectoryContents(dirname(entry));
 }
 
-/** Pin the cf uploader and prebuilt-artifact builders before project code runs. */
+/** Pin the prebuilt-artifact builders the upload loads before project code runs. */
 export function hashCfUploader(): string | undefined {
   try {
     const hash = createHash('sha256');
-    for (const name of ['cf', '@cloudflare/config', '@cloudflare/build-output-utils', 'vite']) {
+    for (const name of ['@cloudflare/config', '@cloudflare/build-output-utils', 'vite']) {
       let path = dirname(fileURLToPath(import.meta.resolve(name)));
       while (!existsSync(join(path, 'package.json'))) {
         const parent = dirname(path);

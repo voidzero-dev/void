@@ -50,7 +50,6 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
   vite-plus: 1.11.0
   wrangler: ^4.175.0
-  cf: 1.1.0
   oauth4webapi: ^3.8.9
   openapi-typescript: ^7.13.0
   '@astryxdesign/core': 0.7.26
@@ -186,7 +185,6 @@ minimumReleaseAgeExclude:
   - 'miniflare'
   - 'workerd'
   - 'wrangler'
-  - cf
   - hono
   - react-fate
   # Vite+ 1.10.0 uses Yuku 0.30.1.

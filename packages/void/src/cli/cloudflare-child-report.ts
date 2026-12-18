@@ -2,9 +2,23 @@ import { cloudflareCommandDiagnostic } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { redactMessage } from '../shared/env-mask.ts';
 import { WRANGLER_AUTH_CREDENTIAL_ENV_VARS } from '../shared/untrusted-env.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
 import type { DeployWranglerRun } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
+
+/** True only for an operation that completed with status 0, without a signal or an error. */
+export function isCleanCloudflareExit(
+  result: Readonly<{
+    status: number | null;
+    signal?: NodeJS.Signals | null;
+    error?: string | null;
+  }>,
+): boolean {
+  return (
+    result.status === 0 &&
+    (result.signal === null || result.signal === undefined) &&
+    (result.error === null || result.error === undefined || result.error === '')
+  );
+}
 
 // Emails and the Access client id identify an account; they are not secrets, and
 // scrubbing them would mangle ordinary messages.
@@ -103,26 +117,24 @@ function scrubCloudflareError(error: unknown, redactor: CredentialRedactor): Err
   return error;
 }
 
-/** Why a child failed: its spawn error, the signal that stopped it, or its exit code. */
+/** Why an operation failed, as a sentence: what cut it off, or that Cloudflare refused it. */
 export function describeCloudflareChildFailure(
-  result: Pick<CloudflareCommandResult, 'status' | 'signal' | 'error'>,
-  subject = 'the Void CLI helper process',
+  result: Pick<CloudflareCommandResult, 'error'>,
+  subject = 'the Cloudflare session lookup',
 ): string {
-  if (result.error) {
-    return `${subject} could not run: ${result.error}`;
+  if (!result.error) {
+    return `${subject} failed.`;
   }
-  if (result.signal) {
-    return `${subject} was stopped by ${result.signal}`;
-  }
-  return `${subject} exited with code ${String(result.status)}`;
+  return `${subject} could not finish: ${result.error}${/[.!?]$/.test(result.error) ? '' : '.'}`;
 }
 
 /**
- * The cause sentence, then the child's bounded diagnostic. stdout is never shown: for
- * auth.token it is the credential envelope. The spawn error is already in the cause.
+ * The cause sentence, then the operation's bounded diagnostic. stdout is never shown: for
+ * auth.token it is the credential envelope. An operation that was cut off carries its reason
+ * in both `error` and stderr, so only the cause is shown.
  */
 export function formatCloudflareChildFailure(
-  result: Pick<CloudflareCommandResult, 'status' | 'signal' | 'error' | 'stderr'>,
+  result: Pick<CloudflareCommandResult, 'status' | 'error' | 'stderr'>,
   subject?: string,
 ): string {
   const diagnostic = cloudflareCommandDiagnostic({
@@ -130,8 +142,8 @@ export function formatCloudflareChildFailure(
     stdout: '',
     stderr: result.stderr,
   });
-  const cause = `${describeCloudflareChildFailure(result, subject)}.`;
-  return diagnostic ? `${cause}\n${diagnostic}` : cause;
+  const cause = describeCloudflareChildFailure(result, subject);
+  return diagnostic && !result.error ? `${cause}\n${diagnostic}` : cause;
 }
 
 function logCloudflareOp(

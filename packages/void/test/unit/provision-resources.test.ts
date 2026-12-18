@@ -1,20 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parse as parseJsoncRaw } from 'jsonc-parser';
 import { toSlash } from 'pathslash';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { CloudflareOperation } from '../../../deploy-cloudflare/src/operations.ts';
-import { encodeCloudflareOperation } from '../../src/cli/cloudflare-process.ts';
 import {
   assertNoTransportRedirectInProjectDotenv,
   checkCloudflareProvisionDrift,
   setD1ReadReplicationViaApi,
-  normalizeRunWranglerResult,
   provisionCloudflareResources as provisionCloudflareResourcesImpl,
   provisionEnv,
   resolvePinnedApiBaseUrl,
   resolveWorkersDevComplianceRegion,
-  WranglerQuarantineError,
 } from '../../src/cli/provision.ts';
 import type { DesiredResourceSet, RunWrangler } from '../../src/cli/provision.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
@@ -123,10 +120,6 @@ describe('provisionCloudflareResources — typed operations', () => {
     ]);
     expect(inputs).toEqual([connection]);
     expect(JSON.stringify(operations)).not.toContain('synthetic-password');
-    const encoded = encodeCloudflareOperation(operations[0]);
-    expect(encoded).toHaveLength(1);
-    expect(encoded.join(' ')).not.toContain('synthetic-password');
-    expect(JSON.parse(encoded[0])).toEqual(operations[0]);
   });
 
   it('adopts structured Queue identity despite misleading human prose', async () => {
@@ -2319,15 +2312,16 @@ describe('provisionCloudflareResources — resource-name validation', () => {
   });
 });
 
-describe('provisionCloudflareResources — signal-killed probe never authorizes create', () => {
-  it('queues: a SIGTERM-killed probe with buffered "does not exist" text fails closed (no create)', async () => {
+describe('provisionCloudflareResources — a cut-off probe never authorizes create', () => {
+  it('queues: a timed-out probe with a not-found code fails closed (no create)', async () => {
     setup(JSON.stringify({ name: 'app' }));
-    const killed = normalizeRunWranglerResult({
+    const killed = {
       stdout: '',
-      stderr: 'X [ERROR] Queue "jobs" does not exist.',
-      status: null,
-      signal: 'SIGTERM',
-    });
+      stderr: 'Queue "jobs" does not exist.',
+      status: 1,
+      failure: 'not-found' as const,
+      error: 'Void stopped waiting for Cloudflare operation queues.info after 10 minutes.',
+    };
     const { run, calls } = makeRunner([{ match: /^queues info jobs/, reply: () => killed }]);
     await expect(
       provisionCloudflareResources(
@@ -2340,14 +2334,16 @@ describe('provisionCloudflareResources — signal-killed probe never authorizes 
     expect(calls.some((c) => isCall(c, 'queues', 'create'))).toBe(false);
   });
 
-  it('R2: a SIGTERM-killed probe with buffered 10006 text fails closed (no create)', async () => {
+  it('R2: a timed-out probe with code 10006 fails closed (no create)', async () => {
     setup(JSON.stringify({ name: 'app' }));
-    const killed = normalizeRunWranglerResult({
+    const killed = {
       stdout: '',
-      stderr: 'X [ERROR] The bucket is not present [code: 10006]',
-      status: null,
-      signal: 'SIGTERM',
-    });
+      stderr: 'The bucket is not present [code: 10006]',
+      status: 1,
+      errorCode: 10_006,
+      failure: 'not-found' as const,
+      error: 'Void stopped waiting for Cloudflare operation r2.bucket.info after 10 minutes.',
+    };
     const { run, calls } = makeRunner([{ match: /^r2 bucket info /, reply: () => killed }]);
     await expect(
       provisionCloudflareResources(
@@ -3457,41 +3453,6 @@ describe('provisionCloudflareResources — Hyperdrive password never reaches wra
     expect((thrown as Error).message).not.toContain('sup3r-secret');
     expect((thrown as Error).message).not.toContain(conn);
     expect((thrown as Error).message).toContain('[REDACTED]');
-  });
-
-  it('a QUARANTINE rejection keeps its identity/metadata while its message is redacted', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
-    const lockMutex = `${wranglerPath}.void-provision.lock.lock`;
-    const sidecar = `${wranglerPath}.void-provision.lock.quarantine.json`;
-    const conn = 'postgres://dbuser:sup3r-secret@db.example.com:5432/app';
-    const quarantineError = new WranglerQuarantineError(
-      54_321,
-      `kill failed while running hyperdrive create --connection-string=${conn}`,
-    );
-    const run: RunWrangler = provisionOperationFixture(() => Promise.reject(quarantineError));
-    let thrown: unknown;
-    try {
-      await provisionCloudflareResources(
-        tmpDir,
-        wranglerPath,
-        {
-          ...emptyDesired,
-          hyperdrive: { binding: 'HYPERDRIVE', name: 'myapp-hd', connectionString: conn },
-        },
-        { runWrangler: run, log: silentLog, listHyperdriveConfigs: async () => [] },
-      );
-    } catch (error) {
-      thrown = error;
-    }
-    // The same object propagates, so the provision still recognizes it and retains the lock.
-    expect(thrown).toBe(quarantineError);
-    expect((thrown as WranglerQuarantineError).pid).toBe(54_321);
-    expect((thrown as Error).message).not.toContain('sup3r-secret');
-    expect((thrown as Error).message).toContain('[REDACTED]');
-    expect(existsSync(lockMutex)).toBe(true);
-    // Cleanup the retained mutex + sidecar for later tests.
-    rmSync(lockMutex, { recursive: true, force: true });
-    rmSync(sidecar, { force: true });
   });
 
   it('a lister rejecting a plain STRING is redacted in the warning', async () => {

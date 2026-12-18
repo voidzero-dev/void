@@ -10,12 +10,13 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { cloudflareBearerAuth, createCloudflareApi } from '@void/deploy-cloudflare/api';
 import { classifySqlMigration } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
+import { applyD1Migrations } from '../../src/cli/cloudflare-d1-migrations.ts';
 import { hasDeploySchemaDrift } from '../../src/cli/deploy-drift.ts';
 import { resolveLocalD1Target } from '../../src/local-d1.ts';
 
@@ -547,7 +548,7 @@ describe('void db push with a trigger SQLite rejects', { timeout: 120_000 }, () 
 });
 
 describe('native D1 migrations with SQLite triggers', { timeout: 120_000 }, () => {
-  it('applies generated trigger migrations with cf d1 migrations apply', () => {
+  it('applies generated trigger migrations through the native D1 migration runner', async () => {
     writeSchema({ trigger: false });
     generate();
     // A trigger-only migration holds one statement, the shape that needs the trailing breakpoint.
@@ -562,38 +563,29 @@ describe('native D1 migrations with SQLite triggers', { timeout: 120_000 }, () =
     writeSchema({ action: 'inserted', title: "text('title').notNull()" });
     generate();
 
-    // Native deploys run this `cf` command against the remote database; --local applies the
-    // same files to a local D1 simulation.
-    const cf = join(
-      dirname(createRequire(join(packageRoot, 'package.json')).resolve('cf/package.json')),
-      'bin',
-      'cf',
+    // Native deploys send each migration to D1's query API in one request. D1 runs SQLite, so a
+    // local database stands in for it behind a fake API.
+    using db = new DatabaseSync(':memory:');
+    const api = createCloudflareApi({
+      auth: cloudflareBearerAuth('synthetic-token'),
+      baseUrl: 'https://api.cloudflare.test/client/v4',
+      fetch: async (_input, init) => {
+        const { sql } = JSON.parse(String(init?.body)) as { sql: string };
+        const results = /^\s*SELECT/i.test(sql) ? db.prepare(sql).all() : (db.exec(sql), []);
+        return Response.json({
+          success: true,
+          errors: [],
+          messages: [],
+          result: [{ success: true, results }],
+        });
+      },
+    });
+    const applied = await applyD1Migrations(
+      { api, accountId: 'account', databaseId: randomUUID() },
+      { root, dir: 'db/migrations', table: 'd1_migrations' },
     );
-    const state = join(root, '.cf-state');
-    const applied = spawnSync(
-      process.execPath,
-      [
-        cf,
-        'd1',
-        'migrations',
-        'apply',
-        randomUUID(),
-        '--local',
-        '--dir',
-        'db/migrations',
-        '--persist-to',
-        state,
-      ],
-      { cwd: root, encoding: 'utf8', timeout: 90_000, env: { ...process.env, CF_QUIET: '1' } },
-    );
-    expect(applied.status, applied.stdout + applied.stderr).toBe(0);
-
-    // cf has no local query command, so read the D1 simulation's SQLite file.
-    const d1 = join(state, 'v3/d1/miniflare-D1DatabaseObject');
-    const file = readdirSync(d1).find(
-      (entry) => entry.endsWith('.sqlite') && entry !== 'metadata.sqlite',
-    );
-    using db = new DatabaseSync(join(d1, file!));
+    expect(applied).toHaveLength(5);
+    expect(sqlFiles()).toHaveLength(5);
     expect(triggers(db).map((trigger) => trigger.name)).toEqual(['posts_audit', 'posts_stamp']);
     expect(triggers(db)[0].sql).toContain('-- void:managed');
     db.exec("INSERT INTO posts (id, title) VALUES (1, 'a')");

@@ -164,29 +164,23 @@ describe('observeCloudflareRunner', () => {
 });
 
 describe('describeCloudflareChildFailure', () => {
-  it('names the exit code, the signal or the spawn error', () => {
-    expect(describeCloudflareChildFailure({ status: 1 })).toBe(
-      'the Void CLI helper process exited with code 1',
-    );
-    expect(describeCloudflareChildFailure({ status: 1, signal: 'SIGKILL' })).toBe(
-      'the Void CLI helper process was stopped by SIGKILL',
-    );
-    expect(describeCloudflareChildFailure({ status: 1, error: 'spawn EACCES' })).toBe(
-      'the Void CLI helper process could not run: spawn EACCES',
+  it('names a refusal or what cut the operation off', () => {
+    expect(describeCloudflareChildFailure({})).toBe('the Cloudflare session lookup failed.');
+    expect(describeCloudflareChildFailure({ error: 'timed out' })).toBe(
+      'the Cloudflare session lookup could not finish: timed out.',
     );
     expect(
       formatCloudflareChildFailure({
         status: 1,
-        stderr:
-          "SyntaxError: The requested module 'node:http' does not provide an export named 'setGlobalProxyFromEnv'\n\nNode.js v22.23.4",
+        stderr: 'Request timed out.',
+        error: 'Request timed out.',
       }),
-    ).toBe(
-      [
-        'the Void CLI helper process exited with code 1.',
-        "SyntaxError: The requested module 'node:http' does not provide an export named 'setGlobalProxyFromEnv'",
-        '',
-        'Node.js v22.23.4',
-      ].join('\n'),
-    );
+    ).toBe('the Cloudflare session lookup could not finish: Request timed out.');
+    expect(
+      formatCloudflareChildFailure({
+        status: 1,
+        stderr: 'Authentication error [code: 10000]',
+      }),
+    ).toBe('the Cloudflare session lookup failed.\nAuthentication error [code: 10000]');
   });
 });

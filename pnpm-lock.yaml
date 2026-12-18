@@ -340,9 +340,6 @@ catalogs:
     blake3-jit:
       specifier: ^1.1.1
       version: 1.1.1
-    cf:
-      specifier: 1.1.0
-      version: 1.1.0
     ci-info:
       specifier: ^4.5.0
       version: 4.5.0
@@ -896,9 +893,6 @@ importers:
       blake3-jit:
         specifier: 'catalog:'
         version: 1.1.1
-      cf:
-        specifier: 'catalog:'
-        version: 1.1.0(@types/node@26.6.12)
       devalue:
         specifier: ^6.0.4
         version: 6.0.4
@@ -7622,11 +7616,6 @@ packages:
 
   ccount@2.0.1:
     resolution: {integrity: sha512-eyrF0jiFpY+3drT6383f1qhkbGsLSifNAjA61IUjZjmLCWjItY6LB9ft9YhoDgwfmclB2zhu51Lc7+95b8NRAg==}
-
-  cf@1.1.0:
-    resolution: {integrity: sha512-c271h/ZYq/icFbb2SieCNHlY17VQWrMXHntX8lYyMTvGpL04E6MS29wRGYoq4Jm1VObW/xFMGM18a9Yp+MIgQA==}
-    engines: {node: ^22.23.0 || ^24.22.0 || ^26.12.0}
-    hasBin: true
 
   chai@6.3.0:
     resolution: {integrity: sha512-XWAtwJ6OHO+tj0EKCs0Y2UamnyOxseZWltU4x2U2wh8g4AigdjwvtUjvLP2tqkA/avxHEtzxNaqGq/YGNwckKg==}
@@ -16606,18 +16595,6 @@ snapshots:
   caniuse-lite@1.0.30001832: {}
 
   ccount@2.0.1: {}
-
-  cf@1.1.0(@types/node@26.6.12):
-    dependencies:
-      '@cloudflare/build-output-utils': 1.0.3
-      '@cloudflare/config': 1.2.0
-      '@cloudflare/runtime-types': 1.0.5(@types/node@26.6.12)
-      miniflare: 5.20261210.1(@types/node@26.6.12)
-    transitivePeerDependencies:
-      - '@types/node'
-      - bufferutil
-      - kerberos
-      - utf-8-validate
 
   chai@6.3.0: {}
 

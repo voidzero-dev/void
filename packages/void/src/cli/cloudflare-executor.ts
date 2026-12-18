@@ -6,19 +6,25 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { VOID_SECRET_DRAFT_MESSAGE, VOID_SECRET_DRAFT_SOURCE } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
+  CLOUDFLARE_CLI_USER_AGENT,
   CloudflareApiError,
+  CloudflareApiTimeoutError,
   apiPath,
   cloudflareBearerAuth,
   createCloudflareApi,
 } from '@void/deploy-cloudflare/api';
-import type { CloudflareApi, CloudflareApiAuth } from '@void/deploy-cloudflare/api';
+import type {
+  CloudflareApi,
+  CloudflareApiAuth,
+  CloudflareApiResult,
+} from '@void/deploy-cloudflare/api';
 import { setFlagValue } from '@void/deploy-cloudflare/flags';
 import { parse } from 'jsonc-parser';
 import { resolve } from 'pathslash';
+import type { CloudflareConfig } from '../config.ts';
 import { workflowSettingsFit } from '../workflows/limits.ts';
 import { isD1Bookmark } from './cf-command-values.ts';
 import { importD1SqlFile } from './cf-d1-import.ts';
-import { getVoidUserAgent } from './cf-user-agent.ts';
 import { applyD1Migrations, listPendingD1Migrations } from './cloudflare-d1-migrations.ts';
 import {
   cloudflareOperationTimeoutMessage,
@@ -30,12 +36,15 @@ import {
   runCloudflareAuthOperation,
   applyCloudflareProxyEnvironment,
 } from './cloudflare-session.ts';
+import {
+  cloudflareApiFailure,
+  runCloudflareWorkerOperation,
+} from './cloudflare-worker-operations.ts';
+import type { CloudflareWorkerOperation } from './cloudflare-worker-operations.ts';
 import { normalizeD1SqlLineEndings } from './d1-sql-line-endings.ts';
 import { Buffer } from './node-buffer.ts';
 import { resolvePinnedApiBaseUrl } from './provision.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
-
-type Json = Record<string, unknown>;
 
 /** Where and as whom an operation runs. */
 export type CloudflareExecution = Readonly<{
@@ -54,47 +63,6 @@ export type CloudflareExecution = Readonly<{
   /** Write the diagnostic of a failure to the terminal unless the caller captures it. */
   capture: boolean;
 }>;
-
-/** Operations that still run in the `cf` child process until they move onto the API. */
-type ChildProcessOperation = Extract<
-  CloudflareOperation,
-  {
-    type:
-      | 'versions.upload'
-      | 'worker.deploy'
-      | 'previews.deploy'
-      | 'triggers.deploy'
-      | 'deployments.status'
-      | 'deployments.list'
-      | 'versions.list'
-      | 'versions.view'
-      | 'versions.deploy';
-  }
->;
-type InProcessOperation = Exclude<CloudflareOperation, ChildProcessOperation>;
-
-const CHILD_PROCESS_OPERATIONS: ReadonlySet<CloudflareOperation['type']> = new Set<
-  ChildProcessOperation['type']
->([
-  'versions.upload',
-  'worker.deploy',
-  'previews.deploy',
-  'triggers.deploy',
-  'deployments.status',
-  'deployments.list',
-  'versions.list',
-  'versions.view',
-  'versions.deploy',
-]);
-
-function isChildProcessOperation(
-  operation: CloudflareOperation,
-): operation is ChildProcessOperation {
-  return CHILD_PROCESS_OPERATIONS.has(operation.type);
-}
-
-/** Cloudflare's codes for a missing R2 bucket and a missing Worker or deployment. */
-const NOT_FOUND_CODES: ReadonlySet<number> = new Set([10_006, 10_007, 10_090]);
 
 const AUTHENTICATION_REQUIRED =
   'Cloudflare authentication is required. Set CLOUDFLARE_API_TOKEN in CI, or run `void cloudflare login` in an interactive terminal.';
@@ -122,27 +90,6 @@ function notFound(stderr: string): CloudflareCommandResult {
   return failed(stderr, { failure: 'not-found' });
 }
 
-/** Each of Cloudflare's reasons with its code, as `cf` printed them. */
-function cloudflareApiDiagnostic(error: CloudflareApiError): string {
-  if (error.messages.length === 0) {
-    return error.message;
-  }
-  return error.messages
-    .map(({ code, message }) => (code ? `${message} [code: ${code}]` : message))
-    .join('\n');
-}
-
-/** A refused request, reported as `cf` reported one: its code, and not-found for a missing resource. */
-function refused(error: CloudflareApiError): CloudflareCommandResult {
-  const errorCode = error.code;
-  return failed(cloudflareApiDiagnostic(error), {
-    ...(errorCode === undefined ? {} : { errorCode }),
-    ...(errorCode !== undefined && NOT_FOUND_CODES.has(errorCode)
-      ? { failure: 'not-found' as const }
-      : {}),
-  });
-}
-
 /** An error that keeps the first few reasons Cloudflare gave, so the user can act on them. */
 function cloudflareActionFailure(action: string, error: unknown): Error {
   if (!(error instanceof CloudflareApiError)) {
@@ -159,27 +106,18 @@ function cloudflareActionFailure(action: string, error: unknown): Error {
   );
 }
 
-function isJsonObject(value: unknown): value is Json {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-/** A JSON object from Cloudflare. Each caller validates the fields it reads. */
-function object(value: unknown): Json {
-  if (!isJsonObject(value)) {
-    throw new Error('Cloudflare returned an unexpected response.');
-  }
-  return value;
-}
+/** The generated config sections that record a created resource under its binding. */
+type CloudflareBindingSection = 'd1_databases' | 'kv_namespaces' | 'r2_buckets' | 'hyperdrive';
 
 /** One operation's view of its target: the generated config, the account and the API. */
 class CloudflareOperationScope {
-  readonly operation: InProcessOperation;
+  readonly operation: CloudflareOperation;
   readonly execution: CloudflareExecution;
   readonly cwd: string;
   readonly signal: AbortSignal;
   #api: Promise<{ api: CloudflareApi; auth: CloudflareApiAuth }> | undefined;
 
-  constructor(operation: InProcessOperation, execution: CloudflareExecution, signal: AbortSignal) {
+  constructor(operation: CloudflareOperation, execution: CloudflareExecution, signal: AbortSignal) {
     this.operation = operation;
     this.execution = execution;
     this.cwd = execution.cwd ?? execution.root;
@@ -201,7 +139,6 @@ class CloudflareOperationScope {
     const api = createCloudflareApi({
       auth,
       baseUrl: (this.execution.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),
-      userAgent: getVoidUserAgent(),
     });
     return { api, auth };
   }
@@ -214,7 +151,7 @@ class CloudflareOperationScope {
   /** The request headers for uploads that bypass the API client. */
   async headers(): Promise<Record<string, string>> {
     this.#api ??= this.#connect();
-    return { 'User-Agent': getVoidUserAgent(), ...(await (await this.#api).auth()) };
+    return { 'User-Agent': CLOUDFLARE_CLI_USER_AGENT, ...(await (await this.#api).auth()) };
   }
 
   configPath(): string {
@@ -225,8 +162,10 @@ class CloudflareOperationScope {
     return resolve(this.cwd, path);
   }
 
-  config(): Json {
-    return object(parse(readFileSync(this.configPath(), 'utf8')));
+  /** The Worker config Void generated for this build. */
+  config(): CloudflareConfig {
+    // Void wrote this file, so it is read through Void's config type without re-checking it.
+    return parse(readFileSync(this.configPath(), 'utf8')) as CloudflareConfig;
   }
 
   accountId(): string {
@@ -235,7 +174,7 @@ class CloudflareOperationScope {
       process.env.CLOUDFLARE_ACCOUNT_ID ||
       process.env.CF_ACCOUNT_ID ||
       this.config().account_id;
-    if (typeof accountId !== 'string' || !accountId) {
+    if (!accountId) {
       throw new Error('Cloudflare account is not pinned for this operation.');
     }
     return accountId;
@@ -245,7 +184,7 @@ class CloudflareOperationScope {
     const name =
       ('workerName' in this.operation ? this.operation.workerName : undefined) ??
       this.config().name;
-    if (typeof name !== 'string' || !name) {
+    if (!name) {
       throw new Error('Cloudflare Worker name is missing from the generated config.');
     }
     return name;
@@ -269,44 +208,32 @@ class CloudflareOperationScope {
   }
 
   /** Record a created resource under its binding in the generated config. */
-  updateBinding(section: string, binding: string, values: Json): void {
+  updateBinding(
+    section: CloudflareBindingSection,
+    binding: string,
+    values: Record<string, string>,
+  ): void {
     const current = this.config();
-    const previous: Array<unknown> = Array.isArray(current[section]) ? current[section] : [];
-    const kept: Array<unknown> = [];
-    let existing: Json | undefined;
-    for (const entry of previous) {
-      if (object(entry).binding === binding) {
-        existing = object(entry);
-      } else {
-        kept.push(entry);
-      }
-    }
-    current[section] = [...kept, { ...existing, binding, ...values }];
-    writeFileSync(this.configPath(), `${JSON.stringify(current, null, 2)}\n`);
+    const entries: ReadonlyArray<{ binding: string }> = current[section] ?? [];
+    const existing = entries.find((entry) => entry.binding === binding);
+    const kept = entries.filter((entry) => entry.binding !== binding);
+    const next = { ...current, [section]: [...kept, { ...existing, binding, ...values }] };
+    writeFileSync(this.configPath(), `${JSON.stringify(next, null, 2)}\n`);
   }
 
   d1Database(token: string) {
-    const entries = this.config().d1_databases;
-    if (!Array.isArray(entries)) {
-      throw new Error('D1 database binding is unavailable.');
-    }
-    const selected = entries
-      .map(object)
-      .find(
-        (entry) =>
-          entry.database_id === token || entry.database_name === token || entry.binding === token,
-      );
-    if (!selected || typeof selected.database_id !== 'string') {
+    const selected = this.config().d1_databases?.find(
+      (entry) =>
+        entry.database_id === token || entry.database_name === token || entry.binding === token,
+    );
+    if (!selected?.database_id) {
       throw new Error('D1 database binding is unavailable.');
     }
     return {
       id: selected.database_id,
-      dir: typeof selected.migrations_dir === 'string' ? selected.migrations_dir : './migrations',
-      ...(typeof selected.migrations_pattern === 'string'
-        ? { pattern: selected.migrations_pattern }
-        : {}),
-      table:
-        typeof selected.migrations_table === 'string' ? selected.migrations_table : 'd1_migrations',
+      dir: selected.migrations_dir ?? './migrations',
+      ...(selected.migrations_pattern ? { pattern: selected.migrations_pattern } : {}),
+      table: selected.migrations_table ?? 'd1_migrations',
     };
   }
 
@@ -324,7 +251,7 @@ class CloudflareOperationScope {
   }
 }
 
-type AuthOperation = Extract<InProcessOperation, { type: `auth.${string}` }>;
+type AuthOperation = Extract<CloudflareOperation, { type: `auth.${string}` }>;
 
 async function auth(
   operation: AuthOperation,
@@ -339,21 +266,23 @@ async function auth(
 }
 
 async function d1(
-  operation: Extract<InProcessOperation, { type: `d1.${string}` }>,
+  operation: Extract<CloudflareOperation, { type: `d1.${string}` }>,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   const databases = () => apiPath`/accounts/${scope.accountId()}/d1/database`;
   switch (operation.type) {
     case 'd1.info': {
-      const list = await scope.list<unknown>(databases());
-      const value = list.find((item) => object(item).name === operation.name);
+      const list = await scope.list<CloudflareApiResult<'d1-list-databases'>[number]>(databases());
+      const value = list.find((item) => item.name === operation.name);
       return value === undefined ? notFound('D1 database does not exist.') : succeeded(value);
     }
     case 'd1.create': {
-      const database = object(
-        await scope.request('POST', databases(), { json: { name: operation.name } }),
+      const database = await scope.request<CloudflareApiResult<'d1-create-database'>>(
+        'POST',
+        databases(),
+        { json: { name: operation.name } },
       );
-      if (typeof database.uuid !== 'string') {
+      if (!database.uuid) {
         throw new Error('D1 creation returned no database ID.');
       }
       scope.updateBinding('d1_databases', operation.binding, {
@@ -409,11 +338,9 @@ async function d1(
     }
     case 'd1.time-travel.bookmark': {
       const database = scope.d1Database(operation.database);
-      const { bookmark } = object(
-        await scope.request(
-          'GET',
-          apiPath`/accounts/${scope.accountId()}/d1/database/${database.id}/time_travel/bookmark`,
-        ),
+      const { bookmark } = await scope.request<CloudflareApiResult<'d1-time-travel-get-bookmark'>>(
+        'GET',
+        apiPath`/accounts/${scope.accountId()}/d1/database/${database.id}/time_travel/bookmark`,
       );
       if (!isD1Bookmark(bookmark)) {
         throw new Error('D1 Time Travel bookmark was malformed.');
@@ -425,88 +352,83 @@ async function d1(
       if ('bookmark' in operation.target && !isD1Bookmark(operation.target.bookmark)) {
         throw new Error('D1 Time Travel bookmark was malformed.');
       }
-      const restored: unknown = await scope.request(
+      // The database is restored now, so a response without the previous bookmark is not a failure.
+      const restored = await scope.request<CloudflareApiResult<'d1-time-travel-restore'> | null>(
         'POST',
         apiPath`/accounts/${scope.accountId()}/d1/database/${database.id}/time_travel/restore`,
         { query: operation.target },
       );
-      // The database is restored now, so a response without the previous bookmark is not a failure.
-      const previous =
-        restored && typeof restored === 'object' && 'previous_bookmark' in restored
-          ? restored.previous_bookmark
-          : undefined;
+      const previous = restored?.previous_bookmark;
       return succeeded(isD1Bookmark(previous) ? { previousBookmark: previous } : {});
     }
   }
 }
 
 /**
+ * A Queue consumer. Cloudflare names its Worker `script_name` in a Queue's consumer list and
+ * `script` in the account's Queue list, so either may be set.
+ */
+type QueueConsumer = CloudflareApiResult<'queues-list-consumers'>[number] & { script?: string };
+
+type Queue = Omit<CloudflareApiResult<'queues-list'>[number], 'consumers'> & {
+  consumers?: ReadonlyArray<QueueConsumer>;
+};
+
+/**
+ * The Worker a consumer runs, null for an HTTP pull consumer, or undefined when Cloudflare names
+ * no Worker or two different ones.
+ */
+function queueConsumerWorker(consumer: QueueConsumer): string | null | undefined {
+  if (consumer.type === 'http_pull') {
+    return null;
+  }
+  const { script_name: scriptName, script } = consumer;
+  if (scriptName && script && scriptName !== script) {
+    return undefined;
+  }
+  return scriptName || script || undefined;
+}
+
+/**
  * Each consumer's Worker script name, or null for one that is not a Worker (HTTP pull).
  * Undefined when the list is incomplete or unreadable; only queue naming needs it.
  */
-function queueConsumerWorkers(queue: Json): Array<string | null> | undefined {
+function queueConsumerWorkers(queue: Queue): Array<string | null> | undefined {
   const consumers = queue.consumers;
   if (
-    !Array.isArray(consumers) ||
+    !consumers ||
     (queue.consumers_total_count !== undefined && queue.consumers_total_count !== consumers.length)
   ) {
     return undefined;
   }
   const workers: Array<string | null> = [];
-  for (const entry of consumers) {
-    const consumer = object(entry);
-    const { script_name: scriptName, script } = consumer;
-    // The same identity rules as consumer removal: any doubt leaves the list unread.
-    if (
-      (scriptName !== undefined && (typeof scriptName !== 'string' || !scriptName)) ||
-      (script !== undefined && (typeof script !== 'string' || !script)) ||
-      (scriptName !== undefined && script !== undefined && scriptName !== script)
-    ) {
+  for (const consumer of consumers) {
+    const worker = queueConsumerWorker(consumer);
+    if (worker === undefined) {
       return undefined;
     }
-    const name = scriptName ?? script;
-    if (typeof name === 'string' && (consumer.type === undefined || consumer.type === 'worker')) {
-      workers.push(name);
-    } else if (name === undefined && consumer.type === 'http_pull') {
-      workers.push(null);
-    } else {
-      return undefined;
-    }
+    workers.push(worker);
   }
   return workers;
 }
 
 /** Every Queue in the account. Fails rather than return a list with gaps or duplicates. */
-async function readAllQueues(scope: CloudflareOperationScope): Promise<Array<Json>> {
+async function readAllQueues(scope: CloudflareOperationScope): Promise<Array<Queue>> {
   const api = await scope.api();
-  const queues: Array<Json> = [];
+  const queues: Array<Queue> = [];
   const seen = new Set<string>();
   for (let page = 1; page <= 1000; page++) {
-    const body = await api.requestEnvelope<unknown>(
+    const body = await api.requestEnvelope<Array<Queue>>(
       'GET',
       apiPath`/accounts/${scope.accountId()}/queues`,
       { query: { page }, signal: scope.signal },
     );
-    const entries = body.result;
-    const info = body.result_info;
-    const totalPages = info?.total_pages;
-    if (
-      !Array.isArray(entries) ||
-      info?.page !== page ||
-      typeof totalPages !== 'number' ||
-      !Number.isSafeInteger(totalPages) ||
-      totalPages < 0 ||
-      totalPages > 1000
-    ) {
+    const totalPages = body.result_info?.total_pages;
+    if (body.result_info?.page !== page || typeof totalPages !== 'number' || totalPages > 1000) {
       throw new Error('Cloudflare returned incomplete Queue pagination.');
     }
-    for (const entry of entries) {
-      const queue = object(entry);
-      if (
-        typeof queue.queue_id !== 'string' ||
-        typeof queue.queue_name !== 'string' ||
-        seen.has(queue.queue_id)
-      ) {
+    for (const queue of body.result) {
+      if (!queue.queue_id || !queue.queue_name || seen.has(queue.queue_id)) {
         throw new Error('Cloudflare returned an invalid Queue list.');
       }
       seen.add(queue.queue_id);
@@ -520,7 +442,7 @@ async function readAllQueues(scope: CloudflareOperationScope): Promise<Array<Jso
 }
 
 async function queues(
-  operation: Extract<InProcessOperation, { type: `queues.${string}` }>,
+  operation: Extract<CloudflareOperation, { type: `queues.${string}` }>,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   switch (operation.type) {
@@ -546,44 +468,27 @@ async function queues(
       const queue = (await readAllQueues(scope)).find(
         (item) => item.queue_name === operation.queueName,
       );
-      if (!queue || typeof queue.queue_id !== 'string') {
+      if (!queue?.queue_id) {
         return notFound('Cloudflare Queue does not exist.');
       }
       const consumersPath = apiPath`/accounts/${scope.accountId()}/queues/${queue.queue_id}/consumers`;
-      const members = await scope.request<unknown>('GET', consumersPath);
-      if (!Array.isArray(members)) {
-        throw new Error('Queue consumer list was malformed.');
-      }
-      const matching: Array<Json> = [];
+      const members = await scope.request<Array<QueueConsumer>>('GET', consumersPath);
+      const matching: Array<QueueConsumer> = [];
       for (const member of members) {
-        const entry = object(member);
-        const name = entry.script_name ?? entry.script;
-        if (
-          (entry.script_name !== undefined &&
-            (typeof entry.script_name !== 'string' || !entry.script_name)) ||
-          (entry.script !== undefined && (typeof entry.script !== 'string' || !entry.script)) ||
-          (entry.script_name !== undefined &&
-            entry.script !== undefined &&
-            entry.script_name !== entry.script) ||
-          (entry.type === 'worker' && name === undefined)
-        ) {
+        const worker = queueConsumerWorker(member);
+        if (worker === undefined) {
           throw new Error('Queue consumer Worker identity is ambiguous.');
         }
-        if (name === operation.workerName) {
-          matching.push(entry);
+        if (worker === operation.workerName) {
+          matching.push(member);
         }
       }
       if (matching.length > 1) {
         throw new Error('Queue consumer Worker identity is ambiguous.');
       }
-      for (const item of matching) {
-        const consumerId = item.consumer_id;
-        if (
-          typeof consumerId !== 'string' ||
-          !consumerId ||
-          (item.type !== undefined && item.type !== 'worker')
-        ) {
-          throw new Error('Queue consumer ID or type is invalid.');
+      for (const { consumer_id: consumerId } of matching) {
+        if (!consumerId) {
+          throw new Error('Queue consumer ID is missing.');
         }
         await scope.request('DELETE', `${consumersPath}${apiPath`/${consumerId}`}`);
       }
@@ -594,7 +499,7 @@ async function queues(
 
 async function storage(
   operation: Extract<
-    InProcessOperation,
+    CloudflareOperation,
     { type: `kv.${string}` | `r2.${string}` | 'hyperdrive.create' }
   >,
   scope: CloudflareOperationScope,
@@ -602,14 +507,9 @@ async function storage(
   const account = () => apiPath`/accounts/${scope.accountId()}`;
   switch (operation.type) {
     case 'kv.namespace.create': {
-      const namespace = object(
-        await scope.request('POST', `${account()}/storage/kv/namespaces`, {
-          json: { title: operation.name },
-        }),
-      );
-      if (typeof namespace.id !== 'string') {
-        throw new Error('KV creation returned no namespace ID.');
-      }
+      const namespace = await scope.request<
+        CloudflareApiResult<'workers-kv-namespace-create-a-namespace'>
+      >('POST', `${account()}/storage/kv/namespaces`, { json: { title: operation.name } });
       scope.updateBinding('kv_namespaces', operation.binding, { id: namespace.id });
       return succeeded(namespace);
     }
@@ -631,10 +531,12 @@ async function storage(
     case 'hyperdrive.create': {
       const url = new URL(scope.execution.input ?? '');
       const name = operation.name;
-      let created: Json;
+      let created: CloudflareApiResult<'create-hyperdrive'>;
       try {
-        created = object(
-          await scope.request('POST', `${account()}/hyperdrive/configs`, {
+        created = await scope.request<CloudflareApiResult<'create-hyperdrive'>>(
+          'POST',
+          `${account()}/hyperdrive/configs`,
+          {
             json: {
               name,
               origin: {
@@ -646,7 +548,7 @@ async function storage(
                 password: decodeURIComponent(url.password),
               },
             },
-          }),
+          },
         );
       } catch (error) {
         // Cloudflare's reason can quote the connection string, password included.
@@ -654,9 +556,6 @@ async function storage(
           return failed('Hyperdrive creation failed.');
         }
         throw error;
-      }
-      if (typeof created.id !== 'string') {
-        throw new Error('Hyperdrive creation returned no ID.');
       }
       scope.updateBinding('hyperdrive', operation.binding, { id: created.id });
       return succeeded({ id: created.id, name });
@@ -670,7 +569,7 @@ async function findZoneId(
   domain: string,
 ): Promise<string | undefined> {
   const name = domain.toLowerCase();
-  const zones = await scope.request<Array<{ id: string; name: string }>>('GET', '/zones', {
+  const zones = await scope.request<CloudflareApiResult<'zones-get'>>('GET', '/zones', {
     query: { name, 'account.id': scope.accountId() },
   });
   return zones.find((zone) => zone.name.toLowerCase() === name)?.id;
@@ -697,7 +596,7 @@ async function emailZoneId(scope: CloudflareOperationScope, domain: string): Pro
 }
 
 async function email(
-  operation: Extract<InProcessOperation, { type: `email.${string}` }>,
+  operation: Extract<CloudflareOperation, { type: `email.${string}` }>,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   const { domain } = operation;
@@ -724,14 +623,10 @@ async function email(
     }
     case 'email.sending.settings': {
       const zone = await emailZoneId(scope, domain);
-      const subdomains = await scope.request<unknown>(
-        'GET',
-        apiPath`/zones/${zone}/email/sending/subdomains`,
-      );
-      if (!Array.isArray(subdomains)) {
-        throw new Error('Email Sending subdomains were malformed.');
-      }
-      return succeeded(subdomains.map(object).find((item) => item.name === domain) ?? null);
+      const subdomains = await scope.request<
+        CloudflareApiResult<'email-sending-subdomains-list-sending-subdomains'>
+      >('GET', apiPath`/zones/${zone}/email/sending/subdomains`);
+      return succeeded(subdomains.find((item) => item.name === domain) ?? null);
     }
     case 'email.sending.enable': {
       const zone = await emailZoneId(scope, domain);
@@ -820,14 +715,14 @@ async function attempt(request: () => Promise<void>): Promise<CloudflareCommandR
     return succeeded();
   } catch (error) {
     if (error instanceof CloudflareApiError) {
-      return refused(error);
+      return cloudflareApiFailure(error);
     }
     throw error;
   }
 }
 
 async function secrets(
-  operation: Extract<InProcessOperation, { type: `secret.${string}` }>,
+  operation: Extract<CloudflareOperation, { type: `secret.${string}` }>,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   const worker = scope.workerName();
@@ -857,14 +752,10 @@ async function secrets(
       );
     }
     case 'secret.bulk': {
-      const values = object(JSON.parse(scope.execution.input ?? 'null'));
-      const texts: Record<string, string> = {};
+      // Void's callers serialize the values here so they never reach the operation itself.
+      const texts = JSON.parse(scope.execution.input ?? '{}') as Record<string, string>;
       const patch: Record<string, { type: 'secret_text'; text: string }> = {};
-      for (const [name, text] of Object.entries(values)) {
-        if (typeof text !== 'string') {
-          throw new Error('Secret values must be strings.');
-        }
-        texts[name] = text;
+      for (const [name, text] of Object.entries(texts)) {
         patch[name] = { type: 'secret_text', text };
       }
       return apply(texts, () =>
@@ -883,14 +774,14 @@ async function secrets(
 }
 
 async function clearWorkflowSchedules(
-  operation: Extract<InProcessOperation, { type: 'triggers.clear-workflow-schedules' }>,
+  operation: Extract<CloudflareOperation, { type: 'triggers.clear-workflow-schedules' }>,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   const { workerName: worker, workflowName: workflow, className } = operation;
   const path = apiPath`/accounts/${scope.accountId()}/workflows/${workflow}`;
-  let active: Json;
+  let active: CloudflareApiResult<'wor-get-workflow-details'>;
   try {
-    active = object(await scope.request('GET', path));
+    active = await scope.request<CloudflareApiResult<'wor-get-workflow-details'>>('GET', path);
   } catch (error) {
     if (
       error instanceof CloudflareApiError &&
@@ -901,26 +792,16 @@ async function clearWorkflowSchedules(
     }
     throw error;
   }
-  if (
-    active.name !== workflow ||
-    typeof active.script_name !== 'string' ||
-    typeof active.class_name !== 'string'
-  ) {
-    throw new Error(`Cloudflare returned an invalid owner for Workflow ${workflow}.`);
-  }
   // The old name can have moved to another Worker or class since this version ran.
   if (
     active.script_name !== worker ||
     active.class_name !== className ||
-    active.schedules === undefined
+    !active.schedules?.length
   ) {
     return succeeded(false);
   }
-  if (!Array.isArray(active.schedules)) {
-    throw new Error(`Cloudflare returned invalid schedules for Workflow ${workflow}.`);
-  }
-  if (operation.inspectOnly || !active.schedules.length) {
-    return succeeded(active.schedules.length > 0);
+  if (operation.inspectOnly) {
+    return succeeded(true);
   }
   try {
     await scope.request('PUT', path, {
@@ -940,7 +821,7 @@ async function clearWorkflowSchedules(
 }
 
 async function triggers(
-  operation: Extract<InProcessOperation, { type: `triggers.${string}` }>,
+  operation: Extract<CloudflareOperation, { type: `triggers.${string}` }>,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   const name = scope.assertWorkerTarget();
@@ -949,8 +830,10 @@ async function triggers(
   }
   const script = apiPath`/accounts/${scope.accountId()}/workers/scripts/${name}`;
   if (operation.type === 'triggers.clear-crons') {
-    const { schedules } = object(await scope.request('PUT', `${script}/schedules`, { json: [] }));
-    if (!Array.isArray(schedules) || schedules.length !== 0) {
+    const { schedules } = await scope.request<
+      CloudflareApiResult<'worker-cron-trigger-update-cron-triggers'>
+    >('PUT', `${script}/schedules`, { json: [] });
+    if (schedules.length !== 0) {
       throw new Error('Cloudflare did not clear the Worker Cron Triggers.');
     }
     return succeeded();
@@ -964,6 +847,13 @@ async function triggers(
     },
   });
   return succeeded();
+}
+
+/** Open a tail session's stream, sending cf's User-Agent in the handshake as every request does. */
+function openTailWebSocket(url: string): WebSocket {
+  const init = { protocols: 'trace-v1', headers: { 'User-Agent': CLOUDFLARE_CLI_USER_AGENT } };
+  // @ts-expect-error -- Node's and Bun's WebSocket take this init object; the DOM types leave it out.
+  return new WebSocket(url, init);
 }
 
 /** Read one tail frame as text, whichever framing the WebSocket delivered. */
@@ -980,38 +870,42 @@ async function tailFrameText(data: unknown): Promise<string> {
   throw new Error('Unsupported Cloudflare tail frame.');
 }
 
+/** The fields of a Workers tail event that the terminal shows. */
+type CloudflareTailEvent = {
+  outcome?: string;
+  eventTimestamp?: number;
+  /** What triggered the invocation; null for some triggers, such as an alarm. */
+  event?: {
+    request?: { url: string; method?: string };
+    queue?: string;
+    mailFrom?: string;
+  } | null;
+  logs?: Array<{ level?: string; message?: Array<unknown> }>;
+  exceptions?: Array<{ name?: string; message?: string }>;
+};
+
 /** Print one tail event. Request URLs, logs and exceptions carry visitor data, so control sequences are dropped. */
 function printTailEvent(text: string): void {
-  const event = object(JSON.parse(text));
-  const detail = object(event.event ?? {});
-  const request = object(detail.request ?? {});
-  const prefix =
-    typeof request.url === 'string'
-      ? `${typeof request.method === 'string' ? request.method : 'GET'} ${request.url}`
-      : typeof detail.queue === 'string'
-        ? `Queue ${detail.queue}`
-        : typeof detail.mailFrom === 'string'
-          ? `Email from ${detail.mailFrom}`
-          : 'Worker event';
-  const outcome = typeof event.outcome === 'string' ? event.outcome : 'unknown';
+  // Cloudflare's tail frames, read through the fields shown; a frame that isn't JSON throws.
+  const event = JSON.parse(text) as CloudflareTailEvent;
+  const detail = event.event;
+  const prefix = detail?.request
+    ? `${detail.request.method ?? 'GET'} ${detail.request.url}`
+    : detail?.queue
+      ? `Queue ${detail.queue}`
+      : detail?.mailFrom
+        ? `Email from ${detail.mailFrom}`
+        : 'Worker event';
   process.stdout.write(
-    `${sanitizeTerminalLogText(prefix)} - ${outcome} @ ${new Date(Number(event.eventTimestamp)).toLocaleString()}\n`,
+    `${sanitizeTerminalLogText(prefix)} - ${event.outcome ?? 'unknown'} @ ${new Date(Number(event.eventTimestamp)).toLocaleString()}\n`,
   );
-  if (Array.isArray(event.logs)) {
-    for (const entry of event.logs) {
-      const line = object(entry);
-      const message = Array.isArray(line.message) ? line.message.join(' ') : '';
-      const level = typeof line.level === 'string' ? line.level : 'log';
-      process.stdout.write(`  (${level}) ${sanitizeTerminalLogText(message)}\n`);
-    }
+  for (const line of event.logs ?? []) {
+    const message = line.message?.join(' ') ?? '';
+    process.stdout.write(`  (${line.level ?? 'log'}) ${sanitizeTerminalLogText(message)}\n`);
   }
-  if (Array.isArray(event.exceptions)) {
-    for (const entry of event.exceptions) {
-      const exception = object(entry);
-      const name = typeof exception.name === 'string' ? exception.name : 'Error';
-      const message = typeof exception.message === 'string' ? exception.message : '';
-      process.stderr.write(`  ${sanitizeTerminalLogText(`${name}: ${message}`)}\n`);
-    }
+  for (const exception of event.exceptions ?? []) {
+    const description = `${exception.name ?? 'Error'}: ${exception.message ?? ''}`;
+    process.stderr.write(`  ${sanitizeTerminalLogText(description)}\n`);
   }
 }
 
@@ -1020,15 +914,15 @@ function printTailEvent(text: string): void {
  * the user stops it. The session is deleted on the way out.
  */
 async function tail(
-  operation: Extract<InProcessOperation, { type: 'tail' }>,
+  operation: Extract<CloudflareOperation, { type: 'tail' }>,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   const worker = scope.workerName();
-  const raw = scope.config();
-  if (worker !== raw.name) {
+  if (worker !== scope.config().name) {
     throw new Error('Cloudflare tail target is not pinned.');
   }
-  const filters: Array<Json> = [];
+  const filters: Array<{ query: string } | { scriptVersion: string } | { outcome: Array<string> }> =
+    [];
   if (operation.search) {
     filters.push({ query: operation.search });
   }
@@ -1050,12 +944,13 @@ async function tail(
   };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
-  let session: { id: string; url: string } | undefined;
+  let session: CloudflareApiResult<'worker-tail-logs-start-tail'> | undefined;
   try {
-    let created: Json;
     try {
-      created = object(
-        await api.request('POST', tails, { json: { filters }, signal: stopped.signal }),
+      session = await api.request<CloudflareApiResult<'worker-tail-logs-start-tail'>>(
+        'POST',
+        tails,
+        { json: { filters }, signal: stopped.signal },
       );
     } catch (error) {
       if (error instanceof CloudflareApiError) {
@@ -1063,10 +958,6 @@ async function tail(
       }
       throw error;
     }
-    if (typeof created.id !== 'string' || typeof created.url !== 'string') {
-      throw new Error('Cloudflare Worker tail response was incomplete.');
-    }
-    session = { id: created.id, url: created.url };
     if (stopped.signal.aborted) {
       return succeeded();
     }
@@ -1074,7 +965,7 @@ async function tail(
     await new Promise<void>((resolveStream, rejectStream) => {
       finish = resolveStream;
       let printed = Promise.resolve();
-      const connection = new WebSocket(url, 'trace-v1');
+      const connection = openTailWebSocket(url);
       socket = connection;
       connection.addEventListener('open', () => {
         connection.send(JSON.stringify({ debug: false }));
@@ -1115,9 +1006,19 @@ async function tail(
   return succeeded();
 }
 
+/**
+ * An account entitlement from `GET /accounts/{id}/entitlements`, which the OpenAPI schema does
+ * not document. Only the fields read here.
+ */
+type CloudflareEntitlement = {
+  id: string;
+  deleted_date?: string | null;
+  allocation: { type: string; value: number | boolean };
+};
+
 async function accountReads(
   operation: Extract<
-    InProcessOperation,
+    CloudflareOperation,
     {
       type: 'workflows.entitlement' | 'flagship.app.get' | 'flagship.flag.set' | 'previews.delete';
     }
@@ -1127,26 +1028,19 @@ async function accountReads(
   const account = apiPath`/accounts/${scope.accountId()}`;
   switch (operation.type) {
     case 'workflows.entitlement': {
-      const entitlements = await scope.request<unknown>('GET', `${account}/entitlements`);
-      if (!Array.isArray(entitlements)) {
-        throw new Error('Cloudflare returned an invalid account entitlement list.');
-      }
-      const active = entitlements.map(object).filter((entry) => !entry.deleted_date);
-      const allocation = (id: string) => {
-        const entry = active.find((item) => item.id === id);
-        return entry && object(entry.allocation);
-      };
+      const entitlements = await scope.request<Array<CloudflareEntitlement>>(
+        'GET',
+        `${account}/entitlements`,
+      );
+      const active = entitlements.filter((entry) => !entry.deleted_date);
+      const allocation = (id: string) => active.find((item) => item.id === id)?.allocation;
       const count = (id: string): number | undefined => {
         const limit = allocation(id);
         if (!limit) {
           return undefined;
         }
-        if (
-          limit.type !== 'max_count' ||
-          typeof limit.value !== 'number' ||
-          !Number.isSafeInteger(limit.value) ||
-          limit.value < 0
-        ) {
+        // Allocations come in several kinds; the limits read here must be counts.
+        if (limit.type !== 'max_count' || typeof limit.value !== 'number') {
           throw new Error(`Cloudflare returned an invalid allocation for ${id}.`);
         }
         return limit.value;
@@ -1166,8 +1060,9 @@ async function accountReads(
       );
     }
     case 'flagship.app.get': {
-      const { id } = object(
-        await scope.request('GET', `${account}${apiPath`/flagship/apps/${operation.appId}`}`),
+      const { id } = await scope.request<CloudflareApiResult<'flagship_get_app'>>(
+        'GET',
+        `${account}${apiPath`/flagship/apps/${operation.appId}`}`,
       );
       if (id !== operation.appId) {
         throw new Error('Cloudflare returned a different Flagship app ID.');
@@ -1217,8 +1112,10 @@ async function accountList(
     case 'containers.list':
       return succeeded(await scope.request('GET', `${account}/containers/applications`));
     case 'workers.subdomain.get': {
-      const { subdomain } = object(await scope.request('GET', `${account}/workers/subdomain`));
-      if (typeof subdomain !== 'string' || !subdomain.trim()) {
+      const { subdomain } = await scope.request<
+        CloudflareApiResult<'worker-subdomain-get-subdomain'>
+      >('GET', `${account}/workers/subdomain`);
+      if (!subdomain.trim()) {
         throw new Error('Cloudflare returned an invalid account workers.dev subdomain.');
       }
       return succeeded({ subdomain });
@@ -1227,7 +1124,7 @@ async function accountList(
 }
 
 function dispatch(
-  operation: InProcessOperation,
+  operation: CloudflareOperation,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   switch (operation.type) {
@@ -1281,31 +1178,53 @@ function dispatch(
     case 'flagship.flag.set':
     case 'previews.delete':
       return accountReads(operation, scope);
+    case 'versions.upload':
+    case 'worker.deploy':
+    case 'previews.deploy':
+    case 'triggers.deploy':
+    case 'deployments.status':
+    case 'deployments.list':
+    case 'versions.list':
+    case 'versions.view':
+    case 'versions.deploy':
+      return workerOperation(operation, scope);
   }
 }
 
 /**
- * Run an operation against the Cloudflare API in-process. The kinds that still need the `cf`
- * child process run through `runInChild` instead.
+ * Worker versions, deployments, Previews and triggers. A deploy with a prepared Build Output
+ * runs these through its activation runner; here an upload stages the prebuilt Worker its
+ * config names, and a Preview without that Build Output is refused.
  */
+async function workerOperation(
+  operation: CloudflareWorkerOperation,
+  scope: CloudflareOperationScope,
+): Promise<CloudflareCommandResult> {
+  return runCloudflareWorkerOperation(
+    { api: await scope.api(), accountId: scope.accountId(), root: scope.cwd, signal: scope.signal },
+    operation,
+  );
+}
+
+/** `error` marks a request that was cut off rather than answered. */
+function timedOut(message: string): CloudflareCommandResult {
+  return { status: 1, stdout: '', stderr: message, error: message };
+}
+
+/** Run an operation against the Cloudflare API in-process. */
 export async function executeCloudflareOperation(
   operation: CloudflareOperation,
   execution: CloudflareExecution,
-  runInChild: (operation: ChildProcessOperation) => Promise<CloudflareCommandResult>,
 ): Promise<CloudflareCommandResult> {
-  if (isChildProcessOperation(operation)) {
-    return runInChild(operation);
-  }
-  const result = await executeCloudflareOperationInProcess(operation, execution);
+  const result = await runWithinDeadline(operation, execution);
   if (!execution.capture && result.stderr) {
     process.stderr.write(result.stderr.endsWith('\n') ? result.stderr : `${result.stderr}\n`);
   }
   return result;
 }
 
-/** Run an operation that never needs the `cf` child against the Cloudflare API. */
-export async function executeCloudflareOperationInProcess(
-  operation: InProcessOperation,
+async function runWithinDeadline(
+  operation: CloudflareOperation,
   execution: CloudflareExecution,
 ): Promise<CloudflareCommandResult> {
   const deadline = new AbortController();
@@ -1317,17 +1236,23 @@ export async function executeCloudflareOperationInProcess(
       timeoutMs = remainingCloudflareTimeMs(cloudflareOperationTimeoutMs(operation.type));
       timer = setTimeout(() => deadline.abort(), timeoutMs);
     }
-    return await dispatch(
+    const result = await dispatch(
       operation,
       new CloudflareOperationScope(operation, execution, deadline.signal),
     );
+    // Worker operations report an aborted request as a result rather than throwing.
+    return deadline.signal.aborted && timeoutMs !== undefined
+      ? timedOut(cloudflareOperationTimeoutMessage(operation.type, timeoutMs))
+      : result;
   } catch (error) {
     if (deadline.signal.aborted && timeoutMs !== undefined) {
-      const message = cloudflareOperationTimeoutMessage(operation.type, timeoutMs);
-      return { status: 1, stdout: '', stderr: message, error: message };
+      return timedOut(cloudflareOperationTimeoutMessage(operation.type, timeoutMs));
+    }
+    if (error instanceof CloudflareApiTimeoutError) {
+      return timedOut(error.message);
     }
     if (error instanceof CloudflareApiError) {
-      return refused(error);
+      return cloudflareApiFailure(error);
     }
     return failed(error instanceof Error ? error.message : String(error));
   } finally {

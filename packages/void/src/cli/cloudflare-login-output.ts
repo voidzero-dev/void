@@ -21,14 +21,6 @@ function cloudflareBrowserLink(output: string): string | null {
   );
 }
 
-export function cloudflareVerificationUrl(output: string): string | null {
-  return (
-    cloudflareBrowserLink(output) ??
-    /please visit:\s*(https?:\/\/\S+)\s/i.exec(stripVTControlCharacters(output))?.[1] ??
-    null
-  );
-}
-
 export function printCloudflareLoginLink(url: string): void {
   console.log(`Open this link if your browser did not open: ${formatUrl(url)}`);
 }

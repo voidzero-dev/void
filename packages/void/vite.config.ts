@@ -164,8 +164,6 @@ export default defineConfig({
       'src/cli/json-command-process.ts',
       // Stable entry that deploy spawns as an isolated child.
       'src/cli/env-schema-probe.ts',
-      // Private typed Cloudflare transport, spawned by deployment orchestrators.
-      'src/cli/cloudflare-operation-process.ts',
     ],
     format: 'esm',
     dts: true,

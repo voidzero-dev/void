@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 import type { PlatformDiscoveryDocument } from '@void/platform';
 import { expect, it } from 'vite-plus/test';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
-import { listen, systemEnv, temporaryDirectory } from '../helpers/cloudflare-operation-process.ts';
+import { listen, systemEnv, temporaryDirectory } from '../helpers/local-fixtures.ts';
 import { platformDiscoveryResponse } from '../helpers/platform-discovery.ts';
 
 const sdk = fileURLToPath(new URL('../..', import.meta.url));

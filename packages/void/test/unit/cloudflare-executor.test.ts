@@ -12,6 +12,7 @@ import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
 import type { CloudflareExecution } from '../../src/cli/cloudflare-executor.ts';
+import { cloudflareOperationTimeoutMs } from '../../src/cli/cloudflare-operation-timeout.ts';
 import {
   executeCloudflareD1Sql,
   importCloudflareD1Sql,
@@ -20,13 +21,19 @@ import {
 } from '../../src/cli/cloudflare-operations.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { createDefaultRunWrangler } from '../../src/cli/provision.ts';
-import { cleanups, listen, temporaryDirectory } from '../helpers/cloudflare-operation-process.ts';
 import { isolateCloudflareSessionHome } from '../helpers/cloudflare-session.ts';
+import { cleanups, listen, temporaryDirectory } from '../helpers/local-fixtures.ts';
 
 const session = isolateCloudflareSessionHome();
 
 type ApiCall = { method: string; path: string; body: string; headers: IncomingHttpHeaders };
-type ApiReply = { status?: number; body?: unknown; headers?: Record<string, string> };
+type ApiReply = {
+  status?: number;
+  body?: unknown;
+  headers?: Record<string, string>;
+  /** Answer after this long, on the test's timers. */
+  delayMs?: number;
+};
 
 const ok = (result: unknown, extra: Record<string, unknown> = {}): ApiReply => ({
   body: { success: true, errors: [], messages: [], result, ...extra },
@@ -56,6 +63,11 @@ async function startApi(reply: (call: ApiCall) => ApiReply | undefined) {
       };
       calls.push(call);
       const answer = reply(call) ?? refusal(404, 7003, `Unscripted ${call.method} ${call.path}`);
+      if (answer.delayMs) {
+        await new Promise((resolveDelay) => {
+          setTimeout(resolveDelay, answer.delayMs);
+        });
+      }
       response.writeHead(answer.status ?? 200, {
         'Content-Type': 'application/json',
         ...answer.headers,
@@ -89,28 +101,18 @@ function project(config: Record<string, unknown> = {}): { root: string; configPa
   return { root, configPath };
 }
 
-const childResult: CloudflareCommandResult = { status: 0, stdout: '', stderr: '', data: 'child' };
-
 function execute(
   operation: CloudflareOperation,
   api: { base: string },
   execution: Partial<CloudflareExecution> = {},
-) {
-  const runInChild = vi.fn(async () => childResult);
-  return executeCloudflareOperation(
-    operation,
-    {
-      root: session.project,
-      accountId: 'test-account',
-      apiBaseUrl: api.base,
-      apiToken: 'synthetic-token',
-      capture: true,
-      ...execution,
-    },
-    runInChild,
-  ).then((result) => {
-    expect(runInChild).not.toHaveBeenCalled();
-    return result;
+): Promise<CloudflareCommandResult> {
+  return executeCloudflareOperation(operation, {
+    root: session.project,
+    accountId: 'test-account',
+    apiBaseUrl: api.base,
+    apiToken: 'synthetic-token',
+    capture: true,
+    ...execution,
   });
 }
 
@@ -119,39 +121,123 @@ afterEach(() => {
 });
 
 describe('dispatch', () => {
-  it.each<CloudflareOperation>([
-    { type: 'versions.upload' },
-    { type: 'worker.deploy' },
-    { type: 'previews.deploy', previewName: 'pr-1' },
-    { type: 'triggers.deploy' },
-    { type: 'deployments.status' },
-    { type: 'deployments.list' },
-    { type: 'versions.list' },
-    { type: 'versions.view', versionId: 'version' },
-    { type: 'versions.deploy', versions: [] },
-  ])('hands $type to the cf child without an API request', async (operation) => {
-    const api = await startApi(() => undefined);
-    const runInChild = vi.fn(async () => childResult);
-    const result = await executeCloudflareOperation(
-      operation,
-      { root: session.project, apiBaseUrl: api.base, capture: true },
-      runInChild,
+  it('runs a Worker operation in-process against the pinned Worker', async () => {
+    const deployments = `${ACCOUNT}/workers/scripts/test-worker/deployments`;
+    const api = await startApi(({ method, path }) =>
+      method === 'GET' && path === deployments
+        ? ok({ deployments: [{ id: 'deployment', versions: [] }] })
+        : undefined,
     );
-    expect(result).toBe(childResult);
-    expect(runInChild).toHaveBeenCalledWith(operation);
-    expect(api.calls).toEqual([]);
+    const { configPath } = project();
+
+    const result = await execute({ type: 'deployments.list', configPath }, api);
+
+    expect(result).toMatchObject({ status: 0, data: [{ id: 'deployment' }] });
+    expect(api.requests()).toEqual([{ method: 'GET', path: deployments }]);
   });
 
-  it('runs an in-process operation through the provision runner without a child', async () => {
+  it('reports a refused Worker operation as a result with its code', async () => {
+    const api = await startApi(() =>
+      refusal(404, 10_007, 'This Worker does not exist on your account.'),
+    );
+    const { configPath } = project();
+
+    const result = await execute({ type: 'deployments.status', configPath }, api);
+
+    expect(result).toMatchObject({ status: 1, errorCode: 10_007, failure: 'not-found' });
+  });
+
+  it('runs an operation through the provision runner', async () => {
     const api = await startApi(({ path }) =>
       path === `${ACCOUNT}/d1/database?per_page=100&page=1` ? ok([{ name: 'db' }]) : undefined,
     );
-    const run = createDefaultRunWrangler(session.project, { launcher: ['/nonexistent'] });
+    const run = createDefaultRunWrangler(session.project);
     const result = await run(
       { type: 'd1.list' },
       { accountId: 'test-account', apiBaseUrl: api.base, apiToken: 'synthetic-token' },
     );
     expect(result).toMatchObject({ status: 0, data: [{ name: 'db' }] });
+  });
+});
+
+describe('deadline', () => {
+  it('gives uploads and SQL longer than other operations', async () => {
+    expect(cloudflareOperationTimeoutMs('versions.upload')).toBe(30 * 60 * 1000);
+    expect(cloudflareOperationTimeoutMs('d1.import')).toBe(30 * 60 * 1000);
+    expect(cloudflareOperationTimeoutMs('d1.migrations.apply')).toBe(30 * 60 * 1000);
+    expect(cloudflareOperationTimeoutMs('d1.list')).toBe(10 * 60 * 1000);
+    const api = await startApi(({ path }) =>
+      path.startsWith(`${ACCOUNT}/d1/database`) ? ok([]) : undefined,
+    );
+    const { configPath } = project({ d1_databases: [{ binding: 'DB', database_id: 'db-id' }] });
+    const timers = vi.spyOn(globalThis, 'setTimeout');
+
+    await execute({ type: 'd1.list' }, api);
+    await execute({ type: 'd1.execute', database: 'DB', configPath, sql: 'SELECT 1' }, api);
+
+    const delays = timers.mock.calls.map((call) => call[1]);
+    expect(delays).toContain(10 * 60 * 1000);
+    expect(delays).toContain(30 * 60 * 1000);
+  });
+
+  it('stops an operation that outlives its limit and asks to verify a write', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      // Every page is full and takes 50 seconds, so no single request times out.
+      const page = Array.from({ length: 100 }, (_, index) => ({ name: `db-${index}` }));
+      let requests = 0;
+      vi.stubGlobal(
+        'fetch',
+        (_input: string | URL | Request, init?: RequestInit) =>
+          new Promise<Response>((resolveResponse, rejectResponse) => {
+            requests++;
+            const answer = setTimeout(() => {
+              resolveResponse(
+                Response.json({ success: true, errors: [], messages: [], result: page }),
+              );
+            }, 50_000);
+            init?.signal?.addEventListener('abort', () => {
+              clearTimeout(answer);
+              rejectResponse(init.signal?.reason);
+            });
+          }),
+      );
+      const pending = execute(
+        { type: 'd1.list' },
+        { base: 'https://api.cloudflare.test/client/v4' },
+      );
+      await vi.waitFor(() => expect(requests).toBeGreaterThan(0));
+      for (let elapsed = 0; elapsed <= 10 * 60 * 1000; elapsed += 50_000) {
+        await vi.advanceTimersByTimeAsync(50_000);
+      }
+      const result = await pending;
+
+      expect(result.status).toBe(1);
+      expect(result.error).toContain('d1.list after 10 minutes');
+      expect(result.stderr).toContain(
+        'Before retrying a write, verify whether Cloudflare already applied it.',
+      );
+      expect(requests).toBeGreaterThan(10);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
+  it('marks a request cut off by its own deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const api = await startApi(() => ({ ...ok([]), delayMs: 120_000 }));
+      const pending = execute({ type: 'd1.list' }, api);
+      await vi.waitFor(() => expect(api.calls.length).toBeGreaterThan(0));
+      await vi.advanceTimersByTimeAsync(60_000);
+      const result = await pending;
+
+      expect(result.status).toBe(1);
+      expect(result.error).toContain('Cloudflare API request timed out after 60 seconds');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -195,7 +281,7 @@ describe('credentials and failures', () => {
     expect(api.calls).toHaveLength(1);
     expect(api.calls[0].headers.authorization).toBe(bearer);
     expect(api.calls[0].headers['x-auth-key']).toBe(key);
-    expect(api.calls[0].headers['user-agent']).toMatch(/^void\//);
+    expect(api.calls[0].headers['user-agent']).toBe('cf-cli/1.1.0');
   });
 
   it('sends a pinned operator token instead of the session credentials', async () => {
@@ -1013,13 +1099,6 @@ describe('Worker secrets', () => {
     expect(result.stderr).toContain('Cloudflare did not deploy the secret placeholder (HTTP 400).');
     expect(result.stderr).toContain('code 10021: Invalid compatibility_date "2025-13-01".');
   });
-
-  it('rejects bulk secret values that are not strings before any request', async () => {
-    const api = await startApi(() => undefined);
-    const result = await run(bulk, api, JSON.stringify({ ONE: 1 }));
-    expect(result).toMatchObject({ status: 1, stderr: 'Secret values must be strings.' });
-    expect(api.calls).toEqual([]);
-  });
 });
 
 describe('trigger cleanup', () => {
@@ -1310,6 +1389,7 @@ describe('tail', () => {
     const { root, configPath } = project();
     const sockets = new Set<Duplex>();
     let initialization: string | undefined;
+    let handshakeUserAgent: string | undefined;
     // The tail session's WebSocket stream, apart from the API.
     const server = createServer();
     const stream = `${(await listen(server)).replace('http:', 'ws:')}/stream`;
@@ -1323,6 +1403,7 @@ describe('tail', () => {
       method === 'POST' ? ok({ id: 'owned-tail', url: stream }) : ok(null),
     );
     server.on('upgrade', (request, socket) => {
+      handshakeUserAgent = request.headers['user-agent'];
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
       const accept = createHash('sha1')
@@ -1408,6 +1489,8 @@ describe('tail', () => {
     const output = stdout.join('');
     expect(result.status, stderr.join('')).toBe(0);
     expect(initialization).toBe('{"debug":false}');
+    expect(handshakeUserAgent).toBe('cf-cli/1.1.0');
+    expect(tailApi.calls[0].headers['user-agent']).toBe('cf-cli/1.1.0');
     expect(stderr.join('')).not.toContain('malformed tail');
     expect(output).toContain('POST https://isolated.invalid/runtime - ok');
     expect(output).toContain('  (log) binary marker');
@@ -1500,7 +1583,6 @@ it('sends API requests through the configured HTTP proxy', async () => {
 const result = await executeCloudflareOperation(
   { type: 'd1.execute', database: 'DB', sql: 'SELECT 1', configPath: ${JSON.stringify(configPath)} },
   { root: ${JSON.stringify(root)}, accountId: 'test-account', apiBaseUrl: ${JSON.stringify(api.base)}, apiToken: 'synthetic-token', capture: true },
-  () => { throw new Error('No child operation runs here.'); },
 );
 process.stdout.write(JSON.stringify(result));
 `,

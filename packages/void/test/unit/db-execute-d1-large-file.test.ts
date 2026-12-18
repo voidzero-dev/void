@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
-import { cleanups, temporaryDirectory } from '../helpers/cloudflare-operation-process.ts';
+import { cleanups, temporaryDirectory } from '../helpers/local-fixtures.ts';
 
 // Record what the CLI hands to each child process, without changing what runs.
 const { spawned, mockConfirm, mockWarn } = vi.hoisted(() => ({

@@ -1,7 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import { chooseCloudflareQueueName, otherQueueConsumers } from '../queues/cloudflare-names.ts';
 import type { CloudflareQueueState } from '../queues/cloudflare-names.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import type { CloudflareDeployDeps } from './deploy-types.ts';
 import { assertValidResourceName, isQueueConfirmedAbsent } from './provision.ts';
 import type { DesiredResourceSet } from './provision.ts';

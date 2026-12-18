@@ -24,7 +24,6 @@ const pgliteUnitTests = [
 ];
 const cliUnitTests = [
   'packages/void/test/unit/cf-*.test.ts',
-  'packages/void/test/unit/cloudflare-operation-process*.test.ts',
   'packages/void/test/unit/provision-*.test.ts',
   'packages/void/test/unit/deploy-drift.test.ts',
 ];

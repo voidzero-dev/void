@@ -27,7 +27,7 @@ import {
   parseCloudflareVersionMessage,
   parseRootWranglerConfig,
 } from '@void/deploy-cloudflare';
-import type { CloudflareOperation } from '@void/deploy-cloudflare';
+import type { CloudflareCommandRunner, CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import ignore from 'ignore';
 import { toSlash } from 'pathslash';
@@ -53,8 +53,8 @@ import {
 } from '../../../deploy-cloudflare/test/operation-fixture.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import { prepareCfBuildOutput } from '../../src/cli/cf-build-output.ts';
+import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
 import { readCloudflareLink } from '../../src/cli/cloudflare-link.ts';
-import { createCloudflareProcessRunner } from '../../src/cli/cloudflare-process.ts';
 import {
   isCloudflareWorkerOperation,
   runCloudflareWorkerOperation,
@@ -135,7 +135,7 @@ import {
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
 import { fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
-import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
+import { listen } from '../helpers/local-fixtures.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
 // these deps. Calls that pass their own deps are unchanged.
@@ -1865,9 +1865,6 @@ it.each([
       }
       await deploy;
       expect(pinSecrets).toHaveBeenCalledOnce();
-      expect(pinSecrets.mock.calls[0][0].output?.forwardAssetRedirects).toBe(
-        appType === undefined ? true : undefined,
-      );
     } finally {
       pinSecrets.mockRestore();
       connectAccount.mockRestore();
@@ -5273,7 +5270,7 @@ describe('runCloudflareDeploy — preflight', () => {
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db' }],
     });
-    // Let the pinned cf CLI format the refusal exactly as it does during a deploy.
+    // Let the executor format the refusal exactly as it does during a deploy.
     const api = await listen(
       createServer((_request, response) => {
         response.writeHead(403, { 'Content-Type': 'application/json' });
@@ -5286,7 +5283,14 @@ describe('runCloudflareDeploy — preflight', () => {
         );
       }),
     );
-    const run = createCloudflareProcessRunner({ root, accountId: 'acc123', env: tokenEnv(api) });
+    const run: CloudflareCommandRunner = (operation, options) =>
+      executeCloudflareOperation(operation, {
+        root,
+        accountId: 'acc123',
+        apiBaseUrl: `${api}/client/v4`,
+        apiToken: 'synthetic-token',
+        capture: options.capture,
+      });
     const errors: Array<string> = [];
     const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
       errors.push(String(message));
@@ -14156,14 +14160,14 @@ describe('runWranglerAuthToken — the session-bearer bridge, on its own', () =>
   });
 });
 
-describe('readWranglerAuthToken — keeps the helper child failure', () => {
+describe('readWranglerAuthToken — keeps the operation failure', () => {
   const read = (result: DeployWranglerRunResult) =>
     readWranglerAuthToken(
       operationFixture(() => result),
       '/p/wrangler.jsonc',
     );
 
-  it('returns the token, or a fresh failure with the real status and crash line', async () => {
+  it('returns the token, or a fresh failure with the real status and Cloudflare message', async () => {
     expect(await read({ ...cleanExit, stdout: '{"type":"api_token","token":"abc"}' })).toEqual({
       ok: true,
       token: 'abc',
@@ -14171,9 +14175,8 @@ describe('readWranglerAuthToken — keeps the helper child failure', () => {
     const crashed = await read({
       ...cleanExit,
       status: 1,
-      stderr:
-        "SyntaxError: The requested module 'node:http' does not provide an export named 'setGlobalProxyFromEnv'\n\nNode.js v22.23.4",
-      errorCode: 10_007,
+      stderr: 'Authentication error [code: 10000]',
+      errorCode: 10_000,
       failure: 'not-found',
     });
     expect(crashed).toEqual({
@@ -14182,10 +14185,8 @@ describe('readWranglerAuthToken — keeps the helper child failure', () => {
         status: 1,
         stdout: '',
         stderr: [
-          'the Void CLI helper process exited with code 1.',
-          "SyntaxError: The requested module 'node:http' does not provide an export named 'setGlobalProxyFromEnv'",
-          '',
-          'Node.js v22.23.4',
+          'the Cloudflare session lookup failed.',
+          'Authentication error [code: 10000]',
         ].join('\n'),
       },
     });
@@ -14197,16 +14198,13 @@ describe('readWranglerAuthToken — keeps the helper child failure', () => {
       failure: {
         status: 1,
         stdout: '',
-        stderr: 'the Void CLI helper process returned no session credential.',
+        stderr: 'the Cloudflare session lookup returned no session credential.',
       },
     });
-    expect(await read({ ...cleanExit, signal: 'SIGKILL' })).toMatchObject({
+    const message = 'Void stopped waiting for Cloudflare operation auth.token after 10 minutes.';
+    expect(await read({ ...cleanExit, status: 1, stderr: message, error: message })).toMatchObject({
       ok: false,
-      failure: {
-        status: 1,
-        signal: 'SIGKILL',
-        stderr: 'the Void CLI helper process was stopped by SIGKILL.',
-      },
+      failure: { status: 1, stderr: `the Cloudflare session lookup could not finish: ${message}` },
     });
   });
 });
@@ -14214,10 +14212,9 @@ describe('readWranglerAuthToken — keeps the helper child failure', () => {
 describe('Void-written credential failure texts', () => {
   it('pass through the shared Cloudflare diagnostic formatter unchanged', () => {
     for (const text of [
-      'Could not get the Cloudflare session credential for the upload: the Void CLI helper process exited with code 1.',
-      'Could not get the Cloudflare session credential for publishing Worker settings: the Void CLI helper process was stopped by SIGKILL.',
-      'Could not get the Cloudflare session credential for the upload: the Void CLI helper process could not run: spawn EACCES.',
-      'Could not get the Cloudflare session credential for the upload: the Void CLI helper process returned no session credential.',
+      'Could not get the Cloudflare session credential for the upload: the Cloudflare session lookup failed.',
+      'Could not get the Cloudflare session credential for the upload: the Cloudflare session lookup could not finish: Void stopped waiting for Cloudflare operation auth.token after 10 minutes.',
+      'Could not get the Cloudflare session credential for the upload: the Cloudflare session lookup returned no session credential.',
       'Could not get the Cloudflare session credential for the upload: the session uses a Global API Key (CLOUDFLARE_API_KEY), which this step cannot use. Set CLOUDFLARE_API_TOKEN, or unset CLOUDFLARE_API_KEY and run `void cloudflare login`, then retry.',
       'Cloudflare session has no OAuth bearer.',
       'cf auth whoami exited with code 1.',
