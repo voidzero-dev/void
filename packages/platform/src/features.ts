@@ -1,5 +1,6 @@
 import type { PlatformRuntimeProtocol } from './installer.ts';
 import type { PlatformCapabilities, PlatformDeploymentManifestContent } from './manifest.ts';
+import { tableKeys } from './validate.ts';
 
 /** A `void platform` command that can turn a feature on. */
 export type PlatformFeatureCommand = 'install' | 'upgrade' | 'repair';
@@ -222,7 +223,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
 };
 
-/** Deployment manifest settings that each introduced a schema version. */
 /** A deployment manifest setting that introduced a schema version. */
 export type PlatformDeploymentSettingName =
   | 'workersDev'
@@ -232,6 +232,10 @@ export type PlatformDeploymentSettingName =
   | 'storageLocationHint'
   | 'network';
 
+/**
+ * Deployment manifest settings that each introduced a schema version but aren't capabilities,
+ * so they have no flag or hosted default.
+ */
 export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
   Record<PlatformDeploymentSettingName, PlatformDeploymentSetting>
 > = {
@@ -300,12 +304,8 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
 
 export type PlatformCapabilityName = keyof PlatformCapabilities;
 
-function isPlatformCapabilityName(name: string): name is PlatformCapabilityName {
-  return Object.hasOwn(PLATFORM_FEATURES, name);
-}
-
 export const PLATFORM_CAPABILITY_NAMES: ReadonlyArray<PlatformCapabilityName> =
-  Object.keys(PLATFORM_FEATURES).filter(isPlatformCapabilityName);
+  tableKeys(PLATFORM_FEATURES);
 
 /** One value per capability, built in table order. */
 export function mapPlatformCapabilities<T>(

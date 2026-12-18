@@ -47,8 +47,6 @@ export {
 } from './authentication.ts';
 export {
   PLATFORM_CAPABILITY_NAMES,
-  PLATFORM_DEPLOYMENT_LATEST_SCHEMA_VERSION,
-  PLATFORM_DEPLOYMENT_SETTINGS,
   PLATFORM_FEATURES,
   PLATFORM_FLAG_FEATURES,
   isPlatformLoginCapability,
@@ -57,14 +55,7 @@ export {
   unsupportedPlatformRuntimeRequirement,
   type PlatformCapabilityName,
   type PlatformDeployCapability,
-  type PlatformDeploymentSchemaVersion,
-  type PlatformDeploymentSetting,
-  type PlatformDeploymentSettingName,
-  type PlatformFeature,
   type PlatformFeatureCommand,
-  type PlatformFeatureFlag,
-  type PlatformFeatureRuntimeRequirement,
-  type PlatformTokenPermission,
 } from './features.ts';
 export {
   PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
@@ -84,7 +75,6 @@ export {
   type PlatformCapabilities,
   type PlatformControlPlane,
   type PlatformDeploymentManifest,
-  type PlatformDeploymentManifestContent,
   type PlatformDeploymentManifestInput,
   type PlatformResourceNames,
   type PlatformNetworkSettings,

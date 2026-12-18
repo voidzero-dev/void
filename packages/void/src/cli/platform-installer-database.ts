@@ -1210,9 +1210,7 @@ const PLATFORM_ROLLBACK_GUARDS: Readonly<
 };
 
 export const PLATFORM_ROLLBACK_GUARDED_PROTOCOLS: ReadonlyArray<PlatformRollbackGuardedProtocol> =
-  Object.keys(PLATFORM_ROLLBACK_GUARDS).filter((name): name is PlatformRollbackGuardedProtocol =>
-    Object.hasOwn(PLATFORM_ROLLBACK_GUARDS, name),
-  );
+  Object.keys(PLATFORM_ROLLBACK_GUARDS) as Array<PlatformRollbackGuardedProtocol>;
 
 /**
  * Refuses a rollback to a runtime without `protocols` while the platform database still

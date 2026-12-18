@@ -7,6 +7,7 @@ import {
   isSandboxDrainProtocol,
   isSourceRevision,
   isUsageProtocolVersion,
+  tableKeys,
 } from './validate.ts';
 import type { PlatformSafetyProtocols } from './validate.ts';
 
@@ -95,13 +96,9 @@ export const PLATFORM_RUNTIME_PROTOCOLS: Readonly<
   emailProtocolVersion: { label: 'email protocol version' },
 };
 
-function isPlatformRuntimeProtocol(name: string): name is PlatformRuntimeProtocol {
-  return Object.hasOwn(PLATFORM_RUNTIME_PROTOCOLS, name);
-}
-
-export const PLATFORM_RUNTIME_PROTOCOL_NAMES: ReadonlyArray<PlatformRuntimeProtocol> = Object.keys(
+export const PLATFORM_RUNTIME_PROTOCOL_NAMES: ReadonlyArray<PlatformRuntimeProtocol> = tableKeys(
   PLATFORM_RUNTIME_PROTOCOLS,
-).filter(isPlatformRuntimeProtocol);
+);
 
 export type PlatformRuntimeManifest = Readonly<
   Partial<Record<PlatformRuntimeProtocol, 1>> & {

@@ -186,7 +186,6 @@ export function readPlatformCapabilities(
 }
 
 /**
- * `PLATFORM_CAPABILITIES` for the platform Workers./**
  * `PLATFORM_CAPABILITIES` for the platform Workers. An optional capability that
  * is off is left out, so an installation without it gets the same value as before.
  */

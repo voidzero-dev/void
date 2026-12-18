@@ -1,6 +1,6 @@
 import type { PlatformRuntimeProtocol } from './installer.ts';
 import type { PlatformCapabilities } from './manifest.ts';
-import { isPrintableText, record } from './validate.ts';
+import { isPrintableText, record, tableKeys } from './validate.ts';
 
 /** Installation-defined plan IDs are stable even when a display name changes. */
 export type PlanId = string;
@@ -288,12 +288,13 @@ export const PLAN_LIMIT_FIELDS: Readonly<Record<keyof PlanLimits, PlanLimitField
 
 export type EditablePlanLimit = keyof PlanLimits;
 
+/** Whether an untrusted key names a plan limit operators can set. */
 function isEditablePlanLimit(key: string): key is EditablePlanLimit {
   return Object.hasOwn(PLAN_LIMIT_FIELDS, key);
 }
 
 export const PLAN_EDITABLE_LIMIT_KEYS: ReadonlyArray<EditablePlanLimit> =
-  Object.keys(PLAN_LIMIT_FIELDS).filter(isEditablePlanLimit);
+  tableKeys(PLAN_LIMIT_FIELDS);
 export type PlanLimitsPatch = Partial<Pick<PlanLimits, EditablePlanLimit>>;
 
 /**
