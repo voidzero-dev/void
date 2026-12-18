@@ -161,6 +161,8 @@ The validator in `index.server.ts` supplies the types for `name` and `email`. Wi
 
 For a nested field, call `form.setError('profile.name', 'Please enter a name')`. Editing that name clears its error and keeps errors on other fields. Call `form.clearErrors('profile')` to clear errors on the whole profile.
 
+Resetting a field clears its validation error only if the value changes. For example, if `form.reset('password')` empties the password field, it also clears the “Incorrect password” message. To keep the message, call `form.setError` after the reset.
+
 A submission clears `errors` when it starts. Its validation errors then replace every error, including one set with `setError` while the request was in flight.
 
 For a native React form, use `form.post`, `form.put`, `form.patch`, or `form.delete` as a native form action. For an awaitable mutation, use `action()`. In Vue, Svelte, and Solid, form submissions return `Promise<void>`; catch thrown errors or use your framework's error handling.
