@@ -5,6 +5,7 @@ import {
   fanOutToConnections,
   liveEvent,
   payloadTooLargeResponse,
+  staleKeys,
   subscriberKey,
   subscriberPrefix,
   topicStub,
@@ -12,6 +13,8 @@ import {
 import type {
   DeliveryRequest,
   LiveDurableObjectEnv,
+  LiveRelayTarget,
+  MissedNotice,
   PublishRequest,
   RegisterRequest,
   RegisterResponse,
@@ -20,6 +23,7 @@ import type {
   StaleCheckRequest,
   SubscriberRow,
 } from './server-protocol.ts';
+import { LiveRelay } from './server-relay.ts';
 import { RevokeMemory } from './server-revokes.ts';
 
 /** A part's subscribers, as it reports them after a publish or when asked. */
@@ -39,6 +43,15 @@ type PartState = {
   placedIdBytes: number;
   /** Only registrations still awaiting a response need individual tracking. */
   pending: Set<{ idBytes: number }>;
+};
+
+/** A relayed topic, as its root stores it so a restarted root can open the relay again. */
+type RelaySource = {
+  streamId: string;
+  topic: string;
+  topicKey: string;
+  target: LiveRelayTarget;
+  limits: PublishRequest['limits'];
 };
 
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
@@ -62,6 +75,8 @@ export class LiveTopic {
   private parts: { count: number } | null = null;
   private readonly partStates = new Map<number, PartState>();
   private readonly revokes: RevokeMemory;
+  /** The root's subscription to another app's topic, while this topic relays one. */
+  private relay: LiveRelay | null = null;
 
   constructor(
     private readonly state: DurableObjectState,
@@ -87,6 +102,20 @@ export class LiveTopic {
    * stale rows among its own subscriptions, as a topic without parts always has.
    */
   async register(request: RegisterRequest): Promise<Response> {
+    const response = await this.place(request);
+    if (request.relay && request.part === undefined && response.ok) {
+      await this.openRelay({
+        streamId: request.streamId,
+        topic: request.topic,
+        topicKey: request.topicKey,
+        target: request.relay,
+        limits: request.limits,
+      });
+    }
+    return response;
+  }
+
+  private async place(request: RegisterRequest): Promise<Response> {
     const max = request.limits.maxSubscriptionsPerTopic;
     if (request.part !== undefined) {
       const result = await this.store(request, partCapacity(max, request.part), false);
@@ -164,6 +193,9 @@ export class LiveTopic {
       typeof row.revision === 'number'
     ) {
       await this.state.storage.delete(subscriberKey(row as SubscriberRow));
+      if (this.relay) {
+        await this.closeRelayWhenUnused(row.streamId, row.topicKey);
+      }
     }
     return Response.json({ ok: true });
   }
@@ -218,6 +250,36 @@ export class LiveTopic {
         return response;
       }
     }
+    if (this.relay && local.removed.size > 0) {
+      await this.closeRelayWhenUnused(message.streamId, message.topicKey);
+    }
+    return Response.json({ ok: true });
+  }
+
+  /**
+   * The relay can't tell what this topic's subscribers missed: tell each of them, in the root and,
+   * from the root, in every part.
+   */
+  async missed(topic: { streamId: string; topicKey: string; part?: number }): Promise<Response> {
+    const notify = async (): Promise<void> =>
+      fanOutToConnections(
+        this.env,
+        await this.rows(topic),
+        '/missed',
+        (subscriptions) => ({ subscriptions }) satisfies MissedNotice,
+        1500,
+      );
+    if (topic.part !== undefined) {
+      await notify();
+      return Response.json({ ok: true });
+    }
+    const parts = await this.loadParts(topic.streamId, topic.topicKey);
+    await Promise.all([
+      notify(),
+      ...this.subscribedParts(parts).map((part) =>
+        this.toPart('/relay-missed', topic, part).catch(() => null),
+      ),
+    ]);
     return Response.json({ ok: true });
   }
 
@@ -271,17 +333,114 @@ export class LiveTopic {
    */
   async alarm(): Promise<void> {
     const rows = await this.state.storage.list<SubscriberRow>({ prefix: 'sub:' });
-    const staleKeys = await this.findStaleSubscriberKeys([...rows], 1500);
-    if (staleKeys.length > 0) {
-      await this.state.storage.delete(staleKeys);
+    const staleRowKeys = await this.findStaleSubscriberKeys([...rows], 1500);
+    if (staleRowKeys.length > 0) {
+      await this.state.storage.delete(staleRowKeys);
     }
     for (const state of this.partStates.values()) {
       state.full = false;
     }
     const revokes = await this.revokes.expire();
-    if (rows.size > staleKeys.length || revokes > 0) {
+    await this.checkRelay();
+    if (rows.size > staleRowKeys.length || revokes > 0) {
       await this.schedulePruneAlarm();
     }
+  }
+
+  /**
+   * Opens the relay for the topic's first subscriber. A root that finds a relay stored but none
+   * open lost it in a restart, so its subscribers may have missed events.
+   */
+  private async openRelay(source: RelaySource): Promise<void> {
+    if (this.relay) {
+      return;
+    }
+    const key = relayKey(source.streamId, source.topicKey);
+    const recovering = (await this.state.storage.get<RelaySource>(key)) !== undefined;
+    // Another register may have opened it meanwhile.
+    if (this.relay) {
+      return;
+    }
+    this.relay = this.startRelay(source, recovering);
+    if (!recovering) {
+      await this.state.storage.put(key, source);
+    }
+  }
+
+  private startRelay(source: RelaySource, recovering: boolean): LiveRelay {
+    const { streamId, topic, topicKey, limits } = source;
+    return new LiveRelay(
+      source.target,
+      {
+        onEvent: (event) => {
+          void this.enqueue(async () =>
+            this.publish({
+              streamId,
+              topic,
+              topicKey,
+              data: event.data,
+              type: event.type,
+              eventId: event.eventId,
+              limits,
+            }),
+          ).then(async (response) => {
+            if (!response.ok) {
+              console.warn(
+                `live: relaying an event to "${topic}" failed: ${await response.text()}`,
+              );
+            }
+          });
+        },
+        onMissed: () => {
+          void this.missed({ streamId, topicKey });
+        },
+      },
+      { recovering },
+    );
+  }
+
+  /**
+   * Closes the relay once the topic has no subscribers left in the root or any part, and returns
+   * whether it had none.
+   */
+  private async closeRelayWhenUnused(streamId: string, topicKey: string): Promise<boolean> {
+    const rows = await this.rows({ streamId, topicKey });
+    const parts = await this.loadParts(streamId, topicKey);
+    if (rows.size > 0 || this.subscribedParts(parts).length > 0) {
+      return false;
+    }
+    this.relay?.close();
+    this.relay = null;
+    await this.state.storage.delete(relayKey(streamId, topicKey));
+    return true;
+  }
+
+  /**
+   * On the prune alarm: asks the parts whether they still hold subscribers, so a relay whose last
+   * subscriber left from a part closes, and opens again a relay that a restart lost or the other
+   * app refused.
+   */
+  private async checkRelay(): Promise<void> {
+    const stored = await this.state.storage.list<RelaySource>({ prefix: RELAY_PREFIX });
+    const [source] = stored.values();
+    if (!source) {
+      return;
+    }
+    const parts = await this.loadParts(source.streamId, source.topicKey);
+    await Promise.all(
+      this.subscribedParts(parts).map((part) =>
+        this.exchange('/summary', source, part, source.limits),
+      ),
+    );
+    if (await this.closeRelayWhenUnused(source.streamId, source.topicKey)) {
+      return;
+    }
+    // A refused relay tries again here, once a minute, while its topic has subscribers.
+    if (this.relay?.refused) {
+      this.relay.close();
+      this.relay = null;
+    }
+    this.relay ??= this.startRelay(source, true);
   }
 
   private accepted(request: RegisterRequest, part: number, count: number): Response {
@@ -305,7 +464,7 @@ export class LiveTopic {
     const state = this.partState(part);
     const placement = { idBytes: encodedIdBytes(request.subscriptionId) };
     state.pending.add(placement);
-    const { resume: _resume, replacingPart: _replacing, ...forwarded } = request;
+    const { resume: _resume, replacingPart: _replacing, relay: _relay, ...forwarded } = request;
     let response: Response | undefined;
     try {
       response = await this.toPart('/register', forwarded, part);
@@ -535,6 +694,12 @@ function partCapacity(maxSubscriptionsPerTopic: number, part: number): number {
   );
 }
 
+const RELAY_PREFIX = 'relay:';
+
+function relayKey(streamId: string, topicKey: string): string {
+  return `${RELAY_PREFIX}${streamId}:${topicKey}`;
+}
+
 function partsKey(streamId: string, topicKey: string): string {
   return `parts:${streamId}:${topicKey}`;
 }
@@ -553,24 +718,6 @@ function summarize(
     }
   }
   return { count, idBytes };
-}
-
-/**
- * The keys a `/deliver` or `/check` answer says are stale: all of them when the connection is
- * gone. A missing answer doesn't prove a still-open connection is gone.
- */
-async function staleKeys(
-  response: Response | null,
-  items: Array<{ key: string }>,
-): Promise<Array<string>> {
-  if (response?.status === 410 || response?.status === 404) {
-    return items.map((item) => item.key);
-  }
-  if (!response?.ok) {
-    return [];
-  }
-  const result = (await response.json().catch(() => null)) as { stale?: Array<number> } | null;
-  return (result?.stale ?? []).flatMap((index) => items[index]?.key ?? []);
 }
 
 function storedRow(row: RegisterRequest): SubscriberRow {

@@ -88,7 +88,8 @@ type LiveSubscription = {
 
 type ControlEntry = { operation: LiveControlOperation; subscription: LiveSubscription };
 
-type LiveRevokedEvent = { subscriptionId: string; topic: string };
+/** The data of a `revoked` or `missed` event. */
+type LiveSubscriptionNotice = { subscriptionId: string; topic: string };
 
 const CONNECTING: LiveSubscriptionStatus = { state: 'connecting' };
 const PAUSED: LiveSubscriptionStatus = { state: 'paused' };
@@ -194,7 +195,7 @@ export class LiveClientSubscriptions {
   }
 
   revoked(data: string): void {
-    const event = this.parse<LiveRevokedEvent>(data);
+    const event = this.parse<LiveSubscriptionNotice>(data);
     const subscription = event && this.wanted.get(event.subscriptionId);
     if (subscription && subscription.topic === event.topic) {
       if (this.held.get(subscription.id) === subscription) {
@@ -204,6 +205,24 @@ export class LiveClientSubscriptions {
         subscription,
         new LiveSubscriptionError('REVOKED', 'live: access to this topic was revoked.'),
       );
+      this.update();
+    }
+  }
+
+  /**
+   * A relayed topic can't tell what this subscription missed, after its relay reconnected. It
+   * reports `live` with `missed: true` again, even if it already did, so the app refetches.
+   */
+  missed(data: string): void {
+    const event = this.parse<LiveSubscriptionNotice>(data);
+    const subscription = event && this.wanted.get(event.subscriptionId);
+    if (
+      subscription &&
+      subscription.topic === event.topic &&
+      this.held.get(subscription.id) === subscription
+    ) {
+      subscription.missed = true;
+      subscription.reported = null;
       this.update();
     }
   }

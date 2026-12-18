@@ -1,9 +1,13 @@
+import { LiveCallerSlots } from './server-callers.ts';
 import { LiveConnection } from './server-connection.ts';
 import type {
+  AppSlotRelease,
+  AppSlotRequest,
   ConnectRequest,
   ControlRequest,
   DeliveryRequest,
   LiveDurableObjectEnv,
+  MissedNotice,
   PublishRequest,
   RegisterRequest,
   RevokeRequest,
@@ -24,13 +28,15 @@ export type LiveDurableObjectClass = {
 
 /**
  * One Durable Object class plays every role in a live stream, chosen by its name: a browser
- * connection (`live:<stream>:connection:<id>`), a topic's root (`live:<stream>:topic:<key>`), or
- * one of a large topic's parts (`...:part:<n>`). Each request goes to its role.
+ * connection (`live:<stream>:connection:<id>`), a topic's root (`live:<stream>:topic:<key>`),
+ * one of a large topic's parts (`...:part:<n>`), or the count of one calling app's subscriptions
+ * (`live:<stream>:caller:<app>`). Each request goes to its role.
  */
 export function createLiveDurableObject(): LiveDurableObjectClass {
   class VoidLiveStreamDurableObject implements LiveDurableObjectInstance {
     private connectionRole: LiveConnection | null = null;
     private topicRole: LiveTopic | null = null;
+    private callerRole: LiveCallerSlots | null = null;
 
     constructor(
       public readonly state: DurableObjectState,
@@ -52,10 +58,18 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           return this.connection().check(await request.json<StaleCheckRequest>());
         case '/revoked':
           return this.connection().revoked(await request.json<RevokedNotice>());
+        case '/missed':
+          return this.connection().missed(await request.json<MissedNotice>());
+        case '/app-slot':
+          return this.caller().take(await request.json<AppSlotRequest>());
+        case '/app-slot-release':
+          return this.caller().release(await request.json<AppSlotRelease>());
         case '/register':
           return this.topic().register(await request.json<RegisterRequest>());
         case '/unregister':
           return this.topic().unregister(await request.json<Partial<SubscriberRow>>());
+        case '/relay-missed':
+          return this.topic().missed(await request.json<{ streamId: string; topicKey: string }>());
         case '/summary':
           return this.topic().summary(await request.json<{ streamId: string; topicKey: string }>());
         case '/publish': {
@@ -78,6 +92,11 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
     private connection(): LiveConnection {
       this.connectionRole ??= new LiveConnection(this.state, this.env);
       return this.connectionRole;
+    }
+
+    private caller(): LiveCallerSlots {
+      this.callerRole ??= new LiveCallerSlots(this.state, this.env);
+      return this.callerRole;
     }
 
     private topic(): LiveTopic {
