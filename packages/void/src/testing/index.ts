@@ -40,6 +40,8 @@ export type {
 } from './app.ts';
 import type { TestAppCaller } from './app.ts';
 export type { TestConnectOptions } from './rooms.ts';
+export { testLiveApp } from './live-app.ts';
+export type { TestLiveApp } from './live-app.ts';
 
 export type TestEnvOptions = {
   /** Project root. Defaults to `process.cwd()`. */
