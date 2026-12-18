@@ -114,7 +114,7 @@ async function send(
   const signal = init.signal ?? target.requestSignal?.();
   // An upload Location may name another host, such as presigned storage. The registry
   // credentials go only to the registry; the other host authorizes the request by its URL.
-  const toRegistry = new URL(url).host === (target.registry ?? CLOUDFLARE_REGISTRY);
+  const toRegistry = new URL(url).origin === new URL(repositoryUrl(target)).origin;
   const response = await fetcher(url, {
     ...init,
     headers: {

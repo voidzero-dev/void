@@ -235,11 +235,14 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       : deadline.signal;
     try {
       const headers = new Headers({
+        // cf's mode without a terminal, as in the platform Worker.
+        'X-CF-CLI-Mode': 'non-interactive',
         ...init.headers,
         ...(await (options.auth ?? init.auth)()),
         ...options.headers,
       });
-      // Set last, so no request to Cloudflare goes out with another User-Agent.
+      // Set after the caller's headers, so none replaces it. The CLI's fetch wrapper runs after
+      // this and sets cf's own User-Agent and mode for the process.
       headers.set('User-Agent', CLOUDFLARE_CLI_USER_AGENT);
       // After auth, which may await a token refresh, so an abort during it sends nothing.
       signal.throwIfAborted();

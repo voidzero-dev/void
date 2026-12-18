@@ -83,6 +83,8 @@ describe('createCloudflareApi', () => {
     expect(cloudflare.calls[0]?.headers.get('Authorization')).toBe('Bearer token-1');
     expect(cloudflare.calls[0]?.headers.get('Content-Type')).toBe('application/json');
     expect(cloudflare.calls[0]?.headers.get('User-Agent')).toBe('cf-cli/1.1.0');
+    // cf's mode without a terminal, which the platform Worker always is.
+    expect(cloudflare.calls[0]?.headers.get('X-CF-CLI-Mode')).toBe('non-interactive');
   });
 
   it('reports an HTML error page with its status and request instead of a SyntaxError', async () => {

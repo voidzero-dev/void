@@ -119,25 +119,29 @@ describe('pushOciImage', () => {
     expect(calls[4].body).toBe('{"schemaVersion":2}');
   });
 
-  it('sends the registry credentials only to the registry, not to an upload on another host', async () => {
-    const { calls, target } = fakeRegistry(
-      new Set(),
-      {},
-      'https://storage.example.com/upload/session-1?signature=s',
-    );
-    await pushOciImage({
-      target,
-      manifest,
-      reference: 'latest',
-      blobs: [{ digest: 'sha256:layer', size: 1, open: async () => new Uint8Array(1) }],
-    });
-    expect(calls.map(({ method, url, auth }) => `${method} ${new URL(url).host} ${auth}`)).toEqual([
-      'HEAD registry.cloudflare.com Basic creds',
-      'POST registry.cloudflare.com Basic creds',
-      'PUT storage.example.com null',
-      'PUT registry.cloudflare.com Basic creds',
-    ]);
-  });
+  it.each([
+    ['another host', 'https://storage.example.com/upload/session-1?signature=s'],
+    ['plain HTTP on the registry host', 'http://registry.cloudflare.com/upload/session-1'],
+  ])(
+    'sends the registry credentials only to the registry, not to an upload on %s',
+    async (_, location) => {
+      const { calls, target } = fakeRegistry(new Set(), {}, location);
+      await pushOciImage({
+        target,
+        manifest,
+        reference: 'latest',
+        blobs: [{ digest: 'sha256:layer', size: 1, open: async () => new Uint8Array(1) }],
+      });
+      expect(
+        calls.map(({ method, url, auth }) => `${method} ${new URL(url).origin} ${auth}`),
+      ).toEqual([
+        'HEAD https://registry.cloudflare.com Basic creds',
+        'POST https://registry.cloudflare.com Basic creds',
+        `PUT ${new URL(location).origin} null`,
+        'PUT https://registry.cloudflare.com Basic creds',
+      ]);
+    },
+  );
 
   it('reports a refused upload, layer or manifest with its status', async () => {
     const refusedLayer = fakeRegistry(new Set(), { blob: 400 });
