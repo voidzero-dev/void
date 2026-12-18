@@ -112,10 +112,13 @@ async function send(
 ): Promise<Response> {
   const fetcher = target.fetch ?? globalThis.fetch;
   const signal = init.signal ?? target.requestSignal?.();
+  // An upload Location may name another host, such as presigned storage. The registry
+  // credentials go only to the registry; the other host authorizes the request by its URL.
+  const toRegistry = new URL(url).host === (target.registry ?? CLOUDFLARE_REGISTRY);
   const response = await fetcher(url, {
     ...init,
     headers: {
-      Authorization: target.authorization,
+      ...(toRegistry ? { Authorization: target.authorization } : {}),
       ...init.headers,
       'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
     },
