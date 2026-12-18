@@ -2499,7 +2499,7 @@ describe('platform credential onboarding', () => {
     ]);
     expect(mocks.cfRunner.mock.calls[0][0]).toMatchObject({
       type: 'versions.upload',
-      interactive: true,
+      message: 'Void: replace changes made outside Void',
     });
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0]).toContain(createdCacheId);
