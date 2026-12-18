@@ -306,15 +306,17 @@ Worker streams without buffering is [open](#open-questions).
    - the caller's owner suspended (`project-suspended:<caller>`): `refused`;
    - `ROUTING.get(target.slug)` missing, or its `projectId` not `target.projectId`: `unavailable`;
    - the inbox's `routing.suspended`: `unavailable`;
-   - the caller not in the inbox's `appCallers`, or the path not in a route file whose
-     `allowApps` names it: `refused`;
+   - the caller not in the inbox's `appCallers`, a path under `/__void/` (or the legacy
+     `/__scheduled` and `/__queue`), or a path not in a route file whose `allowApps` names it:
+     `refused`;
    - a grant that fails its MAC, has expired, or names another project: `refused`;
    - depth past the limit: `refused`.
 5. **Dispatch calls the inbox.** It applies the [header rule](#headers-dispatch-owns) to the
    caller's request, and also drops `Cookie` and `Cf-Access-*`, so nothing the dashboard sends can
    look like a browser session or an Access login. It sets `Void-Caller-Target` (the inbox's
    project ID), `Void-Caller-App` (the key from `callers`), `Void-Caller-Depth` and, for a call for a
-   person, `Void-Caller-Email`, `-Sub` and `-Name`. It rewrites the URL to the inbox's own host,
+   person, `Void-Caller-Email`, `-Sub` and `-Name`. It changes only the URL's origin to the inbox's own
+   host, keeping the path the router will read, and checks the route on that delivered request,
    then calls `getWorker` with the inbox's routing entry, so the call gets the inbox's current
    deployment and plan limits.
 6. **The inbox's runtime** trusts `Void-Caller-*` only on a Worker with the platform binding that
@@ -418,7 +420,25 @@ chose to accept it:
 
 - **Default: none.** A project with no `callers`, or a route file with no `allowApps`, accepts no
   app calls.
-- **Checked in dispatch, before the callee runs.** The callee's deploy resolves each `callers`
+- **Checked twice: early in dispatch, and for good in the callee.** Dispatch's check is a filter,
+  so a refused call never runs the callee or counts as its request. The callee's own route gate is
+  the authority, because only its router knows which handler runs. The first design checked in
+  dispatch alone, against a model of the router, and three review rounds found the model drifting
+  from Hono: a static route beside a granted dynamic one, then methods, Better Auth and routing
+  rules, then `//host/path` URLs, a `/files/*` catch-all that Hono also runs for `/files`, and
+  Void's own `/__void/*` endpoints. Each fix patched the model, and the next round found another
+  gap. So the model now only filters, and the callee decides on Hono's actual match.
+- **The callee's route gate** is the first middleware of an app with `callers`, before CSP,
+  routing rules, Better Auth and app middleware. On a trusted app call it reads the handlers Hono
+  matched for the request and finds the route handler that will answer. Unless that is a route
+  file whose `allowApps` names the caller, it answers a plain 403 itself, before any handler or
+  Better Auth endpoint runs. Better Auth, pages, `/__void/*`, and a request that only middleware or
+  the not-found handler would answer are refused by default. The Worker entry hands an app call
+  straight to the routed app, so Void's own endpoints, ISR and the HTTPS redirect can't answer it
+  first. The gate covers every hop that delivers calls: dispatch, the native `VoidAppCall`
+  entrypoint and the dev server. Its refusal is the callee's own response, which `callApp()`
+  returns like any other; only dispatch answers with `Void-App-Error`.
+- **Dispatch's early filter.** The callee's deploy resolves each `callers`
   value to a project ID. At cutover the API writes the result into the callee's routing entry as a
   new field, `appCallers: { [projectId]: app }`, beside `appCallRoutes: Array<{ pattern,
   methods?, apps }>`: the deployment's routes in the order its router tries them (Better Auth's
@@ -426,8 +446,9 @@ chose to accept it:
   Dispatch finds the first route that answers the method and path, which is the route that would
   run, and refuses an unlisted project or a call that route doesn't grant. Checking only the
   routes that grant a name would let `allowApps` on `[id].ts` open the static `secret.ts` beside
-  it. Pages are registered after every route file and take no calls, so they aren't listed. The
-  matcher lives in `packages/edge`, so the native entrypoint and the dev server run the same code.
+  it. Pages are registered after every route file and take no calls, so they aren't listed.
+  Dispatch matches the path of the request it delivers, so the two checks read the same path.
+  Where the model and the router still differ, the callee's gate refuses.
 - **Patterns** come from the route files' paths, in Void's route syntax (`:param`, a catch-all),
   matched on the decoded path as dispatch decodes `/__void/` (`dispatch/src/index.ts:828-844`).
 - **A deploy whose `callers` names an unknown project fails** and says which project to deploy
@@ -635,8 +656,9 @@ export const live = defineLiveStream({
   `undefined` Cloudflare keys already are (`docs/reference/cloudflare-platform-support.md:36-59`).
 - **Pointing at another `void dev`.** `VOID_APP_INBOX_URL=http://localhost:5174` sends calls to the
   inbox's dev server over HTTP, with `Void-Caller-*` headers set by the caller's dev server. The
-  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server accepts
-  those headers, then applies the same matcher and local-account rules as production. There is
+  person is the caller's dev identity, `VOID_DEV_ACCESS_EMAIL`. The callee's dev server checks the
+  calling project against its `callers`, then applies the same route gate and local-account rules
+  as production. There is
   no dev credential. The dev person is a free-form variable, so a key would protect nothing. A
   browser can't send these headers cross-origin without a preflight that the dev server doesn't
   answer. As with `VOID_DEV_ACCESS_EMAIL`, this code is only in the dev route module, never in a
@@ -659,7 +681,7 @@ export const live = defineLiveStream({
   ```
 
   `createTestApp` sends the caller through the test Worker's existing test-only channel, so it
-  exercises the real matcher and local-account rules. `createTestEnv().run(fn, { caller })` stubs
+  exercises the real route gate and local-account rules. `createTestEnv().run(fn, { caller })` stubs
   `getCaller()` and `getAccessIdentity()`, beside `run(fn, { user })` for `getUser()`.
 
 ### Native Cloudflare deploys
@@ -670,9 +692,9 @@ which Workers Free includes:
 - The caller's `apps: { inbox }` entry becomes
   `services: [{ binding: '__VOID_APP_INBOX', service: 'inbox-prod', entrypoint: 'VoidAppCall', props: { caller: 'dashboard-prod' } }]`,
   where `inbox-prod` is the other app's Worker name.
-- The callee's `callers` and `allowApps` generate a `VoidAppCall` entrypoint that checks
-  `ctx.props.caller` and the route with the shared matcher, sets the caller and runs the app's
-  `fetch`.
+- The callee's `callers` generate a `VoidAppCall` entrypoint that checks `ctx.props.caller`,
+  the depth and that the call isn't a WebSocket upgrade, sets the caller and runs the app's
+  `fetch`, where the route gate checks `allowApps` as on a platform.
 - There is no dispatch, so no grant. The caller's runtime sends the person it signed in itself
   through `cloudflareAccess()`, which verifies the Access token on native deploys.
 - **On native deploys, requirements 1 and 2 hold only as far as you trust every Worker on the
@@ -689,7 +711,8 @@ which Workers Free includes:
   instead of the whole request.
 - Dispatch answers `unavailable` at once when the platform is in maintenance, the target has no
   deployment or is suspended, or its Worker throws or exceeds its limits. It answers `refused`
-  when the caller or route isn't listed.
+  when the caller or route isn't listed. When the callee's route gate refuses a call dispatch let
+  through, the caller gets the callee's plain 403 as its response.
 - `not_configured` is thrown without a network call.
 - Calls work from `waitUntil()`. They carry the person within the 60-second grant, and go as the
   app alone after it. Each call is one subrequest for the caller.
@@ -851,7 +874,7 @@ real account.
 
 - **Size:** medium. It covers the strip, the `AppCallDispatcher` entrypoint, grants, metering and
   depth in dispatch; binding injection and `appCallers` in the API; collecting `allowApps` in the
-  build; the shared matcher in `packages/edge`; `callApp()`, `getCaller()`, the forwarded identity and
+  build; dispatch's matcher in `packages/edge`; the route gate in the runtime; `callApp()`, `getCaller()`, the forwarded identity and
   `appCallUsers` in the runtime; the native binding and entrypoint; the dev transport; and the test harness options.
 - **Rollout:** one release. Nothing changes for an app without `apps` or `callers`. Dispatch issues
   grants only for production routes of projects that declare `apps`, and delivers app calls only
@@ -859,8 +882,13 @@ real account.
   calls fail with `unavailable` until the platform is upgraded again.
 - **Tests,** through a generated Worker on both sides:
   - refused before the callee runs: a project not in `callers`, a route file without `allowApps`
-    or whose `allowApps` doesn't name the caller, a suspended caller owner, a suspended callee, a
-    forged or another project's grant, and depth past the limit;
+    or whose `allowApps` doesn't name the caller, a `/__void/*` path, a suspended caller owner, a
+    suspended callee, a forged or another project's grant, and depth past the limit;
+  - refused by the callee's route gate, delivered straight to its Worker past dispatch's check:
+    a route file without `allowApps`, a static route beside a granted dynamic one, a `/files/*`
+    catch-all at `/files` beside a granted root catch-all, Better Auth, `/__void/ready`, and a
+    method the granted route file doesn't answer;
+  - a `//host/path` URL is delivered with the path dispatch matched;
   - a call from a request with a verified person gives the callee that person from
     `getAccessIdentity()`; a cron call, and a call after the grant expires, give `null`;
   - without `appCallUsers`, `getUser()` is `null` on an app call even when a local user exists;

@@ -41,7 +41,9 @@ export const GET = defineHandler(async (c) => {
 
 A project with no `callers`, and a route file with no `allowApps`, accept no calls. The platform refuses a call from anyone else before the inbox's code runs.
 
-A call is checked against the route file that would answer it, for that path and method. `allowApps` in `routes/api/items/[id].ts` doesn't open `routes/api/items/archived.ts`, which answers `/api/items/archived` first, and a page never takes calls, even where a route file with `allowApps` answers other methods on the same path.
+The inbox decides which route a call may run. Before any handler or middleware of yours runs, the inbox checks the route its own router matched for that path and method, and runs the call only when that route file's `allowApps` names the caller. `allowApps` in `routes/api/items/[id].ts` doesn't open `routes/api/items/archived.ts`, which answers `/api/items/archived` first, and `allowApps` in `routes/[...path].ts` doesn't open `routes/files/[...].ts`, which also answers `/files`. Better Auth's `/api/auth/*`, Void's own `/__void/*` endpoints and pages never take calls, even where a route file with `allowApps` would match the same path.
+
+On Void Cloud the platform also checks the call before the inbox runs, and answers its refusal with `AppCallError`. When only the inbox's own check refuses, `callApp()` returns the inbox's `403 Forbidden` response, like any response the inbox gives.
 
 Rewrites, redirects and fallbacks from `routing` in `void.config.ts` don't apply to a call, so the route that's checked is the one that runs. A `c.rewrite()` in the inbox's own handler is the inbox's decision.
 
@@ -332,7 +334,7 @@ cd dashboard
 VOID_APP_INBOX_URL=http://localhost:5174 VOID_PROJECT=dashboard-prod VOID_DEV_ACCESS_EMAIL=dev@example.com vp dev
 ```
 
-The inbox's dev server checks the call against its `callers` and `allowApps`, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. This code exists only on the dev server.
+The inbox's dev server checks the call against its `callers` and `allowApps`, as in production, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. This code exists only on the dev server.
 
 To leave an app unset in a deploy, use an unset variable: `apps: { inbox: { project: process.env.INBOX_PROJECT } }` builds without a target when `INBOX_PROJECT` isn't set.
 
