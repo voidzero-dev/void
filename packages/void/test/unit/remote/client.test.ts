@@ -163,6 +163,51 @@ describe('ProxyClient', () => {
       expect((error as Error).message.length).toBeLessThan(600);
       expect(cancel).toHaveBeenCalledTimes(1);
     });
+
+    it('keeps the start of an error body past the diagnostic limit', async () => {
+      const cancel = vi.fn();
+      setFetchMock(
+        () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(
+                  new TextEncoder().encode(
+                    `Upstream is restarting, retry shortly.${' '.repeat(20_000)}`,
+                  ),
+                );
+              },
+              cancel,
+            }),
+            { status: 503, headers: { 'content-type': 'text/plain' } },
+          ),
+      );
+      await expect(request()).rejects.toThrow(
+        'remote: Proxy request failed with 503: Upstream is restarting, retry shortly.',
+      );
+      expect(cancel).toHaveBeenCalledTimes(1);
+    });
+
+    it(
+      'answers an error body that sends exactly the diagnostic limit and stalls',
+      { timeout: 2000 },
+      async () => {
+        const message = 'Upstream is restarting, retry shortly.';
+        setFetchMock(
+          () =>
+            new Response(
+              new ReadableStream({
+                // 16 KiB, then neither another byte nor the end.
+                start(controller) {
+                  controller.enqueue(new TextEncoder().encode(message.padEnd(16_384, ' ')));
+                },
+              }),
+              { status: 503, headers: { 'content-type': 'text/plain' } },
+            ),
+        );
+        await expect(request()).rejects.toThrow(`with 503: ${message}`);
+      },
+    );
   });
 
   describe('fetch()', () => {

@@ -19,6 +19,7 @@ export {
   readBytes,
   readJson,
   readText,
+  readTextPrefix,
   type BodyReadLimits,
   type BodySource,
 } from './async/body.ts';

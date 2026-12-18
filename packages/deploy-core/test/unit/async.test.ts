@@ -7,6 +7,7 @@ import {
   mapPool,
   readBytes,
   readJson,
+  readTextPrefix,
   retry,
   sleep,
   within,
@@ -394,6 +395,37 @@ describe('readBytes', () => {
     expect(cancelled).toHaveBeenCalledWith(new Error('timed out'));
   });
 
+  it('reads a body of known size into one buffer, copying each chunk as it arrives', async () => {
+    // One buffer refilled for every chunk: a reader that kept chunks would see the last one repeated.
+    const chunk = new Uint8Array(4);
+    let index = 0;
+    const refilled = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (index === 3) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk.fill(++index));
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    expect([...(await readBytes(refilled, { size: 12 }))]).toEqual([
+      1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3,
+    ]);
+  });
+
+  it('returns a short body of known size and rejects one past it', async () => {
+    expect([...(await readBytes(stream([new Uint8Array([1, 2])]), { size: 4 }))]).toEqual([1, 2]);
+    const cancelled = vi.fn();
+    const error = await readBytes(stream([new Uint8Array(3), new Uint8Array(3)], cancelled), {
+      size: 4,
+    }).catch((e: unknown) => e);
+    expect(error).toMatchObject({ status: 413, limit: 4 });
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
   it('parses JSON', async () => {
     expect(
       await readJson(
@@ -404,6 +436,65 @@ describe('readBytes', () => {
     ).toEqual({
       a: 1,
     });
+  });
+});
+
+describe('readTextPrefix', () => {
+  const encoder = new TextEncoder();
+
+  it('keeps the start of a longer body and cancels the rest', async () => {
+    const cancelled = vi.fn();
+    const chunks = [encoder.encode('hello '), encoder.encode('world'), encoder.encode('!')];
+    expect(await readTextPrefix(stream(chunks, cancelled), { limit: 8 })).toBe('hello wo');
+    expect(cancelled).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers once the limit arrives, without waiting for the end', async () => {
+    const stalled = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('abcd'));
+      },
+    });
+    expect(await readTextPrefix(stalled, { limit: 4 })).toBe('abcd');
+  });
+
+  it('ignores a declared length past the limit', async () => {
+    const response = new Response('a long error page', { headers: { 'content-length': '17' } });
+    expect(await readTextPrefix(response, { limit: 6 })).toBe('a long');
+  });
+
+  it('keeps what arrived before an abort or a failed read', async () => {
+    const controller = new AbortController();
+    let pulls = 0;
+    const stalls = new ReadableStream<Uint8Array>(
+      {
+        pull(stream) {
+          if (pulls++ === 0) {
+            stream.enqueue(encoder.encode('partial'));
+            return;
+          }
+          controller.abort(new Error('timed out'));
+          return new Promise(() => {});
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    expect(await readTextPrefix(stalls, { limit: 64, signal: controller.signal })).toBe('partial');
+    let reads = 0;
+    const fails = new ReadableStream<Uint8Array>(
+      {
+        pull(stream) {
+          if (reads++ === 0) {
+            stream.enqueue(encoder.encode('before'));
+          } else {
+            stream.error(new Error('transport failed'));
+          }
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    expect(await readTextPrefix(fails, { limit: 64 })).toBe('before');
+    expect(await readTextPrefix(null, { limit: 64 })).toBe('');
   });
 });
 

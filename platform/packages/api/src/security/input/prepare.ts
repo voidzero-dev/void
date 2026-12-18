@@ -357,7 +357,7 @@ async function readR2Module(
     throw error;
   }
   const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, {
-    limit: object.size,
+    size: object.size,
     signal,
   });
   charge(bytes.length - object.size);
@@ -443,7 +443,7 @@ async function readOriginalSources(
     throw error;
   }
   const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, {
-    limit: object.size,
+    size: object.size,
     signal,
   });
   charge(bytes.length - object.size);
@@ -535,7 +535,7 @@ async function loadHeadModules(
         charge(module.size);
         let bytes: Uint8Array;
         try {
-          bytes = await readBytes(await module.open(), { limit: module.size, signal: reads });
+          bytes = await readBytes(await module.open(), { size: module.size, signal: reads });
         } catch (error) {
           if (error instanceof WorkerModuleIntegrityError) {
             throw new SecurityInputMissing(`stored module ${module.name}: ${error.message}`);

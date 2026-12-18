@@ -156,7 +156,7 @@ async function readMime(
   let raw: Uint8Array;
   try {
     raw = await readBytes(stream, {
-      limit: declared,
+      size: declared,
       signal: deadline(15_000, { reason: () => new Error('MIME timeout') }),
     });
   } catch (error) {

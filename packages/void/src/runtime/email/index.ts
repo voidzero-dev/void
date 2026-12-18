@@ -5,7 +5,7 @@
 // project policy and quotas.
 
 import { isRecord, errorMessage } from '@void/deploy-core';
-import { deadline, readText, within } from '@void/deploy-core/async';
+import { deadline, readTextPrefix, within } from '@void/deploy-core/async';
 import { bytesToBase64 } from '../../shared/base64.ts';
 import {
   captureMessage,
@@ -601,7 +601,7 @@ const DEV_INBOX_TIMEOUT_MS = 5000;
 /** Bound on the error text a failed capture echoes from the dev server. */
 const DEV_INBOX_ERROR_EXCERPT_CHARS = 200;
 const DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS = 1000;
-/** A refusal body past this is not read; its excerpt is left out. */
+/** Most of a refusal body read for its excerpt; the rest is cancelled unread. */
 const DEV_INBOX_ERROR_EXCERPT_MAX_BYTES = 64 * 1024;
 
 /**
@@ -609,13 +609,9 @@ const DEV_INBOX_ERROR_EXCERPT_MAX_BYTES = 64 * 1024;
  * its own deadline: a stalled body must not hang `sendEmail`.
  */
 async function readErrorExcerpt(res: Response): Promise<string> {
-  try {
-    using signal = deadline(DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS);
-    const text = await readText(res, { limit: DEV_INBOX_ERROR_EXCERPT_MAX_BYTES, signal });
-    return text.trim().split('\n')[0].slice(0, DEV_INBOX_ERROR_EXCERPT_CHARS);
-  } catch {
-    return '';
-  }
+  using signal = deadline(DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS);
+  const text = await readTextPrefix(res, { limit: DEV_INBOX_ERROR_EXCERPT_MAX_BYTES, signal });
+  return text.trim().split('\n')[0].slice(0, DEV_INBOX_ERROR_EXCERPT_CHARS);
 }
 
 async function postToDevInbox(

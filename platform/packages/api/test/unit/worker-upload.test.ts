@@ -640,6 +640,39 @@ describe('readR2Bytes', () => {
     expect(getEventListeners(signal, 'abort')).toEqual([]);
   });
 
+  it('holds a large object once: each chunk is copied into place before the next is read', async () => {
+    // A 24 MiB body whose source refills one buffer for every chunk. Collecting
+    // the chunks to copy at the end would keep them all alive (and here, repeat
+    // the last one); filling the object-sized buffer as they arrive does not.
+    const chunkSize = 64 * 1024;
+    const count = 384;
+    const chunk = new Uint8Array(chunkSize);
+    let index = 0;
+    const r2 = {
+      get: async () => ({
+        size: chunkSize * count,
+        body: new ReadableStream<Uint8Array>(
+          {
+            pull(controller) {
+              if (index === count) {
+                controller.close();
+                return;
+              }
+              controller.enqueue(chunk.fill(index++ % 251));
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+      }),
+    } as unknown as Pick<R2Bucket, 'get'>;
+    const bytes = await readR2Bytes(r2, 'asset', undefined);
+    expect(bytes?.byteLength).toBe(chunkSize * count);
+    const misplaced = Array.from({ length: count }, (_, i) => i).filter(
+      (i) => bytes?.[i * chunkSize] !== i % 251 || bytes[(i + 1) * chunkSize - 1] !== i % 251,
+    );
+    expect(misplaced).toEqual([]);
+  });
+
   it('starts no read once the signal has aborted', async () => {
     const r2 = bucket({ key: encoder.encode('hello') });
     const controller = new AbortController();
