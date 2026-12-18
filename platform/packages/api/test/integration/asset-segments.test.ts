@@ -219,7 +219,10 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       return key;
     },
     /** The manifest-only deploy, waiting for the work it does after responding. */
-    async deploy(list: ReadonlyArray<TestAsset>): Promise<string> {
+    async deploy(
+      list: ReadonlyArray<TestAsset>,
+      type: 'void' | 'static' = 'void',
+    ): Promise<string> {
       const pending: Array<Promise<unknown>> = [];
       const ctx = {
         waitUntil: (work: Promise<unknown>) => pending.push(work),
@@ -228,16 +231,18 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       const response = await post(
         '/deploy',
         {
-          manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type: 'void' },
+          manifest: { version: 3, assetManifestVersion: 2, bindings: {}, type },
           assetManifest: Object.fromEntries(
             list.map((asset) => [
               asset.path,
               { blake3: asset.hash, md5: asset.md5, size: asset.bytes.byteLength },
             ]),
           ),
-          workerFiles: {
-            'index.js': btoa('export default { fetch() { return new Response("ok"); } };'),
-          },
+          ...(type === 'void' && {
+            workerFiles: {
+              'index.js': btoa('export default { fetch() { return new Response("ok"); } };'),
+            },
+          }),
           source: null,
           commit: null,
           preflight: 'true',
@@ -315,6 +320,26 @@ describe('asset index cleanup', () => {
     });
 
     await expect(client.deploy(list)).rejects.toThrow('deploy failed');
+
+    expect(await storedIndexShards(project.id)).toEqual([]);
+  });
+
+  it('deletes every shard of a static index whose header write failed', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'static-header-owner');
+    const project = await createTestProject(env.db, user.id, 'static-header');
+    const client = deployClient(project, user.jwt);
+    const list = makeAssets(SHARDED, 'site');
+    await client.uploadSegment(list);
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, ...rest) => {
+      if (INDEX_HEADER.test(key)) {
+        throw new Error('KV header write failed');
+      }
+      return put(key, ...rest);
+    });
+
+    await expect(client.deploy(list, 'static')).rejects.toThrow('deploy failed');
 
     expect(await storedIndexShards(project.id)).toEqual([]);
   });

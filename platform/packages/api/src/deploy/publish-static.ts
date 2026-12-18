@@ -84,6 +84,8 @@ export async function publishStaticDeployment(input: {
   readonly dispatchNamespace: string;
   /** Where admission found each declared asset. */
   readonly assetLocations: ReadonlyMap<string, AssetLocation>;
+  /** The deployment whose asset index compensation deletes on a failure before routing. */
+  wfpMirroredManifestDeploymentId: string | null;
   readonly evictStoredWorkerBundle: (deploymentId: string) => Promise<void>;
   orphanSweepAfterResponse: (() => Promise<void>) | null;
   readonly projectDomains: Awaited<ReturnType<typeof getDomainsByProjectId>>;
@@ -131,6 +133,8 @@ export async function publishStaticDeployment(input: {
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
   emit({ event: 'asset_upload_done' });
 
+  // Recorded first, so compensation also cleans up a publish that fails partway.
+  input.wfpMirroredManifestDeploymentId = deployment.id;
   await publishDeploymentAssetIndex(
     context.env,
     context.get('db'),

@@ -799,6 +799,12 @@ export async function runDeploymentPipeline(input: {
             markPhase,
             project,
             putTrackedRouting,
+            get wfpMirroredManifestDeploymentId() {
+              return wfpMirroredManifestDeploymentId;
+            },
+            set wfpMirroredManifestDeploymentId(value: string | null) {
+              wfpMirroredManifestDeploymentId = value;
+            },
             get routingSwitched() {
               return routingSwitched;
             },
