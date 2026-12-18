@@ -304,7 +304,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     }
   }
 
-  let pendingRescan: Promise<void> | null = null;
+  let rescanning: Promise<void> | null = null;
+  let queuedRescan: Promise<void> | null = null;
   // Component ids of the pages that run in the browser, by normalized file path.
   let hotPages: { scan: PageScanResult; pages: Map<string, PageDefinition> } | null = null;
   /** The page that runs in the browser from this normalized file path. */
@@ -329,11 +330,25 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       : null;
   }
 
+  /**
+   * Rescan the pages. A call during a rescan queues one more after it: the running rescan may
+   * have listed the pages before the file that prompted this call existed. Calls while one is
+   * queued share it.
+   */
   function runRescan(): Promise<void> {
-    pendingRescan ??= rescanPages().finally(() => {
-      pendingRescan = null;
-    });
-    return pendingRescan;
+    if (!rescanning) {
+      rescanning = rescanPages().finally(() => {
+        rescanning = null;
+      });
+      return rescanning;
+    }
+    queuedRescan ??= rescanning
+      .catch(() => {})
+      .then(() => {
+        queuedRescan = null;
+        return runRescan();
+      });
+    return queuedRescan;
   }
 
   const clientEntryGraph: ClientEntryGraph = {
@@ -417,6 +432,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       // Vite virtual module null-byte prefix
       filter: { id: /^\0virtual:void-pages-(renderer|client)$/ },
       async handler(id) {
+        const pendingRescan = queuedRescan ?? rescanning;
         if (isDev && pendingRescan) {
           await pendingRescan;
         }
