@@ -515,17 +515,11 @@ export async function segmentAssetLocations(
  * names them: stored, or pending past their expiry, bound to no protected
  * deployment, and not the per-asset object of a hash a protected legacy
  * deployment lists in `asset_hashes`, whatever store it records there (see
- * design doc 0107). Run under the project lock.
+ * design doc 0107). Legacy listings are expanded only when a candidate is a
+ * per-asset key, since no other key can match one. Run under the project lock.
  */
 export async function unboundSegmentKeys(tx: DbOrTx, projectId: string): Promise<Array<string>> {
-  const result = await tx.execute<{ key: string }>(sql`
-    WITH listed AS (
-      SELECT ${legacyAssetKey(projectId, '')} || (entry.value->>'hash') AS key
-      FROM deployments d JOIN projects p ON p.id = d.project_id,
-        jsonb_each(d.asset_hashes::jsonb) AS entry
-      WHERE d.project_id = ${projectId} AND d.asset_index IS NULL AND d.asset_hashes IS NOT NULL
-        AND ${PROTECTED_DEPLOYMENT}
-    )
+  const unbound = await tx.execute<{ key: string }>(sql`
     SELECT s.key FROM asset_segments s
     WHERE s.project_id = ${projectId}
       AND (s.state = 'stored' OR s.expires_at <= now())
@@ -535,9 +529,35 @@ export async function unboundSegmentKeys(tx: DbOrTx, projectId: string): Promise
         JOIN projects p ON p.id = d.project_id
         WHERE ds.segment_id = s.id AND ${PROTECTED_DEPLOYMENT}
       )
-      AND NOT EXISTS (SELECT 1 FROM listed WHERE listed.key = s.key)
   `);
-  return result.rows.map((row) => row.key);
+  const prefix = legacyAssetKey(projectId, '');
+  const keys: Array<string> = [];
+  const perAsset: Array<string> = [];
+  for (const { key } of unbound.rows) {
+    if (key.startsWith(prefix)) {
+      perAsset.push(key);
+    } else {
+      keys.push(key);
+    }
+  }
+  if (perAsset.length === 0) {
+    return keys;
+  }
+  const unlisted = await tx.execute<{ key: string }>(sql`
+    WITH listed AS (
+      SELECT ${prefix} || (entry.value->>'hash') AS key
+      FROM deployments d JOIN projects p ON p.id = d.project_id,
+        jsonb_each(d.asset_hashes::jsonb) AS entry
+      WHERE d.project_id = ${projectId} AND d.asset_index IS NULL AND d.asset_hashes IS NOT NULL
+        AND ${PROTECTED_DEPLOYMENT}
+    )
+    SELECT candidate.key FROM unnest(string_to_array(${perAsset.join(',')}, ',')) AS candidate(key)
+    WHERE NOT EXISTS (SELECT 1 FROM listed WHERE listed.key = candidate.key)
+  `);
+  for (const { key } of unlisted.rows) {
+    keys.push(key);
+  }
+  return keys;
 }
 
 /** The protected deployments of the project that have published an index. */
