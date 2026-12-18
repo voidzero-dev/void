@@ -51,6 +51,39 @@ describe('scanRoutes', () => {
     }
   });
 
+  it('reads a literal matcher from a global middleware file', async () => {
+    await createFile(
+      'middleware/02.scoped.ts',
+      `export const matcher = (['/', '/account/**', '/users/[id]', '/teams/~[id]/**'] as const) satisfies MiddlewareMatcher;
+export default (_c, next) => next();`,
+    );
+    await createFile('middleware/10.unscoped.ts', 'export default (_c, next) => next();');
+    expect((await scanRoutes(TMP)).middleware).toEqual([
+      {
+        order: 2,
+        filePath: '02.scoped.ts',
+        matcher: ['/', '/account/**', '/users/[id]', '/teams/~[id]/**'],
+      },
+      { order: 10, filePath: '10.unscoped.ts' },
+    ]);
+  });
+
+  it.each([
+    "const paths = ['/account']; export const matcher = paths;",
+    "export { matcher } from './elsewhere';",
+    "export const matcher = [...['/account']];",
+    "export const matcher = ['!/account/**'];",
+    "export const matcher = ['/account/**/settings'];",
+    "export const matcher = ['/account/../admin'];",
+    "export const matcher = ['/account?query'];",
+    "export const matcher = ['/account/[...rest]'];",
+  ])('reports the invalid matcher declaration %s', async (source) => {
+    await createFile('middleware/02.scoped.ts', source);
+    expect((await scanRoutes(TMP)).middlewareDiagnostic).toContain(
+      "middleware: 'middleware/02.scoped.ts' must declare matcher",
+    );
+  });
+
   it('matches the exact directory middleware filename on every filesystem', async () => {
     await createFile('routes/tools/index.ts');
     await createFile('routes/tools/_Middleware.ts', 'export default () => 42;');

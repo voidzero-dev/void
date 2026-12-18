@@ -236,7 +236,7 @@ You can apply middleware globally, to a route directory, or to a single handler.
 
 ### Global middleware
 
-Global middleware runs on every request. Place files in `middleware/` and use numeric prefixes for ordering:
+Global middleware applies to every path by default. Place files in `middleware/` and use numeric prefixes for ordering:
 
 - `middleware/01.logger.ts`
 - `middleware/02.auth.ts`
@@ -288,14 +288,17 @@ Suppose the pages under `/account` require sign-in. Put the check in global midd
 // middleware/02.account.ts
 import { defineMiddleware } from 'void';
 import { requireAuth } from 'void/auth';
+import type { MiddlewareMatcher } from 'void/routes';
+
+export const matcher = ['/account/**'] satisfies MiddlewareMatcher;
 
 export default defineMiddleware(async (c, next) => {
-  if (c.req.path === '/account' || c.req.path.startsWith('/account/')) {
-    requireAuth(c);
-  }
+  requireAuth(c);
   await next();
 });
 ```
+
+`/account/**` covers `/account` and everything below it. On direct Cloudflare deployments, eligible fingerprinted JavaScript skips the Worker when every global middleware file has a matcher and none can reach the assets directory.
 
 A signed-out visitor gets a `401`. If a page also requires a particular permission, check it before continuing and return `403` when a signed-in user lacks it.
 

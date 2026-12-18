@@ -283,6 +283,12 @@ export function generateRouteTypes(
     // Projects resolve void/routes to this generated declaration through their
     // tsconfig paths, so keep the standalone helper's declarations here as well.
     '  export type RoutePath = keyof RoutePathMap & string;',
+    '  type MiddlewarePath<P> = Exclude<P, `${string}[...${string}` | `${string}{.+}${string}` | `${string}*${string}`>;',
+    '  type MiddlewarePrefix<P extends string> = P extends `/${infer Segment}/${infer Rest}`',
+    '    ? `/${Segment}` | `/${Segment}${MiddlewarePrefix<`/${Rest}`>}`',
+    '    : P extends "/" ? "" : P;',
+    '  type MiddlewareScope = MiddlewarePath<RoutePath> | `${MiddlewarePath<MiddlewarePrefix<RoutePath>>}/**` | "/**";',
+    '  export type MiddlewareMatcher = readonly [MiddlewareScope, ...Array<MiddlewareScope>];',
     '  export type RouteQueryValue = string | number | boolean | null | undefined;',
     '  export type RouteQuery = Record<string, RouteQueryValue | ReadonlyArray<RouteQueryValue>>;',
     // A page's exported `query` schema, or never when it exports none.

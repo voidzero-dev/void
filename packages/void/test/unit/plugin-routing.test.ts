@@ -1541,6 +1541,16 @@ describe('routingPlugin native asset Worker bypass', () => {
       },
     ],
     [
+      'middleware scoped to the assets folder',
+      async (root) => {
+        await mkdir(join(root, 'middleware'));
+        await writeFile(
+          join(root, 'middleware', '01.log.ts'),
+          "export const matcher = ['/assets/**'];\nexport default async (_c, next) => next();\n",
+        );
+      },
+    ],
+    [
       'a routing header rule',
       () => {},
       { routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } },

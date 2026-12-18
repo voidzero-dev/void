@@ -253,10 +253,12 @@ export function compileRouteTable(
 ): string {
   const lines: Array<string> = [];
   const auth = options.auth;
+  const middleware = scan.middlewareDiagnostic ? [] : scan.middleware;
   const webSockets = scan.websockets ?? [];
   const directoryDiagnostic = scan.directoryMiddleware?.diagnostic;
-  if (directoryDiagnostic && !options.dev) {
-    throw new Error(directoryDiagnostic);
+  const middlewareDiagnostic = directoryDiagnostic ?? scan.middlewareDiagnostic;
+  if (middlewareDiagnostic && !options.dev) {
+    throw new Error(middlewareDiagnostic);
   }
   const directory = directoryDiagnostic ? undefined : scan.directoryMiddleware;
   const guardFiles = new Set(Object.values(directory?.chains ?? {}).flat());
@@ -277,7 +279,7 @@ export function compileRouteTable(
 
   lines.push(
     `import { AsyncLocalStorage } from "node:async_hooks";`,
-    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    `import { Hono, createRoutingRuntime as __createRoutingRuntime, createHttpRouteHandler as __createHttpRouteHandler, createErrorRenderer as __createErrorRenderer, createPageGetHandler as __createPageGetHandler, createStaticNotFound as __createStaticNotFound, createPageMutationHandler as __createPageMutationHandler, createPageRouteMarker as __createPageRouteMarker, markRouteHandler as __markRouteHandler, createPagesFallback as __createPagesFallback, createModuleLoader as __createModuleLoader, createClientAssetTags as __createClientAssetTags, createManifestLoader as __createManifestLoader, createSsrFallback as __createSsrFallback, createAssetNotFound as __createAssetNotFound, buildPrerenderPath as __buildPrerenderPath, hasRuntimeCredential as __hasRuntimeCredential, scopeMiddleware as __scopeMiddleware } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
   );
   if (pages) {
     lines.push(
@@ -329,8 +331,7 @@ export function compileRouteTable(
   }
   lines.push('');
 
-  for (let i = 0; i < scan.middleware.length; i++) {
-    const mw = scan.middleware[i];
+  for (const [i, mw] of middleware.entries()) {
     lines.push(`import middleware${i} from ${JSON.stringify(`${middlewareDir}/${mw.filePath}`)};`);
   }
   for (const [file, name] of guardNames) {
@@ -391,7 +392,7 @@ export function compileRouteTable(
   }
   const blockedExts = ASSET_EXTENSIONS.filter((e) => !usedExts.has(e));
   lines.push(
-    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic: directoryDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
+    `const __routingRuntime = __createRoutingRuntime(app, ${JSON.stringify({ dev: options.dev === true, nodeTarget: options.nodeTarget === true, managedDispatch, blockedAssetExtensions: blockedExts, middlewareDiagnostic, ...(Object.keys(segmentParams).length > 0 && { segmentParams }) })});`,
     'export const requestContext = __routingRuntime.requestContext;',
     'app.use(__routingRuntime.contextMiddleware);',
     'app.use(__routingRuntime.requestMiddleware);',
@@ -464,10 +465,13 @@ export function compileRouteTable(
     lines.push('app.use("*", __routingRuntime.headerMiddleware(__headerRules));');
   }
 
-  for (let i = 0; i < scan.middleware.length; i++) {
-    lines.push(`app.use(middleware${i});`);
+  for (const [i, { matcher }] of middleware.entries()) {
+    const handler = matcher
+      ? `__scopeMiddleware(middleware${i}, ${JSON.stringify(matcher)})`
+      : `middleware${i}`;
+    lines.push(`app.use(${handler});`);
   }
-  if (scan.middleware.length > 0) {
+  if (middleware.length > 0) {
     lines.push('');
   }
 
