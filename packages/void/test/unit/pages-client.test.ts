@@ -1503,6 +1503,41 @@ describe('createVoidRouter', () => {
     }));
   }
 
+  describe('hydration URL', () => {
+    // Static page data for /posts/1 leaves out the visitor's query.
+    async function hydrate(ssr: string | null) {
+      const documentStub = stubClientGlobals();
+      window.location.pathname = '/posts/1';
+      window.location.search = '?sort=new';
+      documentStub.getElementById.mockImplementation((id: string) => {
+        if (id === '__VOID_PAGE_DATA__') {
+          return {
+            textContent: JSON.stringify({ component: 'home', props: {}, url: '/posts/1' }),
+          };
+        }
+        return id === 'app' ? { getAttribute: vi.fn(() => ssr) } : null;
+      });
+      const onRouteChange = vi.fn();
+      const { initialRouteUrl, commitInitialRender } = await createTestRouter({ onRouteChange });
+      commitInitialRender();
+      return { initialRouteUrl, routeChanges: onRouteChange.mock.calls };
+    }
+
+    it('hydrates server HTML at its prerendered URL, then moves to the browser URL', async () => {
+      expect(await hydrate(null)).toEqual({
+        initialRouteUrl: '/posts/1',
+        routeChanges: [['/posts/1?sort=new']],
+      });
+    });
+
+    it('renders a page without server HTML at the browser URL', async () => {
+      expect(await hydrate('false')).toEqual({
+        initialRouteUrl: '/posts/1?sort=new',
+        routeChanges: [],
+      });
+    });
+  });
+
   describe('page identity', () => {
     // A page's identity is its component plus its route params; query and hash don't count.
     const setup = () => setupPostsRouter();

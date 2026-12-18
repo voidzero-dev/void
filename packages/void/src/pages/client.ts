@@ -652,7 +652,11 @@ export async function createVoidRouter<Component = unknown>(
   const { adapter } = config;
   const initialPageData = engine.initialPageData;
   let routeUrl = committedRouteUrl(initialPageData.url, currentUrl());
-  const initialRouteUrl = prerenderedRouteUrl(initialPageData.url, currentUrl()) ?? routeUrl;
+  // Only server-rendered HTML needs the URL it was built for. A page rendered in the browser
+  // (`ssr = false`, or a recovered error boundary) starts at the browser URL.
+  const serverRendered = document.getElementById('app')?.getAttribute('data-void-ssr') !== 'false';
+  const initialRouteUrl =
+    (serverRendered ? prerenderedRouteUrl(initialPageData.url, currentUrl()) : null) ?? routeUrl;
   let routeParams = initialPageData.params ?? {};
   let routeQuery = initialPageData.query ?? {};
   let activeNavigationId: number | null = null;
