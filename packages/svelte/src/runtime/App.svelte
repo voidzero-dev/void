@@ -32,7 +32,7 @@
   // Local reactive state — initialized from props, updated by stores on client
   let currentPage = $state(init.page);
   let currentPageId = $state(init.pageId);
-  // A new key mounts a new page instance (see createPageInstanceKeys in void/pages-client).
+  // A new key mounts a new page instance; the router sets it by the page-identity rule.
   let pageKey = $state(init.pageKey ?? "");
   let generation = $state(0);
   let boundaries = $derived(

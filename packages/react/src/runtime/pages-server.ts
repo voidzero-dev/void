@@ -181,13 +181,13 @@ export async function renderReactPage({
   // Void streams deferred values separately. Let React finish its fallback
   // boundaries with an identifiable digest instead of truncating its stream.
   deferredAbort?.abort(DEFERRED_SHELL_CANCEL_REASON);
-  const document = renderPageDocumentShell({
+  const shell = renderPageDocumentShell({
     page: pageObj,
     assetTags,
     renderedCss,
     head: preambleScript,
   });
-  return concatStreams([textStream(document.start), appStream, textStream(document.end)]);
+  return concatStreams([textStream(shell.start), appStream, textStream(shell.end)]);
 }
 
 // In dev, React shows this as the boundary's reason for switching to client rendering.
