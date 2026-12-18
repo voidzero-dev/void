@@ -99,7 +99,8 @@ export function createFormController(init: {
   };
   const listeners = new Set<() => void>();
   // The data as of the last edit, to tell which fields the next edit changed.
-  let observed = cloneFormValue(init.data.read());
+  // Reading the reactive store here would subscribe a Solid memo that creates the form.
+  let observed = cloneFormValue(initialDefaults);
   let writing = false;
   let latestRequest = 0;
   let successTimer: ReturnType<typeof setTimeout> | undefined;
