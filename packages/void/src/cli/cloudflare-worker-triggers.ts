@@ -561,8 +561,9 @@ async function applyEmailRoutingChange(
 }
 
 /**
- * The refusal for an Email Routing plan that deletes or takes over rules. cf asked first in a
- * terminal; Void deploys never ask, so it names each change and how to resolve it.
+ * The refusal for an Email Routing plan that deletes or takes over rules. A standalone cf asks
+ * in a terminal, but Void ran `cf workers triggers deploy` without one, so cf always refused
+ * here. Deploys keep refusing, and name each change and how to resolve it.
  */
 function destructiveEmailRoutingError(changes: ReadonlyArray<EmailRoutingChange>): Error {
   const lines = changes.map((change) =>
