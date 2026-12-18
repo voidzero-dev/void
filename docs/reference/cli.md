@@ -27,6 +27,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `db`                                       | [Database](./cli/database.md)                                 |
 | `gen`                                      | [Code generation](./cli/generate.md)                          |
 | `secret`, `env`                            | [Secrets and environment](./cli/secrets.md)                   |
+| `flags`                                    | [Feature flags](./cli/flags.md)                               |
 | `github`, `build`                          | [GitHub and builds](./cli/github.md)                          |
 | `domain`                                   | [Custom domains](./cli/domains.md)                            |
 | `email`                                    | [Email](./cli/email.md)                                       |
@@ -89,8 +90,6 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void email domain`                                        | Send and receive at your own domain on a Cloudflare zone                      |
 | `void init`                                                | Set up a new or existing project, including coding agents                     |
 | `void migrate`                                             | Update project configuration                                                  |
-
-For `void flags set`, use a key with 1–64 letters, digits, underscores, or hyphens. Pass a string or JSON value. Run the command in the project directory to update its saved deployment destination. [Feature flags](../guide/flags.md#roll-out-the-checkout)
 
 For platform administration, see [plans and account limits](../guide/platform/administration/plans.md), [users and projects](./cli/platform-users.md), and [AI logging](./cli/platform-users.md#ai-gateway-logging).
 
