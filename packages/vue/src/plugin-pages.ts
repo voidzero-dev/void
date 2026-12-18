@@ -323,7 +323,7 @@ export async function renderPage(pageObj, assetTags, requestUrl${appSetup ? ', r
   return renderPageDocument({
     page: pageObj,
     assetTags,
-    renderedCss,${appSetup ? '\n    bodyEnd: pageObj.documentOnly || request.method === "HEAD" ? "" : appStateScript(appHooks),' : ''}
+    renderedCss,${appSetup ? '\n    bodyEnd: () => pageObj.documentOnly || request.method === "HEAD" ? "" : appStateScript(appHooks),' : ''}
     appHtml: html,
   });
 }

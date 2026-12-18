@@ -20,8 +20,11 @@ export type PageDocumentParts = {
   head?: string | undefined;
   /** Tags at the end of `<head>`, such as Solid's hydration script. */
   headEnd?: string | undefined;
-  /** Tags after the asset scripts at the end of `<body>`, such as Vue's app state. */
-  bodyEnd?: string | undefined;
+  /**
+   * Tags after the asset scripts at the end of `<body>`, such as Vue's app state. Called after
+   * the page data is serialized, so it may move values out of the page's props.
+   */
+  bodyEnd?: (() => string) | undefined;
   /** Attributes of the `#app` element, each with a leading space. */
   appAttributes?: string | undefined;
 };
@@ -46,6 +49,7 @@ export function renderPageDocumentShell(parts: PageDocumentParts): PageDocumentS
   const pageData = page.documentOnly
     ? ''
     : `<script id="__VOID_PAGE_DATA__" type="application/json">${serializePageData(page)}</script>`;
+  const bodyEnd = parts.bodyEnd?.() ?? '';
   return {
     start: `<!doctype html>
 <html${htmlAttrs}>
@@ -54,7 +58,7 @@ export function renderPageDocumentShell(parts: PageDocumentParts): PageDocumentS
   ${pageData}
   <div id="app"${parts.appAttributes ?? ''}>`,
     end: `</div>
-  ${assetTags.body}${parts.bodyEnd ?? ''}
+  ${assetTags.body}${bodyEnd}
 </body>
 </html>`,
   };
