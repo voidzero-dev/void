@@ -84,7 +84,7 @@ describe('the cf profile Void uses for a project', () => {
       authType: 'OAuth Token',
     });
     expect(new Set(standIn.apiRequests().map((request) => request.headers['user-agent']))).toEqual(
-      new Set([expect.stringMatching(/^void\//)]),
+      new Set(['cf-cli/1.1.0']),
     );
   });
 

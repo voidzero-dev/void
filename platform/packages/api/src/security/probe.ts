@@ -10,6 +10,7 @@
  * Model calls and image work end by `SECURITY_IMAGE_BUDGET_MS`. A failed call or copy only
  * decides whether the host can be picked, never what is deployed.
  */
+import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
 import {
   getSecurityModel,
   isSecurityModelPriced,
@@ -358,6 +359,7 @@ function securityProbeDeps(
         method: 'POST',
         headers: {
           Authorization: `Bearer ${env.CF_API_TOKEN}`,
+          'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
           'content-type': 'application/json',
           'cf-aig-gateway-id': gatewayId,
           'cf-aig-collect-log-payload': 'false',

@@ -1,4 +1,8 @@
-import { CLOUDFLARE_API_DEADLINE_MS, CloudflareApiError } from '@void/deploy-cloudflare/api';
+import {
+  CLOUDFLARE_API_DEADLINE_MS,
+  CloudflareApiError,
+  CLOUDFLARE_CLI_USER_AGENT,
+} from '@void/deploy-cloudflare/api';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
@@ -240,6 +244,7 @@ export function queryAnalyticsEngine(
     method: 'POST',
     headers: {
       Authorization: `Bearer ${apiToken}`,
+      'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
       'Content-Type': 'text/plain',
     },
     body: query,

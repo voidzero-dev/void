@@ -11,7 +11,7 @@
  * The registry checks each blob against its digest, so a push of the right bytes cannot store
  * wrong ones. Fetch-only: it runs in Node and in Workers.
  */
-import { apiPath } from './client.ts';
+import { CLOUDFLARE_CLI_USER_AGENT, apiPath } from './client.ts';
 import type { CloudflareApi } from './client.ts';
 
 export const CLOUDFLARE_REGISTRY = 'registry.cloudflare.com';
@@ -114,7 +114,11 @@ async function send(
   const signal = init.signal ?? target.requestSignal?.();
   const response = await fetcher(url, {
     ...init,
-    headers: { Authorization: target.authorization, ...init.headers },
+    headers: {
+      Authorization: target.authorization,
+      ...init.headers,
+      'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
+    },
     ...(signal ? { signal } : {}),
   });
   // Only statuses and headers are read; release the connection.

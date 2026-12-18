@@ -8,13 +8,13 @@ import {
 } from '@cloudflare/workers-auth/cf';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
+  CLOUDFLARE_CLI_USER_AGENT,
   CloudflareApiError,
   cloudflareApiKeyAuth,
   cloudflareBearerAuth,
   createCloudflareApi,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, CloudflareApiAuth } from '@void/deploy-cloudflare/api';
-import { getVoidUserAgent } from './cf-user-agent.ts';
 import { createCloudflareLoginOutput } from './cloudflare-login-output.ts';
 import type { CloudflareAuthLogger } from './cloudflare-login-output.ts';
 import { resolvePinnedApiBaseUrl } from './provision.ts';
@@ -114,7 +114,8 @@ function cfAuth(root: string, logger: CloudflareAuthLogger = silentLogger) {
   process.env.CLOUDFLARE_AUTH_USE_KEYRING ??= 'true';
   const auth = createCfAuth({
     logger,
-    userAgent: getVoidUserAgent(),
+    // workers-auth sends this on its API calls; its OAuth requests set none, as in cf.
+    userAgent: CLOUDFLARE_CLI_USER_AGENT,
     prompt: refusePrompt,
     select: refusePrompt,
     isNoDefaultValueProvidedError: () => false,
@@ -197,7 +198,7 @@ export async function readCloudflareProfileCredentials(
   };
 }
 
-/** A Cloudflare API client for these credentials, sending Void's User-Agent. */
+/** A Cloudflare API client for these credentials. */
 export function cloudflareApiForCredentials(
   credentials: CloudflareCredentials,
   init: CloudflareProjectApiInit = {},
@@ -206,7 +207,6 @@ export function cloudflareApiForCredentials(
   return createCloudflareApi({
     auth: credentials.auth,
     baseUrl: (init.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),
-    userAgent: getVoidUserAgent(),
   });
 }
 

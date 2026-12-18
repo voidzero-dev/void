@@ -409,6 +409,7 @@ describe('third-party calls through AI Gateway REST (I3)', () => {
       'cf-aig-collect-log': 'true',
       'cf-aig-collect-log-payload': 'false',
       'cf-aig-skip-cache': 'true',
+      'user-agent': 'cf-cli/1.1.0',
     });
     expect(body).toEqual({ model: 'claude-opus-5.5', max_tokens: 4096, messages: [] });
     const bytes = new TextEncoder().encode(JSON.stringify(body)).byteLength;

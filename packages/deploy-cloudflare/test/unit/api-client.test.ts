@@ -65,7 +65,6 @@ describe('createCloudflareApi', () => {
     const api = createCloudflareApi({
       auth: cloudflareBearerAuth('token-1'),
       fetch: cloudflare.fetch,
-      userAgent: 'void/test',
     });
     const created = await api.request<{ uuid: string }>(
       'POST',
@@ -82,7 +81,7 @@ describe('createCloudflareApi', () => {
     });
     expect(cloudflare.calls[0]?.headers.get('Authorization')).toBe('Bearer token-1');
     expect(cloudflare.calls[0]?.headers.get('Content-Type')).toBe('application/json');
-    expect(cloudflare.calls[0]?.headers.get('User-Agent')).toBe('void/test');
+    expect(cloudflare.calls[0]?.headers.get('User-Agent')).toBe('cf-cli/1.1.0');
   });
 
   it('reports an HTML error page with its status and request instead of a SyntaxError', async () => {

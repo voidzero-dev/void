@@ -1,3 +1,4 @@
+import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
 import { FLAGS_BINDING, isFlagKey, isFlagValue, isRecord } from '@void/deploy-core';
 import { Hono } from 'hono';
 import { proxyCapabilityEnabled } from './capabilities.ts';
@@ -44,7 +45,11 @@ flags.post('/evaluate', async (context) => {
       method: 'POST',
       redirect: 'manual',
       signal: AbortSignal.timeout(15_000),
-      headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: `Bearer ${env.CF_API_TOKEN}`,
+        'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
+        'Content-Type': 'application/json',
+      },
       body: JSON.stringify({ flagKey, context: attributes }),
     });
     const result: unknown = await response.json().catch(() => null);
