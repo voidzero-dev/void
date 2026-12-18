@@ -67,7 +67,7 @@ describe('cf-customer client', () => {
   });
 
   describe('response envelopes', () => {
-    it('reports an HTML 502 from the edge with its status, request and body', async () => {
+    it('reports an HTML 502 from the edge with its status, request and page title', async () => {
       fetchMock.mockResolvedValueOnce(
         new Response('<html><title>502 Bad Gateway</title></html>', {
           status: 502,
@@ -82,9 +82,7 @@ describe('cf-customer client', () => {
         status: 502,
         request: `POST /client/v4/zones/${ZONE}/email/sending/subdomains`,
       });
-      expect((error as Error).message).toBe(
-        'Cloudflare API error: HTTP 502: <html><title>502 Bad Gateway</title></html>',
-      );
+      expect((error as Error).message).toBe('Cloudflare API error: HTTP 502: 502 Bad Gateway');
     });
 
     it('reports a failed JSON body without an errors list as an API error', async () => {
