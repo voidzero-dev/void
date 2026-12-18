@@ -1,4 +1,4 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { chromium } from 'playwright';
 import {
@@ -16,7 +16,6 @@ import {
   stageLoginConfiguration,
 } from '../../src/auth/configuration.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
-import { createHumanSession } from '../../src/auth/sessions.ts';
 import { app } from '../../src/index.ts';
 import {
   githubInstallations,
@@ -30,7 +29,7 @@ import {
   users,
 } from '../../src/schema.ts';
 import { getAllowlist, putAllowlist } from '../../src/signup-allowlist.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, createTestUser, setupEnv, startTestSession, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -40,6 +39,7 @@ let authorization: URL;
 let callbackCount: number;
 let operatorToken: string;
 let browserAdminCookie: string;
+let browserAdminSessionId: string;
 let oidcEmail: string | undefined;
 let oidcEmailVerified: boolean | undefined;
 let oidcGroups: Array<string> | undefined;
@@ -67,7 +67,7 @@ beforeEach(async () => {
     'admin',
   );
   await importLegacyAuthentication(env.db, env);
-  const human = await createHumanSession(env.db, env.JWT_SECRET, {
+  const human = await startTestSession(env.db, {
     userId: admin.id,
     connectionId: 'github',
     revision: 1,
@@ -83,7 +83,7 @@ beforeEach(async () => {
     env,
   );
   operatorToken = (await elevation.json<{ token: string }>()).token;
-  const browserAdmin = await createHumanSession(env.db, env.JWT_SECRET, {
+  const browserAdmin = await startTestSession(env.db, {
     userId: admin.id,
     connectionId: 'github',
     revision: 1,
@@ -91,6 +91,7 @@ beforeEach(async () => {
     audience: 'admin',
   });
   browserAdminCookie = `admin_token=${browserAdmin.token}`;
+  browserAdminSessionId = browserAdmin.session.id;
   await stageLoginConfiguration(
     env.db,
     env,
@@ -235,7 +236,7 @@ describe('configured platform login routes', () => {
       issuer: 'https://github.com',
       subject: 'ordinary-id',
     });
-    const human = await createHumanSession(env.db, env.JWT_SECRET, {
+    const human = await startTestSession(env.db, {
       userId: user.id,
       connectionId: 'github',
       revision: 1,
@@ -270,7 +271,7 @@ describe('configured platform login routes', () => {
         await context.addCookies([
           {
             name: 'void_account_session',
-            value: human.token,
+            value: human.linkToken,
             url: origin,
             secure: true,
             httpOnly: true,
@@ -378,7 +379,7 @@ describe('configured platform login routes', () => {
     const retry = await launchLink(human.token);
     const start = await app.fetch(
       new Request((await retry.json<{ url: string }>()).url, {
-        headers: { Cookie: 'void_account_session=' + human.token },
+        headers: { Cookie: 'void_account_session=' + human.linkToken },
       }),
       env,
     );
@@ -451,7 +452,7 @@ describe('configured platform login routes', () => {
       const launch = await launchLink(human.token);
       const start = await app.fetch(
         new Request((await launch.json<{ url: string }>()).url, {
-          headers: { Cookie: 'void_account_session=' + human.token },
+          headers: { Cookie: 'void_account_session=' + human.linkToken },
         }),
         env,
       );
@@ -711,10 +712,18 @@ describe('configured platform login routes', () => {
   describe('refusing an existing account at sign-in', () => {
     async function memberSessions() {
       const [member] = await env.db.select().from(users).where(eq(users.role, 'user'));
-      return env.db
-        .select()
-        .from(platformHumanSessions)
-        .where(eq(platformHumanSessions.user_id, member.id));
+      return (
+        env.db
+          .select()
+          .from(platformHumanSessions)
+          // The account-link session a browser keeps after signing in is a child of each login.
+          .where(
+            and(
+              eq(platformHumanSessions.user_id, member.id),
+              isNull(platformHumanSessions.parent_id),
+            ),
+          )
+      );
     }
 
     it('ends its sessions once the company login no longer reports a required group', async () => {
@@ -1118,7 +1127,7 @@ describe('configured platform login routes', () => {
       issuer,
       subject: 'oidc-user-subject',
     });
-    const human = await createHumanSession(env.db, env.JWT_SECRET, {
+    const human = await startTestSession(env.db, {
       userId: user.id,
       connectionId: 'company',
       revision: 1,
@@ -1143,7 +1152,7 @@ describe('configured platform login routes', () => {
     expect(launch.status).toBe(200);
     const providerStart = await app.fetch(
       new Request((await launch.json<{ url: string }>()).url, {
-        headers: { Cookie: `void_account_session=${human.token}` },
+        headers: { Cookie: `void_account_session=${human.linkToken}` },
       }),
       env,
     );
@@ -1193,6 +1202,56 @@ describe('configured platform login routes', () => {
     expect(JSON.stringify(discovery)).not.toContain(issuer);
     expect(JSON.stringify(discovery)).not.toContain('client-secret');
     expect(JSON.stringify(discovery)).not.toContain('ciphertext');
+  });
+  it('redirects a dashboard login with a single-use code that only the dashboard exchange redeems', async () => {
+    const dashboard = 'https://dashboard.example.com';
+    const previous = env.DASHBOARD_URL;
+    env.DASHBOARD_URL = dashboard;
+    try {
+      const url = new URL('/auth/login', origin);
+      url.searchParams.set('provider', 'company');
+      url.searchParams.set('redirect', `${dashboard}/auth/callback?login_nonce=dashboard-nonce`);
+      const started = await app.fetch(new Request(url), env);
+      expect(started.status).toBe(302);
+      authorization = new URL(started.headers.get('Location')!);
+      const response = await callback({
+        state: authorization.searchParams.get('state')!,
+        cookie: started.headers.get('Set-Cookie')!.split(';')[0],
+      });
+      expect(response.status).toBe(302);
+      const location = new URL(response.headers.get('Location')!);
+      expect(location.origin + location.pathname).toBe(`${dashboard}/auth/callback`);
+      expect(location.searchParams.get('login_nonce')).toBe('dashboard-nonce');
+      expect(location.searchParams.has('token')).toBe(false);
+      const redeem = () =>
+        app.fetch(
+          new Request(`${origin}/auth/exchange`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ code: location.searchParams.get('code') }),
+          }),
+          env,
+        );
+      const redeemed = await redeem();
+      expect(redeemed.status).toBe(200);
+      expect((await redeemed.json<{ token: string }>()).token).toMatch(/^void_s_/);
+      expect((await redeem()).status).toBe(400);
+
+      // A CLI login's code needs its PKCE verifier, so the dashboard exchange refuses it.
+      const cli = await callback(await start());
+      const cliCode = new URL(cli.headers.get('Location')!).searchParams.get('code');
+      const refused = await app.fetch(
+        new Request(`${origin}/auth/exchange`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: cliCode }),
+        }),
+        env,
+      );
+      expect(refused.status).toBe(400);
+    } finally {
+      env.DASHBOARD_URL = previous;
+    }
   });
   it('completes OIDC browser authentication and a separate one-time PKCE CLI exchange', async () => {
     const flow = await start();
@@ -1284,10 +1343,13 @@ describe('configured platform login routes', () => {
       app.fetch(new Request(`${origin}/admin/`, { headers: { Cookie: browserAdminCookie } }), env);
     expect((await dashboard()).status).toBe(200);
     const logout = await app.fetch(
-      new Request(`${origin}/admin/logout`, { headers: { Cookie: browserAdminCookie } }),
+      new Request(`${origin}/admin/logout`, {
+        method: 'POST',
+        headers: { Cookie: browserAdminCookie, Origin: origin },
+      }),
       env,
     );
-    expect(logout.status).toBe(302);
+    expect(logout.status).toBe(303);
     expect(logout.headers.get('Location')).toBe('/admin/login');
     const replay = await dashboard();
     expect(replay.status).toBe(302);
@@ -1295,8 +1357,32 @@ describe('configured platform login routes', () => {
     const [session] = await env.db
       .select()
       .from(platformHumanSessions)
-      .where(eq(platformHumanSessions.audience, 'admin'));
+      .where(eq(platformHumanSessions.id, browserAdminSessionId));
     expect(session.revoked_at).not.toBeNull();
+  });
+
+  it('refuses a logout from another site and leaves the session alone', async () => {
+    const attempts: Array<Record<string, string>> = [
+      { Cookie: browserAdminCookie, Origin: 'https://evil.example' },
+      { Cookie: browserAdminCookie },
+    ];
+    for (const headers of attempts) {
+      const logout = await app.fetch(
+        new Request(`${origin}/admin/logout`, { method: 'POST', headers }),
+        env,
+      );
+      expect(logout.status).toBe(403);
+    }
+    const get = await app.fetch(
+      new Request(`${origin}/admin/logout`, { headers: { Cookie: browserAdminCookie } }),
+      env,
+    );
+    expect(get.status).not.toBe(302);
+    const dashboard = await app.fetch(
+      new Request(`${origin}/admin/`, { headers: { Cookie: browserAdminCookie } }),
+      env,
+    );
+    expect(dashboard.status).toBe(200);
   });
 
   it('still clears the admin cookie on logout when revoking the session fails', async () => {
@@ -1306,10 +1392,13 @@ describe('configured platform login routes', () => {
     const error = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const logout = await app.fetch(
-        new Request(`${origin}/admin/logout`, { headers: { Cookie: browserAdminCookie } }),
+        new Request(`${origin}/admin/logout`, {
+          method: 'POST',
+          headers: { Cookie: browserAdminCookie, Origin: origin },
+        }),
         env,
       );
-      expect(logout.status).toBe(302);
+      expect(logout.status).toBe(303);
       expect(logout.headers.get('Location')).toBe('/admin/login');
       expect(logout.headers.getSetCookie()).toEqual(
         expect.arrayContaining([expect.stringMatching(/^admin_token=;.*Max-Age=0/)]),
@@ -1320,6 +1409,45 @@ describe('configured platform login routes', () => {
     }
   });
 
+  it('moves the admin session to a __Host- cookie while existing cookies keep working', async () => {
+    const dashboard = (cookie: string) =>
+      app.fetch(new Request(`${origin}/admin/`, { headers: { Cookie: cookie } }), env);
+    // A session saved under the old name before the upgrade still opens the dashboard.
+    expect(browserAdminCookie).toMatch(/^admin_token=/);
+    expect((await dashboard(browserAdminCookie)).status).toBe(200);
+
+    expect((await callback(await start())).status).toBe(302);
+    await env.db.update(users).set({ role: 'admin' }).where(eq(users.email, oidcEmail!));
+    const signedIn = await callback(await startAdmin(), 'text/html');
+    const cookies = signedIn.headers.getSetCookie();
+    const session = cookies.find((cookie) => cookie.startsWith('__Host-admin_token='));
+    expect(session).toBeDefined();
+    for (const attribute of ['Path=/', 'HttpOnly', 'Secure', 'SameSite=Lax']) {
+      expect(session).toContain(attribute);
+    }
+    expect(session).not.toContain('Domain=');
+    expect(cookies).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^admin_token=;.*Max-Age=0/)]),
+    );
+    const cookie = session!.split(';')[0];
+    expect((await dashboard(cookie)).status).toBe(200);
+
+    const logout = await app.fetch(
+      new Request(`${origin}/admin/logout`, {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: origin },
+      }),
+      env,
+    );
+    expect(logout.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^__Host-admin_token=;.*Max-Age=0/),
+        expect.stringMatching(/^admin_token=;.*Max-Age=0/),
+      ]),
+    );
+    expect((await dashboard(cookie)).status).toBe(302);
+  });
+
   it('explains why an existing ordinary account cannot sign in to the admin dashboard', async () => {
     expect((await callback(await start())).status).toBe(302);
     const response = await callback(await startAdmin(), 'text/html');
@@ -1328,7 +1456,7 @@ describe('configured platform login routes', () => {
     const html = await response.text();
     expect(html).toContain('Administrator access required');
     expect(html).toContain('Sign in with an administrator account for this platform.');
-    expect(html).toContain('href="/admin/logout"');
+    expect(html).toContain('action="/admin/logout"');
     expect(response.headers.getSetCookie()).not.toEqual(
       expect.arrayContaining([expect.stringMatching(/^admin_token=/)]),
     );
@@ -1353,10 +1481,10 @@ describe('configured platform login routes', () => {
         .from(platformLoginIdentities)
         .where(eq(platformLoginIdentities.connection_id, 'company')),
     ).toEqual([]);
-    expect(await response.json()).toEqual({
-      error: 'admin_required',
-      message: 'Sign in with an administrator account for this platform.',
-    });
+    // The admin dashboard starts its logins from a browser page, so the refusal is one too.
+    const html = await response.text();
+    expect(html).toContain('Sign in with an administrator account for this platform.');
+    expect(html).toContain('action="/admin/logout"');
     expect((await callback(await start())).status).toBe(302);
   });
 
@@ -1467,7 +1595,7 @@ describe('session lifetime and sign out everywhere', () => {
     return user;
   }
   function session(userId: string) {
-    return createHumanSession(env.db, env.JWT_SECRET, {
+    return startTestSession(env.db, {
       userId,
       connectionId: 'github',
       revision: 1,

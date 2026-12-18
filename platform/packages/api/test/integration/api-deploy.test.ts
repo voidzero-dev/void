@@ -5,6 +5,7 @@ import {
 } from '@void/deploy-core';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   describe,
@@ -577,6 +578,7 @@ describe('POST /projects/:id/deploy', () => {
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({
           event: 'error',
+          error: 'void_runtime_outdated',
           message:
             'SQLite migrations require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
         });
@@ -622,7 +624,7 @@ describe('POST /projects/:id/deploy', () => {
 
     const res = await app.fetch(await buildDeployRequest(env, 'proj_nonexistent', user.jwt), env);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'project not found', message: expect.any(String) });
+    expect(await res.json()).toEqual({ error: 'project_not_found', message: expect.any(String) });
   });
 
   it('returns 403 when user does not own project', async () => {
@@ -742,7 +744,8 @@ describe('POST /projects/:id/deploy', () => {
     );
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({
-      message: 'limits.cpuMs 60000 exceeds your plan maximum of 10',
+      error: 'plan_limit_exceeded',
+      message: 'The requested limits.cpuMs of 60000 exceeds your plan maximum of 10.',
     });
   });
 
@@ -1880,7 +1883,9 @@ describe('POST /projects/:id/deploy', () => {
     expect(res.status).toBe(400);
     const body = await res.json<{ event: string; message: string }>();
     expect(body.event).toBe('error');
-    expect(body.message).toBe('limits.cpuMs 60000 exceeds your plan maximum of 30000');
+    expect(body.message).toBe(
+      'The requested limits.cpuMs of 60000 exceeds your plan maximum of 30000.',
+    );
 
     // Rejected before the claim transaction — no deployment row was created.
     const rows = await env.db
@@ -1919,7 +1924,11 @@ describe('POST /projects/:id/deploy', () => {
         env,
       );
       expect(res.status).toBe(400);
-      expect(await res.json()).toMatchObject({ event: 'error', message });
+      expect(await res.json()).toMatchObject({
+        event: 'error',
+        error: 'invalid_worker_files',
+        message: `Invalid Worker modules: ${message}.`,
+      });
       const rows = await env.db
         .select({ id: deployments.id })
         .from(deployments)
@@ -2242,7 +2251,7 @@ describe('POST /projects/:id/deploy', () => {
       workerName: expect.stringMatching(/^user-queue-kv-app-dpl_/),
       projectId: project.id,
       queueName: 'emails',
-      proxyToken: await deriveProxyToken(JWT_SECRET, project.id, 1),
+      proxyToken: await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1),
       // The relay applies the plan's limits, as fetch does from the project's route.
       limits: { cpuMs: 10, subRequests: 50 },
     });
@@ -2305,7 +2314,7 @@ describe('POST /projects/:id/deploy', () => {
     expect(res.status).toBe(200);
     await res.text();
 
-    const expected = await deriveProxyToken(JWT_SECRET, project.id, 1);
+    const expected = await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1);
     const uploadCall = fetchMock.mock.calls.find((call: Array<unknown>) => {
       const url = typeof call[0] === 'string' ? call[0] : String(call[0]);
       return url.includes('/workers/dispatch/') && (call[1] as RequestInit)?.method === 'PUT';
@@ -4747,7 +4756,7 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
     const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), env);
     expect(res.status).toBe(409);
     const body = await res.json<{ error: string; deployment: string }>();
-    expect(body.error).toBe('deploy in progress');
+    expect(body.error).toBe('deployment_in_progress');
     expect(body.deployment).toBe('dpl_active');
   });
 
@@ -4769,7 +4778,8 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
     const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), env);
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
-      error: 'deploy cancellation requested',
+      error: 'deployment_canceling',
+      message: expect.any(String),
       deployment: 'dpl_stale',
     });
 
@@ -4828,7 +4838,8 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
     const deployRes = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), env);
     expect(deployRes.status).toBe(409);
     expect(await deployRes.json()).toEqual({
-      error: 'deploy in progress',
+      error: 'deployment_in_progress',
+      message: expect.any(String),
       deployment: 'dpl_cancel_active',
     });
 
@@ -4911,7 +4922,8 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
-      error: 'deployment already completed',
+      error: 'deployment_already_completed',
+      message: expect.stringContaining('already finished with status live'),
       status: 'live',
     });
   });
@@ -6486,6 +6498,7 @@ describe('Deploy-time calls into the new Worker', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       event: 'error',
+      error: 'prerender_limit_exceeded',
       message: expect.stringContaining('This deploy prerenders 1001 ISR pages; the limit is 1000.'),
     });
     expect(dispatchGet).not.toHaveBeenCalled();

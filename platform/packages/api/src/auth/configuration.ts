@@ -30,10 +30,49 @@ type AuthEnvironment = Pick<
   | 'ROUTING'
 >;
 
+/** The `error` codes authentication setup answers with. Clients branch on these. */
+export type AuthenticationConfigurationErrorCode =
+  | 'access_human_identity_required'
+  | 'account_suspended'
+  | 'admission_login_required'
+  | 'admin_required'
+  | 'admission_revoked'
+  | 'already_initialized'
+  | 'alternative_login_required'
+  | 'auth_configuration'
+  | 'auth_database_cache_enabled'
+  | 'company_admission_requires_protection'
+  | 'company_identity_changed'
+  | 'company_identity_required'
+  | 'forbidden'
+  | 'identity_conflict'
+  | 'identity_link_required'
+  | 'invalid_argument'
+  | 'invalid_identity'
+  | 'invalid_installation'
+  | 'invalid_protection'
+  | 'invalid_redirect'
+  | 'invalid_setup_claim'
+  | 'invalid_setup_code'
+  | 'invalid_state'
+  | 'last_admin_login'
+  | 'last_login_method'
+  | 'lifecycle_busy'
+  | 'login_changed'
+  | 'login_method_limit'
+  | 'login_test_required'
+  | 'pkce_required'
+  | 'protection_verification_required'
+  | 'provider_unavailable'
+  | 'reauthentication_required'
+  | 'revision_conflict'
+  | 'setup_changed'
+  | 'signup_restricted';
+
 export class AuthenticationConfigurationError extends Error {
   constructor(
     message: string,
-    readonly code = 'auth_configuration',
+    readonly code: AuthenticationConfigurationErrorCode = 'auth_configuration',
     readonly status = 409,
   ) {
     super(message);
@@ -167,7 +206,10 @@ export async function readLoginSecret(
   );
 }
 
-/** Called explicitly by configuration/upgrade, never reseeds a previously initialized installation. */
+/**
+ * Imports deployment-time GitHub and Google login on the first sign-in, or when an operator runs
+ * `void platform config auth initialize`. Never reseeds a previously initialized installation.
+ */
 export async function importLegacyAuthentication(
   db: Db,
   env: AuthEnvironment,
@@ -184,6 +226,7 @@ export async function importLegacyAuthentication(
       .values({
         singleton: true,
         admission: { mode: signupOpen ? 'public' : 'restricted' },
+        sessions_required: true,
       })
       .onConflictDoNothing()
       .returning();

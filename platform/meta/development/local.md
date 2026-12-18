@@ -68,7 +68,7 @@ API_URL=http://localhost:8787
 SITE_DOMAIN=apps.example.com
 ```
 
-Open the Vite URL and choose **Dev login (local API)**. That button appears for a localhost API and uses the local development sign-in endpoint.
+Open the Vite URL and sign in with a login method configured on the local API, such as GitHub with a local OAuth app. The platform has no development sign-in endpoint; local sessions are the same random tokens as production ones.
 
 You can also point the dashboard at an API that you operate. If Cloudflare Access protects that API, install `cloudflared` and opt into the dashboard's local token helper with matching origins:
 

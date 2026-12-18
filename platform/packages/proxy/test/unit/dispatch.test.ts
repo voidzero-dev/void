@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { deriveProxyInternalAuth, deriveProxyToken } from '@voidcloud/api/proxy-token';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite-plus/test';
 import { createBindingHandler } from '../../../../../packages/void/src/runtime/remote/binding-handler.ts';
@@ -7,7 +8,9 @@ import worker from '../../src/index.ts';
 import { clearProxyTokenStateCache } from '../../src/proxy-token.ts';
 import type { Env } from '../../src/types.ts';
 
-const JWT_SECRET = 'test-secret-key';
+const ROOT = 'test-secret-key';
+const KEYRING = ProxyKeyring.fromRoot(ROOT);
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 
 // --- HMAC helper ---
 
@@ -43,7 +46,7 @@ function createMockApi(workerNames: Record<string, string> = {}) {
         const projectId = match[1];
         const workerName = workerNames[projectId];
         if (workerName) {
-          return Response.json({ workerName, deploymentId: 'dpl_active' });
+          return Response.json({ workerName, deploymentId: 'dpl_active', proxyTokenGen: 1 });
         }
         return Response.json({ error: 'not found' }, { status: 404 });
       }
@@ -73,7 +76,7 @@ function createEnv(
 ) {
   return {
     AI: { run: vi.fn(), models: vi.fn(), toMarkdown: vi.fn() },
-    JWT_SECRET,
+    PLATFORM_PROXY_KEY,
     ROUTING: { get: vi.fn(async () => null), put: vi.fn(), delete: vi.fn() },
     API: createMockApi(workerNames),
     CF_ACCOUNT_ID: 'test-account',
@@ -176,7 +179,7 @@ describe('WfP dispatch path', () => {
   let token: string;
 
   beforeAll(async () => {
-    token = await signAiToken('proj_000000000001', JWT_SECRET);
+    token = await deriveProxyToken(KEYRING, 'proj_000000000001', 1);
   });
 
   beforeEach(clearProxyTokenStateCache);
@@ -389,7 +392,11 @@ describe('WfP dispatch path', () => {
       env.API.fetch = vi.fn(async (url: string) => {
         const path = new URL(url).pathname;
         return path.includes('/internal/resolve-worker/')
-          ? Response.json({ workerName: 'user-my-app', deploymentId: 'dpl_active' })
+          ? Response.json({
+              workerName: 'user-my-app',
+              deploymentId: 'dpl_active',
+              proxyTokenGen: 1,
+            })
           : Response.json({ cf_id: 'kv-namespace' });
       });
       const restFetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('from-rest'));
@@ -564,7 +571,11 @@ describe('WfP dispatch path', () => {
       env.API.fetch = vi.fn(async (url: string, init?: RequestInit) => {
         const path = new URL(url).pathname;
         if (path.includes('/internal/resolve-worker/')) {
-          return Response.json({ workerName: 'user-my-app', deploymentId: 'dpl_active' });
+          return Response.json({
+            workerName: 'user-my-app',
+            deploymentId: 'dpl_active',
+            proxyTokenGen: 1,
+          });
         }
         const body = JSON.parse(init?.body as string) as { type?: string; binding?: string };
         if (body.type === 'd1' && body.binding === 'DB') {
@@ -601,6 +612,7 @@ describe('WfP dispatch path', () => {
         const workerName = workerNames.shift();
         return Response.json({
           workerName,
+          proxyTokenGen: 1,
           deploymentId: workerName?.split('-').at(-1),
         });
       });
@@ -642,6 +654,7 @@ describe('WfP dispatch path', () => {
         Response.json({
           workerName: 'user-my-app-dpl_active',
           deploymentId: 'dpl_active',
+          proxyTokenGen: 1,
           limits: { cpuMs: 10, subRequests: 50 },
         }),
       );
@@ -710,7 +723,7 @@ describe('WfP dispatch path', () => {
       expect(url).toBe('https://api/internal/resolve-worker/proj_000000000001');
       const headers = init.headers as Record<string, string>;
       expect(headers['x-void-proxy-internal']).toBe(
-        await deriveProxyInternalAuth(JWT_SECRET, 'resolve-worker', 'proj_000000000001'),
+        await deriveProxyInternalAuth(KEYRING, 'resolve-worker', 'proj_000000000001'),
       );
       expect(headers['x-void-internal']).toBeUndefined();
     });
@@ -727,20 +740,18 @@ describe('proxy token generations', () => {
   beforeEach(clearProxyTokenStateCache);
 
   function tok(gen: number): Promise<string> {
-    return deriveProxyToken(JWT_SECRET, PROJECT_ID, gen);
+    return deriveProxyToken(KEYRING, PROJECT_ID, gen);
   }
 
   type Sent = { token: string | null; body: unknown };
 
   /**
-   * `resolution` is the resolve-worker response body. `floor` is the raw
-   * ROUTING value of the project's accept floor. `respond` answers each
+   * `resolution` is the resolve-worker response body. `respond` answers each
    * dispatched request; by default a real binding handler holding `held`.
    */
   function setup(
     options: Readonly<{
-      resolution?: Record<string, unknown>;
-      floor?: string | null;
+      resolution: Record<string, unknown>;
       held?: string;
       respond?: (token: string | null) => Response | Promise<Response>;
     }>,
@@ -750,17 +761,17 @@ describe('proxy token generations', () => {
       CACHE: { get: vi.fn(async () => 'hello') },
       __VOID_PROXY_TOKEN: options.held,
     });
-    const routingGet = vi.fn(async (key: string) =>
-      key === `proxy-token:${PROJECT_ID}` ? (options.floor ?? null) : null,
-    );
+    const routingGet = vi.fn(async () => null);
     const env = {
-      JWT_SECRET,
+      PLATFORM_PROXY_KEY,
       ROUTING: { get: routingGet },
       API: {
         fetch: vi.fn(async () =>
-          Response.json(
-            options.resolution ?? { workerName: 'user-my-app', deploymentId: 'dpl_active' },
-          ),
+          Response.json({
+            workerName: 'user-my-app',
+            deploymentId: 'dpl_active',
+            ...options.resolution,
+          }),
         ),
       },
       DISPATCH: {
@@ -776,34 +787,12 @@ describe('proxy token generations', () => {
         })),
       },
     } as unknown as Env;
-    const floorReads = () =>
-      routingGet.mock.calls.filter(([key]) => key.startsWith('proxy-token:')).length;
-    return { env, sent, floorReads };
+    return { env, sent, routingGet };
   }
 
-  it('sends the legacy token once when there is no issued generation and no floor', async () => {
-    const legacy = await tok(0);
-    const { env, sent } = setup({ held: legacy });
-
-    const res = await dispatchToWorker(env, PROJECT_ID, '/kv/get', KV_BODY);
-
-    expect(res?.status).toBe(200);
-    expect(await res?.json()).toBe('hello');
-    expect(sent.map((s) => s.token)).toEqual([legacy]);
-  });
-
-  it('sends the floor token when there is no issued generation', async () => {
-    const { env, sent } = setup({ floor: '{"gen":1}', held: await tok(1) });
-
-    const res = await dispatchToWorker(env, PROJECT_ID, '/kv/get', KV_BODY);
-
-    expect(res?.status).toBe(200);
-    expect(sent.map((s) => s.token)).toEqual([await tok(1)]);
-  });
-
   it('sends the reported generation without reading the floor', async () => {
-    const { env, sent, floorReads } = setup({
-      resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', proxyTokenGen: 2 },
+    const { env, sent, routingGet } = setup({
+      resolution: { proxyTokenGen: 2 },
       held: await tok(2),
     });
 
@@ -812,34 +801,23 @@ describe('proxy token generations', () => {
     expect(res?.status).toBe(200);
     expect(sent.map((s) => s.token)).toEqual([await tok(2)]);
     expect(sent[0].body).toEqual(KV_BODY);
-    expect(floorReads()).toBe(0);
+    expect(routingGet).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { label: 'a reported generation', resolution: { proxyTokenGen: 2 }, floor: null },
-    { label: 'the floor', resolution: {}, floor: '{"gen":2}' },
-  ])(
-    'returns the reject from a Worker holding another token after one request ($label)',
-    async ({ resolution, floor }) => {
-      const { env, sent } = setup({
-        resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', ...resolution },
-        floor,
-        held: await tok(1),
-      });
+  it('returns the reject from a Worker holding another token after one request', async () => {
+    const { env, sent } = setup({ resolution: { proxyTokenGen: 2 }, held: await tok(1) });
 
-      const res = await dispatchToWorker(env, PROJECT_ID, '/kv/put', KV_BODY);
+    const res = await dispatchToWorker(env, PROJECT_ID, '/kv/put', KV_BODY);
 
-      expect(res?.status).toBe(403);
-      expect(await res?.json()).toEqual({ error: 'unauthorized' });
-      expect(sent.map((s) => s.token)).toEqual([await tok(2)]);
-    },
-  );
+    expect(res?.status).toBe(403);
+    expect(await res?.json()).toEqual({ error: 'unauthorized' });
+    expect(sent.map((s) => s.token)).toEqual([await tok(2)]);
+  });
 
-  it('sends the generation the Worker holds when a higher one is issued', async () => {
-    // Issued generation 2 and floor 0; the active deployment still holds the legacy token.
-    const legacy = await tok(0);
-    const { env, sent, floorReads } = setup({
-      resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', proxyTokenGen: 0 },
+  it('sends the generation-0 token the API supplies to a Worker that still holds it', async () => {
+    const legacy = await signAiToken(PROJECT_ID, ROOT);
+    const { env, sent } = setup({
+      resolution: { proxyTokenGen: 0, proxyToken: legacy },
       held: legacy,
     });
 
@@ -847,24 +825,23 @@ describe('proxy token generations', () => {
 
     expect(res?.status).toBe(200);
     expect(sent.map((s) => s.token)).toEqual([legacy]);
-    expect(floorReads()).toBe(0);
   });
 
   it('makes exactly one request to a Worker that always rejects', async () => {
     const { env, sent } = setup({
-      resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', proxyTokenGen: 0 },
+      resolution: { proxyTokenGen: 1 },
       respond: () => Response.json({ error: 'unauthorized' }, { status: 403 }),
     });
 
     const res = await dispatchToWorker(env, PROJECT_ID, '/d1/query', KV_BODY);
 
     expect(res?.status).toBe(403);
-    expect(sent.map((s) => s.token)).toEqual([await tok(0)]);
+    expect(sent.map((s) => s.token)).toEqual([await tok(1)]);
   });
 
   it('does not replay after a thrown fetch', async () => {
     const { env, sent } = setup({
-      resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', proxyTokenGen: 1 },
+      resolution: { proxyTokenGen: 1 },
       respond: () => {
         throw new Error('response lost after write');
       },
@@ -878,7 +855,7 @@ describe('proxy token generations', () => {
 
   it('returns null for a 404', async () => {
     const { env, sent } = setup({
-      resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', proxyTokenGen: 1 },
+      resolution: { proxyTokenGen: 1 },
       respond: () => new Response('Not Found', { status: 404 }),
     });
 
@@ -886,61 +863,25 @@ describe('proxy token generations', () => {
     expect(sent).toHaveLength(1);
   });
 
-  it.each([-1, '1', 1.5])('reads the floor when the issued generation is %j', async (gen) => {
-    const { env, sent, floorReads } = setup({
-      resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', proxyTokenGen: gen },
-      floor: '{"gen":2}',
-      held: await tok(2),
-    });
+  it.each([
+    { label: 'no generation', resolution: {} },
+    { label: 'a negative generation', resolution: { proxyTokenGen: -1 } },
+    { label: 'a string generation', resolution: { proxyTokenGen: '1' } },
+    { label: 'a fractional generation', resolution: { proxyTokenGen: 1.5 } },
+    { label: 'generation 0 without its token', resolution: { proxyTokenGen: 0 } },
+  ])('never dispatches for a resolution with $label', async ({ resolution }) => {
+    const write = setup({ resolution, held: await tok(1) });
+    const res = await dispatchToWorker(write.env, PROJECT_ID, '/kv/put', KV_BODY);
+    expect(res?.status).toBe(502);
+    expect(await res?.json()).toEqual({ error: 'active worker resolution failed' });
+    expect(write.sent).toHaveLength(0);
 
-    const res = await dispatchToWorker(env, PROJECT_ID, '/kv/get', KV_BODY);
-
-    expect(res?.status).toBe(200);
-    expect(sent.map((s) => s.token)).toEqual([await tok(2)]);
-    expect(floorReads()).toBe(1);
-  });
-
-  describe('when the floor cannot be read', () => {
-    function failingSetup() {
-      const ctx = setup({ held: 'unused' });
-      vi.mocked(ctx.env.ROUTING.get).mockRejectedValue(new Error('KV unavailable'));
-      vi.spyOn(console, 'error').mockImplementation(() => {});
-      return ctx;
-    }
-
-    it('fails a write with 502 without dispatching', async () => {
-      const ctx = failingSetup();
-
-      const res = await dispatchToWorker(ctx.env, PROJECT_ID, '/kv/put', KV_BODY);
-
-      expect(res?.status).toBe(502);
-      expect(await res?.json()).toEqual({ error: 'project token state unavailable' });
-      expect(ctx.env.DISPATCH.get).not.toHaveBeenCalled();
-      expect(ctx.sent).toHaveLength(0);
-    });
-
-    it('lets a read fall back to the REST path', async () => {
-      const ctx = failingSetup();
-
-      const res = await dispatchToWorker(ctx.env, PROJECT_ID, '/kv/get', KV_BODY, {
+    const read = setup({ resolution, held: await tok(1) });
+    expect(
+      await dispatchToWorker(read.env, PROJECT_ID, '/kv/get', KV_BODY, {
         fallbackOnDispatchError: true,
-      });
-
-      expect(res).toBeNull();
-      expect(ctx.sent).toHaveLength(0);
-    });
-
-    it('does not need the floor when the issued generation is known', async () => {
-      const ctx = setup({
-        resolution: { workerName: 'user-my-app', deploymentId: 'dpl_active', proxyTokenGen: 1 },
-        held: await tok(1),
-      });
-      vi.mocked(ctx.env.ROUTING.get).mockRejectedValue(new Error('KV unavailable'));
-
-      const res = await dispatchToWorker(ctx.env, PROJECT_ID, '/kv/get', KV_BODY);
-
-      expect(res?.status).toBe(200);
-      expect(ctx.sent.map((s) => s.token)).toEqual([await tok(1)]);
-    });
+      }),
+    ).toBeNull();
+    expect(read.sent).toHaveLength(0);
   });
 });

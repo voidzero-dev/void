@@ -1,10 +1,10 @@
 /**
  * The signed link to the project security page (spec §13.2, §13.5): 15 minutes, one
- * user, one project, `base64url(JSON) . HMAC(purpose . body)`. The purpose label keeps
- * other tokens (a login JWT) from verifying here.
+ * user, one project, `base64url(JSON) . HMAC(purpose . body)` under the root's
+ * `security-page` key, so no value signed for another purpose verifies here.
  */
 import { isRecord } from '@void/deploy-core';
-import { constantTimeEqual, hmacSignState } from '../auth/hmac.ts';
+import { PlatformKey } from '@void/platform/platform-key';
 
 const SECURITY_PAGE_TOKEN_TTL_SECONDS = 15 * 60;
 
@@ -54,7 +54,7 @@ export async function mintSecurityPageToken(
     exp: iat + SECURITY_PAGE_TOKEN_TTL_SECONDS,
   };
   const body = toBase64Url(JSON.stringify(payload));
-  const signature = await hmacSignState(`${PURPOSE}.${body}`, secret);
+  const signature = await PlatformKey.sign(secret, 'security-page', `${PURPOSE}.${body}`);
   return { token: `${body}.${signature}`, expiresAt: new Date(payload.exp * 1000).toISOString() };
 }
 
@@ -72,8 +72,7 @@ export async function verifySecurityPageToken(
     return null;
   }
   const [body, signature] = parts as [string, string];
-  const expected = await hmacSignState(`${PURPOSE}.${body}`, secret);
-  if (!constantTimeEqual(expected, signature)) {
+  if (!(await PlatformKey.verify(secret, 'security-page', `${PURPOSE}.${body}`, signature))) {
     return null;
   }
   const json = fromBase64Url(body);

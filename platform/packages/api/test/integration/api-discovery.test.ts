@@ -1,7 +1,7 @@
 import { PLATFORM_DISABLED_KEY } from '@void/platform';
-import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import app from '../../src/index.ts';
-import { MemoryKVNamespace, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, MemoryKVNamespace, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -12,6 +12,11 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await teardownEnv();
+});
+
+// A sign-in imports login settings, which change what discovery publishes.
+beforeEach(async () => {
+  await clearTables(env.db);
 });
 
 /**
@@ -84,11 +89,9 @@ describe('GET /.well-known/void-platform', () => {
       ),
       selfHostedEnv,
     );
-    expect(google.status).toBe(501);
-    expect(await google.json()).toEqual({
-      error: 'authentication provider unavailable',
-      provider: 'google',
-    });
+    // The first sign-in imports the login settings, which enable only the configured providers.
+    expect(google.status).toBe(404);
+    expect(await google.json()).toMatchObject({ error: 'provider_unavailable' });
 
     const managedBuild = await app.fetch(
       new Request('https://platform.example.com/github/install-url'),
@@ -103,6 +106,30 @@ describe('GET /.well-known/void-platform', () => {
     );
     expect(webhookIngress.status).toBe(501);
     expect(await webhookIngress.json()).toMatchObject({ capability: 'managedBuilds' });
+  });
+
+  it.each([
+    ['void 1.18 status', {}, 'Platform disabled'],
+    ['a versioned client', { 'X-Void-CLI-Version': '1.19.0' }, 'platform_disabled'],
+  ])('reports disabled traffic to %s', async (_client, headers, error) => {
+    const response = await app.fetch(
+      new Request('https://api.void.cloud/.well-known/void-platform', { headers }),
+      { ...env, ROUTING: await disabledRouting(), PLATFORM_INSTALLATION_ID: 'installation-id' },
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error, message: expect.any(String) });
+  });
+
+  it('distinguishes maintenance from a disabled platform for unversioned status requests', async () => {
+    const response = await app.fetch(
+      new Request('https://api.void.cloud/.well-known/void-platform'),
+      { ...env, PLATFORM_TRAFFIC_STATE: 'staging' },
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'Platform disabled',
+      reason: 'maintenance',
+    });
   });
 
   it('admits installer discovery while public traffic is disabled', async () => {

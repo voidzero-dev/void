@@ -1,4 +1,5 @@
 import { and, eq } from 'drizzle-orm';
+import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import {
   describe,
   it,
@@ -9,7 +10,7 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { hmacSignState } from '../../src/auth/hmac.ts';
+import { createCodeChallenge } from '../../src/auth/pkce.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as dbModule from '../../src/db.ts';
 import {
@@ -17,7 +18,7 @@ import {
   getUserByOAuthAccount,
   upsertGitHubInstallation,
 } from '../../src/db.ts';
-import app from '../../src/index.ts';
+import { app } from '../../src/index.ts';
 import {
   emailDestinations,
   githubInstallations,
@@ -32,16 +33,34 @@ import {
   createTestUser,
   createTestProject,
   createMockExecutionContext,
-  seedOAuthNonce,
-  JWT_SECRET,
+  startTestSession,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
+// Every case signs in through managed platform login: `/auth/login` starts a browser-bound attempt,
+// `/auth/callback` completes it, and the CLI redeems the resulting code for a session bearer. No case
+// seeds authentication settings, so the first sign-in of each test imports the deployment's GitHub
+// and Google login (and every existing `oauth_accounts` row) exactly as an upgraded installation does.
+
 let env: TestEnv;
+let googleKey: CryptoKey;
+let googleJwk: Record<string, unknown>;
+let authorization: URL;
 const executionCtx = createMockExecutionContext();
+const origin = 'https://api.example.com';
+const verifier = 'a'.repeat(64);
+const GOOGLE_ISSUER = 'https://accounts.google.com';
 
 beforeAll(async () => {
   env = await setupEnv();
+  const keys = await generateKeyPair('ES256', { extractable: true });
+  googleKey = keys.privateKey;
+  googleJwk = {
+    ...(await exportJWK(keys.publicKey)),
+    alg: 'ES256',
+    kid: 'google-key',
+    use: 'sig',
+  };
 });
 
 afterAll(async () => {
@@ -60,14 +79,130 @@ beforeEach(async () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
-async function buildSignedState(provider: string): Promise<string> {
-  const redirect = 'http://localhost:9999/callback';
-  const stateData = JSON.stringify({ redirect, nonce: 'test-nonce', provider });
-  const stateEncoded = btoa(stateData);
-  const signature = await hmacSignState(stateEncoded, JWT_SECRET);
-  return `${stateEncoded}.${signature}`;
+type LoginFlow = { state: string; cookie: string };
+type LoginOptions = {
+  accept?: string;
+  bindings?: TestEnv;
+  ctx?: ExecutionContext;
+  headers?: Record<string, string>;
+};
+
+/** Start a CLI sign-in, as `void login` opens it in the browser. */
+async function start(provider = 'github', bindings: TestEnv = env): Promise<LoginFlow> {
+  const url = new URL('/auth/login', origin);
+  url.searchParams.set('provider', provider);
+  url.searchParams.set('redirect', 'http://localhost:3456/callback?state=cli-state');
+  url.searchParams.set('code_challenge', await createCodeChallenge(verifier));
+  url.searchParams.set('code_challenge_method', 'S256');
+  const response = await app.fetch(new Request(url), bindings, executionCtx);
+  expect(response.status).toBe(302);
+  authorization = new URL(response.headers.get('Location')!);
+  return {
+    state: authorization.searchParams.get('state')!,
+    cookie: response.headers.get('Set-Cookie')!.split(';')[0],
+  };
+}
+
+/** The provider returns the browser to the platform callback. */
+async function callback(flow: LoginFlow, options: LoginOptions = {}): Promise<Response> {
+  return app.fetch(
+    new Request(`${origin}/auth/callback?code=provider-code&state=${flow.state}`, {
+      headers: {
+        Cookie: flow.cookie,
+        Accept: options.accept ?? 'application/json',
+        ...options.headers,
+      },
+    }),
+    options.bindings ?? env,
+    options.ctx ?? executionCtx,
+  );
+}
+
+async function signIn(provider = 'github', options: LoginOptions = {}): Promise<Response> {
+  return callback(await start(provider, options.bindings), options);
+}
+
+/** Redeem a completed sign-in's CLI code and ask `/me` who the bearer belongs to. */
+async function signedInUserId(response: Response): Promise<string> {
+  expect(response.status).toBe(302);
+  const redirected = new URL(response.headers.get('Location')!);
+  expect(redirected.searchParams.has('token')).toBe(false);
+  const exchange = await app.fetch(
+    new Request(`${origin}/auth/cli/token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: redirected.searchParams.get('code'),
+        state: 'cli-state',
+        code_verifier: verifier,
+      }),
+    }),
+    env,
+  );
+  expect(exchange.status).toBe(200);
+  const { token } = await exchange.json<{ token: string }>();
+  expect(token).toMatch(/^void_s_/);
+  const me = await app.fetch(
+    new Request(`${origin}/me`, { headers: { Authorization: `Bearer ${token}` } }),
+    env,
+  );
+  expect(me.status).toBe(200);
+  return (await me.json<{ id: string }>()).id;
+}
+
+/**
+ * Link GitHub to an existing account the way a signed-in user does: launch from a fresh session,
+ * prove the GitHub identity, then confirm in the same browser. Returns the confirmation response.
+ */
+async function linkGitHub(userId: string, connectionId: string): Promise<Response> {
+  const human = await startTestSession(env.db, {
+    userId,
+    connectionId,
+    revision: 1,
+    generation: 1,
+    audience: 'api',
+  });
+  const launch = await app.fetch(
+    new Request(`${origin}/auth/link`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${human.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ connectionId: 'github' }),
+    }),
+    env,
+  );
+  expect(launch.status).toBe(200);
+  const providerStart = await app.fetch(
+    new Request((await launch.json<{ url: string }>()).url, {
+      headers: { Cookie: `void_account_session=${human.linkToken}` },
+    }),
+    env,
+  );
+  expect(providerStart.status).toBe(302);
+  authorization = new URL(providerStart.headers.get('Location')!);
+  const proven = await callback({
+    state: authorization.searchParams.get('state')!,
+    cookie: providerStart.headers.get('Set-Cookie')!.split(';')[0],
+  });
+  expect(proven.status).toBe(200);
+  const confirmation = proven.headers
+    .getSetCookie()
+    .find((value) => value.startsWith('void_link_confirm='))!
+    .split(';')[0];
+  return app.fetch(
+    new Request(`${origin}/auth/link/confirm`, {
+      method: 'POST',
+      headers: {
+        Cookie: confirmation,
+        Origin: origin,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: 'confirm=yes',
+    }),
+    env,
+  );
 }
 
 function mockGitHubApi(ghUser: {
@@ -81,7 +216,7 @@ function mockGitHubApi(ghUser: {
     const url =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
 
-    if (url.includes('github.com/login/oauth/access_token')) {
+    if (url === 'https://github.com/login/oauth/access_token') {
       return Response.json({ access_token: 'test-gh-token' });
     }
 
@@ -106,12 +241,51 @@ function mockGitHubApi(ghUser: {
   });
 }
 
+/** Google signs in through OIDC: discovery, a code exchange returning an ID token, and its keys. */
+function mockGoogleLogin(identity: { subject: string; email: string; emailVerified: boolean }) {
+  return vi.fn(async (input: string | URL | Request): Promise<Response> => {
+    const url =
+      typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url === `${GOOGLE_ISSUER}/.well-known/openid-configuration`) {
+      return Response.json({
+        issuer: GOOGLE_ISSUER,
+        authorization_endpoint: 'https://accounts.google.com/o/oauth2/v2/auth',
+        token_endpoint: 'https://oauth2.googleapis.com/token',
+        jwks_uri: 'https://www.googleapis.com/oauth2/v3/certs',
+        response_types_supported: ['code'],
+        id_token_signing_alg_values_supported: ['ES256'],
+        token_endpoint_auth_methods_supported: ['client_secret_post'],
+      });
+    }
+    if (url === 'https://oauth2.googleapis.com/token') {
+      const idToken = await new SignJWT({
+        nonce: authorization.searchParams.get('nonce'),
+        email: identity.email,
+        email_verified: identity.emailVerified,
+      })
+        .setIssuer(GOOGLE_ISSUER)
+        .setAudience(env.GOOGLE_CLIENT_ID)
+        .setSubject(identity.subject)
+        .setIssuedAt()
+        .setExpirationTime('5m')
+        .setProtectedHeader({ alg: 'ES256', kid: 'google-key' })
+        .sign(googleKey);
+      return Response.json({ token_type: 'Bearer', access_token: 't', id_token: idToken });
+    }
+    if (url === 'https://www.googleapis.com/oauth2/v3/certs') {
+      return Response.json({ keys: [googleJwk] });
+    }
+    throw new Error(`Unmocked fetch: ${url}`);
+  });
+}
+
 describe('email verification gating on account linking', () => {
   it.each([true, false])(
     'uses the platform allowlist for restricted signup (allowed: %s)',
     async (allowed) => {
       // A stale legacy secret must neither bypass access control nor trigger repository API calls.
       Object.assign(env, { GITHUB_PREVIEW_REPO_PAT: 'test-legacy-pat' });
+      // Imported on the first sign-in as restricted admission.
       await env.ROUTING.put('signup:enabled', 'true');
       await env.ROUTING.put(
         'signup:allowlist',
@@ -123,22 +297,20 @@ describe('email verification gating on account linking', () => {
         email: 'invited@example.com',
         emailVerified: true,
       });
-      const state = await buildSignedState('github');
-      await seedOAuthNonce(env.db, 'test-nonce');
       vi.stubGlobal('fetch', fetchMock);
-      const res = await app.fetch(
-        new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-          headers: { Cookie: 'oauth_nonce=test-nonce' },
-        }),
-        env,
-        executionCtx,
-      );
-      expect(res.status).toBe(302);
+      const res = await signIn();
       if (allowed) {
-        expect(res.headers.get('Location')).toContain('http://localhost:9999/callback?token=');
+        expect(res.status).toBe(302);
+        expect(res.headers.get('Location')).toMatch(
+          /^http:\/\/localhost:3456\/callback\?state=cli-state&code=/,
+        );
         expect(await getUserByOAuthAccount(env.db, 'github', '44444')).not.toBeNull();
       } else {
-        expect(res.headers.get('Location')).toBe('/signup-restricted');
+        // Managed login refuses in place instead of redirecting to `/signup-restricted`: every
+        // sign-in failure is answered on the callback itself, as JSON for the CLI or a page for a
+        // browser, with a stable error code.
+        expect(res.status).toBe(403);
+        expect(await res.json()).toMatchObject({ error: 'signup_restricted' });
         expect(await getUserByOAuthAccount(env.db, 'github', '44444')).toBeNull();
       }
       expect(fetchMock).toHaveBeenCalledTimes(3);
@@ -153,8 +325,6 @@ describe('email verification gating on account linking', () => {
       .set({ email: 'shared@example.com' })
       .where(eq(users.id, existing.id));
 
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     vi.stubGlobal(
       'fetch',
       mockGitHubApi({
@@ -165,98 +335,47 @@ describe('email verification gating on account linking', () => {
       }),
     );
 
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
-
-    expect(res.status).toBe(302);
-    const location = res.headers.get('Location')!;
-    const token = new URL(location).searchParams.get('token')!;
-
-    const { verifyJwt } = await import('../../src/auth/jwt.ts');
-    const payload = await verifyJwt(token, JWT_SECRET);
-    expect(payload).toBeDefined();
-    expect(payload!.sub).not.toBe(existing.id);
+    const userId = await signedInUserId(await signIn());
+    expect(userId).not.toBe(existing.id);
+    const [created] = await env.db.select().from(users).where(eq(users.id, userId));
+    // An unverified address is never stored, so it cannot later match either.
+    expect(created).toMatchObject({ login: 'new-gh-user', email: null });
   });
 
-  it('links to existing account when GitHub has public email that is verified', async () => {
-    const existing = await createTestUser(env.db, 'public-email-user');
-    await env.db
-      .update(users)
-      .set({ email: 'public@example.com' })
-      .where(eq(users.id, existing.id));
+  // The legacy callback merged a new GitHub identity into any account with the same verified email.
+  // Managed login never does: a matching email is not proof of control of the existing account, so
+  // the sign-in is refused with `identity_link_required` and the user links the login explicitly
+  // from a signed-in session (covered by the cross-provider case below).
+  it.each([
+    { label: 'public', id: 77_777, login: 'public-email-gh-user', publicEmail: true },
+    { label: 'private', id: 88_888, login: 'verified-gh-user', publicEmail: false },
+  ])(
+    'refuses to merge into an existing account by a verified $label GitHub email',
+    async ({ id, login, publicEmail }) => {
+      const existing = await createTestUser(env.db, 'linkable-user');
+      await env.db
+        .update(users)
+        .set({ email: 'verified@example.com' })
+        .where(eq(users.id, existing.id));
 
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
-    vi.stubGlobal(
-      'fetch',
-      mockGitHubApi({
-        id: 77_777,
-        login: 'public-email-gh-user',
-        email: 'public@example.com',
-        emailVerified: true,
-        publicEmail: true,
-      }),
-    );
+      vi.stubGlobal(
+        'fetch',
+        mockGitHubApi({
+          id,
+          login,
+          email: 'verified@example.com',
+          emailVerified: true,
+          publicEmail,
+        }),
+      );
 
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
-
-    expect(res.status).toBe(302);
-    const location = res.headers.get('Location')!;
-    const token = new URL(location).searchParams.get('token')!;
-
-    const { verifyJwt } = await import('../../src/auth/jwt.ts');
-    const payload = await verifyJwt(token, JWT_SECRET);
-    expect(payload).toBeDefined();
-    expect(payload!.sub).toBe(existing.id);
-  });
-
-  it('links to existing account when GitHub email is verified (private email)', async () => {
-    const existing = await createTestUser(env.db, 'linkable-user');
-    await env.db
-      .update(users)
-      .set({ email: 'verified@example.com' })
-      .where(eq(users.id, existing.id));
-
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
-    vi.stubGlobal(
-      'fetch',
-      mockGitHubApi({
-        id: 88_888,
-        login: 'verified-gh-user',
-        email: 'verified@example.com',
-        emailVerified: true,
-      }),
-    );
-
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
-
-    expect(res.status).toBe(302);
-    const location = res.headers.get('Location')!;
-    const token = new URL(location).searchParams.get('token')!;
-
-    const { verifyJwt } = await import('../../src/auth/jwt.ts');
-    const payload = await verifyJwt(token, JWT_SECRET);
-    expect(payload).toBeDefined();
-    expect(payload!.sub).toBe(existing.id);
-  });
+      const res = await signIn();
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ error: 'identity_link_required' });
+      expect(await getUserByOAuthAccount(env.db, 'github', String(id))).toBeNull();
+      expect(await env.db.select().from(users)).toHaveLength(1);
+    },
+  );
 
   it('accepts a pending invitation when an existing account logs in with a verified email', async () => {
     const inviter = await createTestUser(env.db, 'inviter');
@@ -271,8 +390,6 @@ describe('email verification gating on account linking', () => {
       invited_by: inviter.id,
     });
 
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     vi.stubGlobal(
       'fetch',
       mockGitHubApi({
@@ -283,15 +400,7 @@ describe('email verification gating on account linking', () => {
       }),
     );
 
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
-
-    expect(res.status).toBe(302);
+    expect(await signedInUserId(await signIn())).toBe(existing.id);
     const [invitation] = await env.db
       .select()
       .from(invitations)
@@ -309,16 +418,8 @@ describe('email verification gating on account linking', () => {
       email: 'new@example.com',
       emailVerified: true,
     });
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     vi.stubGlobal('fetch', fetchMock);
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
+    const res = await signIn();
     expect(res.status).toBe(302);
     expect(fetchMock).toHaveBeenCalledTimes(3);
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/repos/'))).toBe(false);
@@ -327,8 +428,6 @@ describe('email verification gating on account linking', () => {
   it('sends a welcome from the configured platform after a successful signup', async () => {
     const send = vi.fn(async () => {});
     const pending: Array<Promise<unknown>> = [];
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     vi.stubGlobal(
       'fetch',
       mockGitHubApi({
@@ -338,24 +437,23 @@ describe('email verification gating on account linking', () => {
         emailVerified: true,
       }),
     );
-    const response = await app.fetch(
-      new Request(`https://api.example.com/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce', 'X-Forwarded-Host': 'attacker.example' },
-      }),
-      {
-        ...env,
-        AUTH_REDIRECT_URI: 'https://api.example.com/auth/callback',
-        PLATFORM_DISPLAY_NAME: 'Example Platform',
-        EMAIL_FROM: 'Example Platform <platform@example.com>',
-        EMAIL: { send } as unknown as SendEmail,
-      },
-      {
+    const bindings = {
+      ...env,
+      AUTH_REDIRECT_URI: 'https://api.example.com/auth/callback',
+      PLATFORM_DISPLAY_NAME: 'Example Platform',
+      EMAIL_FROM: 'Example Platform <platform@example.com>',
+      EMAIL: { send } as unknown as SendEmail,
+    };
+    const response = await signIn('github', {
+      bindings,
+      headers: { 'X-Forwarded-Host': 'attacker.example' },
+      ctx: {
         ...executionCtx,
         waitUntil: (promise: Promise<unknown>) => {
           pending.push(promise);
         },
       },
-    );
+    });
     await Promise.all(pending);
     expect(response.status).toBe(302);
     expect(send).toHaveBeenCalledOnce();
@@ -388,8 +486,6 @@ describe('email verification gating on account linking', () => {
       repositories: [{ full_name: 'another-gh-account/app', id: 1 }],
     });
 
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     // Now log in with a DIFFERENT github id Y whose verified email matches Alice.
     vi.stubGlobal(
       'fetch',
@@ -401,22 +497,16 @@ describe('email verification gating on account linking', () => {
       }),
     );
 
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
+    // The legacy callback signed Y into Alice's account without linking it. Managed login never
+    // matches by email, so Y is refused outright rather than signed in as Alice.
+    const res = await signIn();
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ error: 'identity_link_required' });
 
-    // Signed into the EXISTING account (not a new user)...
-    expect(res.status).toBe(302);
-    const location = res.headers.get('Location')!;
-    const token = new URL(location).searchParams.get('token')!;
-    const { verifyJwt } = await import('../../src/auth/jwt.ts');
-    const payload = await verifyJwt(token, JWT_SECRET);
-    expect(payload).toBeDefined();
-    expect(payload!.sub).toBe(existing.id);
+    // Explicitly linking Y from Alice's own session is refused as well: she already has X.
+    const linked = await linkGitHub(existing.id, 'google');
+    expect(linked.status).toBe(409);
+    expect(await linked.json()).toMatchObject({ error: 'identity_conflict' });
 
     // ...and NO github row for Y was created (still exactly one github row, X).
     const githubRows = await env.db
@@ -435,7 +525,7 @@ describe('email verification gating on account linking', () => {
     expect(install?.userId).toBeNull();
   });
 
-  it('consolidates a github login onto an existing account that has NO github yet (cross-provider link unchanged)', async () => {
+  it('consolidates a github login onto an existing account that has NO github yet (cross-provider link)', async () => {
     // Bob signed in via google, has NO github identity.
     const existing = await createTestUser(env.db, 'no-github-bob', 'google', 'google-bob');
     await env.db
@@ -443,8 +533,6 @@ describe('email verification gating on account linking', () => {
       .set({ email: 'no-github@example.com' })
       .where(eq(users.id, existing.id));
 
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     vi.stubGlobal(
       'fetch',
       mockGitHubApi({
@@ -455,32 +543,27 @@ describe('email verification gating on account linking', () => {
       }),
     );
 
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
+    // The legacy callback consolidated on the matching verified email alone. Managed login asks
+    // Bob to sign in with his existing method first...
+    const implicit = await signIn();
+    expect(implicit.status).toBe(409);
+    expect(await implicit.json()).toMatchObject({ error: 'identity_link_required' });
+    expect(await getUserByOAuthAccount(env.db, 'github', '333333')).toBeNull();
 
-    // Signed into the existing account...
-    expect(res.status).toBe(302);
-    const location = res.headers.get('Location')!;
-    const token = new URL(location).searchParams.get('token')!;
-    const { verifyJwt } = await import('../../src/auth/jwt.ts');
-    const payload = await verifyJwt(token, JWT_SECRET);
-    expect(payload).toBeDefined();
-    expect(payload!.sub).toBe(existing.id);
-
-    // ...and the github row WAS created and is owned by the existing account.
+    // ...and consolidates once he links GitHub from that session.
+    expect((await linkGitHub(existing.id, 'google')).status).toBe(200);
     const owner = await getUserByOAuthAccount(env.db, 'github', '333333');
     expect(owner?.id).toBe(existing.id);
+
+    // GitHub now signs into the existing account.
+    expect(await signedInUserId(await signIn())).toBe(existing.id);
+    expect(await env.db.select().from(users)).toHaveLength(1);
   });
 
   it('revokes owner-inherited email destinations when the verified primary email changes', async () => {
-    // `users.email` is NOT a signup-time constant: this callback re-reads the
-    // provider's current primary address on every login and writes it straight
-    // back. Destination rows minted by the Option C owner branch
+    // `users.email` is NOT a signup-time constant: every login re-reads the
+    // provider's current primary address and writes it straight back.
+    // Destination rows minted by the Option C owner branch
     // (`routes/email.ts`) and by `autoAddOwnerDestination`
     // (`routes/projects.ts`) are verified purely on "this address IS the
     // owner's" — so once the owner's address moves, the old mailbox (possibly
@@ -515,8 +598,6 @@ describe('email verification gating on account linking', () => {
         verification_source: 'platform',
       },
     ]);
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     // Same GitHub identity, DIFFERENT verified primary email.
     vi.stubGlobal(
       'fetch',
@@ -528,21 +609,8 @@ describe('email verification gating on account linking', () => {
       }),
     );
 
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
-
     // Login still succeeds, as the same user.
-    expect(res.status).toBe(302);
-    const location = res.headers.get('Location')!;
-    const token = new URL(location).searchParams.get('token')!;
-    const { verifyJwt } = await import('../../src/auth/jwt.ts');
-    const payload = await verifyJwt(token, JWT_SECRET);
-    expect(payload!.sub).toBe(existing.id);
+    expect(await signedInUserId(await signIn())).toBe(existing.id);
 
     const [updated] = await env.db.select().from(users).where(eq(users.id, existing.id));
     expect(updated.email).toBe('new-owner@example.com');
@@ -585,8 +653,6 @@ describe('email verification gating on account linking', () => {
       verified_by_email_snapshot: 'stable-owner@example.com',
     });
 
-    const state = await buildSignedState('github');
-    await seedOAuthNonce(env.db, 'test-nonce');
     vi.stubGlobal(
       'fetch',
       mockGitHubApi({
@@ -598,15 +664,7 @@ describe('email verification gating on account linking', () => {
       }),
     );
 
-    const res = await app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce' },
-      }),
-      env,
-      executionCtx,
-    );
-
-    expect(res.status).toBe(302);
+    expect(await signedInUserId(await signIn())).toBe(existing.id);
     const [row] = await env.db
       .select()
       .from(emailDestinations)
@@ -650,8 +708,6 @@ describe('email verification gating on account linking', () => {
     }
 
     async function loginWithNewEmail(providerId: string, login: string): Promise<Response> {
-      const state = await buildSignedState('github');
-      await seedOAuthNonce(env.db, 'test-nonce');
       vi.stubGlobal(
         'fetch',
         mockGitHubApi({
@@ -661,13 +717,7 @@ describe('email verification gating on account linking', () => {
           emailVerified: true,
         }),
       );
-      return app.fetch(
-        new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-          headers: { Cookie: 'oauth_nonce=test-nonce' },
-        }),
-        env,
-        executionCtx,
-      );
+      return signIn();
     }
 
     async function readState(userId: string, inheritedId: string) {
@@ -696,11 +746,21 @@ describe('email verification gating on account linking', () => {
       const revokeSpy = vi
         .spyOn(dbModule, 'revokeOwnerVerifiedDestinationsForUserChange')
         .mockRejectedValueOnce(new Error('pg blip'));
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
 
       const first = await loginWithNewEmail('919191', 'blip-user');
       expect(revokeSpy).toHaveBeenCalledTimes(1);
-      // The sign-in fails the way a failed `updateUser` write always has...
-      expect(first.status).toBe(500);
+      // The sign-in fails and issues no code. Managed login answers an unexpected failure with
+      // its generic `login_failed` 400 (logging only the error name), where the legacy callback
+      // let the exception surface as a 500.
+      expect(first.status).toBe(400);
+      expect(await first.json()).toMatchObject({ error: 'login_failed' });
+      expect(errors).toHaveBeenCalledWith('[auth] login failed', {
+        code: 'unexpected',
+        name: 'Error',
+        purpose: 'login',
+        connectionId: 'github',
+      });
 
       // ...and NOTHING of the change is committed: the email still reads the
       // old address, so the stale grant is not sitting next to a rotated
@@ -712,7 +772,7 @@ describe('email verification gating on account linking', () => {
 
       // Second login, same new email — the retry.
       const second = await loginWithNewEmail('919191', 'blip-user');
-      expect(second.status).toBe(302);
+      expect(await signedInUserId(second)).toBe(existing.id);
       expect(revokeSpy).toHaveBeenCalledTimes(2);
 
       const afterSecond = await readState(existing.id, inheritedId);
@@ -775,9 +835,11 @@ describe('email verification gating on account linking', () => {
     // equal and never revisits that grant.
     //
     // Interleaves at the Cloudflare stub: the projects route awaits the stub,
-    // and the stub drives the real `/auth/callback` before answering. Both
-    // routes run against the same PGlite session, so the login's transaction
-    // has fully committed before the auto-add gets its answer.
+    // and the stub completes a real managed sign-in before answering. The
+    // sign-in is started up front, which also imports the login settings, so
+    // only its callback runs inside the route. Both routes run against the
+    // same PGlite session, so the login's transaction has fully committed
+    // before the auto-add gets its answer.
     const emailEnv = () => ({
       ...env,
       EMAIL_GATEWAY_ORIGIN: 'https://void-email-gateway-staging.voidzer0.workers.dev',
@@ -802,18 +864,6 @@ describe('email verification gating on account linking', () => {
       return calls;
     }
 
-    async function completeGitHubCallback(): Promise<Response> {
-      const state = await buildSignedState('github');
-      await seedOAuthNonce(env.db, 'test-nonce');
-      return app.fetch(
-        new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-          headers: { Cookie: 'oauth_nonce=test-nonce' },
-        }),
-        env,
-        executionCtx,
-      );
-    }
-
     it('does not inherit verification for an address the owner gave up while the add was in flight', async () => {
       const existing = await createTestUser(env.db, 'racing-user', 'github', '939393');
       await env.db
@@ -829,6 +879,7 @@ describe('email verification gating on account linking', () => {
         email: 'new-owner@example.com',
         emailVerified: true,
       });
+      const duringAdd = await start();
       let loginDuringAdd: Response | undefined;
       const calls = stubEmailRoutingOver(github, async (method) => {
         if (method === 'POST') {
@@ -843,8 +894,10 @@ describe('email verification gating on account linking', () => {
             { status: 400 },
           );
         }
-        // The owner's email changes while the add is recovering the tag.
-        loginDuringAdd = await completeGitHubCallback();
+        // The owner's email changes while the add is recovering the tag. The
+        // sign-in is single-use, so only the first lookup completes it; the
+        // rollback's DELETE also lands here.
+        loginDuringAdd ??= await callback(duringAdd);
         return Response.json({
           success: true,
           errors: [],
@@ -893,7 +946,7 @@ describe('email verification gating on account linking', () => {
 
       // A later login sees no change and revokes nothing — which is exactly
       // why the row must never have been written.
-      const later = await completeGitHubCallback();
+      const later = await signIn();
       expect(later.status).toBe(302);
       const after = await env.db
         .select()
@@ -993,7 +1046,10 @@ describe('email verification gating on account linking', () => {
       );
       expect(rotatedDuringAdd).toBe(true);
       expect(res.status).toBe(409);
-      expect(await res.json()).toEqual({ error: 'destination concurrently modified, try again' });
+      expect(await res.json()).toEqual({
+        error: 'email_destination_conflict',
+        message: 'The destination changed during the request. Try again.',
+      });
 
       const [rotatedOwner] = await env.db
         .select({ email: users.email })
@@ -1033,8 +1089,8 @@ describe('email verification gating on account linking', () => {
       // owner's own address off an unlocked owner read. The login's revoke
       // skips a `pending` row, so a promotion that lands after the rotation
       // would be the same never-revisited grant. Fire the login on the
-      // route's owner read (the second `getUser`; the first is the auth
-      // middleware) and expect the locked helper to write nothing.
+      // route's owner read (the first `getUser`: a session bearer resolves
+      // its user without one) and expect the locked helper to write nothing.
       const existing = await createTestUser(env.db, 'racing-listing', 'github', '959595');
       await env.db
         .update(users)
@@ -1072,14 +1128,15 @@ describe('email verification gating on account linking', () => {
           ],
         }),
       );
+      const duringRefresh = await start();
       const realGetUser = dbModule.getUser;
       let loginDuringRefresh: Response | undefined;
       let reads = 0;
       vi.spyOn(dbModule, 'getUser').mockImplementation(async (...args) => {
         const owner = await realGetUser(...args);
         reads += 1;
-        if (reads === 2) {
-          loginDuringRefresh = await completeGitHubCallback();
+        if (reads === 1) {
+          loginDuringRefresh = await callback(duringRefresh);
         }
         return owner;
       });
@@ -1117,18 +1174,6 @@ describe('email match never reaches an administrator account', () => {
     return admin;
   }
 
-  async function callback(provider: string, accept?: string): Promise<Response> {
-    const state = await buildSignedState(provider);
-    await seedOAuthNonce(env.db, 'test-nonce');
-    return app.fetch(
-      new Request(`http://localhost/auth/callback?code=test-code&state=${state}`, {
-        headers: { Cookie: 'oauth_nonce=test-nonce', ...(accept ? { Accept: accept } : {}) },
-      }),
-      env,
-      executionCtx,
-    );
-  }
-
   async function githubIdsFor(userId: string): Promise<Array<string>> {
     const rows = await env.db
       .select({ providerId: oauthAccounts.provider_id })
@@ -1149,7 +1194,7 @@ describe('email match never reaches an administrator account', () => {
       }),
     );
 
-    const res = await callback('github');
+    const res = await signIn('github');
 
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: 'identity_link_required' });
@@ -1169,7 +1214,7 @@ describe('email match never reaches an administrator account', () => {
       }),
     );
 
-    const res = await callback('github');
+    const res = await signIn('github');
 
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: 'identity_link_required' });
@@ -1189,7 +1234,7 @@ describe('email match never reaches an administrator account', () => {
       }),
     );
 
-    const res = await callback('github', 'text/html,application/xhtml+xml');
+    const res = await signIn('github', { accept: 'text/html,application/xhtml+xml' });
 
     expect(res.status).toBe(409);
     expect(res.headers.get('content-type')).toContain('text/html');
@@ -1203,25 +1248,10 @@ describe('email match never reaches an administrator account', () => {
     await createAdminWithEmail('admin-gh', 'github', '111');
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: string | URL | Request): Promise<Response> => {
-        const url =
-          typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-        if (url === 'https://oauth2.googleapis.com/token') {
-          return Response.json({ access_token: 't' });
-        }
-        if (url === 'https://www.googleapis.com/oauth2/v2/userinfo') {
-          return Response.json({
-            id: 'g-new',
-            email: 'admin@example.com',
-            name: 'x',
-            verified_email: true,
-          });
-        }
-        throw new Error(`Unmocked fetch: ${url}`);
-      }),
+      mockGoogleLogin({ subject: 'g-new', email: 'admin@example.com', emailVerified: true }),
     );
 
-    const res = await callback('google');
+    const res = await signIn('google');
 
     expect(res.status).toBe(409);
     expect(await res.json()).toMatchObject({ error: 'identity_link_required' });
@@ -1240,12 +1270,6 @@ describe('email match never reaches an administrator account', () => {
       }),
     );
 
-    const res = await callback('github');
-
-    expect(res.status).toBe(302);
-    const token = new URL(res.headers.get('Location')!).searchParams.get('token')!;
-    const { verifyJwt } = await import('../../src/auth/jwt.ts');
-    const payload = await verifyJwt(token, JWT_SECRET);
-    expect(payload?.sub).toBe(admin.id);
+    expect(await signedInUserId(await signIn('github'))).toBe(admin.id);
   });
 });

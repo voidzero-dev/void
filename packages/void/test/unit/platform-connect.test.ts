@@ -132,7 +132,7 @@ describe('platform discovery', () => {
         },
       });
       await expect(
-        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id }),
+        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id, check: false }),
       ).rejects.toThrow('503');
       expect(output).toHaveBeenCalledWith('Saved operation: upgrade — verifying');
       expect(output).toHaveBeenCalledWith('Runtime: 1.0.0 → 2.0.0');
@@ -172,7 +172,7 @@ describe('platform discovery', () => {
         endpoints: { apiUrl: 'https://api.example.com', dashboardUrl: null, proxyUrl: null },
       });
       await expect(
-        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id }),
+        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id, check: false }),
       ).resolves.toBeUndefined();
       expect(fetcher).toHaveBeenCalledTimes(1);
       expect(output).toHaveBeenCalledWith(
@@ -216,7 +216,7 @@ describe('platform discovery', () => {
         endpoints: { apiUrl: 'https://api.example.com', dashboardUrl: null, proxyUrl: null },
       });
       await expect(
-        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id }),
+        runPlatformCommand('.', { subcommand: 'status', selector: manifest.id, check: false }),
       ).rejects.toThrow('upgrade or repair');
       expect(output).not.toHaveBeenCalledWith(expect.stringContaining('disabled'));
       expect(output).not.toHaveBeenCalledWith(expect.stringContaining('void platform enable'));

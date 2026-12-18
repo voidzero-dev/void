@@ -1,29 +1,48 @@
-import { isRecord } from '@void/deploy-core';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import { checkVoidCredential } from '@void/edge/void-header-strip';
 import { verifyEmailReceipt } from '@void/platform/email-protocol';
 import { isProjectId } from '@voidcloud/api/id';
+import type { ProxyAuthorizationGrant } from '@voidcloud/api/proxy-token';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { cors } from 'hono/cors';
 import { aiDeliveryStream } from './ai-stream.ts';
 import { ai } from './ai.ts';
+import { authorizeProxyRequest } from './authorize.ts';
+import type { ProxyAuthorization } from './authorize.ts';
 import { asString } from './body.ts';
 import { proxyCapabilityEnabled } from './capabilities.ts';
 import { d1 } from './d1.ts';
 import { email } from './email.ts';
 import { flags } from './flags.ts';
 import { guardHumanStream } from './human-stream.ts';
+import { proxyKeyring } from './keyring.ts';
 import { kv } from './kv.ts';
 import { checkUsageBlock } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
 import { verifyTenantProxyToken } from './proxy-token.ts';
 import { r2, r2DownloadBlocks } from './r2.ts';
 import { readRequestJson, requestBodyMaxBytes, RequestBodyError } from './request-body.ts';
-import { verifyPrerenderAuthority, verifyProjectDeployAccess } from './resolve.ts';
 import { revalidate } from './revalidate.ts';
-import type { JwtPayload, ProxyBody, ProxyEnv } from './types.ts';
+import type { ProxyBody, ProxyEnv } from './types.ts';
 
 const app = new Hono<ProxyEnv>();
+
+/** Relays the API's refusal; a header that is not `Bearer <token>` never reaches it. */
+function refuseBearer(
+  context: Context<ProxyEnv>,
+  refusal: Extract<ProxyAuthorization, { ok: false }> | null,
+): Response {
+  return refusal
+    ? context.json({ error: refusal.error, message: refusal.message }, refusal.status)
+    : context.json(
+        {
+          error: 'invalid_token',
+          message: 'Send the platform token as `Authorization: Bearer <token>`.',
+        },
+        401,
+      );
+}
 
 app.use('/*', async (context, next) => {
   const installerProbe =
@@ -35,6 +54,11 @@ app.use('/*', async (context, next) => {
     );
   if (!installerProbe && (await isPlatformDisabled(context.env))) {
     return context.json({ error: 'Platform disabled' }, 503);
+  }
+  try {
+    proxyKeyring(context.env);
+  } catch {
+    return context.json({ error: 'Proxy signing keys are unavailable' }, 503);
   }
   await next();
 });
@@ -54,7 +78,7 @@ app.get('/health', (context) =>
     bindings: {
       ai: !!context.env.AI,
       kv: !!context.env.ROUTING,
-      jwt: !!context.env.JWT_SECRET,
+      proxyKey: true,
       api: !!context.env.API,
       sendEmail: !!context.env.SEND_EMAIL,
       browser: !!context.env.BROWSER,
@@ -124,24 +148,14 @@ app.post('/*', async (context, next) => {
   const url = new URL(context.req.url);
   const path = url.pathname;
 
-  // Check credentials before buffering up to 8 MiB of JSON. Header tokens are
-  // verified here. Body tokens (projectId + aiToken) come only from deployed
-  // Workers over the __VOID_PROXY service binding, which calls bare hosts
-  // (https://ai-proxy, https://proxy, https://email-proxy). Public hostnames
-  // always contain a dot, so a public request without a header is refused unread.
+  // Check credentials before buffering up to 8 MiB of JSON. Body tokens
+  // (projectId + aiToken) come only from deployed Workers over the
+  // __VOID_PROXY service binding, which calls bare hosts (https://ai-proxy,
+  // https://proxy, https://email-proxy). Public hostnames always contain a dot,
+  // so a public request without a header is refused unread. A bearer is
+  // authorized by the API without a project first, so an invalid one is also
+  // refused unread; the project in the body is checked after it is read.
   const authHeader = context.req.header('authorization');
-  const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : '';
-  const payload = token ? await verifyJwt(token, context.env.JWT_SECRET) : null;
-  if (authHeader !== undefined && !payload) {
-    return context.json(
-      {
-        error: 'invalid or expired token',
-        message:
-          'This proxy credential is invalid or expired. Sign in to the connected platform again for remote development, or restart the build to obtain a fresh prerender token.',
-      },
-      401,
-    );
-  }
   if (authHeader === undefined && url.hostname.includes('.')) {
     return context.json(
       {
@@ -150,6 +164,28 @@ app.post('/*', async (context, next) => {
       },
       401,
     );
+  }
+  let bearer: Readonly<{
+    bearer: string;
+    proxyOrigin: string;
+    accessAssertion?: string;
+    grant: ProxyAuthorizationGrant;
+  }> | null = null;
+  if (authHeader !== undefined) {
+    const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : '';
+    const accessAssertion = context.req.header('Cf-Access-Jwt-Assertion');
+    const request = {
+      bearer: token,
+      proxyOrigin: url.origin,
+      ...(accessAssertion ? { accessAssertion } : {}),
+    };
+    const authorization = token
+      ? await authorizeProxyRequest(context.env, { kind: 'bearer', ...request })
+      : null;
+    if (!authorization?.ok) {
+      return refuseBearer(context, authorization);
+    }
+    bearer = { ...request, grant: authorization.grant };
   }
 
   let body: ProxyBody;
@@ -167,76 +203,41 @@ app.post('/*', async (context, next) => {
   context.set('body', body);
 
   let revalidateHuman: (() => Promise<boolean>) | undefined;
-  if (payload) {
-    // HTTPS path (local dev) — JWT verified above
+  if (bearer) {
     const projectId = asString(body.projectId);
     if (!projectId) {
       return context.json({ error: 'projectId required' }, 400);
     }
-    if (payload.aud === 'prerender') {
-      // Prerender credentials are short-lived and already pinned to one
-      // project by the API that minted them. Never turn one into a general
-      // owner token by accepting a caller-selected projectId.
-      if (!payload.project || payload.project !== projectId) {
+    if (bearer.grant.principal === 'credential') {
+      // A credential such as a prerender token is pinned to the project the API
+      // issued it for. Never accept a caller-selected projectId instead.
+      if (bearer.grant.projectId !== projectId) {
         return context.json(
           {
-            error: 'forbidden',
+            error: 'credential_project_mismatch',
             message:
               'This prerender token does not match the requested project. Restart the build with a prerender token issued for the selected project.',
           },
           403,
         );
       }
-      const active = await verifyPrerenderAuthority(
-        context.env.API,
-        context.env.JWT_SECRET,
-        projectId,
-        payload.sub,
-        {
-          ...(payload.build ? { buildId: payload.build } : {}),
-          ...(payload.credential ? { credentialId: payload.credential } : {}),
-        },
-      );
-      if (!active) {
-        return context.json(
-          {
-            error: payload.credential
-              ? 'prerender token credential is no longer active'
-              : payload.build
-                ? 'prerender token build is no longer active'
-                : 'prerender token authority is no longer active',
-            message: payload.credential
-              ? 'The deploy credential used for prerendering is no longer authorized. Ask the project owner for an active deploy credential, then restart the build.'
-              : payload.build
-                ? 'This build is no longer authorized to prerender. Start a new build to obtain a fresh prerender token.'
-                : 'This prerender token is no longer authorized. Confirm your project access with a project admin or owner, then restart the build to obtain a fresh token.',
-          },
-          403,
-        );
-      }
     } else {
-      // Full API tokens retain the local-development ownership lookup.
-      const checkOwner = () =>
-        verifyProjectDeployAccess(
-          context.env.API,
-          context.env.JWT_SECRET,
+      // A person's session needs deploy access to this project, checked again
+      // while a response streams so a revoked session stops it.
+      const { bearer: token, proxyOrigin, accessAssertion } = bearer;
+      const authorizeProject = () =>
+        authorizeProxyRequest(context.env, {
+          kind: 'bearer',
+          bearer: token,
+          proxyOrigin,
           projectId,
-          payload.sub,
-          token,
-          context.req.header('Cf-Access-Jwt-Assertion'),
-          new URL(context.req.url).origin,
-        );
-      revalidateHuman = async () => payload.exp > Date.now() / 1000 && (await checkOwner());
-      if (!(await revalidateHuman())) {
-        return context.json(
-          {
-            error: 'forbidden',
-            message:
-              'Remote access could not be authorized. Check the selected platform and project, then ask a project admin or owner to confirm your access. If your access is correct, retry shortly.',
-          },
-          403,
-        );
+          ...(accessAssertion ? { accessAssertion } : {}),
+        });
+      const authorization = await authorizeProject();
+      if (!authorization.ok) {
+        return refuseBearer(context, authorization);
       }
+      revalidateHuman = async () => (await authorizeProject()).ok;
     }
     context.set('projectId', projectId);
   } else {
@@ -258,7 +259,6 @@ app.post('/*', async (context, next) => {
     }
     context.set('projectId', projectId);
   }
-
   await next();
   if (
     revalidateHuman &&
@@ -331,75 +331,3 @@ export default { fetch: app.fetch };
 export { BrowserRun } from './browser.ts';
 export { Images } from './images.ts';
 export { WorkersAi } from './workers-ai.ts';
-
-// --- JWT verification ---
-
-const encoder = new TextEncoder();
-const decoder = new TextDecoder();
-
-let cachedVerifyKey: CryptoKey | undefined;
-let cachedKeySecret: string | undefined;
-
-async function getVerifyKey(secret: string): Promise<CryptoKey> {
-  if (cachedVerifyKey && cachedKeySecret === secret) {
-    return cachedVerifyKey;
-  }
-  cachedVerifyKey = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['verify'],
-  );
-  cachedKeySecret = secret;
-  return cachedVerifyKey;
-}
-
-function base64urlDecode(str: string): Uint8Array<ArrayBuffer> {
-  const padded = str.replaceAll('-', '+').replaceAll('_', '/');
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (context) => context.charCodeAt(0));
-}
-
-async function verifyJwt(token: string, secret: string): Promise<JwtPayload | null> {
-  const parts = token.split('.');
-  if (parts.length !== 3) {
-    return null;
-  }
-
-  const [header, body, signature] = parts;
-
-  try {
-    const key = await getVerifyKey(secret);
-    const sigBytes = base64urlDecode(signature);
-    const valid = await crypto.subtle.verify(
-      'HMAC',
-      key,
-      sigBytes,
-      encoder.encode(`${header}.${body}`),
-    );
-    if (!valid) {
-      return null;
-    }
-
-    const payload: unknown = JSON.parse(decoder.decode(base64urlDecode(body)));
-    const now = Math.floor(Date.now() / 1000);
-    if (
-      !isRecord(payload) ||
-      typeof payload.sub !== 'string' ||
-      typeof payload.exp !== 'number' ||
-      !Number.isFinite(payload.exp) ||
-      payload.exp <= now ||
-      (payload.aud !== 'api' && payload.aud !== 'prerender') ||
-      (payload.project !== undefined && typeof payload.project !== 'string') ||
-      (payload.build !== undefined && typeof payload.build !== 'string') ||
-      (payload.credential !== undefined && typeof payload.credential !== 'string')
-    ) {
-      return null;
-    }
-    const { sub, exp, aud, project, build, credential } = payload;
-    return { sub, exp, aud, project, build, credential };
-  } catch {
-    return null;
-  }
-}

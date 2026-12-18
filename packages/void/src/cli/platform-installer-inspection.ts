@@ -300,6 +300,8 @@ export async function readActivePlatformWorkerSnapshot(
 ): Promise<{
   contentHash?: string;
   migrationTag: string | null;
+  /** Secret values are write-only, so their names are all a version shows of them. */
+  secretNames: ReadonlyArray<string>;
   triggerConfig: CloudflareTriggerConfig;
   versionId: string;
 }> {
@@ -374,6 +376,12 @@ export async function readPlatformWorkerVersionSnapshot(
       `platform: Active Worker version ${versionId} for ${workerName} does not belong to this installation.`,
     );
   }
+  const secretNames = (bindings as Array<{ name?: unknown; type?: unknown }>).flatMap((binding) =>
+    typeof binding?.name === 'string' &&
+    (binding.type === 'secret_text' || binding.type === 'secret_key')
+      ? [binding.name]
+      : [],
+  );
   await validateCurrentVersion?.();
   const resolved = await resolveCloudflareVersionMessage(
     cloudflareVersionAnnotation(value),
@@ -390,6 +398,7 @@ export async function readPlatformWorkerVersionSnapshot(
   if (metadata?.schema !== 2 && unrecordedTriggerConfig) {
     return {
       migrationTag: readCloudflareVersionMigrationTag(value),
+      secretNames,
       triggerConfig: unrecordedTriggerConfig,
       versionId,
     };
@@ -403,6 +412,7 @@ export async function readPlatformWorkerVersionSnapshot(
   return {
     ...(metadata.contentHash ? { contentHash: metadata.contentHash } : {}),
     migrationTag,
+    secretNames,
     triggerConfig: metadata.triggerConfig,
     versionId,
   };

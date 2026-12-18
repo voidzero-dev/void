@@ -18,7 +18,7 @@ export async function deployWorkers(env: 'production' | 'staging', execute = run
   const prefix = env === 'production' ? 'deploy:' : 'deploy:staging:';
   // A failed sibling must not interrupt a Worker upload already in progress.
   const results = await Promise.allSettled(
-    ['proxy', 'email-gateway', 'tail'].map((worker) => execute(prefix + worker)),
+    ['email-gateway', 'tail'].map((worker) => execute(prefix + worker)),
   );
   for (const result of results) {
     if (result.status === 'rejected') {
@@ -27,6 +27,8 @@ export async function deployWorkers(env: 'production' | 'staging', execute = run
   }
   await execute(prefix + 'dispatch');
   await execute(prefix + 'api');
+  // The proxy needs the API's /internal/authorize-proxy route before it can serve requests.
+  await execute(prefix + 'proxy');
   await execute(prefix + 'dashboard');
 }
 

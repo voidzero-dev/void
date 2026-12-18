@@ -15,7 +15,7 @@ Keep one password-manager entry for this platform. Paste the saved values into t
 | Login provider client ID and secret    | You, or Void for Access login    | Signs people in to the platform.                                                         |
 | R2 Access Key ID and Secret Access Key | You, in Cloudflare               | Lets the platform sign upload links so `void deploy` sends static files straight to R2.  |
 | Access setup and app-access tokens     | You, in Cloudflare               | Only with Cloudflare Access: create and manage Access applications.                      |
-| JWT signing key                        | Void, on interactive installs    | Signs platform login tokens.                                                             |
+| JWT signing key                        | Void, on interactive installs    | The installation root key. Each signed value uses a key derived from it.                 |
 | Project encryption key                 | Void, on interactive installs    | Encrypts app secrets stored by your platform.                                            |
 | Email signing key                      | Void, when email is enabled      | Signs confirmation links and email requests.                                             |
 
@@ -131,7 +131,7 @@ If you create the token with the Cloudflare API instead, the Access Key ID is th
 
 ## Signing and Encryption Keys {#signing-and-encryption-keys}
 
-The **JWT signing key** signs platform login tokens. The **Project encryption key** encrypts app secrets stored by your platform. An interactive install generates both and keeps them in this machine's encrypted recovery data. Lifecycle commands on this machine read them from there.
+The **JWT signing key** is the installation root key. Nothing signs with it directly. Each kind of signed value, such as a security page link, uses its own key derived from the root, and the proxy Worker gets only its derived keys in `PLATFORM_PROXY_KEY`. Login and project tokens aren't signed at all; see [Token format](/guide/platform/administration/access#token-format). The **Project encryption key** encrypts app secrets stored by your platform. An interactive install generates both and keeps them in this machine's encrypted recovery data. Lifecycle commands on this machine read them from there.
 
 To keep your own copy, for example to repair the platform from CI or another machine, create both keys before installing and set `VOID_PLATFORM_JWT_SECRET` and `VOID_PLATFORM_PROJECT_SECRET_KEY`. Non-interactive installs must set both. Generate a separate key for each by running this command twice:
 

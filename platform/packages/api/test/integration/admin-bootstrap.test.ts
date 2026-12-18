@@ -9,7 +9,6 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { verifyJwt } from '../../src/auth/jwt.ts';
 import { app } from '../../src/index.ts';
 import { oauthAccounts, projects, users } from '../../src/schema.ts';
 import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
@@ -96,16 +95,23 @@ describe('first administrator dashboard login', () => {
     expect(await env.db.select().from(projects)).toHaveLength(0);
     const cookie = response.headers
       .getSetCookie()
-      .find((value) => value.startsWith('admin_token='))!;
+      .find((value) => value.startsWith('__Host-admin_token='))!;
     expect(cookie).toContain('HttpOnly');
     expect(cookie).toContain('Secure');
     expect(cookie).toContain('SameSite=Lax');
-    const token = cookie.split(';', 1)[0].slice('admin_token='.length);
-    expect(await verifyJwt(token, env.JWT_SECRET, 'admin')).toMatchObject({
-      sub: owner.id,
-      aud: 'admin',
-    });
-    expect(await verifyJwt(token, env.JWT_SECRET, 'api')).toBeNull();
+    const token = cookie.split(';', 1)[0].slice('__Host-admin_token='.length);
+    expect(token).toMatch(/^void_s_/);
+    // The administrator session cannot be used as an application bearer.
+    expect(
+      (
+        await app.fetch(
+          new Request('https://platform.example/me', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          env,
+        )
+      ).status,
+    ).toBe(401);
     const dashboard = await app.fetch(
       new Request('https://platform.example/admin/', {
         headers: { Cookie: cookie.split(';', 1)[0] },
@@ -152,7 +158,7 @@ describe('first administrator dashboard login', () => {
       expect(response.headers.get('Set-Cookie')).not.toContain('admin_token=');
       const html = await response.text();
       expect(html).toContain('Sign in with an administrator account for this platform.');
-      expect(html).toContain('href="/admin/logout"');
+      expect(html).toContain('action="/admin/logout"');
       expect(await env.db.select().from(users)).toHaveLength(0);
       expect(await env.db.select().from(oauthAccounts)).toHaveLength(0);
     },
@@ -234,7 +240,7 @@ describe('first administrator dashboard login', () => {
     const html = await response.text();
     expect(html).toContain('Administrator access suspended');
     expect(html).toContain('Contact another platform administrator to restore access.');
-    expect(html).toContain('href="/admin/logout"');
+    expect(html).toContain('action="/admin/logout"');
     expect(html).not.toContain('private review details');
   });
 

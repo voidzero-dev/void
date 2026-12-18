@@ -1,6 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vite-plus/test';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
+import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
 import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import { app, FAST_CRON, scheduled } from '../../src/index.ts';
 import { transferOperatorProjectOwner } from '../../src/operator/tenant-service.ts';
@@ -13,6 +14,7 @@ import {
   domains,
   projectAiLogging,
   projectCleanupJobs,
+  projectCredentials,
   projects,
 } from '../../src/schema.ts';
 import {
@@ -22,6 +24,7 @@ import {
   clearTables,
   createTestUser,
   createTestProject,
+  createTestCiCredential,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -711,6 +714,41 @@ describe('scheduled()', () => {
       userId: newOwner.id,
       projectSlugs: { [project.id]: project.slug },
     });
+  });
+});
+
+describe('scheduled() project credential purge', () => {
+  it('deletes expired machine credentials and keeps CI tokens and live ones', async () => {
+    const user = await createTestUser(env.db, 'purge-owner');
+    const project = await createTestProject(env.db, user.id, 'purge-project');
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 3_600_000);
+    const expiredCi = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      expiresAt: past,
+    });
+    const liveCi = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      expiresAt: future,
+    });
+    const prerender = (expiresAt: Date) =>
+      issueProjectCredential(env.db, {
+        projectId: project.id,
+        issuedBy: user.id,
+        binding: { kind: 'prerender', parentCredentialId: liveCi.credential.id },
+        expiresAt,
+      });
+    await prerender(past);
+    const livePrerender = await prerender(future);
+
+    await scheduled(mockController, makeBindings(env), mockCtx);
+
+    const remaining = await env.db.select({ id: projectCredentials.id }).from(projectCredentials);
+    expect(remaining.map(({ id }) => id).sort()).toEqual(
+      [expiredCi.credential.id, liveCi.credential.id, livePrerender.credential.id].sort(),
+    );
   });
 });
 

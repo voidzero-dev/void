@@ -55,7 +55,8 @@
   // src/email-router.ts; mirrored to deployed user workers as the
   // __VOID_EMAIL_DOMAIN binding. Never defaulted in code.
   "vars": { "EMAIL_SENDER_DOMAIN": "mail.void.cloud" },
-  // Encrypted Worker secrets: JWT_SECRET, EMAIL_SIGNING_SECRET, CF_ACCOUNT_ID, CF_API_TOKEN
+  // Encrypted Worker secrets: PLATFORM_PROXY_KEY, EMAIL_SIGNING_SECRET, CF_ACCOUNT_ID, CF_API_TOKEN.
+  // Existing hosted proxies can still derive PLATFORM_PROXY_KEY from their JWT_SECRET binding.
   "observability": {
     "logs": {
       "enabled": true,

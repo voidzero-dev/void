@@ -100,13 +100,7 @@ r2.post('/get', async (context) => {
   // Fallback: CF REST API
   let bucket: string;
   try {
-    bucket = await resolveResource(
-      context.env.API,
-      context.env.JWT_SECRET,
-      projectId,
-      'r2',
-      binding,
-    );
+    bucket = await resolveResource(context.env, projectId, 'r2', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
@@ -175,13 +169,7 @@ r2.on('POST', ['/put', '/put-conditional'], async (context) => {
   // Fallback: CF REST API
   let bucket: string;
   try {
-    bucket = await resolveResource(
-      context.env.API,
-      context.env.JWT_SECRET,
-      projectId,
-      'r2',
-      binding,
-    );
+    bucket = await resolveResource(context.env, projectId, 'r2', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
@@ -241,13 +229,7 @@ r2.post('/delete', async (context) => {
   // Fallback: CF REST API
   let bucket: string;
   try {
-    bucket = await resolveResource(
-      context.env.API,
-      context.env.JWT_SECRET,
-      projectId,
-      'r2',
-      binding,
-    );
+    bucket = await resolveResource(context.env, projectId, 'r2', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
@@ -295,13 +277,7 @@ r2.post('/list', async (context) => {
   // Fallback: CF REST API
   let bucket: string;
   try {
-    bucket = await resolveResource(
-      context.env.API,
-      context.env.JWT_SECRET,
-      projectId,
-      'r2',
-      binding,
-    );
+    bucket = await resolveResource(context.env, projectId, 'r2', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
@@ -370,13 +346,7 @@ r2.post('/head', async (context) => {
   // Fallback: CF REST API
   let bucket: string;
   try {
-    bucket = await resolveResource(
-      context.env.API,
-      context.env.JWT_SECRET,
-      projectId,
-      'r2',
-      binding,
-    );
+    bucket = await resolveResource(context.env, projectId, 'r2', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }

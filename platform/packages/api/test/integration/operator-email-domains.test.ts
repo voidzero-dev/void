@@ -163,7 +163,7 @@ describe('operator email domain management', () => {
     expect(refused.status).toBe(409);
     expect(await refused.json()).toMatchObject({
       message:
-        'mail.example.com already has MX records; use an unused domain apex or a platform shared email address',
+        'mail.example.com already has MX records; use an unused domain apex or a platform shared email address.',
     });
     expect(stub.calls.every((call) => call.method === 'GET')).toBe(true);
     expect(await env.db.select().from(emailDomainRoutes)).toHaveLength(0);

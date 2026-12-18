@@ -14,7 +14,6 @@ import {
 } from 'vite-plus/test';
 import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
-import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../../src/concurrency.ts';
 import {
   cancelDeployment,
@@ -51,7 +50,7 @@ import {
   deploymentOperations,
   deployments,
   projects,
-  projectDeployCredentials,
+  projectCredentials,
   projectMembers,
   users,
   platformAuthSettings,
@@ -69,9 +68,11 @@ import { ZeroTrustUnavailableError } from '../../src/zero-trust/errors.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as zeroTrustRouting from '../../src/zero-trust/routing.ts';
 import {
-  createTestBuild,
-  clearTables,
   cfSuccess,
+  clearTables,
+  createTestBuild,
+  createTestBuildCredential,
+  createTestCiCredential,
   createTestDeployment,
   createTestProject,
   createTestUser,
@@ -451,7 +452,10 @@ describe('durable deployment admission and observation', () => {
         queuedEnv,
       );
       expect(rollback.status).toBe(409);
-      expect(await rollback.json()).toMatchObject({ error: `deploy in progress: ${id}` });
+      expect(await rollback.json()).toMatchObject({
+        error: 'deployment_in_progress',
+        deployment: id,
+      });
       const deleted = await app.fetch(
         new Request(`https://api.test/projects/${project.id}`, {
           method: 'DELETE',
@@ -461,7 +465,8 @@ describe('durable deployment admission and observation', () => {
       );
       expect(deleted.status).toBe(409);
       expect(await deleted.json()).toMatchObject({
-        error: expect.stringMatching(/deploy|deployment/i),
+        error: 'project_operation_in_progress',
+        message: expect.stringMatching(/deploy/i),
       });
       expect(await env.db.select().from(projects).where(eq(projects.id, project.id))).toEqual(
         previousProject,
@@ -1343,26 +1348,21 @@ describe('durable execution claim and revocation', () => {
 
   it('rejects a queued deployment after its durable project credential is revoked', async () => {
     const credentialId = 'credential_queued';
-    const expiresAt = new Date(Date.now() + 60 * 60_000);
-    await env.db.insert(projectDeployCredentials).values({
-      id: credentialId,
-      project_id: project.id,
-      issued_by: user.id,
+    const { token: jwt } = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
       name: 'queued test',
-      expires_at: expiresAt.toISOString(),
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      id: credentialId,
     });
-    const jwt = await signProjectCredentialToken(
-      { credentialId, projectId: project.id, userId: user.id, login: user.login, expiresAt },
-      env.JWT_SECRET,
-    );
     const id = await admit(crypto.randomUUID(), jwt);
     expect((await getEvents(id, 0, jwt)).status).toBe(200);
     const otherOwnedProject = await createTestProject(env.db, user.id);
     expect((await getEvents(id, 0, jwt, otherOwnedProject.id)).status).toBe(403);
     await env.db
-      .update(projectDeployCredentials)
+      .update(projectCredentials)
       .set({ revoked_at: new Date().toISOString() })
-      .where(eq(projectDeployCredentials.id, credentialId));
+      .where(eq(projectCredentials.id, credentialId));
     const message = await run(id);
     expect(message.ack).toHaveBeenCalledOnce();
     expect(message.retry).not.toHaveBeenCalled();
@@ -1382,10 +1382,11 @@ describe('durable execution claim and revocation', () => {
       userId: user.id,
       status: 'deploying',
     });
-    const jwt = await signDeployToken(
-      { projectId: project.id, userId: user.id, login: user.login, buildId: build.id },
-      env.JWT_SECRET,
-    );
+    const jwt = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      buildId: build.id,
+    });
     const id = await admit(crypto.randomUUID(), jwt);
     expect(await getDeploymentOperation(env.db, id)).toMatchObject({ build_id: build.id });
     expect((await getEvents(id, 0, jwt)).status).toBe(200);
@@ -1565,7 +1566,8 @@ describe('durable execution of directly uploaded Worker modules', () => {
     );
     expect(other.status).toBe(409);
     expect(await other.json()).toEqual({
-      error: 'this Worker upload belongs to another deployment; run the deploy again',
+      error: 'worker_upload_claimed',
+      message: 'This Worker upload belongs to another deployment. Run the deploy again.',
     });
     expect(await keys(prefix)).toContain(`${prefix}0`);
     expect(await env.db.select().from(deploymentOperations)).toHaveLength(1);

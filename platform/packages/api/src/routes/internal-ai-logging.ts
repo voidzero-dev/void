@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import { readPublishedAiLogging } from '../ai-logging.ts';
+import { apiError } from '../api-error.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProxyInternalAuth } from '../internal-proxy-auth.ts';
 
@@ -26,14 +27,24 @@ app.get('/:projectId', async (context) => {
       reason: 'kv_error',
       error: error instanceof Error ? error.name : 'unknown',
     });
-    return context.json({ error: 'ai_logging_policy_unavailable' }, 503);
+    return apiError(
+      context,
+      503,
+      'ai_logging_policy_unavailable',
+      'The AI logging setting could not be read. Retry shortly.',
+    );
   }
   if (mode === undefined) {
     console.error('[ai-logging] logging setting unavailable', {
       projectId,
       reason: 'invalid_value',
     });
-    return context.json({ error: 'ai_logging_policy_invalid' }, 503);
+    return apiError(
+      context,
+      503,
+      'ai_logging_policy_invalid',
+      'The published AI logging setting is invalid.',
+    );
   }
   return context.json({ mode });
 });

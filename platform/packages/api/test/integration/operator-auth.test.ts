@@ -1,14 +1,16 @@
 import { PLATFORM_SANDBOX_DRAIN_KEY } from '@void/platform';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from 'vite-plus/test';
-import { signJwt, verifyJwt } from '../../src/auth/jwt.ts';
 import { app } from '../../src/index.ts';
-import { operatorEvents, operatorSessions, users } from '../../src/schema.ts';
+import { operatorEvents, platformHumanSessions, users } from '../../src/schema.ts';
 import {
   clearTables,
   createOperatorToken,
+  createTestCiCredential,
+  createTestProject,
   createTestUser,
   setupEnv,
+  signLegacyTestJwt,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -41,24 +43,23 @@ function request(path: string, token?: string, body?: unknown, origin = 'http://
 }
 
 describe('operator authentication', () => {
-  test('explicit elevation issues a short-lived origin-bound session separate from application auth', async () => {
+  test('explicit elevation issues a short-lived child session separate from application auth', async () => {
     const admin = await createTestUser(env.db, 'operator', 'github', undefined, 'free', 'admin');
     const res = await request('/session', admin.jwt, {});
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('no-store');
     const body = await res.json<{ token: string; expiresAt: string; user: { id: string } }>();
-    const payload = await verifyJwt(body.token, env.JWT_SECRET, 'operator');
-    expect(payload).toMatchObject({
-      sub: admin.id,
-      aud: 'operator',
-      operatorOrigin: 'http://localhost',
-    });
-    expect(payload!.exp - payload!.iat).toBe(3600);
+    expect(body.token).toMatch(/^void_s_/);
+    const [row] = await env.db
+      .select()
+      .from(platformHumanSessions)
+      .where(eq(platformHumanSessions.audience, 'operator'));
+    expect(row).toMatchObject({ user_id: admin.id, parent_id: expect.any(String) });
+    expect(
+      Date.parse(row?.expires_at ?? '') - Date.parse(row?.created_at ?? ''),
+    ).toBeLessThanOrEqual(3_601_000);
     expect(body.user.id).toBe(admin.id);
     expect((await request('/session', body.token)).status).toBe(200);
-    expect(
-      (await request('/session', body.token, undefined, 'https://other.example.com')).status,
-    ).toBe(401);
     expect(
       (
         await app.fetch(
@@ -134,7 +135,8 @@ describe('operator authentication', () => {
 
     const login = await app.fetch(
       new Request(
-        'http://localhost/auth/login?redirect=http%3A%2F%2Flocalhost%3A8787%2Fcallback&provider=github',
+        // CLI logins carry a PKCE challenge.
+        'http://localhost/auth/login?redirect=http%3A%2F%2Flocalhost%3A8787%2Fcallback%3Fstate%3Dcli-state&provider=github&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM&code_challenge_method=S256',
       ),
       maintenanceEnv,
     );
@@ -218,10 +220,11 @@ describe('operator authentication', () => {
     const user = await createTestUser(env.db);
     const admin = await createTestUser(env.db, 'admin', 'github', undefined, 'free', 'admin');
     expect((await request('/session', user.jwt, {})).status).toBe(403);
-    const deploy = await signJwt(
-      { sub: admin.id, login: admin.login, aud: 'deploy', project: 'project' },
-      env.JWT_SECRET,
-    );
+    const project = await createTestProject(env.db, admin.id, 'operator-scoped');
+    const { token: deploy } = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: admin.id,
+    });
     for (const token of [admin.jwt, admin.adminJwt, deploy]) {
       expect((await request('/session', token)).status).toBe(401);
     }
@@ -243,7 +246,8 @@ describe('operator authentication', () => {
     const token = await createOperatorToken(env.db, admin);
     expect((await request('/session', token)).status).toBe(200);
     await env.db.update(users).set({ role: 'user' }).where(eq(users.id, admin.id));
-    expect((await request('/session', token)).status).toBe(403);
+    // An operator session is valid only while its user is an administrator.
+    expect((await request('/session', token)).status).toBe(401);
     await env.db
       .update(users)
       .set({ role: 'admin', suspended_reason: 'admin' })
@@ -257,19 +261,20 @@ describe('operator authentication', () => {
 
   test('rejects expired, absent and forged sessions even with a signed operator JWT', async () => {
     const admin = await createTestUser(env.db, 'admin', 'github', undefined, 'free', 'admin');
-    const absent = await signJwt(
-      {
-        sub: admin.id,
-        login: admin.login,
-        aud: 'operator',
-        jti: 'missing',
-        operatorOrigin: 'http://localhost',
-      },
-      env.JWT_SECRET,
-    );
+    // A signed operator token from the previous release names no session row.
+    const absent = await signLegacyTestJwt({
+      sub: admin.id,
+      login: admin.login,
+      aud: 'operator',
+      jti: 'missing',
+      operatorOrigin: 'http://localhost',
+    });
     expect((await request('/session', absent)).status).toBe(401);
     const token = await createOperatorToken(env.db, admin);
-    await env.db.update(operatorSessions).set({ expires_at: new Date(0).toISOString() });
+    await env.db
+      .update(platformHumanSessions)
+      .set({ expires_at: new Date(0).toISOString() })
+      .where(eq(platformHumanSessions.audience, 'operator'));
     expect((await request('/session', token)).status).toBe(401);
     expect((await request('/session', `${token}forged`)).status).toBe(401);
   });

@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Handler } from 'hono';
+import { apiError } from '../../api-error.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
 import { backfillPlatformQueueTokens, systemHealth } from '../../operator/system-operations.ts';
@@ -15,7 +16,12 @@ adminSystem.get('/status.json', async (context) => {
   try {
     return context.json(await readPlatformStatus(context));
   } catch {
-    return context.json({ error: 'Platform status is temporarily unavailable' }, 503);
+    return apiError(
+      context,
+      503,
+      'platform_status_unavailable',
+      'Platform status is temporarily unavailable.',
+    );
   }
 });
 

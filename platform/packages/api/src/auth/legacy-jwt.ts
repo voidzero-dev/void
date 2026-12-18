@@ -1,0 +1,136 @@
+/**
+ * Signed bearers issued before opaque tokens, accepted until they expire.
+ *
+ * Remove this file on or after 2027-03-17: session bearers lasted at most 30 days and CI credentials
+ * at most 90 days from the release that stopped minting them (2026-12-17). Nothing mints these any
+ * more. A bearer passes only if its signature, audience and expiry hold and its database row is still
+ * live; `authenticateBearer` does the row checks, exactly as for opaque bearers.
+ */
+import { PlatformKey } from '@void/platform/platform-key';
+import { decodeBase64Url } from '../base64url.ts';
+
+/** What an old bearer names: a session row, or a CI credential row. */
+export type LegacyBearerClaim =
+  | Readonly<{
+      kind: 'session';
+      sub: string;
+      aud: 'api' | 'admin';
+      sid: string;
+      adminSessionGeneration: string | null;
+    }>
+  | Readonly<{ kind: 'credential'; sub: string; project: string; credential: string }>;
+
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const verifyKeys = new Map<string, Promise<CryptoKey>>();
+
+function rootVerifyKey(root: string): Promise<CryptoKey> {
+  let key = verifyKeys.get(root);
+  if (!key) {
+    key = crypto.subtle.importKey(
+      'raw',
+      encoder.encode(root),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify'],
+    );
+    verifyKeys.set(root, key);
+  }
+  return key;
+}
+
+/**
+ * The claims earlier releases signed. Every audience set a different subset, so all are optional;
+ * the signature has already shown the root key produced them.
+ */
+type LegacyJwtClaims = Readonly<{
+  sub?: string;
+  exp?: number;
+  aud?: string;
+  sid?: string;
+  adminSessionGeneration?: string;
+  project?: string;
+  credential?: string;
+}>;
+
+/**
+ * The row an unexpired HS256 bearer names, or `null`. Requires `exp`, unlike the verifier it
+ * replaces, and only the shapes that have a revocable row: a session with `sid`, or a CI
+ * credential with `credential`. Sign-ins without a session id are refused.
+ */
+export async function readLegacyBearer(
+  token: string,
+  root: string,
+): Promise<LegacyBearerClaim | null> {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !root) {
+    return null;
+  }
+  const [header, body, signature] = parts as [string, string, string];
+  const headerBytes = decodeBase64Url(header);
+  const bodyBytes = decodeBase64Url(body);
+  const signatureBytes = decodeBase64Url(signature);
+  if (!headerBytes || !bodyBytes || signatureBytes?.byteLength !== 32) {
+    return null;
+  }
+  if (
+    !(await crypto.subtle.verify(
+      'HMAC',
+      await rootVerifyKey(root),
+      signatureBytes,
+      encoder.encode(`${header}.${body}`),
+    ))
+  ) {
+    return null;
+  }
+  // Signed by the root key, so typed here rather than checked field by field.
+  let alg: string | undefined;
+  let claims: LegacyJwtClaims;
+  try {
+    ({ alg } = JSON.parse(decoder.decode(headerBytes)) as { alg?: string });
+    claims = JSON.parse(decoder.decode(bodyBytes)) as LegacyJwtClaims;
+  } catch {
+    return null;
+  }
+  const { sub, exp, sid, project, credential } = claims;
+  if (alg !== 'HS256' || !sub || !exp || exp <= Date.now() / 1000) {
+    return null;
+  }
+  if ((claims.aud === 'api' || claims.aud === 'admin') && sid) {
+    return {
+      kind: 'session',
+      sub,
+      aud: claims.aud,
+      sid,
+      adminSessionGeneration: claims.adminSessionGeneration || null,
+    };
+  }
+  if (claims.aud === 'deploy' && project && credential) {
+    return { kind: 'credential', sub, project, credential };
+  }
+  return null;
+}
+
+/**
+ * Check a signature that the installer CLI makes over `message`. CLIs from before derived keys sign
+ * with the raw root, so both are accepted for one release while installer and runtime versions can
+ * differ; remove the raw branch with the rest of this file.
+ */
+export async function verifyInstallerSignature(
+  root: string,
+  purpose: 'auth-recovery' | 'protection-authority',
+  message: string,
+  signature: string,
+): Promise<boolean> {
+  if (!root) {
+    return false;
+  }
+  if (await PlatformKey.verify(root, purpose, message, signature)) {
+    return true;
+  }
+  const bytes = decodeBase64Url(signature);
+  if (bytes?.byteLength !== 32) {
+    return false;
+  }
+  return crypto.subtle.verify('HMAC', await rootVerifyKey(root), bytes, encoder.encode(message));
+}

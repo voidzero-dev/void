@@ -14,15 +14,17 @@ describe('hosted deploy order', () => {
       events.push('done ' + worker);
     });
 
-    expect(events.slice(0, 3).sort()).toEqual(['email-gateway', 'proxy', 'tail']);
+    expect(events.slice(0, 2).sort()).toEqual(['email-gateway', 'tail']);
     // Dispatch sends logs to tail. The new API can serve confirmation forms
     // only once the gateway can relay them, and the dashboard uses the API.
-    expect(events.slice(3, 6).sort()).toEqual(['done email-gateway', 'done proxy', 'done tail']);
-    expect(events.slice(6)).toEqual([
+    expect(events.slice(2, 4).sort()).toEqual(['done email-gateway', 'done tail']);
+    expect(events.slice(4)).toEqual([
       'dispatch',
       'done dispatch',
       'api',
       'done api',
+      'proxy',
+      'done proxy',
       'dashboard',
       'done dashboard',
     ]);
@@ -38,10 +40,10 @@ describe('hosted deploy order', () => {
       done.push(task);
     });
     await expect(result).rejects.toThrow('gateway failed');
-    expect(done.sort()).toEqual(['deploy:proxy', 'deploy:tail']);
+    expect(done.sort()).toEqual(['deploy:tail']);
   });
 
-  it.each(['dispatch', 'api'])('stops on %s failure', async (worker) => {
+  it.each(['dispatch', 'api', 'proxy'])('stops on %s failure', async (worker) => {
     const tasks: Array<string> = [];
     await expect(
       deployWorkers('staging', async (task) => {

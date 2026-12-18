@@ -231,6 +231,7 @@ export type InstallerClient = Pick<
   | 'createZone'
   | 'deleteKvBulk'
   | 'deleteKvValue'
+  | 'getKvValue'
   | 'hasWorkerDurableObjectBinding'
   | 'getWorkerPlainTextBindings'
   | 'listKvKeys'

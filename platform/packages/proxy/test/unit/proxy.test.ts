@@ -1,17 +1,23 @@
-import { isRecord } from '@void/deploy-core';
 import { PLATFORM_DISABLED_KEY } from '@void/platform';
 import { signEmailReceipt } from '@void/platform/email-protocol';
-import { deriveAiUsageTag, deriveProxyToken } from '@voidcloud/api/proxy-token';
+import { ProxyKeyring } from '@void/platform/platform-key';
+import {
+  deriveAiUsageTag,
+  deriveProxyToken,
+  verifyProxyAuthorization,
+} from '@voidcloud/api/proxy-token';
+import type { ProxyAuthorizationRequest } from '@voidcloud/api/proxy-token';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite-plus/test';
 import worker from '../../src/index.ts';
 import { clearProxyTokenStateCache } from '../../src/proxy-token.ts';
 import { readRequestJson } from '../../src/request-body.ts';
 import { clearResolveCache } from '../../src/resolve.ts';
 
-const JWT_SECRET = 'test-secret-key';
+// The proxy holds only the serialized keyring; the root stays with the API.
+const ROOT = 'test-secret-key';
+const KEYRING = ProxyKeyring.fromRoot(ROOT);
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 const EMAIL_SIGNING_SECRET = 'test-email-signing-key-independent';
-
-// --- JWT helper (mirrors the worker's HMAC-SHA256 signing) ---
 
 function base64urlEncode(data: Uint8Array): string {
   let binary = '';
@@ -21,46 +27,8 @@ function base64urlEncode(data: Uint8Array): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-async function signJwt(
-  payload: {
-    sub: string;
-    login: string;
-    aud?: string;
-    exp?: number;
-    project?: string;
-    build?: string;
-    credential?: string;
-  },
-  secret: string,
-): Promise<string> {
-  const encoder = new TextEncoder();
-  const header = base64urlEncode(encoder.encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })));
-  const body = base64urlEncode(
-    encoder.encode(
-      JSON.stringify({
-        ...payload,
-        aud: payload.aud ?? 'api',
-        iat: Math.floor(Date.now() / 1000),
-        exp: payload.exp ?? Math.floor(Date.now() / 1000) + 3600,
-      }),
-    ),
-  );
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sig = new Uint8Array(
-    await crypto.subtle.sign('HMAC', key, encoder.encode(`${header}.${body}`)),
-  );
-  return `${header}.${body}.${base64urlEncode(sig)}`;
-}
-
-// --- HMAC helper (mirrors the worker's project token signing) ---
-
-async function signAiToken(projectId: string, secret: string): Promise<string> {
+/** A generation-0 token: HMAC under the root key, which only the API can check. */
+async function signGenerationZeroToken(projectId: string, secret = ROOT): Promise<string> {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey(
     'raw',
@@ -71,6 +39,10 @@ async function signAiToken(projectId: string, secret: string): Promise<string> {
   );
   const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(projectId)));
   return base64urlEncode(sig);
+}
+
+function bearerToken(prefix: 'void_s_' | 'void_p_', fill: string): string {
+  return `${prefix}${fill.repeat(43).slice(0, 43)}`;
 }
 
 // --- Mock env factory ---
@@ -90,48 +62,105 @@ function createMockKv(data: Record<string, string> = {}) {
   };
 }
 
-/**
- * User-to-project deploy-access map used by the mock API. The endpoint retains
- * its legacy verify-owner URL while the API now resolves roles dynamically.
- */
+/** User-to-project deploy-access map the mock authorization route checks. */
 const DEFAULT_OWNERSHIP: Record<string, Array<string>> = {
   user_1: ['proj_000000000001', 'proj_000000000042', 'proj_000000000099', 'proj_000000000000'],
 };
 
+const SESSION_TOKEN = bearerToken('void_s_', 'A');
+const COLLABORATOR_TOKEN = bearerToken('void_s_', 'C');
+const PRERENDER_TOKEN = bearerToken('void_p_', 'P');
+
+/** What the mock API knows about each bearer. A credential may carry its refusal. */
+type MockPrincipals = Readonly<{
+  sessions: Record<string, string>;
+  credentials: Record<string, Readonly<{ projectId: string; refusal?: string }>>;
+  generationZero: ReadonlySet<string>;
+}>;
+
+const DEFAULT_PRINCIPALS: MockPrincipals = {
+  sessions: { [SESSION_TOKEN]: 'user_1', [COLLABORATOR_TOKEN]: 'user_2' },
+  credentials: { [PRERENDER_TOKEN]: { projectId: 'proj_000000000001' } },
+  generationZero: new Set(),
+};
+
+function refusal(error: string, status: 401 | 403 | 503 = 403) {
+  return Response.json({ error, message: `${error} message` }, { status });
+}
+
+/**
+ * The API's `/internal/authorize-proxy` contract: checks the proxy's signature
+ * over the body, then answers from `principals` and `ownership`.
+ */
+async function authorizeResponse(
+  init: RequestInit | undefined,
+  ownership: Record<string, Array<string>> = DEFAULT_OWNERSHIP,
+  principals: MockPrincipals = DEFAULT_PRINCIPALS,
+): Promise<Response> {
+  const body = String(init?.body);
+  const mac = new Headers(init?.headers).get('x-void-proxy-internal') ?? '';
+  if (!(await verifyProxyAuthorization(KEYRING, body, mac))) {
+    return refusal('invalid_internal_auth');
+  }
+  const request = JSON.parse(body) as ProxyAuthorizationRequest;
+  if (request.kind === 'generation-zero-token') {
+    return principals.generationZero.has(`${request.projectId}:${request.token}`)
+      ? Response.json({ principal: 'tenant' })
+      : refusal('invalid_token', 401);
+  }
+  const userId = principals.sessions[request.bearer];
+  if (userId) {
+    if (request.projectId && !(ownership[userId] ?? []).includes(request.projectId)) {
+      return refusal('forbidden');
+    }
+    return Response.json({ principal: 'session' });
+  }
+  const credential = principals.credentials[request.bearer];
+  if (credential) {
+    if (credential.refusal) {
+      return refusal(credential.refusal);
+    }
+    return Response.json({ principal: 'credential', projectId: credential.projectId });
+  }
+  return refusal('invalid_token', 401);
+}
+
+function isAuthorizeCall(input: string | Request): boolean {
+  return String(typeof input === 'string' ? input : input.url).endsWith(
+    '/internal/authorize-proxy',
+  );
+}
+
 type ApiFetchHandler = (input: string | Request, init?: RequestInit) => Promise<Response>;
 
+/**
+ * A mock API service binding. Authorization calls go to `authorizeResponse`;
+ * everything else to `handler`.
+ */
 function createMockApi(
   handler?: ApiFetchHandler,
   ownership: Record<string, Array<string>> = DEFAULT_OWNERSHIP,
+  principals: MockPrincipals = DEFAULT_PRINCIPALS,
 ) {
-  // Fetcher.fetch() is called as (url: string, init: RequestInit), not (Request).
-  const defaultHandler = async (input: string | Request, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input.url;
-    const body = init?.body ?? (input instanceof Request ? await input.text() : undefined);
-
-    // Handle live project deploy-access requests.
-    if (url.includes('/internal/verify-owner/')) {
-      const projectId = url.split('/').pop()!;
-      const parsed = typeof body === 'string' ? JSON.parse(body) : {};
-      const userProjects = ownership[parsed.userId] ?? [];
-      if (userProjects.includes(projectId)) {
-        return new Response(JSON.stringify({ ok: true }), {
-          headers: { 'content-type': 'application/json' },
-        });
+  return {
+    fetch: vi.fn(async (input: string | Request, init?: RequestInit) => {
+      if (isAuthorizeCall(input)) {
+        return authorizeResponse(init, ownership, principals);
       }
-      return new Response(JSON.stringify({ error: 'forbidden' }), {
-        status: 403,
-        headers: { 'content-type': 'application/json' },
-      });
-    }
-
-    // Default: generic success response
-    return new Response(JSON.stringify({ purged: 1 }), {
-      headers: { 'content-type': 'application/json' },
-    });
+      return handler
+        ? handler(input, init)
+        : new Response(JSON.stringify({ purged: 1 }), {
+            headers: { 'content-type': 'application/json' },
+          });
+    }),
   };
+}
 
-  return { fetch: vi.fn(handler ?? defaultHandler) };
+/** The bodies of the authorization checks the proxy sent through `api`, in order. */
+function authorizeChecks(api: ReturnType<typeof createMockApi>): Array<unknown> {
+  return api.fetch.mock.calls
+    .filter(([input]) => isAuthorizeCall(input))
+    .map(([, init]): unknown => JSON.parse(String(init?.body)));
 }
 
 function createEnv(
@@ -150,7 +179,7 @@ function createEnv(
       gateway: vi.fn(() => ({ run: vi.fn(async () => new Response('{}')) })),
       ...aiOverrides,
     },
-    JWT_SECRET,
+    PLATFORM_PROXY_KEY,
     EMAIL_SIGNING_SECRET,
     ROUTING: createMockKv(kvData),
     CF_ACCOUNT_ID: 'test-account-id',
@@ -181,7 +210,7 @@ function post(path: string, body: unknown, headers?: Record<string, string>): Re
 // --- Tests ---
 
 describe('proxy worker', () => {
-  let validToken: string;
+  const validToken = SESSION_TOKEN;
   const aiTokens: Record<string, string> = {};
   const usageTags: Record<string, string> = {};
 
@@ -193,15 +222,14 @@ describe('proxy worker', () => {
   });
 
   beforeAll(async () => {
-    validToken = await signJwt({ sub: 'user_1', login: 'testuser' }, JWT_SECRET);
     for (const pid of [
       'proj_000000000001',
       'proj_000000000042',
       'proj_000000000099',
       'proj_000000000000',
     ]) {
-      aiTokens[pid] = await signAiToken(pid, JWT_SECRET);
-      usageTags[pid] = await deriveAiUsageTag(JWT_SECRET, pid);
+      aiTokens[pid] = await deriveProxyToken(KEYRING, pid, 1);
+      usageTags[pid] = await deriveAiUsageTag(KEYRING, pid);
     }
   });
 
@@ -212,9 +240,6 @@ describe('proxy worker', () => {
       const projectId = 'proj_000000000001';
       const api = createMockApi(async (input, init) => {
         const url = typeof input === 'string' ? input : input.url;
-        if (url.includes('/internal/verify-owner/')) {
-          return new Response(null, { status: 200 });
-        }
         expect(url).toBe(`https://api/internal/resolve-resource/${projectId}`);
         expect(JSON.parse(String(init?.body))).toEqual({ type: 'flagship', binding: 'FLAGS' });
         return Response.json({ cf_id: 'resolved-app' });
@@ -254,25 +279,21 @@ describe('proxy worker', () => {
 
     it('distinguishes first deploy from resolver errors and rechecks prerender access', async () => {
       const projectId = 'proj_000000000042';
-      const prerender = (exp?: number) =>
-        signJwt(
-          { sub: 'user_1', login: 'testuser', aud: 'prerender', project: projectId, exp },
-          JWT_SECRET,
-        );
-      const token = await prerender();
-      let revoked = false;
+      const token = PRERENDER_TOKEN;
+      const credential: { projectId: string; refusal?: string } = { projectId };
       let slot = 204;
-      const api = createMockApi(async (input) => {
-        const url = String(input);
-        expect(url.endsWith('/' + projectId)).toBe(true);
-        if (url.includes('/internal/verify-prerender-build/')) {
-          return new Response(null, { status: revoked ? 403 : 200 });
-        }
-        expect(url).toContain('/internal/resolve-resource/');
-        return slot === 200
-          ? Response.json({ cf_id: 'created-app' })
-          : new Response(null, { status: slot });
-      });
+      const api = createMockApi(
+        async (input) => {
+          const url = String(input);
+          expect(url).toBe(`https://api/internal/resolve-resource/${projectId}`);
+          return slot === 200
+            ? Response.json({ cf_id: 'created-app' })
+            : new Response(null, { status: slot });
+        },
+        DEFAULT_OWNERSHIP,
+        { ...DEFAULT_PRINCIPALS, credentials: { [token]: credential } },
+      );
+      const resourceCalls = () => api.fetch.mock.calls.filter(([url]) => !isAuthorizeCall(url));
       const provider = vi
         .fn()
         .mockResolvedValue(
@@ -293,27 +314,23 @@ describe('proxy worker', () => {
           env,
         );
 
-      expect((await evaluate(projectId, await prerender(1))).status).toBe(401);
+      expect((await evaluate(projectId, bearerToken('void_p_', 'X'))).status).toBe(401);
       expect((await evaluate('proj_000000000001')).status).toBe(403);
-      expect(api.fetch).not.toHaveBeenCalled();
+      expect(resourceCalls()).toEqual([]);
       expect(await (await evaluate()).json()).toEqual({ value: null });
       slot = 404;
       expect((await evaluate()).status).toBe(502);
       expect(provider).not.toHaveBeenCalled();
       slot = 200;
       expect(await (await evaluate()).json()).toEqual({ value: true });
-      revoked = true;
+      credential.refusal = 'parent_credential_inactive';
       expect((await evaluate()).status).toBe(403);
       expect(provider).toHaveBeenCalledOnce();
     });
 
     it('keeps provider auth and transport failures visible and returns documented fallback cases', async () => {
       const projectId = 'proj_000000000099';
-      const api = createMockApi(async (url) =>
-        String(url).includes('/internal/verify-owner/')
-          ? new Response(null)
-          : Response.json({ cf_id: 'evaluated-app' }),
-      );
+      const api = createMockApi(async () => Response.json({ cf_id: 'evaluated-app' }));
       const env = {
         ...createEnv(undefined, undefined, api),
         PLATFORM_CAPABILITIES: '{"flagship":true}',
@@ -724,13 +741,22 @@ describe('proxy worker', () => {
       const { request, pull } = streamedPost('https://proxy.void.cloud/ai/run', {
         authorization: 'Bearer junk',
       });
-      const response = await worker.fetch(request, createEnv());
+      const api = createMockApi();
+      const response = await worker.fetch(request, createEnv(undefined, undefined, api));
       expect(response.status).toBe(401);
-      expect(await response.json()).toMatchObject({ error: 'invalid or expired token' });
+      expect(await response.json()).toEqual({
+        error: 'invalid_token',
+        message: 'invalid_token message',
+      });
       expect(pull).not.toHaveBeenCalled();
+      // The proxy cannot check a bearer itself: the API is asked without a project.
+      expect(api.fetch).toHaveBeenCalledOnce();
+      expect(authorizeChecks(api)).toEqual([
+        { kind: 'bearer', bearer: 'junk', proxyOrigin: 'https://proxy.void.cloud' },
+      ]);
     });
 
-    it('never accepts a body project token next to a non-bearer header', async () => {
+    it('refuses a non-bearer header without asking the API', async () => {
       const env = createEnv();
       const response = await worker.fetch(
         post(
@@ -746,6 +772,8 @@ describe('proxy worker', () => {
         env,
       );
       expect(response.status).toBe(401);
+      expect(await response.json()).toMatchObject({ error: 'invalid_token' });
+      expect(env.API.fetch).not.toHaveBeenCalled();
       expect(env.AI.run).not.toHaveBeenCalled();
     });
 
@@ -767,6 +795,58 @@ describe('proxy worker', () => {
     });
   });
 
+  it.each([
+    ['only the derived key', { PLATFORM_PROXY_KEY }],
+    ['the existing root binding', { JWT_SECRET: ROOT }],
+    ['the derived key in preference to the root', { PLATFORM_PROXY_KEY, JWT_SECRET: 'different' }],
+  ] as const)('handles tenant and session requests with %s', async (_, keys) => {
+    const { PLATFORM_PROXY_KEY: _key, ...bindings } = createEnv();
+    const env = { ...bindings, ...keys };
+    const tenant = await worker.fetch(
+      post('/ai/run', {
+        model: 'test-model',
+        inputs: {},
+        projectId: 'proj_000000000001',
+        aiToken: aiTokens['proj_000000000001'],
+      }),
+      env,
+    );
+    expect(tenant.status).toBe(200);
+    const session = await worker.fetch(
+      post(
+        '/ai/run',
+        { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
+        { authorization: `Bearer ${validToken}` },
+      ),
+      env,
+    );
+    expect(session.status).toBe(200);
+    const health = await worker.fetch(new Request('https://proxy.void.cloud/health'), env);
+    expect(await health.json()).toMatchObject({ bindings: { proxyKey: true } });
+  });
+
+  it.each([
+    ['neither key', {}],
+    ['an invalid derived key', { PLATFORM_PROXY_KEY: 'invalid', JWT_SECRET: ROOT }],
+    ['an empty derived key', { PLATFORM_PROXY_KEY: '', JWT_SECRET: ROOT }],
+  ] as const)('fails closed with %s', async (_, keys) => {
+    const { PLATFORM_PROXY_KEY: _key, ...bindings } = createEnv();
+    const env = { ...bindings, ...keys };
+    const health = await worker.fetch(new Request('https://proxy.void.cloud/health'), env);
+    expect(health.status).toBe(503);
+    const response = await worker.fetch(
+      post('/ai/run', {
+        model: 'test-model',
+        inputs: {},
+        projectId: 'proj_000000000001',
+        aiToken: aiTokens['proj_000000000001'],
+      }),
+      env,
+    );
+    expect(response.status).toBe(503);
+    expect(env.AI.run).not.toHaveBeenCalled();
+  });
+
   it('verifies email receipts independently of project login authentication', async () => {
     const claims = {
       version: 1 as const,
@@ -776,7 +856,7 @@ describe('proxy worker', () => {
       recipient: 'support@example.com',
       expiresAt: Date.now() + 30_000,
     };
-    const projectToken = await signAiToken(claims.projectId, JWT_SECRET);
+    const projectToken = aiTokens[claims.projectId];
     const call = async (receiptKey: string, auth = projectToken, env = createEnv()) =>
       worker.fetch(
         post(
@@ -790,13 +870,17 @@ describe('proxy worker', () => {
       valid: true,
       receiptId: claims.receiptId,
     });
-    expect(await (await call(JWT_SECRET)).json()).toEqual({ valid: false });
+    expect(await (await call(ROOT)).json()).toEqual({ valid: false });
     expect(
-      (await call(EMAIL_SIGNING_SECRET, await signAiToken(claims.projectId, EMAIL_SIGNING_SECRET)))
-        .status,
+      (
+        await call(
+          EMAIL_SIGNING_SECRET,
+          await deriveProxyToken(ProxyKeyring.fromRoot(EMAIL_SIGNING_SECRET), claims.projectId, 1),
+        )
+      ).status,
     ).toBe(403);
     const missing = { ...createEnv(), EMAIL_SIGNING_SECRET: '' };
-    expect((await call(JWT_SECRET, projectToken, missing)).status).toBe(503);
+    expect((await call(ROOT, projectToken, missing)).status).toBe(503);
   });
 
   it('rejects a receipt check for a non-project id even when its HMAC matches', async () => {
@@ -809,22 +893,25 @@ describe('proxy worker', () => {
         recipient: 'support@example.com',
         expiresAt: Date.now() + 30_000,
       };
+      const env = createEnv();
       const res = await worker.fetch(
         post(
           '/email/verify-receipt',
           { ...claims, receipt: await signEmailReceipt(claims, EMAIL_SIGNING_SECRET) },
-          { 'x-void-internal': await signAiToken(projectId, JWT_SECRET) },
+          { 'x-void-internal': await signGenerationZeroToken(projectId) },
         ),
-        createEnv(),
+        env,
       );
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ valid: false });
+      expect(env.API.fetch).not.toHaveBeenCalled();
     }
   });
 
-  describe('JWT authentication (HTTPS path)', () => {
-    it('accepts valid JWT for the project owner', async () => {
-      const env = createEnv();
+  describe('session bearer (HTTPS path)', () => {
+    it('accepts a session with deploy access to the project', async () => {
+      const api = createMockApi();
+      const env = createEnv(undefined, undefined, api);
       const res = await worker.fetch(
         post(
           '/ai/run',
@@ -836,59 +923,63 @@ describe('proxy worker', () => {
 
       expect(res.status).toBe(200);
       expect(env.AI.run).toHaveBeenCalled();
+      // One check of the bearer alone before the body, one with the project after it.
+      expect(authorizeChecks(api)).toEqual([
+        { kind: 'bearer', bearer: validToken, proxyOrigin: 'https://proxy.void.cloud' },
+        {
+          kind: 'bearer',
+          bearer: validToken,
+          proxyOrigin: 'https://proxy.void.cloud',
+          projectId: 'proj_000000000001',
+        },
+      ]);
     });
 
-    it('rejects expired JWT with 401', async () => {
-      const expiredToken = await signJwt(
-        { sub: 'user_1', login: 'testuser', exp: Math.floor(Date.now() / 1000) - 60 },
-        JWT_SECRET,
+    it('forwards the Access assertion to the API', async () => {
+      const api = createMockApi();
+      const env = createEnv(undefined, undefined, api);
+      const res = await worker.fetch(
+        post(
+          '/ai/run',
+          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
+          { authorization: `Bearer ${validToken}`, 'Cf-Access-Jwt-Assertion': 'assertion' },
+        ),
+        env,
       );
+      expect(res.status).toBe(200);
+      const checks = authorizeChecks(api);
+      expect(checks).toHaveLength(2);
+      for (const check of checks) {
+        expect(check).toMatchObject({ accessAssertion: 'assertion' });
+      }
+    });
 
+    it('relays the API refusal for an ended session', async () => {
+      const api = {
+        fetch: vi.fn(async () =>
+          Response.json(
+            { error: 'session_revoked', message: 'Sign in to the connected platform again.' },
+            { status: 401 },
+          ),
+        ),
+      };
       const res = await worker.fetch(
         post(
           '/ai/run',
           { model: 'm', inputs: {}, projectId: 'proj_000000000000' },
-          { authorization: `Bearer ${expiredToken}` },
+          { authorization: `Bearer ${validToken}` },
         ),
-        createEnv(),
+        createEnv(undefined, undefined, api),
       );
 
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({
-        error: 'invalid or expired token',
-        message: expect.stringMatching(/Sign in.*restart the build/),
+        error: 'session_revoked',
+        message: 'Sign in to the connected platform again.',
       });
     });
 
-    it('rejects login JWTs signed with the email key', async () => {
-      const badToken = await signJwt({ sub: 'user_1', login: 'testuser' }, EMAIL_SIGNING_SECRET);
-
-      const res = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'm', inputs: {}, projectId: 'proj_000000000000' },
-          { authorization: `Bearer ${badToken}` },
-        ),
-        createEnv(),
-      );
-
-      expect(res.status).toBe(401);
-    });
-
-    it('rejects malformed JWT with 401', async () => {
-      const res = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'm', inputs: {}, projectId: 'proj_000000000000' },
-          { authorization: 'Bearer not.a.valid.jwt.at.all' },
-        ),
-        createEnv(),
-      );
-
-      expect(res.status).toBe(401);
-    });
-
-    it('requires projectId with JWT auth', async () => {
+    it('requires projectId with bearer auth', async () => {
       const res = await worker.fetch(
         post('/ai/run', { model: 'm', inputs: {} }, { authorization: `Bearer ${validToken}` }),
         createEnv(),
@@ -897,215 +988,22 @@ describe('proxy worker', () => {
       expect(res.status).toBe(400);
       expect(await res.json()).toEqual({ error: 'projectId required' });
     });
-  });
 
-  describe('JWT project ownership verification', () => {
-    it('accepts a prerender token only for its scoped project', async () => {
-      const token = await signJwt(
-        { sub: 'user_1', login: 'testuser', aud: 'prerender', project: 'proj_000000000001' },
-        JWT_SECRET,
-      );
-      const api = createMockApi();
-      const apiFetch = vi.spyOn(api, 'fetch');
-      const env = createEnv(undefined, undefined, api);
-
-      const allowed = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${token}` },
-        ),
-        env,
-      );
-      expect(allowed.status).toBe(200);
-      expect(apiFetch).toHaveBeenCalledTimes(1);
-      expect(String(apiFetch.mock.calls[0]?.[0])).toContain(
-        '/internal/verify-prerender-build/proj_000000000001',
-      );
-
-      const denied = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000042' },
-          { authorization: `Bearer ${token}` },
-        ),
-        env,
-      );
-      expect(denied.status).toBe(403);
-      expect(await denied.json()).toEqual({
-        error: 'forbidden',
-        message: expect.stringMatching(/does not match.*Restart the build/),
-      });
-      expect(apiFetch).toHaveBeenCalledTimes(1);
-      expect(env.AI.run).toHaveBeenCalledTimes(1);
-    });
-
-    it('revokes an already-minted manual prerender token when project access changes', async () => {
-      const token = await signJwt(
-        { sub: 'user_1', login: 'testuser', aud: 'prerender', project: 'proj_000000000001' },
-        JWT_SECRET,
-      );
-      let active = true;
-      const api = createMockApi(async (input) => {
-        expect(String(input)).toContain('/internal/verify-prerender-build/proj_000000000001');
-        return active
-          ? Response.json({ ok: true })
-          : Response.json({ error: 'forbidden' }, { status: 403 });
-      });
-      const env = createEnv(undefined, undefined, api);
-      const request = () =>
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${token}` },
-        );
-
-      expect((await worker.fetch(request(), env)).status).toBe(200);
-      active = false;
-      const revoked = await worker.fetch(request(), env);
-      expect(revoked.status).toBe(403);
-      expect(await revoked.json()).toEqual({
-        error: 'prerender token authority is no longer active',
-        message: expect.stringMatching(/Confirm your project access.*restart the build/),
-      });
-      expect(env.AI.run).toHaveBeenCalledTimes(1);
-    });
-
-    it('accepts a manual prerender token while the previous API revision is active', async () => {
-      const token = await signJwt(
-        { sub: 'user_1', login: 'testuser', aud: 'prerender', project: 'proj_000000000001' },
-        JWT_SECRET,
-      );
-      const api = createMockApi(async (input) => {
-        expect(String(input)).toContain('/internal/verify-prerender-build/proj_000000000001');
-        return Response.json(
-          { error: 'userId and credential provenance required' },
-          { status: 400 },
-        );
-      });
-
-      const response = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${token}` },
-        ),
-        createEnv(undefined, undefined, api),
-      );
-
-      expect(response.status).toBe(200);
-    });
-
-    it('revokes an already-minted build-bound prerender token when its build terminates', async () => {
-      const token = await signJwt(
-        {
-          sub: 'user_1',
-          login: 'testuser',
-          aud: 'prerender',
-          project: 'proj_000000000001',
-          build: 'bld_1',
-        },
-        JWT_SECRET,
-      );
-      let active = true;
-      const api = createMockApi(async (input) => {
-        const url = typeof input === 'string' ? input : input.url;
-        if (url.includes('/internal/verify-owner/')) {
-          return Response.json({ ok: true });
-        }
-        expect(url).toContain('/internal/verify-prerender-build/proj_000000000001');
-        return active
-          ? Response.json({ ok: true })
-          : Response.json({ error: 'build is no longer active' }, { status: 403 });
-      });
-      const env = createEnv(undefined, undefined, api);
-      const request = () =>
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${token}` },
-        );
-
-      expect((await worker.fetch(request(), env)).status).toBe(200);
-      active = false;
-      const revoked = await worker.fetch(request(), env);
-      expect(revoked.status).toBe(403);
-      expect(await revoked.json()).toEqual({
-        error: 'prerender token build is no longer active',
-        message: expect.stringMatching(/Start a new build.*fresh prerender token/),
-      });
-      expect(env.AI.run).toHaveBeenCalledTimes(1);
-    });
-
-    it('rejects deploy tokens at the binding proxy', async () => {
-      const token = await signJwt(
-        { sub: 'user_1', login: 'testuser', aud: 'deploy', project: 'proj_000000000001' },
-        JWT_SECRET,
-      );
-      const res = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${token}` },
-        ),
-        createEnv(),
-      );
-      expect(res.status).toBe(401);
-    });
-
-    it('revokes credential-derived prerendering without invoking a resource handler', async () => {
-      const token = await signJwt(
-        {
-          sub: 'user_1',
-          login: 'testuser',
-          aud: 'prerender',
-          project: 'proj_000000000001',
-          credential: 'cred_1',
-        },
-        JWT_SECRET,
-      );
-      let active = true;
-      const api = createMockApi(async (input, init) => {
-        expect(String(input)).toContain('/internal/verify-prerender-build/proj_000000000001');
-        expect(JSON.parse(String(init?.body))).toEqual({
-          userId: 'user_1',
-          credentialId: 'cred_1',
-        });
-        return active
-          ? Response.json({ ok: true })
-          : Response.json({ error: 'forbidden' }, { status: 403 });
-      });
-      const env = createEnv(undefined, undefined, api);
-      const request = () =>
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${token}` },
-        );
-      expect((await worker.fetch(request(), env)).status).toBe(200);
-      active = false;
-      const denied = await worker.fetch(request(), env);
-      expect(denied.status).toBe(403);
-      expect(await denied.json()).toEqual({
-        error: 'prerender token credential is no longer active',
-        message: expect.stringMatching(
-          /Ask the project owner for an active deploy credential.*restart the build/,
-        ),
-      });
-      expect(env.AI.run).toHaveBeenCalledTimes(1);
-    });
-
-    it.each([403, 404, 500, 'network-error'] as const)(
-      'gives the same neutral denial when the authority returns %s',
+    it.each([404, 500, 'network-error', 'unreadable'] as const)(
+      'fails closed with 503 when the authorization route answers %s',
       async (status) => {
         const api = {
           fetch: vi.fn(async () => {
             if (status === 'network-error') {
               throw new Error('private authority failure');
             }
+            if (status === 'unreadable') {
+              return new Response('<html>not json</html>', { status: 200 });
+            }
             return Response.json({ error: 'private owner and project details' }, { status });
           }),
         };
+        vi.spyOn(console, 'error').mockImplementation(() => {});
         const env = createEnv(undefined, undefined, api);
         const response = await worker.fetch(
           post(
@@ -1115,20 +1013,17 @@ describe('proxy worker', () => {
           ),
           env,
         );
-        expect(response.status).toBe(403);
+        expect(response.status).toBe(503);
         expect(await response.json()).toEqual({
-          error: 'forbidden',
-          message:
-            'Remote access could not be authorized. Check the selected platform and project, then ask a project admin or owner to confirm your access. If your access is correct, retry shortly.',
+          error: 'authorization_unavailable',
+          message: 'The platform could not authorize this request. Retry shortly.',
         });
-        expect(api.fetch).toHaveBeenCalledTimes(1);
         expect(env.AI.run).not.toHaveBeenCalled();
         expect(env.ROUTING.put).not.toHaveBeenCalled();
       },
     );
 
-    it('rejects access when user does not own the project', async () => {
-      // user_1 has no deploy role on "proj_other"
+    it('rejects a session without deploy access to the project', async () => {
       const env = createEnv();
       const res = await worker.fetch(
         post(
@@ -1140,12 +1035,7 @@ describe('proxy worker', () => {
       );
 
       expect(res.status).toBe(403);
-      expect(await res.json()).toEqual({
-        error: 'forbidden',
-        message: expect.stringMatching(
-          /could not be authorized.*Check the selected platform and project.*retry shortly/,
-        ),
-      });
+      expect(await res.json()).toEqual({ error: 'forbidden', message: 'forbidden message' });
       expect(env.AI.run).not.toHaveBeenCalled();
     });
 
@@ -1163,13 +1053,22 @@ describe('proxy worker', () => {
       );
 
       expect(res.status).toBe(403);
-      expect(await res.json()).toEqual({
-        error: 'forbidden',
-        message: expect.stringMatching(
-          /could not be authorized.*Check the selected platform and project.*retry shortly/,
-        ),
-      });
       expect(env.AI.run).not.toHaveBeenCalled();
+    });
+
+    it('allows a non-owner whose live role has deploy access', async () => {
+      const access = { user_2: ['proj_shared'] };
+      const env = createEnv(undefined, undefined, createMockApi(undefined, access));
+      const res = await worker.fetch(
+        post(
+          '/ai/run',
+          { model: 'test-model', inputs: {}, projectId: 'proj_shared' },
+          { authorization: `Bearer ${COLLABORATOR_TOKEN}` },
+        ),
+        env,
+      );
+
+      expect(res.status).toBe(200);
     });
 
     it.each(['text/event-stream', 'application/json', 'image/png'])(
@@ -1203,54 +1102,13 @@ describe('proxy worker', () => {
         );
         const bytes = new Uint8Array(await response.arrayBuffer());
         expect(bytes).toEqual(Uint8Array.from({ length: 128 }, (_, i) => i));
-        const checks = api.fetch.mock.calls.filter(([url]) =>
-          String(url).includes('/internal/verify-owner/'),
+        const projectChecks = api.fetch.mock.calls.filter(
+          ([url, init]) =>
+            isAuthorizeCall(url) && 'projectId' in JSON.parse(String((init as RequestInit).body)),
         );
-        expect(checks.length).toBeLessThanOrEqual(3);
+        expect(projectChecks.length).toBeLessThanOrEqual(3);
       },
     );
-
-    it('allows a non-owner whose live role has deploy access', async () => {
-      const collaboratorToken = await signJwt(
-        { sub: 'user_2', login: 'collaborator', aud: 'api' },
-        JWT_SECRET,
-      );
-      const access = { user_2: ['proj_shared'] };
-      const env = createEnv(undefined, undefined, createMockApi(undefined, access));
-      const res = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_shared' },
-          { authorization: `Bearer ${collaboratorToken}` },
-        ),
-        env,
-      );
-
-      expect(res.status).toBe(200);
-    });
-
-    it('returns 403 when the live deploy-access API call fails', async () => {
-      // API returns 500 for all requests
-      const failingApi = createMockApi(async () => new Response('error', { status: 500 }));
-      const env = createEnv(undefined, undefined, failingApi);
-      const res = await worker.fetch(
-        post(
-          '/ai/run',
-          { model: 'test-model', inputs: {}, projectId: 'proj_000000000001' },
-          { authorization: `Bearer ${validToken}` },
-        ),
-        env,
-      );
-
-      expect(res.status).toBe(403);
-      expect(await res.json()).toEqual({
-        error: 'forbidden',
-        message: expect.stringMatching(
-          /could not be authorized.*Check the selected platform and project.*retry shortly/,
-        ),
-      });
-      expect(env.AI.run).not.toHaveBeenCalled();
-    });
 
     it.each([
       [559_174, 8192, 2],
@@ -1261,14 +1119,17 @@ describe('proxy worker', () => {
         let checks = 0;
         const api = createMockApi(async (input) => {
           const url = typeof input === 'string' ? input : input.url;
-          if (url.includes('/internal/verify-owner/')) {
-            checks++;
-            return Response.json({ ok: true });
-          }
           if (url.includes('/internal/resolve-worker/')) {
             return new Response(null, { status: 404 });
           }
           return Response.json({ cf_id: 'bucket' });
+        });
+        const fetchApi = api.fetch.getMockImplementation()!;
+        api.fetch.mockImplementation(async (input, init) => {
+          if (isAuthorizeCall(input) && 'projectId' in JSON.parse(String(init?.body))) {
+            checks++;
+          }
+          return fetchApi(input, init);
         });
         const bytes = new Uint8Array(length).map((_, index) => index % 251);
         const source = new ReadableStream<Uint8Array>({
@@ -1307,16 +1168,10 @@ describe('proxy worker', () => {
     it.each([1, 1024 * 1024])(
       'passes the proxy origin and revalidates each %i-byte R2 delivery',
       async (size) => {
-        let ownerValid = true;
-        const ownerChecks: Array<unknown> = [];
-        const api = createMockApi(async (input, init) => {
+        const ownership = { user_1: ['proj_000000000001'] };
+        const projectChecks: Array<Record<string, unknown>> = [];
+        const api = createMockApi(async (input) => {
           const url = typeof input === 'string' ? input : input.url;
-          if (url.includes('/internal/verify-owner/')) {
-            ownerChecks.push(JSON.parse(init?.body as string));
-            return ownerValid
-              ? Response.json({ ok: true })
-              : Response.json({ error: 'revoked' }, { status: 403 });
-          }
           if (url.includes('/internal/resolve-worker/')) {
             return Response.json({ error: 'not found' }, { status: 404 });
           }
@@ -1324,6 +1179,16 @@ describe('proxy worker', () => {
             return Response.json({ cf_id: 'bucket' });
           }
           throw new Error(`unexpected API request: ${url}`);
+        }, ownership);
+        const fetchApi = api.fetch.getMockImplementation()!;
+        api.fetch.mockImplementation(async (input, init) => {
+          if (isAuthorizeCall(input)) {
+            const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+            if ('projectId' in body) {
+              projectChecks.push(body);
+            }
+          }
+          return fetchApi(input, init);
         });
         let chunk = 0;
         vi.stubGlobal(
@@ -1357,19 +1222,69 @@ describe('proxy worker', () => {
         const first = await reader.read();
         expect(first.value?.length).toBe(size);
         expect(first.value?.[0]).toBe(1);
-        ownerValid = false;
+        // Removing the user from the project ends the stream at its next check.
+        ownership.user_1 = [];
         await expect(reader.read()).rejects.toThrow('revoked');
-        expect(ownerChecks.length).toBeGreaterThanOrEqual(3);
-        expect(
-          ownerChecks.every(
-            (body) => isRecord(body) && body.proxyOrigin === 'https://proxy.void.cloud',
-          ),
-        ).toBe(true);
+        expect(projectChecks.length).toBeGreaterThanOrEqual(3);
+        expect(projectChecks.every((body) => body.proxyOrigin === 'https://proxy.void.cloud')).toBe(
+          true,
+        );
       },
     );
+  });
 
-    it('HMAC path bypasses ownership check (service binding is trusted)', async () => {
-      // Even for a project not in user_1's ownership, HMAC path should work
+  describe('credential bearer (HTTPS path)', () => {
+    function prerenderEnv(credential: { projectId: string; refusal?: string }) {
+      const api = createMockApi(undefined, DEFAULT_OWNERSHIP, {
+        ...DEFAULT_PRINCIPALS,
+        credentials: { [PRERENDER_TOKEN]: credential },
+      });
+      return createEnv(undefined, undefined, api);
+    }
+
+    function request(projectId = 'proj_000000000001') {
+      return post(
+        '/ai/run',
+        { model: 'test-model', inputs: {}, projectId },
+        { authorization: `Bearer ${PRERENDER_TOKEN}` },
+      );
+    }
+
+    it('accepts a prerender credential only for its own project, with one API call', async () => {
+      const env = prerenderEnv({ projectId: 'proj_000000000001' });
+
+      const allowed = await worker.fetch(request(), env);
+      expect(allowed.status).toBe(200);
+      expect(env.API.fetch).toHaveBeenCalledOnce();
+
+      const denied = await worker.fetch(request('proj_000000000042'), env);
+      expect(denied.status).toBe(403);
+      expect(await denied.json()).toEqual({
+        error: 'credential_project_mismatch',
+        message: expect.stringMatching(/does not match.*Restart the build/),
+      });
+      expect(env.AI.run).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      'parent_credential_inactive',
+      'deploy_build_inactive',
+      'credential_revoked',
+      'credential_scope_missing',
+    ])('relays the %s refusal before reading the body', async (code) => {
+      const credential: { projectId: string; refusal?: string } = {
+        projectId: 'proj_000000000001',
+      };
+      const env = prerenderEnv(credential);
+      expect((await worker.fetch(request(), env)).status).toBe(200);
+      credential.refusal = code;
+      const revoked = await worker.fetch(request(), env);
+      expect(revoked.status).toBe(403);
+      expect(await revoked.json()).toEqual({ error: code, message: `${code} message` });
+      expect(env.AI.run).toHaveBeenCalledTimes(1);
+    });
+
+    it('service binding tokens need no project access check', async () => {
       const env = createEnv(undefined, undefined, createMockApi(undefined, {}));
       const res = await worker.fetch(
         post('/ai/run', {
@@ -1383,6 +1298,7 @@ describe('proxy worker', () => {
 
       expect(res.status).toBe(200);
       expect(env.AI.run).toHaveBeenCalled();
+      expect(env.API.fetch).not.toHaveBeenCalled();
     });
   });
 
@@ -1426,7 +1342,7 @@ describe('proxy worker', () => {
           model: 'm',
           inputs: {},
           projectId: 'proj_000000000001',
-          aiToken: 'invalid-token',
+          aiToken: 'invalid_token',
         }),
         createEnv(),
       );
@@ -1450,26 +1366,6 @@ describe('proxy worker', () => {
       expect(await res.json()).toEqual({ error: 'invalid project token' });
     });
 
-    it('rejects a login JWT split into projectId and aiToken', async () => {
-      const [header, body, signature] = validToken.split('.');
-      // The JWT signature is the same HMAC a project token would carry for this string.
-      expect(await signAiToken(`${header}.${body}`, JWT_SECRET)).toBe(signature);
-      const env = createEnv();
-      const res = await worker.fetch(
-        post('/ai/run', {
-          model: 'test-model',
-          inputs: {},
-          projectId: `${header}.${body}`,
-          aiToken: signature,
-        }),
-        env,
-      );
-
-      expect(res.status).toBe(403);
-      expect(await res.json()).toEqual({ error: 'invalid project token' });
-      expect(env.AI.run).not.toHaveBeenCalled();
-    });
-
     it('rejects a project id outside the generated format even with a matching token', async () => {
       const env = createEnv();
       const res = await worker.fetch(
@@ -1477,7 +1373,7 @@ describe('proxy worker', () => {
           model: 'test-model',
           inputs: {},
           projectId: 'proj_1',
-          aiToken: await signAiToken('proj_1', JWT_SECRET),
+          aiToken: await signGenerationZeroToken('proj_1'),
         }),
         env,
       );
@@ -1485,6 +1381,7 @@ describe('proxy worker', () => {
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: 'invalid project token' });
       expect(env.AI.run).not.toHaveBeenCalled();
+      expect(env.API.fetch).not.toHaveBeenCalled();
     });
   });
 
@@ -1513,28 +1410,62 @@ describe('proxy worker', () => {
       vi.restoreAllMocks();
     });
 
-    it('accepts the legacy and generation 1 tokens while no floor is set', async () => {
-      for (const gen of [0, 1]) {
-        clearProxyTokenStateCache();
-        const env = createEnv();
-        const res = await aiRun(env, await deriveProxyToken(JWT_SECRET, projectId, gen));
-        expect(res.status).toBe(200);
-        expect(env.AI.run).toHaveBeenCalledOnce();
-      }
+    it('accepts generation 1 while no floor is set without asking the API', async () => {
+      const env = createEnv();
+      const res = await aiRun(env, aiTokens[projectId]);
+      expect(res.status).toBe(200);
+      expect(env.AI.run).toHaveBeenCalledOnce();
+      expect(env.API.fetch).not.toHaveBeenCalled();
     });
 
-    it('accepts generations at or above the floor and rejects the legacy token', async () => {
-      for (const gen of [1, 2]) {
+    it('asks the API about a generation-0 token, which it accepts only while a rotation is pending', async () => {
+      const legacy = await signGenerationZeroToken(projectId);
+      const api = createMockApi();
+      const refused = createEnv(undefined, undefined, api);
+      const res = await aiRun(refused, legacy);
+      expect(res.status).toBe(403);
+      expect(await res.json()).toEqual({ error: 'invalid project token' });
+      expect(refused.AI.run).not.toHaveBeenCalled();
+      expect(authorizeChecks(api)).toEqual([
+        { kind: 'generation-zero-token', projectId, token: legacy },
+      ]);
+
+      clearProxyTokenStateCache();
+      const pending = createEnv(
+        undefined,
+        undefined,
+        createMockApi(undefined, DEFAULT_OWNERSHIP, {
+          ...DEFAULT_PRINCIPALS,
+          generationZero: new Set([`${projectId}:${legacy}`]),
+        }),
+      );
+      expect((await aiRun(pending, legacy)).status).toBe(200);
+      expect((await aiRun(pending, legacy)).status).toBe(200);
+      // Accepted answers are kept like a floor, so the API is asked once per isolate.
+      expect(pending.API.fetch).toHaveBeenCalledOnce();
+    });
+
+    it('fails closed with 503 when the API cannot check a generation-0 token', async () => {
+      const env = createEnv(undefined, undefined, {
+        fetch: vi.fn(async () => new Response('down', { status: 500 })),
+      });
+      const res = await aiRun(env, await signGenerationZeroToken(projectId));
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ error: 'project token state unavailable' });
+    });
+
+    it('accepts generations at or above the floor and rejects older ones', async () => {
+      for (const gen of [2, 3]) {
         clearProxyTokenStateCache();
         const res = await aiRun(
-          createEnv({}, { [floorKey]: '{"gen":1}' }),
-          await deriveProxyToken(JWT_SECRET, projectId, gen),
+          createEnv({}, { [floorKey]: '{"gen":2}' }),
+          await deriveProxyToken(KEYRING, projectId, gen),
         );
         expect(res.status).toBe(200);
       }
 
       clearProxyTokenStateCache();
-      const env = createEnv({}, { [floorKey]: '{"gen":1}' });
+      const env = createEnv({}, { [floorKey]: '{"gen":2}' });
       const res = await aiRun(env, aiTokens[projectId]);
       expect(res.status).toBe(403);
       expect(await res.json()).toEqual({ error: 'invalid project token' });
@@ -1542,7 +1473,7 @@ describe('proxy worker', () => {
     });
 
     it('rejects a wrong MAC without reading the floor', async () => {
-      const other = await deriveProxyToken(JWT_SECRET, 'proj_000000000042', 1);
+      const other = await deriveProxyToken(KEYRING, 'proj_000000000042', 1);
       const env = createEnv();
       const res = await aiRun(env, other);
       expect(res.status).toBe(403);
@@ -1589,15 +1520,15 @@ describe('proxy worker', () => {
         );
       }
 
-      it('accepts a token at the floor and rejects the legacy token below it', async () => {
-        const accepted = await verifyReceipt(createEnv(undefined, { [floorKey]: '{"gen":1}' }), {
-          'x-void-internal': await deriveProxyToken(JWT_SECRET, projectId, 1),
+      it('accepts a token at the floor and rejects an older one below it', async () => {
+        const accepted = await verifyReceipt(createEnv(undefined, { [floorKey]: '{"gen":2}' }), {
+          'x-void-internal': await deriveProxyToken(KEYRING, projectId, 2),
         });
         expect(accepted.status).toBe(200);
         expect(await accepted.json()).toEqual({ valid: true, receiptId: claims.receiptId });
 
         clearProxyTokenStateCache();
-        const rejected = await verifyReceipt(createEnv(undefined, { [floorKey]: '{"gen":1}' }), {
+        const rejected = await verifyReceipt(createEnv(undefined, { [floorKey]: '{"gen":2}' }), {
           'x-void-internal': aiTokens[projectId],
         });
         expect(rejected.status).toBe(403);
@@ -1740,7 +1671,7 @@ describe('proxy worker', () => {
           model: 'test-model',
           inputs: {},
           projectId: 'proj_000000000001',
-          aiToken: 'invalid-token',
+          aiToken: 'invalid_token',
         }),
         env,
       );
@@ -2338,9 +2269,11 @@ describe('proxy worker', () => {
         gateway: { metadata: { projectId: string } };
       };
       const tag = options.gateway.metadata.projectId;
-      expect(tag).toBe(await deriveAiUsageTag(env.JWT_SECRET, 'proj_000000000042'));
+      expect(tag).toBe(await deriveAiUsageTag(KEYRING, 'proj_000000000042'));
       expect(tag).toMatch(/^proj_000000000042\.[A-Za-z0-9_-]{22}$/);
-      expect(tag).not.toBe(await deriveAiUsageTag('other-secret', 'proj_000000000042'));
+      expect(tag).not.toBe(
+        await deriveAiUsageTag(ProxyKeyring.fromRoot('other-secret'), 'proj_000000000042'),
+      );
     });
   });
 

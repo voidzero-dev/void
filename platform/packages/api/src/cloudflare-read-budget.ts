@@ -32,10 +32,11 @@
  * closed): no Cloudflare call is made without the counter's grant. A
  * per-isolate cap would not bound the total, since every isolate would have
  * its own. Analytics then serves this isolate's last copy (up to 24 h old) as
- * stale; other reads take their soft path or answer 503 `platform busy`.
+ * stale; other reads take their soft path or answer 503 `platform_busy`.
  */
 
 import type { Context } from 'hono';
+import { apiError } from './api-error.ts';
 import {
   DEFAULT_RATE_LIMIT_SECONDS,
   CACHE_FRESH_MS,
@@ -127,7 +128,7 @@ export class PlatformBusyError extends Error {
 }
 
 export type PlatformBusyBody = {
-  error: 'platform busy';
+  error: 'platform_busy';
   message: string;
   retryAfterSeconds: number;
 };
@@ -143,19 +144,19 @@ function busyWait(retryAfterSeconds: number): string {
 export function busyBody(retryAfterSeconds: number): PlatformBusyBody {
   const seconds = Math.max(1, Math.ceil(retryAfterSeconds));
   return {
-    error: 'platform busy',
+    error: 'platform_busy',
     message: `The platform is busy right now. Try again in ${busyWait(seconds)}.`,
     retryAfterSeconds: seconds,
   };
 }
 
-/** 503 `platform busy` with `Retry-After`. 503 so older clients show the message. */
+/** 503 `platform_busy` with `Retry-After`. 503 so older clients show the message. */
 export function busyResponse(context: Context, retryAfterSeconds: number): Response {
-  const body = busyBody(retryAfterSeconds);
-  return context.json(body, 503, {
-    'Retry-After': String(body.retryAfterSeconds),
-    'Cache-Control': 'no-store',
-  });
+  const { error, message, ...extra } = busyBody(retryAfterSeconds);
+  const response = apiError(context, 503, error, message, extra);
+  response.headers.set('Retry-After', String(extra.retryAfterSeconds));
+  response.headers.set('Cache-Control', 'no-store');
+  return response;
 }
 
 /** Cancels a body nobody will read. Best effort: a failed cancel changes nothing. */

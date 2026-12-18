@@ -1,17 +1,19 @@
-import { and, eq, gt } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
-import { signJwt, verifyJwt } from '../auth/jwt.ts';
-import { validateHumanSession } from '../auth/sessions.ts';
+import { authenticateBearer } from '../auth/bearer.ts';
+import { createChildSession, revokeHumanSession } from '../auth/sessions.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
 import { getUser } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { operatorSessions } from '../schema.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import { OperatorError, readBody } from './common.ts';
 
 const SESSION_SECONDS = 60 * 60;
 
+/**
+ * Operator sessions are children of the administrator's `api` session: they last an hour at most,
+ * never outlive the parent, and end when it is revoked or the account's role changes.
+ */
 export const operatorAuth: MiddlewareHandler<ApiEnv> = async (context, next) => {
   const authorization = context.req.header('Authorization');
   if (!authorization?.startsWith('Bearer ')) {
@@ -21,108 +23,90 @@ export const operatorAuth: MiddlewareHandler<ApiEnv> = async (context, next) => 
       'unauthorized',
     );
   }
-  const payload = await verifyJwt(authorization.slice(7), context.env.JWT_SECRET, 'operator');
-  if (!payload?.jti || payload.operatorOrigin !== new URL(context.req.url).origin) {
-    throw new OperatorError(401, 'Invalid or expired operator token.', 'unauthorized');
-  }
   const db = context.get('db');
-  const [session] = await db
-    .select()
-    .from(operatorSessions)
-    .where(
-      and(
-        eq(operatorSessions.id, payload.jti),
-        eq(operatorSessions.user_id, payload.sub),
-        gt(operatorSessions.expires_at, new Date().toISOString()),
-      ),
-    );
-  if (!session) {
+  const authentication = await authenticateBearer(db, authorization.slice(7), {
+    root: context.env.JWT_SECRET,
+    companyIdentity: context.get('companyIdentity'),
+  });
+  if ('refusal' in authentication && authentication.refusal.reason === 'suspended') {
+    // Signing in again won't help a suspended administrator, so say what's wrong.
+    throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
+  }
+  if (
+    'refusal' in authentication ||
+    authentication.principal.kind !== 'session' ||
+    authentication.principal.session.audience !== 'operator'
+  ) {
     throw new OperatorError(
       401,
-      'The operator session has expired or was revoked.',
+      'The operator session has expired or was revoked. Run `void platform auth login`.',
       'unauthorized',
     );
   }
-  if (
-    !(await validateHumanSession(
-      db,
-      { sub: payload.sub, aud: 'api', sid: session.human_session_id ?? undefined },
-      context.get('companyIdentity'),
-    ))
-  ) {
-    throw new OperatorError(401, 'The login session was revoked. Sign in again.', 'unauthorized');
-  }
-  const user = await getUser(db, payload.sub, 'share');
+  const { session } = authentication.principal;
+  const user = await getUser(db, session.user_id, 'share');
   if (!user || user.role !== 'admin' || isAdminSuspended(user.suspended_reason)) {
     throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
   }
-  if (payload.adminSessionGeneration !== (user.admin_session_generation ?? undefined)) {
-    throw new OperatorError(
-      401,
-      'The operator session was revoked. Sign in again.',
-      'unauthorized',
-    );
-  }
   context.set('user', user);
-  context.set('operatorSession', { id: session.id, expiresAt: session.expires_at });
-  if (session.human_session_id) {
-    context.set('humanSession', { id: session.human_session_id, audience: 'api' });
-  }
+  context.set('operatorSession', session);
+  // Configuration changes re-check the login session the operator session came from.
+  context.set('humanSession', { id: session.parent_id ?? '', audience: 'api' });
   await next();
 };
 
 export const operatorSessionRoutes = new Hono<ApiEnv>();
 
 // Explicit elevation exchanges only a full application session. Browser admin
-// cookies, deploy tokens, and existing operator tokens cannot bootstrap access.
+// cookies, project credentials, and existing operator sessions cannot bootstrap access.
 operatorSessionRoutes.post('/session', async (context) => {
   await readBody(context);
   const authorization = context.req.header('Authorization');
-  const payload = authorization?.startsWith('Bearer ')
-    ? await verifyJwt(authorization.slice(7), context.env.JWT_SECRET, 'api')
+  const db = context.get('db');
+  const authentication = authorization?.startsWith('Bearer ')
+    ? await authenticateBearer(db, authorization.slice(7), {
+        root: context.env.JWT_SECRET,
+        companyIdentity: context.get('companyIdentity'),
+      })
     : null;
-  if (!payload || payload.project || payload.build) {
+  if (
+    authentication &&
+    'refusal' in authentication &&
+    authentication.refusal.reason === 'suspended'
+  ) {
+    throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
+  }
+  if (
+    !authentication ||
+    !('principal' in authentication) ||
+    authentication.principal.kind !== 'session' ||
+    authentication.principal.session.audience !== 'api'
+  ) {
     throw new OperatorError(
       401,
       'A full platform login session is required to create an operator session.',
       'unauthorized',
     );
   }
-  const db = context.get('db');
-  if (!(await validateHumanSession(db, payload, context.get('companyIdentity')))) {
-    throw new OperatorError(401, 'The login session was revoked. Sign in again.', 'unauthorized');
-  }
-  const user = await getUser(db, payload.sub, 'share');
+  const { session: parent, adminSessionGeneration } = authentication.principal;
+  const user = await getUser(db, parent.user_id, 'share');
   if (!user || user.role !== 'admin' || isAdminSuspended(user.suspended_reason)) {
     throw new OperatorError(403, 'An active administrator account is required.', 'forbidden');
   }
-  const adminSessionGeneration = user.admin_session_generation ?? undefined;
-  if (payload.adminSessionGeneration !== adminSessionGeneration) {
+  if (adminSessionGeneration !== user.admin_session_generation) {
     throw new OperatorError(401, 'Your platform role changed. Sign in again.', 'unauthorized');
   }
-  const id = crypto.randomUUID();
-  const expiresAt = new Date(
-    (Math.floor(Date.now() / 1000) + SESSION_SECONDS) * 1000,
-  ).toISOString();
-  const token = await signJwt(
-    {
-      sub: user.id,
-      login: user.login,
-      aud: 'operator',
-      jti: id,
-      operatorOrigin: new URL(context.req.url).origin,
-      adminSessionGeneration,
-    },
-    context.env.JWT_SECRET,
-    { ttlSeconds: SESSION_SECONDS },
+  const { token, session } = await createChildSession(
+    db,
+    parent,
+    'operator',
+    SESSION_SECONDS,
+    adminSessionGeneration,
   );
-  await db
-    .insert(operatorSessions)
-    .values({ id, user_id: user.id, expires_at: expiresAt, human_session_id: payload.sid });
   return context.json({
     apiVersion: 1,
     token,
-    expiresAt,
+    expiresAt: new Date(session.expires_at).toISOString(),
     user: { id: user.id, login: user.login, role: user.role },
   });
 });
@@ -130,14 +114,7 @@ operatorSessionRoutes.post('/session', async (context) => {
 export const authenticatedSessionRoutes = new Hono<ApiEnv>();
 authenticatedSessionRoutes.get('/session', (context) => {
   const user = context.get('user');
-  // operator_sessions.expires_at is a timestamp without time zone whose wall
-  // time is UTC by convention: the POST above inserts a UTC ISO string. The
-  // string-mode column mapping returns it in SQL text form
-  // ("YYYY-MM-DD HH:MM:SS.sss"), so parse it explicitly as UTC and serialize
-  // with toISOString() — the response then carries the same instant and the
-  // same ISO text the POST returned.
-  const storedExpiry: string = context.get('operatorSession').expiresAt;
-  const expiresAt = new Date(`${storedExpiry.replace(' ', 'T')}+00:00`).toISOString();
+  const expiresAt = new Date(context.get('operatorSession').expires_at).toISOString();
   return context.json({
     apiVersion: 1,
     expiresAt,
@@ -148,9 +125,6 @@ authenticatedSessionRoutes.get('/session', (context) => {
 });
 authenticatedSessionRoutes.post('/session/logout', async (context) => {
   await readBody(context);
-  await context
-    .get('db')
-    .delete(operatorSessions)
-    .where(eq(operatorSessions.id, context.get('operatorSession').id));
+  await revokeHumanSession(context.get('db'), context.get('operatorSession').id);
   return context.json({ ok: true });
 });

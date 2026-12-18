@@ -71,7 +71,10 @@ describe('shared Pages plugin scan lifecycle', () => {
     const build = handler(plugin.buildStart)();
     const renderer = handler(plugin.load)('\0virtual:void-pages-renderer');
     const client = handler(plugin.load)('\0virtual:void-pages-client');
-    expect(scanPages).toHaveBeenCalledExactlyOnceWith(root, { pagesDir, environment: 'dev' });
+    expect(scanPages).toHaveBeenCalledExactlyOnceWith(root, {
+      pagesDir: normalizePath(pagesDir),
+      environment: 'dev',
+    });
 
     pending.resolve(scanWithLayout('layout.tsx'));
     await build;
@@ -172,7 +175,10 @@ describe('shared Pages plugin scan lifecycle', () => {
     await expect(handler(plugin.load)('\0virtual:void-pages-renderer')).resolves.toContain(
       'recovered.tsx',
     );
-    expect(scanPages).toHaveBeenLastCalledWith(root, { pagesDir, environment: 'prod' });
+    expect(scanPages).toHaveBeenLastCalledWith(root, {
+      pagesDir: normalizePath(pagesDir),
+      environment: 'prod',
+    });
     expect(scanPages).toHaveBeenCalledTimes(2);
   });
 
