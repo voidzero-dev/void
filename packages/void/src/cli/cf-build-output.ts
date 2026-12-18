@@ -246,7 +246,7 @@ export async function prepareCfBuildOutput(
   const strategy = codeUpdateStrategy(record(record(raw.env)?.production) ?? raw);
   const config = migrateBuiltWranglerConfig(raw);
   if (!config.worker) {
-    throw new Error('cf did not produce a Worker configuration.');
+    throw new Error('Void did not produce a Worker configuration.');
   }
   if (typeof raw.main !== 'string' || !raw.main) {
     throw new Error('The built Worker configuration is missing its main entry. Rebuild the app.');

@@ -70,7 +70,7 @@ describe.concurrent("Void matches Cloudflare's generated config", () => {
     const expected = await reference(raw, mode);
     if (expected.config === null) {
       expect(() => translateWranglerConfig(raw, mode)).toThrow(
-        'cf could not translate the built Cloudflare configuration.',
+        'Void could not translate the built Cloudflare configuration.',
       );
     } else {
       const translated = translateWranglerConfig(raw, mode);
@@ -84,7 +84,7 @@ describe.concurrent("Void matches Cloudflare's generated config", () => {
 it.for(rejected)('rejects settings that cf rejects: %j', async (raw) => {
   expect((await reference(raw)).config).toBeNull();
   expect(() => translateWranglerConfig(raw, 'production')).toThrow(
-    'cf could not translate the built Cloudflare configuration.',
+    'Void could not translate the built Cloudflare configuration.',
   );
 });
 

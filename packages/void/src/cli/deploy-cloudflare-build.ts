@@ -549,7 +549,7 @@ export async function buildCloudflareWorker(input: {
     // Validate the exact upload format before changing a remote database or secret.
     const preflight = await prepareBuildOutput();
     if (!preflight) {
-      log.error('deploy: cf could not prepare the built Worker for deployment.');
+      log.error('deploy: Void could not prepare the built Worker for deployment.');
       return exit(1);
     }
     try {

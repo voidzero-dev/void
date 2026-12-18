@@ -610,7 +610,7 @@ export async function runCloudflareStaticDeploy(
       })
     : null;
   if (!cfOutput && stagesBuildOutput) {
-    log.error('deploy: cf could not prepare the static Worker for deployment.');
+    log.error('deploy: Void could not prepare the static Worker for deployment.');
     return exit(1);
   }
   const activationRunner = createCloudflareActivationRunner({
