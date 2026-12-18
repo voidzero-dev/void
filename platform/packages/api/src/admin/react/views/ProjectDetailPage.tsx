@@ -198,7 +198,14 @@ export function ProjectDetailPage({ path, platformName, username }: AdminPagePro
         )
       )}
 
-      <ProjectInsightsSection insights={insights} tz={tz} />
+      {!insights.ok ? (
+        <SectionStack id="insights">
+          <h2>Insights</h2>
+          <p role="status">Insights details are unavailable.</p>
+        </SectionStack>
+      ) : (
+        <ProjectInsightsSection insights={insights.value} tz={tz} />
+      )}
 
       <ProjectTeamSection
         projectId={project.id}

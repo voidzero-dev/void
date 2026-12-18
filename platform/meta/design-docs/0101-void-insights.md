@@ -247,7 +247,7 @@ own-host referrers on the API side as today.
 Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) and
 [analytics/insights/](../../packages/api/src/analytics/insights/).
 
-- Tables: `insight_core`, `insight_dims`, `insight_lists` (migration 0082), all cascading on
+- Tables: `insight_core`, `insight_dims`, `insight_lists` (migration 0084), all cascading on
   `projects.id`. `latency_bins` holds 49 bins (48 bounds plus the tail). `body_hash` is hex text.
 - Writes go through one `INSERT ... SELECT FROM jsonb_to_recordset ... JOIN projects` per 500
   rows, so deleted or unknown projects are dropped. Only `status = active` projects are
@@ -435,7 +435,7 @@ create/edit ─▶ draft ─submit─▶ estimating ─(Tier 2 lane: 1 count+SUM
 active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest paused(over_cap)
 ```
 
-- Tables (migration 0082): `custom_reports` (state, approved tier/window/row cap,
+- Tables (migration 0084): `custom_reports` (state, approved tier/window/row cap,
   `approved_revision_id` and `current_revision_id` SET NULL, `next_run_at`),
   `custom_report_revisions` (Void SQL, compiled SQL, columns, sensitive columns, requested
   tier/window, estimate, decision), `custom_report_runs` (kind scheduled/manual/preview/

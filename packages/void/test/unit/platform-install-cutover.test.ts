@@ -338,7 +338,7 @@ async function createFakeCloudflare() {
     }
     if (args.type === 'worker.deploy' && workers.get(worker!)?.deployments.length) {
       // An atomic deploy of an existing Worker applies its new classes on activation.
-      const version = storeVersion(worker!, args);
+      const version = await storeVersion(worker!, args);
       const unprovisioned = version.boundClasses.find(
         (className) =>
           !provisioned(worker!).has(className) && !version.declaredClasses.includes(className),
