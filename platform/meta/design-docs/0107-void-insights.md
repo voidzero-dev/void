@@ -359,7 +359,12 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   rows and its 1d row from the answer. It still adds the 1h rows into the 1d row first, so the
   day has a row when that call fails. Cost: 6 calls per shard per day instead of 5 (+1 per
   shard in hour 0; at the 33-shard cap the busiest tick of hour 0 plans 75 of the 75 calls). A
-  row that reaches AE after the daily pass (about 00:12) is still missed.
+  row that reaches AE after the daily pass (about 00:12) is still missed. A day answer is
+  about 8 times the rows of a 15-minute CORE read, so it is the first to be too large: when
+  the shard cannot split (one prefix wide, or at the shard cap) the day keeps the 1d row added
+  up from its 1h rows and counts as done, so the daily pass, a backfilled day and the 30d/90d
+  lists still finish (the call shows as failed in the tick report; that day misses its late
+  rows).
 - `x-abr-multiplier` > 1 splits a shard only when the answer holds rows of 2+ projects. One
   busy project is sampled however small its shard, so splitting it would only add shards.
   The sampled answer is not written: both halves read again in the same tick, and a later list

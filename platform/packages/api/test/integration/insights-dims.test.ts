@@ -385,6 +385,51 @@ describe('daily job', () => {
     expect(h.state().lastTick).toMatchObject({ daily: { ok: 6, failed: 0 } });
   });
 
+  it('finishes the daily pass when the day is too large for a shard that cannot split', async () => {
+    const { id } = await project();
+    const fake = fakeAnalytics();
+    const yesterday = TODAY - DAY_MS;
+    await writeCoreRows(env.db, '1h', [coreRow(id, yesterday + 3 * HOUR_MS, 5)]);
+    fake.events.push({ project: id, at: yesterday + 3 * HOUR_MS, view: true });
+    // CORE by hour over the whole day is too large, every time.
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      const query = String(init?.body);
+      return familyOf(query) === 'core' &&
+        query.includes("timestamp >= toDateTime('2026-12-13 00:00:00')")
+        ? new Response(
+            'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.',
+            { status: 429 },
+          )
+        : answer(input, init);
+    });
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // A soft cap of 1 holds one shard, so the shard cannot split.
+    const h = harness({
+      state: backfilledState({ dailyThrough: yesterday }),
+      capacity: { insightsSoftCap: 1 },
+    });
+    await h.tick(TODAY + 12 * MINUTE_MS);
+
+    // The day finished with its 1d row added up from the 1h rows, and its lists were built.
+    expect(h.state().shards).toHaveLength(1);
+    expect(h.state().shards[0]).toMatchObject({ dailyThrough: TODAY, missingDays: [] });
+    expect(h.state().lastTick).toMatchObject({ daily: { ok: 5, failed: 1 }, splits: 0 });
+    const [daily] = await env.db
+      .select({ requests: insightCore.requests })
+      .from(insightCore)
+      .where(and(eq(insightCore.project_id, id), eq(insightCore.grain, '1d')));
+    expect(daily).toEqual({ requests: 5 });
+    expect(h.state().lists).toEqual([]);
+    const lists = await env.db.select().from(insightLists).where(eq(insightLists.project_id, id));
+    expect(lists.length).toBeGreaterThan(0);
+
+    // The next hour sends no day to the backfill lane.
+    await h.tick(TODAY + HOUR_MS + 2 * MINUTE_MS);
+    expect(h.state().shards[0].missingDays).toEqual([]);
+  });
+
   it('strips stored path lists in minimal mode and the read path hides them', async () => {
     const { id } = await project();
     fakeAnalytics();

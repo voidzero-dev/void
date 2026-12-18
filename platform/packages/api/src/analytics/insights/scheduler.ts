@@ -931,6 +931,24 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       if (halves.length === 0) {
         // One prefix wide and still too big: a DIMS family drops its smallest groups.
         const shard = shardAt(job.range);
+        if (shard && job.family === 'coreDay') {
+          // The day cannot be read whole and the shard cannot be cut (one prefix wide, or at
+          // the shard cap): its 1d row adds up its 1h rows, so the daily pass and a backfilled
+          // day still finish. Rows that reached AE after their hour was settled are missed.
+          try {
+            report.rowsWritten += await compactCoreDay(openDb(), job.span[0], job.range);
+          } catch (error) {
+            console.error('[insights] adding up the 1h rows of a day failed', { error });
+            return fail(job.lane);
+          }
+          console.error('[insights] a day is too large for a shard that cannot be split', {
+            shard: shardKey(job.range),
+            day: job.span[0],
+          });
+          report[job.lane].failed++;
+          onCommit(job.range);
+          return;
+        }
         if (!shard || coreFamily(job.family)) {
           console.error('[insights] a shard cannot be split further', {
             shard: shardKey(job.range),
