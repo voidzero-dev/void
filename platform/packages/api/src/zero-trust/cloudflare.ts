@@ -77,9 +77,31 @@ export type AccessApplicationSpec = Readonly<{
   publicHealthHostname?: string;
   allowedIdentityProviderIds?: ReadonlyArray<string>;
   policies: ReadonlyArray<ObjectValue>;
+  /** Access Managed OAuth for MCP and CLI clients. `undefined` leaves the setting unmanaged. */
+  managedOAuth?: boolean;
 }>;
 
 const PUBLIC_HEALTH_OVERRIDES = [{ behavior: 'public', path_pattern: '/health' }];
+
+const MANAGED_OAUTH_CONFIGURATION = {
+  enabled: true,
+  dynamic_client_registration: {
+    enabled: true,
+    allow_any_on_localhost: true,
+    allow_any_on_loopback: true,
+  },
+  grant: { access_token_lifetime: '15m', session_duration: '336h' },
+};
+
+/** Cloudflare treats a present configuration without `enabled` as enabled. */
+function managedOAuthEnabled(application: ObjectValue | null): boolean {
+  const configuration = application?.oauth_configuration;
+  return (
+    !!configuration &&
+    typeof configuration === 'object' &&
+    (configuration as ObjectValue).enabled !== false
+  );
+}
 
 function specDestinations(spec: AccessApplicationSpec): ReadonlyArray<string> {
   return [
@@ -168,7 +190,8 @@ function applicationConfigurationDrift(
     application.http_only_cookie_attribute === false ||
     !sameDestinations(application, specDestinations(spec), spec.publicHealthHostname) ||
     idpsDrifted ||
-    !samePolicies(application.policies, spec.policies)
+    !samePolicies(application.policies, spec.policies) ||
+    (spec.managedOAuth !== undefined && managedOAuthEnabled(application) !== spec.managedOAuth)
   );
 }
 
@@ -362,7 +385,7 @@ export class ZeroTrustCloudflareClient {
     }
   }
 
-  private applicationBody(spec: AccessApplicationSpec) {
+  private applicationBody(spec: AccessApplicationSpec, current: ObjectValue | null) {
     const destinations = specDestinations(spec);
     if (destinations.length < 1 || destinations.length > 100) {
       throw new Error('An Access application needs between 1 and 100 destinations.');
@@ -386,6 +409,11 @@ export class ZeroTrustCloudflareClient {
             auto_redirect_to_identity: spec.allowedIdentityProviderIds.length === 1,
           }
         : {}),
+      ...(spec.managedOAuth
+        ? { oauth_configuration: MANAGED_OAUTH_CONFIGURATION }
+        : spec.managedOAuth === false && managedOAuthEnabled(current)
+          ? { oauth_configuration: { enabled: false } }
+          : {}),
       policies: [...spec.policies],
     };
   }
@@ -525,7 +553,7 @@ export class ZeroTrustCloudflareClient {
       }
     }
     spec = await this.resolveHealthDestination(spec, application, inventory);
-    const body = this.applicationBody(spec);
+    const body = this.applicationBody(spec, application);
     if (application) {
       const id = text(application.id, 'application id');
       application = object(

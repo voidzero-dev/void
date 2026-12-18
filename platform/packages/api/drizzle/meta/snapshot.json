@@ -1,6 +1,6 @@
 {
-  "id": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
-  "prevId": "af598a43-9223-4ad9-b8ba-656e60a35f68",
+  "id": "4de920dd-026d-4556-8494-ae2510675642",
+  "prevId": "f19f2aa1-b5d0-418b-b6dd-dd0fb6b49a13",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -5666,6 +5666,19 @@
         "protected_application_audience": {
           "name": "protected_application_audience",
           "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "managed_oauth": {
+          "name": "managed_oauth",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "protected_application_platform_hostnames": {
+          "name": "protected_application_platform_hostnames",
+          "type": "jsonb",
           "primaryKey": false,
           "notNull": false
         },

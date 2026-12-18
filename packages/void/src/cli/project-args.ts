@@ -22,7 +22,7 @@ export type ProjectZeroTrustArgs = {
   projectSlug: string;
   json: boolean;
 } & (
-  | { action: 'status' | 'protect' | 'public' | 'reconcile' }
+  | { action: 'status' | 'protect' | 'public' | 'reconcile' | 'enable-oauth' | 'disable-oauth' }
   | { action: 'bypass'; reason: string; yes: boolean }
 );
 

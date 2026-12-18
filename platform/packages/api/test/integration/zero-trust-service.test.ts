@@ -28,6 +28,7 @@ import {
 import {
   cleanupProjectZeroTrust,
   initializeNewProjectZeroTrust,
+  setProjectZeroTrustManagedOAuth,
   setProjectZeroTrustProtection,
 } from '../../src/zero-trust/project.ts';
 import { resolveProjectZeroTrustRouting } from '../../src/zero-trust/routing.ts';
@@ -348,6 +349,46 @@ describe('project Zero Trust reconciliation', () => {
         },
       ],
     });
+  });
+
+  it('gives a protected project its own Managed OAuth application and routes its audience', async () => {
+    const owner = await createTestUser(env.db, 'zero-trust-oauth-owner');
+    const cloudflare = accessApi();
+    vi.stubGlobal('fetch', cloudflare.fetcher);
+    const bindings = platformBindings();
+    await configurePlatformZeroTrust(bindings, env.db, PROTECTED_CONFIGURATION);
+    const project = await createTestProject(env.db, owner.id, 'zero-trust-oauth-app');
+    await initializeNewProjectZeroTrust(bindings, env.db, project.id);
+
+    const enabled = await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, true);
+    expect(enabled).toMatchObject({
+      managed_oauth: true,
+      effective_protected: true,
+      status: 'ready',
+    });
+    const application = cloudflare.applications.get(enabled.protected_application_id!)!;
+    expect(application).toMatchObject({
+      destinations: [{ type: 'public', uri: 'zero-trust-oauth-app.apps.example.com' }],
+      oauth_configuration: { enabled: true },
+      allowed_idps: ['idp-1'],
+    });
+    await expect(resolveProjectZeroTrustRouting(env.db, project.id)).resolves.toMatchObject({
+      audiences: [
+        { hostname: '*.apps.example.com' },
+        { hostname: 'zero-trust-oauth-app.apps.example.com', audience: application.aud },
+      ],
+    });
+
+    const disabled = await setProjectZeroTrustManagedOAuth(bindings, env.db, project.id, false);
+    expect(disabled).toMatchObject({
+      managed_oauth: false,
+      protected_application_id: null,
+      protected_application_platform_hostnames: null,
+      status: 'ready',
+    });
+    expect(cloudflare.applications.has(application.id as string)).toBe(false);
+    const routing = await resolveProjectZeroTrustRouting(env.db, project.id);
+    expect(routing?.audiences.map((entry) => entry.hostname)).toEqual(['*.apps.example.com']);
   });
 
   it('reports wildcard drift when the platform application domain changes', async () => {

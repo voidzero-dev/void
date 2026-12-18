@@ -114,7 +114,12 @@ export function projectZeroTrustState(
 type PublicProjectZeroTrustState = Readonly<
   Pick<
     ProjectZeroTrust,
-    'project_id' | 'desired_protected' | 'effective_protected' | 'last_error' | 'updated_at'
+    | 'project_id'
+    | 'desired_protected'
+    | 'effective_protected'
+    | 'managed_oauth'
+    | 'last_error'
+    | 'updated_at'
   > & { state: ProjectZeroTrustState }
 >;
 
@@ -132,6 +137,7 @@ export function publicProjectZeroTrustState(
     project_id: row.project_id,
     desired_protected: row.desired_protected,
     effective_protected: row.effective_protected,
+    managed_oauth: row.managed_oauth,
     state: projectZeroTrustState(row),
     last_error: row.last_error,
     updated_at: row.updated_at,
@@ -150,6 +156,7 @@ export function operatorProjectZeroTrustState(row: ProjectZeroTrust | null) {
     protected_application_id: row.protected_application_id,
     protected_application_name: row.protected_application_name,
     protected_application_audience: row.protected_application_audience,
+    protected_application_platform_hostnames: row.protected_application_platform_hostnames,
     routing_cursor: row.routing_cursor,
     reconciled_operation: row.reconciled_operation,
     created_at: row.created_at,
