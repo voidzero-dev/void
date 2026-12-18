@@ -13,6 +13,7 @@ import {
 } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { removeQueueConsumer } from '../provisioning/cloudflare-api.ts';
 import { reconcileManagedResources } from '../provisioning/reconcile.ts';
@@ -42,7 +43,7 @@ import { attachServingStoreMetadata } from './serving-assets.ts';
 import { projectPublicUrls } from './shared.ts';
 
 export async function publishStaticDeployment(input: {
-  readonly deadline?: number;
+  readonly budget?: InvocationBudget | undefined;
   currentStep: string;
   readonly manifest: DeployManifest;
   readonly emit: (event: DeployEvent) => void;
@@ -215,7 +216,7 @@ export async function publishStaticDeployment(input: {
       deployment.id,
       manifest,
       undefined,
-      input.deadline,
+      input.budget?.endsAt,
     );
     await putTrackedRouting(projectRouteKey(project), routingJson);
     input.routingSwitched = true;

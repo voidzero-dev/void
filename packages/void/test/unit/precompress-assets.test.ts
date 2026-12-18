@@ -1,7 +1,8 @@
 import { randomBytes } from 'node:crypto';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
@@ -81,6 +82,34 @@ describe('precompressAssets', () => {
     expect(await pathExists(output)).toBe(false);
     expect(await readFile(join(dir, 'small.js.gz'), 'utf8')).toBe('authored');
   });
+
+  // chmod cannot make a file unreadable on Windows or to root.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'stops compressing once a file fails, before it rejects',
+    async () => {
+      const dir = await tempDir();
+      const output = await tempDir();
+      // Root entries are listed before nested ones, so the unreadable file fails early.
+      await writeFile(join(dir, 'broken.js'), 'x'.repeat(4096));
+      await chmod(join(dir, 'broken.js'), 0o000);
+      await mkdir(join(dir, 'nested'));
+      for (let i = 0; i < 100; i++) {
+        await writeFile(
+          join(dir, 'nested', `${i}.js`),
+          Array.from({ length: 1000 }, (_, row) => `export const v${row} = ${row * i};`).join('\n'),
+        );
+      }
+      const written = async () =>
+        (await pathExists(output)) ? (await readdir(output, { recursive: true })).length : 0;
+
+      await expect(precompressAssets(dir, output)).rejects.toMatchObject({ code: 'EACCES' });
+      const atRejection = await written();
+      await delay(1000);
+
+      // Nothing keeps writing into the output after the build has moved on.
+      expect(await written()).toBe(atRejection);
+    },
+  );
 
   it('accepts a missing directory', async () => {
     await expect(

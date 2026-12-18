@@ -1,14 +1,15 @@
 import { PLATFORM_API_SUBREQUEST_LIMIT } from '@void/platform';
 
 /**
- * R2 calls one Worker invocation runs at once. Cloudflare lets an invocation
- * have six connections waiting for response headers, R2 `get`, `put`,
- * `head`, `list` and `delete` included, and queues the rest
+ * R2 calls one Worker invocation may have waiting for response headers at
+ * once. Cloudflare lets an invocation have six connections waiting for
+ * headers, R2 `get`, `put`, `head`, `list` and `delete` included, and
+ * queues the rest
  * (https://developers.cloudflare.com/workers/platform/limits/#simultaneous-open-connections).
  * A call stops counting once its headers arrive, so reading a body does not
  * hold a slot; a larger pool would still only queue inside the runtime.
  */
-export const R2_CONCURRENCY = 6;
+export const R2_CALLS_AWAITING_HEADERS = 6;
 
 /** Raised by an {@link R2CallBudget} bucket instead of a call over its limit. */
 export class R2CallBudgetExhausted extends Error {
@@ -56,66 +57,6 @@ export class R2CallBudget {
       this.#used++;
     });
   }
-}
-
-/**
- * Runs `fn` over `items`, `concurrency` at a time. The first failure, or
- * `signal` aborting, aborts the signal every call is given, and no new item
- * starts. It settles only once every call it started has, so the caller never
- * moves on while one still runs, then rejects with the first failure or the
- * signal's reason. A call that honours its signal ends with its siblings.
- */
-export async function uploadPool<T, Result>(
-  items: ReadonlyArray<T>,
-  concurrency: number,
-  fn: (item: T, index: number, signal: AbortSignal) => Promise<Result>,
-  signal?: AbortSignal,
-): Promise<void> {
-  signal?.throwIfAborted();
-  const failed = new AbortController();
-  const stop = signal ? AbortSignal.any([signal, failed.signal]) : failed.signal;
-  let nextIndex = 0;
-  let failure: { error: unknown } | undefined;
-  async function worker() {
-    while (!stop.aborted && nextIndex < items.length) {
-      const index = nextIndex++;
-      try {
-        await fn(items[index], index, stop);
-      } catch (error) {
-        failure ??= { error };
-        failed.abort(error);
-      }
-    }
-  }
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, () => worker()));
-  if (failure) {
-    throw failure.error;
-  }
-  if (nextIndex < items.length) {
-    // Without a failure, only the caller's signal leaves items unstarted.
-    signal?.throwIfAborted();
-  }
-}
-
-/** Settles when `work` does, or rejects with the signal's reason as soon as it aborts. */
-export function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) {
-    return Promise.reject(signal.reason);
-  }
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener('abort', onAbort, { once: true });
-    work.then(
-      (value) => {
-        signal.removeEventListener('abort', onAbort);
-        resolve(value);
-      },
-      (err: unknown) => {
-        signal.removeEventListener('abort', onAbort);
-        reject(err);
-      },
-    );
-  });
 }
 
 /** `r2` with `count` called before each get, put, head, list and delete. */

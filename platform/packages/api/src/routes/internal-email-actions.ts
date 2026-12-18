@@ -1,3 +1,4 @@
+import { BodyTooLarge, deadline, readBytes } from '@void/deploy-core/async';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { hmacVerifyState } from '../auth/hmac.ts';
@@ -20,63 +21,21 @@ app.use('*', async (context, next) => {
   if (!signature) {
     return context.json({ error: 'invalid internal auth' }, 403);
   }
-  if (Number(context.req.header('content-length')) > 32_768) {
-    void context.req.raw.body?.cancel().catch(() => {});
-    return context.json({ error: 'action request too large' }, 413);
-  }
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined =
-    context.req.raw.body?.getReader();
-  if (!reader) {
+  if (!context.req.raw.body) {
     return context.json({ error: 'invalid body' }, 400);
   }
-  const chunks: Array<Uint8Array> = [];
-  let size = 0;
-  const deadline = Date.now() + 5000;
+  using signal = deadline(5000);
+  let bytes: Uint8Array;
   try {
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new Error('action request timed out');
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const { done, value } = await Promise.race([
-        reader.read(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('action request timed out')), remaining);
-        }),
-      ]).finally(() => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
-      });
-      if (done) {
-        break;
-      }
-      size += value.byteLength;
-      if (size > 32_768) {
-        void reader.cancel().catch(() => {});
-        return context.json({ error: 'action request too large' }, 413);
-      }
-      chunks.push(value);
-    }
+    bytes = await readBytes(context.req.raw, { limit: 32_768, signal });
   } catch (error) {
-    if (error instanceof Error && error.message === 'action request timed out') {
+    if (error instanceof BodyTooLarge) {
+      return context.json({ error: 'action request too large' }, 413);
+    }
+    if (signal.aborted) {
       return context.json({ error: 'action request timed out' }, 408);
     }
     throw error;
-  } finally {
-    void reader.cancel().catch(() => {});
-    try {
-      reader.releaseLock();
-    } catch {
-      // A timed-out read may still be settling after cancellation.
-    }
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
   }
   let raw: string;
   try {

@@ -1285,6 +1285,9 @@ importers:
 
   platform/packages/dispatch:
     dependencies:
+      '@void/deploy-core':
+        specifier: workspace:*
+        version: link:../../../packages/deploy-core
       '@void/edge':
         specifier: workspace:*
         version: link:../../../packages/edge
@@ -1322,6 +1325,9 @@ importers:
 
   platform/packages/email-gateway:
     dependencies:
+      '@void/deploy-core':
+        specifier: workspace:*
+        version: link:../../../packages/deploy-core
       '@void/platform':
         specifier: workspace:*
         version: link:../../../packages/platform

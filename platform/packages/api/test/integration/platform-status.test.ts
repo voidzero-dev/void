@@ -17,7 +17,13 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { app } from '../../src/index.ts';
 import { users } from '../../src/schema.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import {
+  clearTables,
+  createTestUser,
+  MemoryKVNamespace,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -34,7 +40,8 @@ afterAll(teardownEnv);
 beforeEach(async () => {
   await clearTables(env.db);
   await env.db.execute(sql`DELETE FROM __void_platform_installation`);
-  await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
+  // The API keeps its read of the disabled flag per routing binding for a few seconds.
+  env.ROUTING = new MemoryKVNamespace() as unknown as KVNamespace;
   admin = await createTestUser(env.db, 'status-admin', 'github', undefined, 'free', 'admin');
   const timestamp = '2026-10-05T00:00:00.000Z';
   manifest = {
@@ -118,7 +125,7 @@ it('observes the disabled KV gate even when the saved operation is complete', as
     traffic: 'paused',
     checkpoint: { operation: { phase: 'complete' } },
   });
-  await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
+  env.ROUTING = new MemoryKVNamespace() as unknown as KVNamespace;
   expect(await (await request('/admin/status.json', admin.adminJwt, {}, '')).json()).toMatchObject({
     traffic: 'enabled',
   });

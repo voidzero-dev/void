@@ -13,6 +13,7 @@ import type {
 } from '@void/platform';
 import { openBrowser } from './auth.ts';
 import { confirm, multiselect, password, select, text } from './interactive-prompts.ts';
+import { catchInterrupt } from './interrupt.ts';
 import { readOperatorToken, resolveOperatorOrigin } from './operator-auth.ts';
 import { OperatorClient } from './operator-client.ts';
 import { humanLines } from './operator-cmd.ts';
@@ -133,14 +134,8 @@ async function testMethod(
   if (!process.stdin.isTTY || args.json) {
     return launch;
   }
-  const controller = new AbortController();
-  const abort = () => controller.abort();
-  process.once('SIGINT', abort);
-  try {
-    return await waitForPlatformLoginTest(client, launch, controller.signal);
-  } finally {
-    process.removeListener('SIGINT', abort);
-  }
+  using interrupt = catchInterrupt();
+  return await waitForPlatformLoginTest(client, launch, interrupt.signal);
 }
 
 async function configurationInput(

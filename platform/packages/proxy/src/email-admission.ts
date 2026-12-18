@@ -1,4 +1,5 @@
 import { isRecord } from '@void/deploy-core';
+import { BodyTooLarge, deadline, readText, within } from '@void/deploy-core/async';
 import type { EmailActionRecipient, EmailAdmissionResult } from '@voidcloud/api/email-admission';
 import { hmacSign } from './hmac.ts';
 import type { Env } from './types.ts';
@@ -73,35 +74,10 @@ async function call<T>(
   isResult: (value: unknown) => value is T,
   deadlineMs = EMAIL_DEFAULT_DEADLINE_MS,
 ): Promise<T> {
-  const controller = new AbortController();
-  const deadline = Date.now() + deadlineMs;
-  const beforeDeadline = async <U>(run: () => Promise<U>): Promise<U> => {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      controller.abort();
-      throw new Error('EMAIL_ADMISSION_TIMEOUT');
-    }
-    const promise = run();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    try {
-      return await Promise.race([
-        promise,
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            controller.abort();
-            reject(new Error('EMAIL_ADMISSION_TIMEOUT'));
-          }, remaining);
-        }),
-      ]);
-    } finally {
-      if (timer !== undefined) {
-        clearTimeout(timer);
-      }
-    }
-  };
+  const signal = deadline(deadlineMs, { reason: () => new Error('EMAIL_ADMISSION_TIMEOUT') });
   const raw = JSON.stringify(body);
   const proof = await sign(raw, env.EMAIL_SIGNING_SECRET);
-  const response = await beforeDeadline(() =>
+  const response = await within(signal, (signal) =>
     env.API.fetch(`https://api/internal/email/actions${path}`, {
       method: 'POST',
       headers: {
@@ -109,7 +85,7 @@ async function call<T>(
         'x-void-internal': proof,
       },
       body: raw,
-      signal: controller.signal,
+      signal,
     }),
   );
   if (!response.ok) {
@@ -119,37 +95,23 @@ async function call<T>(
     }
     throw new Error(`EMAIL_ADMISSION_${response.status}`);
   }
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
-  if (!reader) {
+  if (!response.body) {
     throw new Error('EMAIL_ADMISSION_EMPTY_RESPONSE');
   }
-  const bytes = new Uint8Array(MAX_ADMISSION_RESPONSE_BYTES);
-  let size = 0;
+  let text: string;
   try {
-    for (;;) {
-      const chunk = await beforeDeadline(() => reader.read());
-      if (chunk.done) {
-        break;
-      }
-      if (size + chunk.value.byteLength > bytes.length) {
-        throw new Error('EMAIL_ADMISSION_RESPONSE_TOO_LARGE');
-      }
-      bytes.set(chunk.value, size);
-      size += chunk.value.byteLength;
+    text = await readText(response.body, { limit: MAX_ADMISSION_RESPONSE_BYTES, signal });
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      throw new Error('EMAIL_ADMISSION_RESPONSE_TOO_LARGE', { cause: error });
     }
-    const result: unknown = JSON.parse(decoder.decode(bytes.subarray(0, size)));
-    if (!isResult(result)) {
-      throw new Error('EMAIL_ADMISSION_INVALID_RESPONSE');
-    }
-    return result;
-  } finally {
-    void reader.cancel().catch(() => {});
-    try {
-      reader.releaseLock();
-    } catch {
-      // A timed-out read may still be settling after cancellation.
-    }
+    throw error;
   }
+  const result: unknown = JSON.parse(text);
+  if (!isResult(result)) {
+    throw new Error('EMAIL_ADMISSION_INVALID_RESPONSE');
+  }
+  return result;
 }
 
 export type RelayedReceiptIdentity = {

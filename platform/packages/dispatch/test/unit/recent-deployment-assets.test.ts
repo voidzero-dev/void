@@ -2,6 +2,7 @@ import { recentAssetDeploymentsKey } from '@voidcloud/api/routing-records';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { DispatchTimeoutError } from '../../src/with-timeout.ts';
 import {
   createMockExecutionContext as createCtx,
   waitForBackgroundTasks,
@@ -78,7 +79,7 @@ function createEnv(options: {
       return null;
     }
     return {
-      body,
+      body: new Response(body).body,
       size: body.length,
       httpEtag: '"etag"',
       httpMetadata: {},
@@ -272,18 +273,27 @@ describe('hashed assets of another recent deployment', () => {
             assetConfig: { not_found_handling: 'single-page-application' },
           },
         });
-        const stalledRead = new Promise<never>(() => {});
+        let cancelled: unknown;
         if (stall === 'get') {
-          r2Get.mockReturnValueOnce(stalledRead);
+          r2Get.mockReturnValueOnce(new Promise<never>(() => {}));
         } else {
           const history = await r2Get(recentAssetDeploymentsKey(PROJECT));
-          r2Get.mockResolvedValueOnce({ ...history!, text: () => stalledRead });
+          const body = new ReadableStream<Uint8Array>({
+            cancel(reason) {
+              cancelled = reason;
+            },
+          });
+          r2Get.mockResolvedValueOnce({ ...history!, body, text: () => new Response(body).text() });
         }
         const pending = get({ ...env, DISPATCH_TIMEOUT_MS: timeout }, OLD_ASSET, {
           Cookie: 'session=1',
         });
         await vi.advanceTimersByTimeAsync(historyBudgetMs);
         expect(r2Get).toHaveBeenCalledWith(`assets/${PROJECT}/hash-shell`);
+        // The stalled body is cancelled, not left holding the connection.
+        if (stall === 'body') {
+          expect(cancelled).toBeInstanceOf(DispatchTimeoutError);
+        }
         const response = await pending;
         expect(response.status).toBe(200);
         expect(await response.text()).toBe(SHELL);

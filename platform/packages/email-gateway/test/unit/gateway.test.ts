@@ -386,6 +386,51 @@ describe('dedicated email gateway', () => {
     expect(router.routeRelayed).toHaveBeenCalledTimes(1);
   });
 
+  it('holds streamed MIME once: each chunk is copied into place before the next is read', async () => {
+    // The source refills one buffer for every chunk. Collecting the chunks to
+    // copy at the end would keep them all alive (and here, repeat the last one).
+    const chunkSize = 16 * 1024;
+    const count = 64;
+    const head = new TextEncoder().encode('From: sender@example.net\r\n\r\n');
+    const chunk = new Uint8Array(chunkSize);
+    let index = -1;
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          if (index === -1) {
+            index++;
+            controller.enqueue(head);
+            return;
+          }
+          if (index === count) {
+            controller.close();
+            return;
+          }
+          controller.enqueue(chunk.fill(0x61 + (index++ % 26)));
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const response = await gateway.fetch(
+      request(body, { 'content-length': String(head.byteLength + chunkSize * count) }),
+      env(receiptApi()),
+      context,
+    );
+    expect(response.status).toBe(204);
+    const [, , relayed] = router.routeRelayed.mock.calls[0] as [
+      unknown,
+      unknown,
+      { envelope: { raw: Uint8Array } },
+    ];
+    const raw = relayed.envelope.raw.subarray(head.byteLength);
+    expect(raw.byteLength).toBe(chunkSize * count);
+    const misplaced = Array.from({ length: count }, (_, i) => i).filter(
+      (i) =>
+        raw[i * chunkSize] !== 0x61 + (i % 26) || raw[(i + 1) * chunkSize - 1] !== 0x61 + (i % 26),
+    );
+    expect(misplaced).toEqual([]);
+  });
+
   it('does not rerun an in-progress invocation on a concurrent duplicate', async () => {
     const environment = env(receiptApi());
     let finish!: () => void;
