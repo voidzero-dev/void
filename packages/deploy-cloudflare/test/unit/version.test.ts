@@ -3006,7 +3006,6 @@ describe('Cloudflare version activation', () => {
         message: desired,
         runWrangler: async (operation) => {
           if (operation.type === 'worker.deploy') {
-            expect(operation.deferWorkflowSchedules).toEqual(attempt < 3 ? ['pinned'] : undefined);
             activeMessage = operation.message ?? '';
           }
           if (operation.type === 'triggers.clear-workflow-schedules') {

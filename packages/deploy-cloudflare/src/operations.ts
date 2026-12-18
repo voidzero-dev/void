@@ -17,14 +17,6 @@ type CloudflareVersionUploadInput = {
   message?: string;
   secretsFilePath?: string;
   assetsDirectory?: string;
-  /** Install these schedules after removed schedules have released their account slots. */
-  deferWorkflowSchedules?: ReadonlyArray<string>;
-  noBundle?: boolean;
-  /**
-   * Attach the Cloudflare CLI to this terminal so that it can ask the
-   * operator. The result then has only the exit status.
-   */
-  interactive?: boolean;
 };
 
 export type CloudflareOperation =

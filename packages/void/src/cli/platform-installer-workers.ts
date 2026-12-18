@@ -1258,7 +1258,6 @@ export async function uploadPlatformWorkerForReview(
         type: 'versions.upload',
         configPath,
         message: 'Void: replace changes made outside Void',
-        interactive: true,
       },
       accountId,
       directory,

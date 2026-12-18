@@ -303,7 +303,7 @@ describe('uploads', () => {
             { name: 'MODE', type: 'plain_text' },
           ],
         }),
-        { type: 'versions.upload', ...target, message: 'void:metadata', interactive: true },
+        { type: 'versions.upload', ...target, message: 'void:metadata' },
         prepared,
       );
       expect(await result).toEqual({
@@ -366,7 +366,10 @@ describe('uploads', () => {
         '/style.css',
       ]);
       const types = new Map<string, string>();
-      for (const upload of requests.filter(({ path }) => path.endsWith('/assets/upload'))) {
+      for (const upload of requests) {
+        if (!upload.path.endsWith('/assets/upload')) {
+          continue;
+        }
         for (const [hash, file] of upload.form!.entries()) {
           types.set(hash, (file as File).type);
         }
