@@ -670,6 +670,8 @@ describe('InsightsScheduler', () => {
       capacity: { paused: true },
       bindings: { PLATFORM_RUNTIME_LOGS: 'minimal' },
     });
+    // The seeded rows are past retention; today's prune already ran, so only the strip counts.
+    h.storage.set('insights:prune-day', TODAY);
     await h.tick(HOUR + 2 * MINUTE_MS);
     // One alarm changes at most 10,000 rows, so the rest waits for the next one.
     expect(await left()).toEqual({ pages: backlog - 10_000, bots: 1, lists: 1 });
