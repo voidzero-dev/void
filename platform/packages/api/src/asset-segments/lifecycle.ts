@@ -17,6 +17,7 @@ import {
   bindDeploymentSegments,
   declaredAssetSizes,
   findAssetLocations,
+  findPendingSegments,
   legacyAssetKey,
   markSegmentsStored,
   takeUnreferencedSegments,
@@ -165,17 +166,11 @@ export async function admitDeploymentAssets(
 ): Promise<AssetAdmission> {
   await ensureAssetLocationsBackfilled(env, db, projectId);
   const sizes = declaredAssetSizes(manifest);
-  const candidates = await findAssetLocations(db, projectId, sizes.keys());
-  const pending = new Map<string, { id: string; size: number }>();
-  for (const [hash, location] of candidates) {
-    if (!location.stored && location.size === sizes.get(hash)) {
-      pending.set(location.key, { id: location.segmentId, size: location.segmentSize });
-    }
-  }
+  const pending = await findPendingSegments(db, projectId, sizes.keys());
   const verified: Array<string> = [];
   const legacyPrefix = legacyAssetKey(projectId, '');
-  const legacy = new Map<string, { id: string; size: number }>();
-  const segments: Array<[string, { id: string; size: number }]> = [];
+  const legacy = new Map<string, Readonly<{ id: string; size: number }>>();
+  const segments: Array<[string, Readonly<{ id: string; size: number }>]> = [];
   for (const entry of pending) {
     if (entry[0].startsWith(legacyPrefix)) {
       legacy.set(entry[0].slice(legacyPrefix.length), entry[1]);

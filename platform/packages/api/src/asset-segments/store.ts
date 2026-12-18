@@ -31,8 +31,7 @@ export function legacyAssetKey(projectId: string, hash: string): string {
 }
 
 /** A location with the row it comes from. */
-export type AssetSegmentLocation = AssetLocation &
-  Readonly<{ segmentId: string; stored: boolean; segmentSize: number }>;
+export type AssetSegmentLocation = AssetLocation & Readonly<{ segmentId: string; stored: boolean }>;
 
 type LocationRow = {
   hash: string;
@@ -41,7 +40,6 @@ type LocationRow = {
   segment_id: string;
   key: string;
   state: 'pending' | 'stored';
-  segment_size: number | string;
 };
 
 /**
@@ -61,7 +59,7 @@ export async function findAssetLocations(
   }
   const result = await db.execute<LocationRow>(sql`
     SELECT DISTINCT ON (l.hash)
-      l.hash, l.offset, l.size, s.id AS segment_id, s.key, s.state, s.size AS segment_size
+      l.hash, l.offset, l.size, s.id AS segment_id, s.key, s.state
     FROM asset_locations l
     JOIN asset_segments s ON s.id = l.segment_id
     WHERE l.project_id = ${projectId}
@@ -76,8 +74,46 @@ export async function findAssetLocations(
       size: Number(row.size),
       segmentId: row.segment_id,
       stored: row.state === 'stored',
-      segmentSize: Number(row.segment_size),
     });
+  }
+  return found;
+}
+
+/**
+ * Every unexpired pending segment holding a hash that no stored segment holds.
+ * Two deploys may pack the same asset into different segments, and either may
+ * never finish its upload, so admission checks them all rather than the
+ * newest.
+ */
+export async function findPendingSegments(
+  db: DbOrTx,
+  projectId: string,
+  hashes: Iterable<string>,
+): Promise<Map<string, Readonly<{ id: string; size: number }>>> {
+  const list = [...new Set(hashes)];
+  const found = new Map<string, Readonly<{ id: string; size: number }>>();
+  if (list.length === 0) {
+    return found;
+  }
+  const result = await db.execute<{ id: string; key: string; size: number | string }>(sql`
+    SELECT DISTINCT s.id, s.key, s.size
+    FROM asset_locations l
+    JOIN asset_segments s ON s.id = l.segment_id
+    WHERE l.project_id = ${projectId}
+      AND l.hash = ANY(string_to_array(${list.join(',')}, ','))
+      AND s.state = 'pending'
+      AND s.expires_at > now()
+      AND NOT EXISTS (
+        SELECT 1
+        FROM asset_locations held
+        JOIN asset_segments stored ON stored.id = held.segment_id
+        WHERE held.project_id = l.project_id
+          AND held.hash = l.hash
+          AND stored.state = 'stored'
+      )
+  `);
+  for (const row of result.rows) {
+    found.set(row.key, { id: row.id, size: Number(row.size) });
   }
   return found;
 }

@@ -161,7 +161,7 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       }
     },
     /** What a current CLI does: the assets in one segment, PUT to the URL it was given. */
-    async uploadSegment(list: ReadonlyArray<TestAsset>): Promise<string> {
+    async uploadSegment(list: ReadonlyArray<TestAsset>, put = true): Promise<string> {
       const bytes = new Uint8Array(list.reduce((total, asset) => total + asset.bytes.length, 0));
       let offset = 0;
       for (const asset of list) {
@@ -179,7 +179,9 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       const { uploads } = await response.json<{ uploads: Record<string, { url: string }> }>();
       const key = `asset-segments/${project.id}/${segment.sha256}`;
       expect(uploads[segment.sha256]?.url).toContain(key);
-      await env.STATIC_ASSETS_R2.put(key, bytes.buffer);
+      if (put) {
+        await env.STATIC_ASSETS_R2.put(key, bytes.buffer);
+      }
       return key;
     },
     /** The manifest-only deploy, waiting for the work it does after responding. */
@@ -324,6 +326,23 @@ describe('asset segment uploads', () => {
     expect(hasObject(key)).toBe(true);
     // Nothing is uploaded again.
     expect((await client.preflight(list, true)).size).toBe(0);
+  });
+
+  it('admits an uploaded segment when a newer pending one holding its assets never arrives', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'overlap-owner');
+    const project = await createTestProject(env.db, user.id, 'overlapping-segments');
+    const client = deployClient(project, user.jwt);
+    const site = makeAssets(5, 'site');
+    await client.uploadSegment(site);
+    // A concurrent deploy of a larger build packs the same assets into its own
+    // segment, registered later, and is cancelled before its upload.
+    const abandoned = await client.uploadSegment([...site, ...makeAssets(5, 'extra')], false);
+
+    const deploymentId = await client.deploy(site);
+
+    expect((await getDeployment(env.db, deploymentId))?.asset_count).toBe(site.length + 1);
+    expect(hasObject(abandoned)).toBe(false);
   });
 
   it('asks for assets again when they would spread over more than the segment limit', async () => {
