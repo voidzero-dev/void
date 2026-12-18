@@ -5,7 +5,7 @@ import {
   formHasChanges,
 } from 'void/pages-client';
 import type { FormController, FormSnapshot, VoidActionError } from 'void/pages-client';
-import { computed, reactive, shallowRef, watch } from 'vue';
+import { computed, reactive, shallowRef, toRaw, watch } from 'vue';
 import type { ComputedRef, ShallowRef } from 'vue';
 
 type FormBinding = {
@@ -38,20 +38,23 @@ export function useFormController(
     data: { read: () => data, write: (values) => Object.assign(data, values) },
   });
   const snapshot = shallowRef(controller.getSnapshot());
-  // Keep a stable reactive object for watch(form.errors). Diff the plain snapshots so
-  // a validator writing one error doesn't subscribe to the other fields.
-  let previous = snapshot.value.errors;
-  const errors = reactive<Record<string, string>>({ ...previous });
+  // Keep a stable reactive object for watch(form.errors). Read its keys without
+  // subscribing a validator that writes an error to unrelated fields.
+  const errors = reactive<Record<string, string>>({ ...snapshot.value.errors });
   controller.subscribe(() => {
     const next = controller.getSnapshot();
-    if (next.errors !== previous) {
-      for (const field of Object.keys(previous)) {
-        if (!Object.hasOwn(next.errors, field)) {
-          delete errors[field];
-        }
+    const previous = toRaw(errors);
+    // A synchronous watcher may clear or replace errors during any reactive write.
+    // In that case the nested notification has already applied the newer snapshot.
+    for (const field of new Set([...Object.keys(previous), ...Object.keys(next.errors)])) {
+      if (Object.hasOwn(next.errors, field)) {
+        errors[field] = next.errors[field];
+      } else {
+        delete errors[field];
       }
-      Object.assign(errors, next.errors);
-      previous = next.errors;
+      if (controller.getSnapshot() !== next) {
+        return;
+      }
     }
     snapshot.value = next;
   });
