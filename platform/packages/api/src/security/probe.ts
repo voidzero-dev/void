@@ -10,7 +10,7 @@
  * Model calls and image work end by `SECURITY_IMAGE_BUDGET_MS`. A failed call or copy only
  * decides whether the host can be picked, never what is deployed.
  */
-import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
+import { apiPath } from '@void/deploy-cloudflare/api';
 import {
   getSecurityModel,
   isSecurityModelPriced,
@@ -19,10 +19,10 @@ import {
 import type { SecurityModelId, SecurityThirdPartyHost } from '@void/platform/security-models';
 import type { SecurityEntitlement, SecurityPolicy } from '@void/platform/security-policy';
 import { getPlatformCapabilities } from '../capabilities.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
-import { CF_API_BASE } from '../provisioning/cloudflare-api.ts';
 import {
   ensureSecurityScannerImage,
   scannerImageRef,
@@ -355,21 +355,22 @@ function securityProbeDeps(
                 access_programs: { cyber: 'standard' },
               },
             ];
-      const response = await fetch(`${CF_API_BASE}/${env.CF_ACCOUNT_ID}/ai/v1/${path}`, {
-        method: 'POST',
+      // Only the status matters, so the answer's body is dropped unread.
+      const response = await platformCloudflareApi(env.CF_API_TOKEN, {
+        deadlineMs: AI_TIMEOUT_MS,
+      }).requestAnswer('POST', apiPath`/accounts/${env.CF_ACCOUNT_ID}/ai/v1/${path}`, {
+        json: body,
         headers: {
-          Authorization: `Bearer ${env.CF_API_TOKEN}`,
-          'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
-          'content-type': 'application/json',
           'cf-aig-gateway-id': gatewayId,
           'cf-aig-collect-log-payload': 'false',
           'cf-aig-skip-cache': 'true',
           'cf-aig-metadata': JSON.stringify(PROBE_METADATA),
         },
-        body: JSON.stringify(body),
-        signal: AbortSignal.timeout(AI_TIMEOUT_MS),
+        inspectResponse: async (answer) => {
+          await answer.body?.cancel().catch(() => {});
+          return new Response(null, { status: answer.status });
+        },
       });
-      await response.body?.cancel();
       return response.status;
     },
   };

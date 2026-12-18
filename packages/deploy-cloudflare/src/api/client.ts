@@ -117,6 +117,13 @@ export type CloudflarePaginationInit = Readonly<{
   signal?: AbortSignal;
 }>;
 
+/** An answer of any status, read to its end within the request's deadline. */
+export type CloudflareApiAnswer = Readonly<{
+  status: number;
+  headers: Headers;
+  body: Uint8Array;
+}>;
+
 /** One Cloudflare account or user's REST API, shared by native deploys, the installer and the platform. */
 export interface CloudflareApi {
   readonly baseUrl: string;
@@ -142,6 +149,16 @@ export interface CloudflareApi {
     path: string,
     init?: CloudflareApiRequestInit,
   ): Promise<Uint8Array>;
+  /**
+   * Send a request and read its answer to the end within the deadline, whatever its status, for
+   * an endpoint whose errors are not envelopes. A status is returned, never thrown, so only a
+   * failed connection is retried. More than `limit` bytes rejects with `BodyTooLarge`.
+   */
+  requestAnswer(
+    method: CloudflareApiMethod,
+    path: string,
+    init?: CloudflareApiRequestInit & { limit?: number },
+  ): Promise<CloudflareApiAnswer>;
   /** {@link CloudflareApi.requestBytes}, decoded as UTF-8. */
   requestText(
     method: CloudflareApiMethod,
@@ -203,6 +220,8 @@ export function cloudflareApiWithSignal(api: CloudflareApi, signal: AbortSignal)
       api.requestBytes(method, path, { ...init, signal: combined(init?.signal) }),
     requestText: (method, path, init) =>
       api.requestText(method, path, { ...init, signal: combined(init?.signal) }),
+    requestAnswer: (method, path, init) =>
+      api.requestAnswer(method, path, { ...init, signal: combined(init?.signal) }),
     requestResponse: (method, path, init) =>
       api.requestResponse(method, path, { ...init, signal: combined(init?.signal) }),
     paginate: (path, init) => api.paginate(path, { ...init, signal: combined(init?.signal) }),
@@ -269,14 +288,17 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       const streamed = body instanceof ReadableStream ? { duplex: 'half' } : {};
       // Cloudflare's API never redirects, and fetch re-sends X-Auth-Key on a cross-origin
       // redirect, so a redirect surfaces as a failed response instead of being followed.
-      const response = await fetcher(target.href, {
-        method,
-        headers,
-        body,
-        signal,
-        redirect: 'manual',
-        ...streamed,
-      });
+      // Raced against the deadline too, even when a fetch implementation ignores the signal.
+      const response = await within(signal, () =>
+        fetcher(target.href, {
+          method,
+          headers,
+          body,
+          signal,
+          redirect: 'manual',
+          ...streamed,
+        }),
+      );
       const checked = (await init.inspectResponse?.(response, request, signal)) ?? response;
       const inspected = (await options.inspectResponse?.(checked, request, signal)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
@@ -360,6 +382,20 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
         // read does not stop for the signal given to fetch.
         return readBytes(response, { limit: Number.POSITIVE_INFINITY, signal });
       });
+    },
+    requestAnswer(
+      method: CloudflareApiMethod,
+      path: string,
+      options: CloudflareApiRequestInit & { limit?: number } = {},
+    ) {
+      return send(method, path, options, async (response, _request, signal) => ({
+        status: response.status,
+        headers: response.headers,
+        body: await readBytes(response, {
+          limit: options.limit ?? Number.POSITIVE_INFINITY,
+          signal,
+        }),
+      }));
     },
     async requestText(
       method: CloudflareApiMethod,

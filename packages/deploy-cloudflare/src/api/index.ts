@@ -15,6 +15,7 @@ export {
   createCloudflareApi,
   readRetryAfterMs,
   type CloudflareApi,
+  type CloudflareApiAnswer,
   type CloudflareApiAuth,
   type CloudflareApiInit,
   type CloudflareApiMethod,

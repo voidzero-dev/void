@@ -1,9 +1,10 @@
-import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
-import { BodyTooLarge, deadline, readBytes, within } from '@void/deploy-core/async';
+import { apiPath } from '@void/deploy-cloudflare/api';
+import { BodyTooLarge, deadline } from '@void/deploy-core/async';
 import { EmailMessage } from 'cloudflare:email';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { asRecord, asString } from './body.ts';
+import { cloudflareApiForBearer } from './cloudflare-rest.ts';
 import {
   admitEmail,
   emailPayloadDigest,
@@ -960,50 +961,45 @@ export async function requestSendRaw(
   using signal = deadline(Math.min(EMAIL_PROVIDER_DEADLINE_MS, deadlineMs), {
     reason: () => new Error('email sending request timed out'),
   });
-  const requestBody = JSON.stringify({
-    from: input.from,
-    recipients: input.recipients,
-    mime_message: input.mimeMessage,
-  });
-  const response = await within(signal, (signal) =>
-    fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${input.accountId}/email/sending/send_raw`,
-      {
-        method: 'POST',
-        headers: {
-          authorization: `Bearer ${input.bearer}`,
-          'user-agent': CLOUDFLARE_CLI_USER_AGENT,
-          'content-type': 'application/json',
-        },
-        body: requestBody,
-        signal,
-      },
-    ),
-  );
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    return { ok: false, status: response.status };
-  }
-  const declared = response.headers.get('content-length');
-  if (
-    declared !== null &&
-    (!/^\d+$/.test(declared) || Number(declared) > MAX_SEND_RAW_RESPONSE_BYTES)
-  ) {
-    void response.body?.cancel().catch(() => {});
-    throw new Error('email sending API response too large');
-  }
-  if (!response.body) {
-    throw new Error('email sending API response unreadable');
-  }
-  let bytes: Uint8Array;
+  let response;
   try {
-    bytes = await readBytes(response.body, { limit: MAX_SEND_RAW_RESPONSE_BYTES, signal });
+    response = await cloudflareApiForBearer(input.bearer).requestAnswer(
+      'POST',
+      apiPath`/accounts/${input.accountId}/email/sending/send_raw`,
+      {
+        json: {
+          from: input.from,
+          recipients: input.recipients,
+          mime_message: input.mimeMessage,
+        },
+        // The absolute deadline above bounds the request and its body read.
+        signal,
+        deadlineMs: Number.POSITIVE_INFINITY,
+        limit: MAX_SEND_RAW_RESPONSE_BYTES,
+        // A refusal is answered by its status alone; its body is not read.
+        inspectResponse: async (answer) => {
+          if (answer.ok) {
+            return answer;
+          }
+          await answer.body?.cancel().catch(() => {});
+          return new Response(null, { status: answer.status });
+        },
+      },
+    );
   } catch (error) {
     if (error instanceof BodyTooLarge) {
       throw new Error('email sending API response too large', { cause: error });
     }
     throw error;
   }
+  if (response.status < 200 || response.status >= 300) {
+    return { ok: false, status: response.status };
+  }
+  const declared = response.headers.get('content-length');
+  if (declared !== null && !/^\d+$/.test(declared)) {
+    throw new Error('email sending API response too large');
+  }
+  const bytes = response.body;
   if (declared !== null && bytes.byteLength !== Number(declared)) {
     throw new Error('email sending API response length mismatch');
   }

@@ -21,8 +21,13 @@ export const INVALID_REST_KEY =
  * with deploys, and a tenant's binding call fails like the binding would.
  */
 export function proxyCloudflareApi(env: ProxyEnv['Bindings']): CloudflareApi {
+  return cloudflareApiForBearer(env.CF_API_TOKEN);
+}
+
+/** The proxy's client for one bearer token. It never repeats a request. */
+export function cloudflareApiForBearer(token: string): CloudflareApi {
   return createCloudflareApi({
-    auth: cloudflareBearerAuth(env.CF_API_TOKEN),
+    auth: cloudflareBearerAuth(token),
     retry: { attempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
   });
 }
