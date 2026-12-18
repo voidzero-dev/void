@@ -6,6 +6,7 @@
  * the segments a deployment reads. Preflight, admission and garbage collection
  * are queries over these tables; none lists the bucket or parses a manifest.
  */
+import { ASSET_SEGMENT_MAX_ASSETS } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
 import { PENDING_UPLOAD_PROTECTION_SECONDS } from '../assets.ts';
 import type { Db, DbOrTx } from '../db/client.ts';
@@ -149,11 +150,13 @@ export async function planAssetUpload(
   const needed = new Set<string>();
   const bytesBySegment = new Map<string, { bytes: number; hashes: Array<string> }>();
   let neededBytes = 0;
+  let neededCount = 0;
   for (const [hash, size] of sizes) {
     const location = locations.get(hash);
     if (size === null || !location?.stored || location.size !== size) {
       needed.add(hash);
       neededBytes += size ?? 0;
+      neededCount += 1;
       continue;
     }
     const segment = bytesBySegment.get(location.segmentId);
@@ -166,13 +169,18 @@ export async function planAssetUpload(
   }
   if (bundle) {
     const kept = [...bytesBySegment.values()].sort((a, b) => a.bytes - b.bytes);
-    const newSegments = () => Math.ceil(neededBytes / segmentTargetBytes);
+    const newSegments = () =>
+      Math.max(
+        Math.ceil(neededBytes / segmentTargetBytes),
+        Math.ceil(neededCount / ASSET_SEGMENT_MAX_ASSETS),
+      );
     let index = 0;
     while (kept.length - index + newSegments() > DEPLOYMENT_SEGMENT_LIMIT && index < kept.length) {
       for (const hash of kept[index].hashes) {
         needed.add(hash);
       }
       neededBytes += kept[index].bytes;
+      neededCount += kept[index].hashes.length;
       index++;
     }
   }
