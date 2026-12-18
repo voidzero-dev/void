@@ -3,6 +3,7 @@ import { getAuthTables, getSchema as getBetterAuthSchema } from 'better-auth/db'
 import type { BetterAuthDBSchema, DBFieldAttribute } from 'better-auth/db';
 import type { MySqlAuthDateType } from '../config.ts';
 import type { VoidAuthRuntimeOptions } from '../runtime/auth/better-auth-shared.ts';
+import { userConfigContext } from '../runtime/auth/config-context.ts';
 import type { VoidAuthConfig } from '../runtime/auth/index.ts';
 import { VOID_EMAIL_AUTH_PROVIDER, isVoidSocialAuthProvider } from './providers.ts';
 import type { VoidAuthProvider } from './providers.ts';
@@ -99,12 +100,7 @@ function resolveSchemaUserConfig(
   }
 
   if (typeof userConfig === 'function') {
-    return userConfig({
-      defaults,
-      request: new Request('http://localhost/api/auth'),
-      env,
-      dialect,
-    });
+    return userConfig(userConfigContext(defaults, env, dialect, 'http://localhost'));
   }
 
   return { ...defaults, ...userConfig };

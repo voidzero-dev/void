@@ -50,10 +50,11 @@ export type VoidAuthConfigContext = {
   env: Record<string, unknown>;
   dialect: 'sqlite' | 'postgresql' | 'mysql';
   /**
-   * The request the Better Auth instance is built for. Void builds one instance for each origin
-   * and reuses it for later requests, so read per-request values in hooks, such as `ctx.request`.
+   * The origin the Better Auth instance serves, such as `https://example.com`. Void builds one
+   * instance for each origin and reuses it for later requests, so the config has no request;
+   * read per-request values in hooks, such as `ctx.request`.
    */
-  request: Request;
+  origin: string;
 };
 
 export type VoidAuthConfig =

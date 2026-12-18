@@ -29,12 +29,16 @@ function devAccessIdentity(bound: VoidAuthRequest): CloudflareAccessIdentity | n
 }
 
 /**
- * Whether the request is protected decides everything: dispatch sets `Void-Access-Project` on
- * every request to a protected project's host, and only there. On `void dev`,
- * `VOID_DEV_ACCESS_EMAIL` makes every request a protected one from that person.
+ * Whether the request the instance is built for (`built`) is protected decides everything:
+ * dispatch sets `Void-Access-Project` on every request to a protected project's host, and only
+ * there. On `void dev`, `VOID_DEV_ACCESS_EMAIL` makes every request a protected one from that
+ * person. The plugin reads each later request from `bound`.
  */
-function platformAccessPlugin(bound: VoidAuthRequest): BetterAuthPlugin | null {
-  if (dispatchManagesAccess(bound)) {
+function platformAccessPlugin(
+  bound: VoidAuthRequest,
+  built: VoidAuthRequest,
+): BetterAuthPlugin | null {
+  if (dispatchManagesAccess(built)) {
     return accessSessionPlugin({
       id: PLATFORM_ACCESS_PLUGIN_ID,
       // A rewrite can look the session up again with the new request's headers; dispatch's
@@ -48,7 +52,7 @@ function platformAccessPlugin(bound: VoidAuthRequest): BetterAuthPlugin | null {
       takeOver: true,
     });
   }
-  const devIdentity = devAccessIdentity(bound);
+  const devIdentity = devAccessIdentity(built);
   if (devIdentity) {
     return accessSessionPlugin({
       id: PLATFORM_ACCESS_PLUGIN_ID,
@@ -153,13 +157,15 @@ function takeoverGuardPlugin(bound: VoidAuthRequest): BetterAuthPlugin {
 
 /**
  * Adds the Void platform Access sign-in to the options for a protected request. Only for an app
- * with no auth of its own (see `resolveVoidAuthOptions`).
+ * with no auth of its own (see `resolveVoidAuthOptions`). `built` is the request the instance
+ * is built for, the one `platformAccessKey` keyed it by; `bound` is each later request.
  */
 export function withPlatformAccess(
   options: BetterAuthOptions,
   bound: VoidAuthRequest,
+  built: VoidAuthRequest,
 ): BetterAuthOptions {
-  const plugin = platformAccessPlugin(bound);
+  const plugin = platformAccessPlugin(bound, built);
   // On every request to a platform Worker, since other sign-in happens on its public hosts.
   const guard = hasPlatformAccess() ? takeoverGuardPlugin(bound) : null;
   if (!plugin && !guard) {

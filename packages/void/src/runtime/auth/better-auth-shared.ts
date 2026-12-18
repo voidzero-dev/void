@@ -26,6 +26,7 @@ import {
   isUnchangedRouteResponse,
 } from '../routing/cache-policy-source.ts';
 import { isUnchangedStaticAsset } from '../routing/static-asset-marker.ts';
+import { userConfigContext } from './config-context.ts';
 import type { AuthState, VoidAuthConfig } from './index.ts';
 import { platformAccessKey, withPlatformAccess } from './platform-access.ts';
 import { bindVoidAuthRequest } from './request-plugins.ts';
@@ -491,7 +492,7 @@ function splitCacheDirectives(policy: string): Array<string> {
 function resolveUserConfig(
   userConfig: VoidAuthConfig | undefined,
   defaults: BetterAuthOptions,
-  request: Request,
+  origin: string,
   env: VoidAuthEnv,
   dialect: VoidAuthDialect,
 ): BetterAuthOptions {
@@ -514,7 +515,9 @@ function resolveUserConfig(
   }
 
   if (typeof userConfig === 'function') {
-    return mergeEmailAndPasswordDefaults(userConfig({ defaults, request, env, dialect }));
+    return mergeEmailAndPasswordDefaults(
+      userConfig(userConfigContext(defaults, env, dialect, origin)),
+    );
   }
 
   return mergeEmailAndPasswordDefaults({ ...defaults, ...userConfig });
@@ -756,17 +759,24 @@ export function createVoidAuthRuntime(
     };
 
     const bound: VoidAuthRequest = {
-      // The instance serves later requests too (see createVoidAuth).
+      // The instance serves later requests too (see createVoidAuth), so this is always the
+      // current pass's request, never the one the instance was built for.
       get request() {
-        return authPasses.getStore()?.request ?? request;
+        const pass = authPasses.getStore();
+        if (!pass) {
+          throw new Error('auth: Better Auth read the request outside an auth pass.');
+        }
+        return pass.request;
       },
       dev: runtime.dev === true,
     };
-    const options = resolveUserConfig(runtime.userConfig, defaults, request, env, dialect);
+    const options = resolveUserConfig(runtime.userConfig, defaults, origin, env, dialect);
     // An app with auth of its own keeps it whatever the project's protection; it opts in to
     // Access with `cloudflareAccess()`.
     const resolved = bindVoidAuthRequest(
-      hasOwnAuth(runtime) ? options : withPlatformAccess(options, bound),
+      hasOwnAuth(runtime)
+        ? options
+        : withPlatformAccess(options, bound, { request, dev: runtime.dev === true }),
       bound,
     );
     assertSocialProviderSettings(resolved, runtime.providers);
