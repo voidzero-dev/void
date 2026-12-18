@@ -1,3 +1,4 @@
+import { deadline, sleep, within } from '@void/deploy-core/async';
 import { cloudflareResponseError, readCloudflareEnvelope, readRetryAfterMs } from './envelope.ts';
 import type { CloudflareEnvelope, CloudflareResultInfo } from './envelope.ts';
 import { CloudflareApiError, CloudflareApiTimeoutError } from './errors.ts';
@@ -148,43 +149,6 @@ export function apiPath(strings: TemplateStringsArray, ...values: Array<string |
   return path;
 }
 
-function abortReason(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : new DOMException('The operation was aborted.', 'AbortError');
-}
-
-function wait(ms: number, signal: AbortSignal | undefined): Promise<void> {
-  if (!signal) {
-    return new Promise((resolve) => {
-      setTimeout(resolve, ms);
-    });
-  }
-  return new Promise((resolve, reject) => {
-    if (signal.aborted) {
-      reject(abortReason(signal));
-      return;
-    }
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(abortReason(signal));
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    signal.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(abortReason(signal));
-    signal.addEventListener('abort', onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
-}
-
 /**
  * Whether a failure leaves a retry safe and worthwhile. A deadline timeout is not retried: the
  * attempt already waited the whole deadline, and retrying would multiply a hung call's wait.
@@ -224,15 +188,11 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
     read: (response: Response) => Promise<T>,
   ): Promise<T> {
     const deadlineMs = options.deadlineMs ?? defaultDeadlineMs;
-    const deadline = new AbortController();
-    const timer = setTimeout(() => {
-      deadline.abort(
+    using signal = deadline(deadlineMs, {
+      parent: options.signal,
+      reason: () =>
         new CloudflareApiTimeoutError(request, deadlineMs, method !== 'GET' && method !== 'HEAD'),
-      );
-    }, deadlineMs);
-    const signal = options.signal
-      ? AbortSignal.any([options.signal, deadline.signal])
-      : deadline.signal;
+    });
     try {
       const headers = new Headers({
         // cf's mode without a terminal, as in the platform Worker.
@@ -272,14 +232,13 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       const checked = (await init.inspectResponse?.(response, request)) ?? response;
       const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
-      return await untilAborted(read(inspected), signal);
+      return await within(signal, () => read(inspected));
     } catch (error) {
-      if (deadline.signal.aborted && !options.signal?.aborted) {
-        throw deadline.signal.reason;
+      // The deadline's own timeout, not the caller's signal, is reported as a timeout.
+      if (signal.aborted && !options.signal?.aborted) {
+        throw signal.reason;
       }
       throw error;
-    } finally {
-      clearTimeout(timer);
     }
   }
 
@@ -309,7 +268,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
         if (asked !== undefined && asked > policy.maxDelayMs) {
           throw error;
         }
-        await wait(
+        await sleep(
           asked ?? Math.min(policy.baseDelayMs * 2 ** (index - 1), policy.maxDelayMs),
           options.signal,
         );

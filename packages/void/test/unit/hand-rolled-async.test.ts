@@ -14,19 +14,15 @@ const KEPT: ReadonlyArray<{ file: string; kind: HandRolledKind; count: number; r
     file: 'packages/deploy-cloudflare/src/version.ts',
     kind: 'epoch-deadline',
     count: 3,
-    reason: 'owned by the native Cloudflare deploy session; adopts the module after this lands',
+    reason:
+      'activation protocol polls: each attempt reads state and returns a result rather than throwing, with an injected sleep for tests',
   },
   {
     file: 'packages/deploy-cloudflare/src/version.ts',
     kind: 'retry-loop',
     count: 4,
-    reason: 'owned by the native Cloudflare deploy session; adopts the module after this lands',
-  },
-  {
-    file: 'packages/void/src/cli/cf-version-api.ts',
-    kind: 'epoch-deadline',
-    count: 5,
-    reason: 'owned by the native Cloudflare deploy session; adopts the module after this lands',
+    reason:
+      'activation protocol polls: each attempt reads state and returns a result rather than throwing, with an injected sleep for tests',
   },
   {
     file: 'packages/void/src/cli/client.ts',
@@ -82,21 +78,17 @@ const KEPT: ReadonlyArray<{ file: string; kind: HandRolledKind; count: number; r
   },
   {
     file: 'packages/void/src/cli/provision.ts',
-    kind: 'epoch-deadline',
-    count: 1,
-    reason: 'owned by the native Cloudflare deploy session; adopts the module after this lands',
-  },
-  {
-    file: 'packages/void/src/cli/provision.ts',
-    kind: 'retry-loop',
-    count: 1,
-    reason: 'owned by the native Cloudflare deploy session; adopts the module after this lands',
-  },
-  {
-    file: 'packages/void/src/cli/provision.ts',
     kind: 'timer-abort',
     count: 1,
-    reason: 'owned by the native Cloudflare deploy session; adopts the module after this lands',
+    reason:
+      'the Hyperdrive lister deadline stays referenced: the lock heartbeat is unref and deadline() unrefs its timer, so a hung lister could let the process exit 0',
+  },
+  {
+    file: 'packages/void/src/cli/cloudflare-worker-upload.ts',
+    kind: 'epoch-deadline',
+    count: 1,
+    reason:
+      'prepareContainerImage takes an epoch deadline, which the platform scanner drives with its own injectable clock',
   },
   {
     file: 'packages/void/src/cli/wrangler.ts',
@@ -185,12 +177,6 @@ const KEPT: ReadonlyArray<{ file: string; kind: HandRolledKind; count: number; r
     kind: 'epoch-deadline',
     count: 1,
     reason: 'owned by the proxy token session; adopts the module after this lands',
-  },
-  {
-    file: 'platform/packages/api/src/provisioning/cloudflare-api.ts',
-    kind: 'timer-abort',
-    count: 1,
-    reason: 'owned by the Cloudflare API session; adopts the module after this lands',
   },
   {
     file: 'platform/packages/api/src/provisioning/durable-objects.ts',

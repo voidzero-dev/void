@@ -12,6 +12,7 @@ import {
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, CloudflareApiResult } from '@void/deploy-cloudflare/api';
 import { setFlagValue } from '@void/deploy-cloudflare/flags';
+import { deadline } from '@void/deploy-core/async';
 import { parse } from 'jsonc-parser';
 import { resolve } from 'pathslash';
 import type { CloudflareConfig } from '../config.ts';
@@ -1229,25 +1230,23 @@ async function runWithinDeadline(
   operation: CloudflareOperation,
   execution: CloudflareExecution,
 ): Promise<CloudflareCommandResult> {
-  const deadline = new AbortController();
-  let timeoutMs: number | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  // A tail streams until the user stops it, so it has no deadline.
+  const timeoutMs =
+    operation.type === 'tail'
+      ? Number.POSITIVE_INFINITY
+      : cloudflareOperationTimeoutMs(operation.type);
+  using signal = deadline(timeoutMs);
   try {
-    // A tail streams until the user stops it.
-    if (operation.type !== 'tail') {
-      timeoutMs = cloudflareOperationTimeoutMs(operation.type);
-      timer = setTimeout(() => deadline.abort(), timeoutMs);
-    }
     const result = await dispatch(
       operation,
-      new CloudflareOperationScope(operation, execution, deadline.signal),
+      new CloudflareOperationScope(operation, execution, signal),
     );
     // Worker operations report an aborted request as a result rather than throwing.
-    return deadline.signal.aborted && timeoutMs !== undefined
+    return signal.aborted
       ? timedOut(cloudflareOperationTimeoutMessage(operation.type, timeoutMs))
       : result;
   } catch (error) {
-    if (deadline.signal.aborted && timeoutMs !== undefined) {
+    if (signal.aborted) {
       return timedOut(cloudflareOperationTimeoutMessage(operation.type, timeoutMs));
     }
     if (error instanceof CloudflareApiTimeoutError) {
@@ -1257,7 +1256,5 @@ async function runWithinDeadline(
       return cloudflareApiFailure(error);
     }
     return failed(error instanceof Error ? error.message : String(error));
-  } finally {
-    clearTimeout(timer);
   }
 }

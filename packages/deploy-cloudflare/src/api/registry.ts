@@ -11,6 +11,7 @@
  * The registry checks each blob against its digest, so a push of the right bytes cannot store
  * wrong ones. Fetch-only: it runs in Node and in Workers.
  */
+import { sleep } from '@void/deploy-core/async';
 import { CLOUDFLARE_CLI_USER_AGENT, apiPath } from './client.ts';
 import type { CloudflareApi } from './client.ts';
 
@@ -294,8 +295,6 @@ export async function prepareContainerImage(
         'Cloudflare is still preparing the container image.',
       );
     }
-    await new Promise((resolve) => {
-      setTimeout(resolve, pollMs);
-    });
+    await sleep(pollMs);
   }
 }
