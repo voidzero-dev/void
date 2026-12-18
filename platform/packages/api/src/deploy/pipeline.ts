@@ -523,9 +523,9 @@ export async function runDeploymentPipeline(input: {
 
       if (approvedCheck) {
         // Assets the project had already stored were not read at admission.
-        // Verify BLAKE3 rather than trusting MD5 or object metadata. A key's
-        // bytes (signed SHA-256, conditional PUT) and layout are fixed once
-        // declared, so a segment read at admission needs no second read.
+        // Verify BLAKE3 rather than trusting MD5 or object metadata. A key
+        // names its bytes (signed SHA-256, conditional PUT) and its layout,
+        // so a segment read at admission needs no second read.
         const unchecked = Object.fromEntries(
           Object.entries(incomingAssetManifest).filter(
             ([, entry]) =>

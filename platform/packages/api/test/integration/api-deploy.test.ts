@@ -74,6 +74,7 @@ import {
   readyDispatchNamespace,
   withTestTransaction,
   stageUploadedAsset,
+  putPresigned,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
 import { setTestDb } from './setup.ts';
@@ -8153,8 +8154,11 @@ describe('asset segment reads and damaged segments (design doc 0107)', () => {
       env,
     );
     expect(response.status).toBe(200);
-    const key = `asset-segments/${projectId}/${sha256}`;
-    await env.STATIC_ASSETS_R2.put(key, bytes);
+    const { uploads } = await response.json<{
+      uploads: Record<string, { url: string; headers: Record<string, string> }>;
+    }>();
+    const { status, key } = await putPresigned(env.STATIC_ASSETS_R2, uploads[sha256], bytes);
+    expect(status).toBe(200);
     return { key, bytes };
   }
 

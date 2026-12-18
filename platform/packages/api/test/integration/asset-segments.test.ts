@@ -24,7 +24,7 @@ import {
 } from 'vite-plus/test';
 import { collectAssetSegments } from '../../src/asset-segments/lifecycle.ts';
 import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
-import { computeAssetHash } from '../../src/assets.ts';
+import { computeAssetHash, R2_DELETE_BATCH } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
@@ -34,6 +34,7 @@ import {
   createTestProject,
   createTestUser,
   mockCfApi,
+  presignedKey,
   putPresigned,
   setupEnv,
   teardownEnv,
@@ -196,8 +197,10 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       const response = await client.segmentUrls([segment]);
       expect(response.status).toBe(200);
       const { uploads } = await response.json<{ uploads: Record<string, PresignedUpload> }>();
-      const key = `asset-segments/${project.id}/${segment.sha256}`;
-      expect(uploads[segment.sha256]?.url).toContain(key);
+      const key = presignedKey(uploads[segment.sha256].url);
+      expect(key).toMatch(
+        new RegExp(`^asset-segments/${project.id}/${segment.sha256}\\.[0-9a-f]{64}$`),
+      );
       if (put) {
         expect(await putPresigned(env.STATIC_ASSETS_R2, uploads[segment.sha256], bytes)).toEqual({
           status: 200,
@@ -420,6 +423,41 @@ describe('asset segment collection', () => {
     expect((await getDeployment(env.db, await client.deploy(abandoned)))?.status).toBe('live');
   });
 
+  it('keeps the batches it deleted when a later R2 delete fails', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'batches-owner');
+    const project = await createTestProject(env.db, user.id, 'delete-batches');
+    const client = deployClient(project, user.jwt);
+    await client.deployObjects(makeAssets(2, 'live'));
+    const abandoned = makeAssets(R2_DELETE_BATCH + 200, 'abandoned');
+    await client.uploadObjects(abandoned);
+    await expirePendingUploads();
+    const keys = abandoned.map((asset) => `assets/${project.id}/${asset.hash}`);
+    const remove = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+    let batches = 0;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation(async (batch) => {
+      batches += 1;
+      if (batches === 2) {
+        throw new Error('R2 delete failed');
+      }
+      await remove(batch);
+    });
+
+    await expect(collectAssetSegments(env, env.db, project.id)).rejects.toThrow('R2 delete failed');
+
+    const left = await env.db.execute<{ key: string; state: string; locations: number }>(sql`
+      SELECT s.key, s.state,
+        (SELECT count(*)::int FROM asset_locations l WHERE l.segment_id = s.id) AS locations
+      FROM asset_segments s
+      WHERE s.key = ANY(string_to_array(${keys.join(',')}, ','))
+    `);
+    // The first batch's rows and objects are gone; the rest stay revoked.
+    expect(left.rows).toHaveLength(200);
+    expect(left.rows.every((row) => row.state === 'pending' && row.locations === 0)).toBe(true);
+    expect(left.rows.every((row) => hasObject(row.key))).toBe(true);
+    expect(keys.filter((key) => hasObject(key))).toHaveLength(200);
+  }, 60_000);
+
   it('keeps an upload whose protection has not expired', async () => {
     mockCfApi(cloudflareAssets());
     const user = await createTestUser(env.db, 'fresh-owner');
@@ -537,26 +575,34 @@ describe('asset segment uploads', () => {
     expect(hasObject(put.key)).toBe(false);
   });
 
-  it('refuses to declare a segment again with other assets', async () => {
-    const user = await createTestUser(env.db, 'layout-owner');
+  it('keeps the same bytes declared as other assets in another segment', async () => {
     mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'layout-owner');
     const project = await createTestProject(env.db, user.id, 'segment-layout');
     const client = deployClient(project, user.jwt);
-    const list = makeAssets(2, 'pair');
-    const { segment } = segmentOf(list);
-    expect((await client.segmentUrls([segment])).status).toBe(200);
+    const [page] = makeAssets(1, 'page');
+    const nothing = new Uint8Array();
+    const empty: TestAsset = {
+      path: '/z/empty.txt',
+      bytes: nothing,
+      hash: computeAssetHash(nothing.buffer, '/z/empty.txt'),
+      md5: createHash('md5').update(nothing).digest('hex'),
+    };
+    // A deploy packs a page and an empty file: the bytes are the page's alone.
+    // It uploads them and fails before deploying.
+    const withEmpty = await client.uploadSegment([page, empty]);
 
-    // The same bytes read as the same assets at other offsets.
-    const swapped = { ...segment, assets: [segment.assets[1], segment.assets[0]] };
-    const response = await client.segmentUrls([swapped]);
+    // The next deploy needs only the page: the same bytes, declared as one asset.
+    const alone = await client.uploadSegment([page]);
+    expect(alone).not.toBe(withEmpty);
+    expect(alone.slice(0, alone.indexOf('.'))).toBe(withEmpty.slice(0, withEmpty.indexOf('.')));
+    expect((await getDeployment(env.db, await client.deploy([page])))?.status).toBe('live');
 
-    expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({
-      error: expect.stringContaining('already declared with different assets'),
-    });
-    expect((await client.segmentUrls([segment])).status).toBe(200);
-    await client.uploadSegment(list);
-    await client.deploy(list);
+    // The first deploy runs again and uploads what preflight asks for.
+    const needed = await client.preflight([page, empty], true);
+    expect([...needed]).toEqual([empty.path]);
+    await client.uploadSegment([empty]);
+    expect((await getDeployment(env.db, await client.deploy([page, empty])))?.status).toBe('live');
   });
 
   /** A request for `count` segments of `assets` one-byte assets each, with distinct hashes. */

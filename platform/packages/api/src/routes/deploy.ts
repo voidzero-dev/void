@@ -29,7 +29,6 @@ import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
 import {
   assetSegmentKey,
   legacyAssetKey,
-  SegmentLayoutConflictError,
   planAssetUpload,
   registerPendingSegments,
 } from '../asset-segments/store.ts';
@@ -353,8 +352,9 @@ function requestBodyProblem(issues: ReadonlyArray<BaseIssue<unknown>>): string {
  * that see `assetSegments` in discovery. Each segment is recorded as pending
  * with its assets' locations before its URL exists, so admission can find it
  * and GC collects it if no deployment ever reads it. Stored segments get no
- * URL. PUTs are conditional and carry the segment's MD5, length and SHA-256,
- * which names the key, so R2 stores only bytes that hash to it. A publish
+ * URL. A key names the segment's bytes and its declared assets
+ * (`assetSegmentKey`). PUTs are conditional and carry the segment's MD5,
+ * length and SHA-256, which R2 checks the bytes against. A publish
  * approval's segments go under its own prefix (`approvalUploadPrefix`).
  */
 app.post('/:id/deploy/asset-segment-urls', async (context) => {
@@ -413,24 +413,21 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
           );
         }
       }
-      const stored = await registerPendingSegments(
-        tx,
-        projectId,
-        segments.map((segment) => ({
-          key: assetSegmentKey(projectId, segment.sha256, oauthApproval),
-          size: segment.size,
-          assets: segment.assets,
+      const declared = await Promise.all(
+        segments.map(async (segment) => ({
+          ...segment,
+          key: await assetSegmentKey(projectId, segment, oauthApproval),
         })),
       );
+      const stored = await registerPendingSegments(tx, projectId, declared);
       const ttlSeconds =
         oauthApproval && expiresAt !== undefined
           ? Math.max(1, Math.min(900, expiresAt - Math.floor(Date.now() / 1000)))
           : UPLOAD_URL_TTL_SECONDS;
       await mapPool(
-        segments,
+        declared,
         async (segment) => {
-          const key = assetSegmentKey(projectId, segment.sha256, oauthApproval);
-          if (stored.has(key)) {
+          if (stored.has(segment.key)) {
             return;
           }
           uploads[segment.sha256] = await presignAssetPut(
@@ -439,7 +436,7 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
               accessKeyId: context.env.R2_ACCESS_KEY_ID,
               secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
               bucket: context.env.R2_STATIC_ASSETS_BUCKET,
-              key,
+              key: segment.key,
               md5: segment.md5,
               sha256: segment.sha256,
               contentType: 'application/octet-stream',
@@ -874,9 +871,6 @@ async function presignUnderProjectLock(
     }
     if (err instanceof ProjectRequiresNormalizationError) {
       return context.json({ error: err.code, message: err.message }, 409);
-    }
-    if (err instanceof SegmentLayoutConflictError) {
-      return context.json({ error: err.message }, 409);
     }
     if (err instanceof Error && err.message === UPLOAD_URLS_PROJECT_DELETING) {
       return context.json({ error: 'project is being deleted' }, 410);

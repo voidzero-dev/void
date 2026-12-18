@@ -24,7 +24,7 @@ PostgreSQL, and gives each deployment one immutable index. It replaces asset pac
 
 | What                | Where                                                          | Written by                             |
 | ------------------- | -------------------------------------------------------------- | -------------------------------------- |
-| Segment bytes       | R2 `asset-segments/{projectId}/{sha256}`                       | The CLI, one presigned conditional PUT |
+| Segment bytes       | R2 `asset-segments/{projectId}/{sha256}.{layout}`              | The CLI, one presigned conditional PUT |
 | Legacy asset bytes  | R2 `assets/{projectId}/{hash}`                                 | Older CLIs; registered as segments     |
 | Segment rows        | `asset_segments`                                               | Presign (pending), admission (stored)  |
 | Where an asset is   | `asset_locations`                                              | Presign                                |
@@ -33,16 +33,15 @@ PostgreSQL, and gives each deployment one immutable index. It replaces asset pac
 | Dispatch index      | KV `manifest:{deploymentId}` and `manifest:{deploymentId}:{n}` | The executor                           |
 
 A segment is the plain concatenation of its assets' bytes, with no header. The CLI fills a segment
-up to `ASSET_SEGMENT_TARGET_BYTES` (8 MiB); a larger asset is a segment on its own. The key is the
-SHA-256 of the bytes, so the same files packed the same way produce the same key. The presigned
-PUT signs that SHA-256 as `x-amz-checksum-sha256`, so R2 refuses bytes that don't hash to the key
-(400 BadDigest), and carries `If-None-Match: *` and the segment's MD5, so a stored segment never
-changes. The key is a content address, not a claim. A 412 answer means the segment is already
-stored.
-
-A key's layout is fixed once declared: presigning a key that already has locations with other
-assets, offsets or size is refused with 409. So bytes read as one layout are never read as another.
-A revoked row has no locations and takes a new layout.
+up to `ASSET_SEGMENT_TARGET_BYTES` (8 MiB); a larger asset is a segment on its own. The key is
+`{sha256}.{layout}`: the SHA-256 of the bytes, and the SHA-256 of the declared assets'
+`[hash, offset, size]`, ordered by offset and then hash, which the platform computes. So the same
+files packed the same way produce the same key, each key has exactly one layout, and the same bytes
+declared as other assets (a zero-byte file packed with them, say) are another segment. The
+presigned PUT signs the bytes' SHA-256 as `x-amz-checksum-sha256`, so R2 refuses bytes that don't
+hash to it (400 BadDigest), and carries `If-None-Match: *` and the segment's MD5, so a stored
+segment never changes. The key is a content address, not a claim. A 412 answer means the segment is
+already stored.
 
 `asset_segments` has one row per R2 object: its key, size, state and, while pending, when the
 presign expires. Presigning a segment creates the row as `pending` with an expiry of twice the
@@ -70,8 +69,9 @@ lists `assets/{projectId}/` instead, as before, so a large upload stays within t
 budget. That is the slow path older CLIs keep.
 
 A connected app's publish approval uploads under its own prefix,
-`asset-segments/{projectId}/approvals/{approvalId}/`: segments by SHA-256, and per-asset objects
-from `upload-urls` under `assets/{blake3}`, since R2 cannot check BLAKE3. The layout is the app's
+`asset-segments/{projectId}/approvals/{approvalId}/`: segments by the same name, and per-asset
+objects from `upload-urls` under `assets/{blake3}`, since R2 cannot check BLAKE3. Admission finds
+those like an older CLI's, a HEAD each for one wave and a listing of the prefix past it. The layout is the app's
 claim, so the prefix keeps it the app's own. An owner deploy never admits a pending segment under an
 approval prefix, and an approval's deploy admits only those under its own, after reading every asset
 in them and checking BLAKE3 against the approved artifact. One that differs is discarded. Once

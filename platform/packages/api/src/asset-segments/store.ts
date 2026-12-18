@@ -6,7 +6,7 @@
  * the segments a deployment reads. Preflight, admission and garbage collection
  * are queries over these tables; none lists the bucket or parses a manifest.
  */
-import { ASSET_SEGMENT_MAX_ASSETS } from '@void/deploy-core';
+import { ASSET_SEGMENT_MAX_ASSETS, sha256Hex } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
 import { PENDING_UPLOAD_PROTECTION_SECONDS } from '../assets.ts';
 import type { Db, DbOrTx } from '../db/client.ts';
@@ -23,14 +23,29 @@ export const DEPLOYMENT_SEGMENT_LIMIT = 256;
 export const PENDING_SEGMENT_SECONDS = PENDING_UPLOAD_PROTECTION_SECONDS;
 
 /**
- * Where a segment is uploaded: named by the SHA-256 R2 checks its bytes
- * against, so equal keys hold equal bytes. A publish approval uploads under its
- * own prefix (see `approvalUploadPrefix`).
+ * Where a segment is uploaded: `{sha256}.{layout}`. The first part is the
+ * SHA-256 R2 checks its bytes against; the second is the SHA-256 of its
+ * declared assets, `[hash, offset, size]` ordered by offset and then hash. So
+ * equal keys hold equal bytes read as equal assets, and the same bytes
+ * declared as other assets are another segment. A publish approval uploads
+ * under its own prefix (see `approvalUploadPrefix`).
  */
-export function assetSegmentKey(projectId: string, sha256: string, approvalId?: string): string {
+export async function assetSegmentKey(
+  projectId: string,
+  segment: Readonly<{ sha256: string; assets: AssetSegmentDeclaration['assets'] }>,
+  approvalId?: string,
+): Promise<string> {
+  const layout: Array<[string, number, number]> = [];
+  let offset = 0;
+  for (const asset of segment.assets) {
+    layout.push([asset.hash, offset, asset.size]);
+    offset += asset.size;
+  }
+  layout.sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const name = `${segment.sha256}.${await sha256Hex(JSON.stringify(layout))}`;
   return approvalId === undefined
-    ? `asset-segments/${projectId}/${sha256}`
-    : `${approvalUploadPrefix(projectId, approvalId)}${sha256}`;
+    ? `asset-segments/${projectId}/${name}`
+    : `${approvalUploadPrefix(projectId, approvalId)}${name}`;
 }
 
 /**
@@ -231,25 +246,13 @@ export type AssetSegmentDeclaration = Readonly<{
   assets: ReadonlyArray<Readonly<{ hash: string; size: number }>>;
 }>;
 
-/** A presign declared a key with other assets, offsets or size than it already holds. */
-export class SegmentLayoutConflictError extends Error {
-  constructor(key: string) {
-    super(
-      `Segment ${key.slice(key.lastIndexOf('/') + 1)} was already declared with different assets. Equal bytes hold equal assets, so declare it as before or upload these assets in another segment.`,
-    );
-    this.name = 'SegmentLayoutConflictError';
-  }
-}
-
 /**
  * Record segments about to be uploaded, and return the keys already stored,
- * which need no upload. A pending row gets a new expiry. A key's layout is
- * fixed once declared: one that already has locations must be declared with
- * the same assets at the same offsets, or this throws
- * `SegmentLayoutConflictError`, so bytes checked as one layout are never read
- * as another. A revoked row has none, and takes the new layout. Three
- * statements whatever the batch size, since this runs under the project lock
- * for up to `DEPLOY_UPLOAD_URLS_BATCH_LIMIT` legacy assets.
+ * which need no upload. A pending row gets a new expiry; its locations stay,
+ * and a revoked row gets them back. A segment key names its layout, so equal
+ * keys declare equal locations. Two statements whatever the batch size, since
+ * this runs under the project lock for up to `DEPLOY_UPLOAD_URLS_BATCH_LIMIT`
+ * legacy assets.
  */
 export async function registerPendingSegments(
   tx: DbOrTx,
@@ -267,43 +270,12 @@ export async function registerPendingSegments(
   const hashes: Array<string> = [];
   const offsets: Array<number> = [];
   const sizes: Array<number> = [];
-  // One statement may not update a row twice, and equal keys hold equal bytes.
+  // One statement may not update a row twice, and equal keys declare equal segments.
   const unique = new Map<string, AssetSegmentDeclaration>();
   for (const segment of segments) {
-    const before = unique.get(segment.key);
-    if (before && !sameLayout(segmentLayout(before), before.size, segment)) {
-      throw new SegmentLayoutConflictError(segment.key);
-    }
     unique.set(segment.key, segment);
   }
-  const existing = await tx.execute<{
-    key: string;
-    segment_size: number | string;
-    hash: string | null;
-    offset: number | string | null;
-    size: number | string | null;
-  }>(sql`
-    SELECT s.key, s.size AS segment_size, l.hash, l."offset", l.size
-    FROM asset_segments s LEFT JOIN asset_locations l ON l.segment_id = s.id
-    WHERE s.project_id = ${projectId}
-      AND s.key = ANY(string_to_array(${[...unique.keys()].join(',')}, ','))
-  `);
-  const held = new Map<string, Readonly<{ size: number; layout: Map<string, string> }>>();
-  for (const row of existing.rows) {
-    let segment = held.get(row.key);
-    if (!segment) {
-      segment = { size: Number(row.segment_size), layout: new Map() };
-      held.set(row.key, segment);
-    }
-    if (row.hash !== null) {
-      segment.layout.set(row.hash, `${Number(row.offset)}:${Number(row.size)}`);
-    }
-  }
   for (const segment of unique.values()) {
-    const before = held.get(segment.key);
-    if (before && !sameLayout(before.layout, before.size, segment)) {
-      throw new SegmentLayoutConflictError(segment.key);
-    }
     ids.push(generateId('seg'));
     keys.push(segment.key);
     segmentSizes.push(segment.size);
@@ -351,45 +323,7 @@ export async function registerPendingSegments(
   return stored;
 }
 
-/** Each asset of a declaration, by hash, as `offset:size`. */
-function segmentLayout(segment: AssetSegmentDeclaration): Map<string, string> {
-  const layout = new Map<string, string>();
-  let offset = 0;
-  for (const asset of segment.assets) {
-    layout.set(asset.hash, `${offset}:${asset.size}`);
-    offset += asset.size;
-  }
-  return layout;
-}
-
-/**
- * Whether a declaration matches a key's size and locations. A key without
- * locations (revoked, or not yet given any) takes any layout of its size.
- */
-function sameLayout(
-  layout: ReadonlyMap<string, string>,
-  size: number,
-  segment: AssetSegmentDeclaration,
-): boolean {
-  if (size !== segment.size) {
-    return false;
-  }
-  if (layout.size === 0) {
-    return true;
-  }
-  const declared = segmentLayout(segment);
-  if (declared.size !== layout.size) {
-    return false;
-  }
-  for (const [hash, place] of declared) {
-    if (layout.get(hash) !== place) {
-      return false;
-    }
-  }
-  return true;
-}
-
-/** Mark verified pending segments stored. */
+/** Mark verified pending segments stored, unless GC revoked them meanwhile. */
 export async function markSegmentsStored(
   tx: DbOrTx,
   segmentIds: ReadonlyArray<string>,
@@ -399,7 +333,8 @@ export async function markSegmentsStored(
   }
   await tx.execute(sql`
     UPDATE asset_segments SET state = 'stored', stored_at = now(), expires_at = NULL
-    WHERE id = ANY(string_to_array(${segmentIds.join(',')}, ',')) AND state = 'pending'
+    WHERE id = ANY(string_to_array(${segmentIds.join(',')}, ','))
+      AND state = 'pending' AND expires_at > now()
   `);
 }
 
