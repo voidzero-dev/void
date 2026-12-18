@@ -526,6 +526,7 @@ export async function turnOffInstalledProjectZeroTrust(
     usersExist?: boolean;
     installationId?: string;
     error?: string;
+    message?: string;
     code?: string;
   };
   let result: TurnOffResponse = {};
@@ -557,8 +558,9 @@ export async function turnOffInstalledProjectZeroTrust(
     );
   }
   if (!response.ok || result.installationId !== input.installationId) {
+    // Platforms before 1.19.0 put the explanation in `error`.
     throw new Error(
-      `platform: ${result.error || `Turning off project Zero Trust failed (HTTP ${response.status}).`}`,
+      `platform: ${result.message || result.error || `Turning off project Zero Trust failed (HTTP ${response.status}).`}`,
     );
   }
   if (!result.turnedOff) {
