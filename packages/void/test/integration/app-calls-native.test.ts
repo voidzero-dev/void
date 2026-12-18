@@ -72,6 +72,8 @@ beforeAll(async () => {
     'void.config.ts': `export default {
       cloudflare: { compatibility_date: '2026-03-24' },
       callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer' },
+      // Moves a path the gate allows (items/[id]) to a route without allowApps.
+      routing: { rewrites: { '/api/items/rewritten': '/api/rewrite-target' } },
     };`,
     // `APP_CALL_USERS` picks `appCallUsers` per test app, so one build covers all three settings.
     'auth.ts': `import { defineAuth } from 'void/auth';
@@ -97,6 +99,9 @@ export default defineAuth(({ defaults, env }) => ({
     'routes/api/items/secret.ts': report,
     'routes/api/files/[...path].ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/files/admin.ts': report,
+    'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.json({ target: true }));
+`,
   };
   await Promise.all(
     Object.entries(files).map(async ([name, source]) => {
@@ -273,6 +278,15 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       { path: '/api/items/secret', status: 403, body: '{"error":"refused"}' },
       { path: '/api/files/admin', status: 403, body: '{"error":"refused"}' },
     ]);
+  });
+
+  it('skips routing rules on an app call, as dispatch does on a platform', async () => {
+    // The gate checked items/[id]; a rewrite must not move the call to a route without allowApps.
+    const call = await app.fetch('/api/items/rewritten', { caller: dashboard(KNOWN) });
+    expect((await reportFrom(call, app)).caller).toEqual({ app: 'dashboard' });
+    // A browser request still follows the rewrite.
+    const visit = await app.fetch('/api/items/rewritten');
+    expect(await visit.json()).toEqual({ target: true });
   });
 
   it('refuses a route that names a caller removed from callers', async () => {

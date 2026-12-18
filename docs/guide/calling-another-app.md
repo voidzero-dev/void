@@ -43,6 +43,8 @@ A project with no `callers`, and a route file with no `allowApps`, accept no cal
 
 A call is checked against the route file that would answer it, for that path and method. `allowApps` in `routes/api/items/[id].ts` doesn't open `routes/api/items/archived.ts`, which answers `/api/items/archived` first, and a page never takes calls, even where a route file with `allowApps` answers other methods on the same path.
 
+Rewrites, redirects and fallbacks from `routing` in `void.config.ts` don't apply to a call, so the route that's checked is the one that runs. A `c.rewrite()` in the inbox's own handler is the inbox's decision.
+
 `getAccessIdentity()` returns the person the call is for, verified by Void exactly as on that person's own visit, or `null` on a call made by the app alone. Annotating `allowApps` with `AllowApps` makes a name that isn't in `callers` a type error, because `void prepare` and the dev server generate the names from your config.
 
 ## Call the Inbox From the Dashboard
