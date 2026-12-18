@@ -413,6 +413,31 @@ describe('uploads', () => {
     }
   });
 
+  it('fails a version upload to a missing Worker before sending any asset', async () => {
+    const prepared = await output(
+      { assets: { directory: '../client', binding: 'ASSETS', not_found_handling: 'none' } },
+      true,
+    );
+    try {
+      const route = uploadRoute();
+      const { result, requests } = run(
+        (request) =>
+          request.method === 'GET' && request.path === `${SCRIPTS}/settings`
+            ? cloudflareApiFailure(404, 10_007, 'This Worker does not exist')
+            : route(request),
+        { type: 'versions.upload', ...target },
+        prepared,
+      );
+      // The deploy bootstraps a first deployment on this result, which uploads the assets once.
+      expect(await result).toMatchObject({ status: 1, errorCode: 10_007, failure: 'not-found' });
+      expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+        `GET ${SCRIPTS}/settings`,
+      ]);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
   it('inherits a declared secret that has no value, and explains when Cloudflare has none', async () => {
     const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
     try {

@@ -1028,11 +1028,13 @@ async function inheritedBindings(options: {
   worker: CloudflareBuildOutputWorker;
   activeSecrets: CfBuildOutput['activeSecrets'];
   explicitSecrets: Readonly<Record<string, string>>;
+  /** The upload creates the Worker, so it may not exist yet. */
+  creates: boolean;
 }): Promise<{
   bindings: Array<CloudflareWorkerBinding>;
   source: Array<CloudflareBindingReply>;
 }> {
-  const { api, accountId, workerName, worker, activeSecrets, explicitSecrets } = options;
+  const { api, accountId, workerName, worker, activeSecrets, explicitSecrets, creates } = options;
   const candidateNames = new Set<string>([
     ...worker.bindings.map((binding) => binding.name),
     ...worker.unsafeBindings.map((binding) => binding.name),
@@ -1079,7 +1081,9 @@ async function inheritedBindings(options: {
       );
       source = settings.bindings ?? [];
     } catch (cause) {
-      if (!(cause instanceof CloudflareApiError) || !cause.isNotFound()) {
+      // A version upload to a missing Worker fails here (10007), before any asset is sent,
+      // so the caller can create the Worker and deploy instead, as cf did.
+      if (!creates || !(cause instanceof CloudflareApiError) || !cause.isNotFound()) {
         throw cause;
       }
       // A Worker that does not exist yet has nothing to keep.
@@ -1222,6 +1226,7 @@ export async function uploadCloudflareWorkerVersion(
     worker,
     activeSecrets: output.activeSecrets,
     explicitSecrets,
+    creates: deploy,
   });
   const bindings = [...worker.bindings, ...inherited.bindings];
   const plans = containerPlansFromOutput(worker.containers, config.exports, [
