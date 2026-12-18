@@ -1099,7 +1099,8 @@ describe('createVoidRouter', () => {
       }
       return response;
     });
-    const { router } = await createTestRouter();
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({ adapter: { applyUpdate } });
     vi.stubGlobal('document', {
       ...documentStub,
       getElementById: vi.fn((id: string) => (id === 'details' ? { scrollIntoView } : null)),
@@ -1107,6 +1108,7 @@ describe('createVoidRouter', () => {
 
     await submitAction(router, '/editor?save', { method: 'POST' });
 
+    expect(applyUpdate.mock.calls[0][3].url).toBe('/destination#details');
     expect(scrollIntoView).toHaveBeenCalledOnce();
     expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/destination#details');
   });
@@ -2911,11 +2913,13 @@ describe('createVoidRouter', () => {
       'fetch',
       vi.fn(async () => pageJson({ component: 'home', props: {}, url: '/db', errors: null })),
     );
-    const { router } = await createTestRouter();
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({ adapter: { applyUpdate } });
 
     await router.visit('/db?create', { method: 'POST' });
     await router.visit('/db?create', { method: 'POST' });
 
+    expect(applyUpdate.mock.calls[0][3].url).toBe('/db');
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalledTimes(2);
     expect(history.replaceState).toHaveBeenLastCalledWith(expect.anything(), '', '/db');

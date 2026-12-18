@@ -161,10 +161,13 @@ function staticVisitQuery(pageUrl: string, fetchUrl: string): string | null {
  * The URL a page renders at before its visit commits: its page data URL, with the visitor's
  * query when static page data left it out, and the visit's hash.
  */
-export function pageRouteUrl(pageDataUrl: string, fetchUrl: string, hash: string): string {
+export function pageRouteUrl(pageDataUrl: string, resolvedUrl: string): string {
   if (!pageDataUrl) {
-    return fetchUrl + hash;
+    return resolvedUrl;
   }
+  const hashStart = resolvedUrl.indexOf('#');
+  const fetchUrl = hashStart === -1 ? resolvedUrl : resolvedUrl.slice(0, hashStart);
+  const hash = hashStart === -1 ? '' : resolvedUrl.slice(hashStart);
   const pageUrl = encodedPageUrl(pageDataUrl);
   return pageUrl + (staticVisitQuery(pageUrl, fetchUrl) ?? '') + hash;
 }

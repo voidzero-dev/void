@@ -780,7 +780,10 @@ export async function createVoidRouter<Component = unknown>(
       }
 
       const { pageData } = result;
-      const url = pageRouteUrl(pageData.url, resource.fetchUrl, resource.hash);
+      const url = pageRouteUrl(
+        pageData.url,
+        resource.resolvedUrl ?? resource.fetchUrl + resource.hash,
+      );
       routeUrl = url;
       routeParams = pageData.params ?? {};
       routeQuery = pageData.query ?? {};
