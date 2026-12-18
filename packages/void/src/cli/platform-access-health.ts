@@ -43,6 +43,11 @@ export function platformAccessHealthTargets(
   ];
 }
 
+/** The one path on the API hostname that the workload identity issuer exception makes public. */
+export function platformAccessWorkloadIdentityDestination(apiUrl: string): string {
+  return `${new URL(apiUrl).hostname.toLowerCase()}/oidc/.well-known`;
+}
+
 /**
  * Federation services fetch the workload identity issuer's discovery document
  * and JWKS anonymously (design record 0107). With company Access on the API
@@ -58,7 +63,7 @@ export function platformAccessWorkloadIdentityTargets(
   ) {
     return [];
   }
-  const destination = `${new URL(plan.apiUrl).hostname.toLowerCase()}/oidc/.well-known`;
+  const destination = platformAccessWorkloadIdentityDestination(plan.apiUrl);
   return [
     {
       key: `oidc-api-${createHash('sha256').update(destination).digest('hex').slice(0, 12)}`,

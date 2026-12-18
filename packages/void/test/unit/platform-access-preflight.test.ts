@@ -231,6 +231,37 @@ describe('installed Access protection preflight', () => {
     );
     expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
   });
+  it('accepts the workload identity issuer exception, and only that path, while the feature is on', async () => {
+    const { env, input } = await fixture();
+    const issuerException = {
+      id: 'oidc-exception',
+      type: 'self_hosted',
+      domain: 'api.example.com/oidc/.well-known',
+    };
+    env.apps.set(issuerException.id, issuerException);
+    const withIdentity = {
+      ...input,
+      manifest: {
+        ...manifest,
+        deployment: createPlatformDeploymentManifest({
+          application: { baseDomain: 'example.com', zoneName: 'example.com' },
+          displayName: 'Example',
+          installationSlug: 'example',
+          capabilities: { workloadIdentity: true },
+        }),
+      },
+    };
+    await verifyInstalledPlatformAccessProtection(withIdentity);
+    expect(env.calls.every((call) => call.method === 'GET')).toBe(true);
+
+    await expect(verifyInstalledPlatformAccessProtection(input)).rejects.toThrow(
+      'overlaps a protected platform origin',
+    );
+    env.apps.set(issuerException.id, { ...issuerException, domain: 'api.example.com/oidc' });
+    await expect(verifyInstalledPlatformAccessProtection(withIdentity)).rejects.toThrow(
+      'overlaps a protected platform origin',
+    );
+  });
   it('accepts a protection application reconciled after its create response was lost', async () => {
     const { state, input } = await fixture({ loseFirstCreate: true });
     expect(state.resources.protection).toMatchObject({ pending: false });
