@@ -8,7 +8,6 @@ const apiUrl = 'https://api.example.test';
 const state = vi.hoisted(() => ({
   home: '',
   passwords: new Map<string, string>(),
-  signOutEverywhere: vi.fn(async () => {}),
 }));
 vi.mock('node:os', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:os')>()),
@@ -31,18 +30,34 @@ vi.mock('@napi-rs/keyring', () => ({
     }
   },
 }));
-vi.mock('../../src/cli/client.ts', () => ({
-  PlatformClient: class {
-    signOutEverywhere = state.signOutEverywhere;
-  },
-}));
 vi.mock('../../src/cli/output.ts', () => ({
   printSuccess: vi.fn(),
-  log: { info: vi.fn(), error: vi.fn() },
+  log: { info: vi.fn(), error: vi.fn(), warn: vi.fn() },
 }));
+
+type PlatformRequest = { method: string; path: string; authorization: string | null };
+// The real PlatformClient talks to this fake platform, so the test sees the requests logout sends.
+let platformRequests: Array<PlatformRequest>;
+let platformResponse: (path: string) => Promise<Response>;
+const fetchPlatform = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+  const url = new URL(input instanceof Request ? input.url : input);
+  if (url.pathname === '/.well-known/void-platform') {
+    // An unreadable discovery document lets the version check pass.
+    return new Response('unavailable', { status: 503 });
+  }
+  platformRequests.push({
+    method: init?.method ?? 'GET',
+    path: url.pathname,
+    authorization: new Headers(init?.headers).get('authorization'),
+  });
+  return platformResponse(url.pathname);
+});
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  platformRequests = [];
+  platformResponse = async () => Response.json({ ok: true });
+  vi.stubGlobal('fetch', fetchPlatform);
   state.home = mkdtempSync(join(tmpdir(), 'void-account-logout-'));
   state.passwords.clear();
   delete process.env.VOID_API_URL;
@@ -64,6 +79,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.VOID_API_URL;
   delete process.env.VOID_TOKEN;
@@ -91,11 +107,14 @@ describe('void account logout', () => {
   });
 
   it('ends every session on the platform before removing the local token', async () => {
-    state.signOutEverywhere.mockImplementationOnce(async () => {
+    platformResponse = async () => {
       expect(await savedToken()).toBe('saved-token');
-    });
+      return Response.json({ ok: true });
+    };
     await logout(true);
-    expect(state.signOutEverywhere).toHaveBeenCalledOnce();
+    expect(platformRequests).toEqual([
+      { method: 'POST', path: '/me/sessions/revoke', authorization: 'Bearer saved-token' },
+    ]);
     expect(await savedToken()).toBeNull();
   });
 
@@ -108,26 +127,72 @@ describe('void account logout', () => {
 
     await logout(true);
 
-    expect(state.signOutEverywhere).toHaveBeenCalledOnce();
+    expect(platformRequests).toEqual([
+      { method: 'POST', path: '/me/sessions/revoke', authorization: 'Bearer ci-token' },
+    ]);
     expect(printSuccess).toHaveBeenCalledWith('Signed out everywhere.');
   });
 
   it('keeps the local token when the platform cannot sign out everywhere', async () => {
-    state.signOutEverywhere.mockRejectedValueOnce(new Error('offline'));
+    platformResponse = async () => {
+      throw new TypeError('offline');
+    };
     await expect(logout(true)).rejects.toThrow('offline');
     expect(await savedToken()).toBe('saved-token');
   });
 
-  it('only removes the local token without --everywhere', async () => {
+  it('ends the saved session on the platform, then removes the local token', async () => {
+    const { log, printSuccess } = await import('../../src/cli/output.ts');
+    platformResponse = async () => {
+      expect(await savedToken()).toBe('saved-token');
+      return Response.json({ ok: true });
+    };
     await logout(false);
-    expect(state.signOutEverywhere).not.toHaveBeenCalled();
+    expect(platformRequests).toEqual([
+      { method: 'POST', path: '/auth/logout', authorization: 'Bearer saved-token' },
+    ]);
     expect(await savedToken()).toBeNull();
+    expect(log.warn).not.toHaveBeenCalled();
+    expect(printSuccess).toHaveBeenCalledWith('Logged out.');
+  });
+
+  it.each([
+    [
+      'an unreachable platform',
+      async (): Promise<Response> => {
+        throw new TypeError('fetch failed');
+      },
+    ],
+    ['a platform without logout', async () => new Response('Not Found', { status: 404 })],
+  ])('still removes the local token from %s and warns', async (_case, response) => {
+    const { log, printSuccess } = await import('../../src/cli/output.ts');
+    platformResponse = response;
+    await logout(false);
+    expect(platformRequests).toHaveLength(1);
+    expect(await savedToken()).toBeNull();
+    expect(log.warn).toHaveBeenCalledWith(
+      expect.stringContaining('the platform may accept it until it expires'),
+    );
+    expect(printSuccess).toHaveBeenCalledWith('Logged out.');
+  });
+
+  it('sends nothing to the platform when there is no saved login', async () => {
+    const { removeToken } = await import('../../src/cli/auth.ts');
+    const { log } = await import('../../src/cli/output.ts');
+    removeToken(state.home);
+    await logout(false);
+    expect(fetchPlatform).not.toHaveBeenCalled();
+    expect(log.info).toHaveBeenCalledWith('Not logged in.');
   });
 
   it('removes the local token when VOID_TOKEN is set without VOID_API_URL', async () => {
-    // The environment token can't be resolved, but plain logout never needs it.
+    // The environment token can't be resolved, but plain logout never needs it. It ends the saved
+    // login, never the environment token, which belongs to whoever set it.
     process.env.VOID_TOKEN = 'ci-token';
     await logout(false);
+    expect(platformRequests).toEqual([
+      { method: 'POST', path: '/auth/logout', authorization: 'Bearer saved-token' },
+    ]);
     expect(await savedToken()).toBeNull();
   });
 });

@@ -404,7 +404,7 @@ export async function confirmBootstrapIdentity(
       status: 'success',
       http_status: 200,
     });
-    return createHumanSession(transaction, env.JWT_SECRET, {
+    return createHumanSession(transaction, {
       userId: user.id,
       connectionId: connection.id,
       revision: claim.revision,

@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { PlatformBusyError } from '../../src/cloudflare-read-budget.ts';
 import type { ReadBudget } from '../../src/cloudflare-read-budget.ts';
@@ -51,7 +52,9 @@ describe('queryProjectAiUsage strict accounting', () => {
     expect(request.query).toContain('gateway: "void"');
     expect(request.query).toContain(
       `metadataRaw: ${JSON.stringify(
-        JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'project-1') }),
+        JSON.stringify({
+          projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), 'project-1'),
+        }),
       )}`,
     );
     expect(request.query).not.toContain('metadata_projectId');
@@ -241,10 +244,14 @@ describe('account usage query bounds', () => {
     expect(peak).toBeLessThanOrEqual(2);
     // The filters and signed tag of queryProjectAiUsage, once per alias.
     const tagOne = JSON.stringify(
-      JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'one') }),
+      JSON.stringify({
+        projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), 'one'),
+      }),
     );
     const tagTwo = JSON.stringify(
-      JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'two') }),
+      JSON.stringify({
+        projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), 'two'),
+      }),
     );
     expect(queries[0].split(`metadataRaw: ${tagOne}`)).toHaveLength(11);
     expect(queries[2].split(`metadataRaw: ${tagOne}`)).toHaveLength(4);

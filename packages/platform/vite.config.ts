@@ -26,6 +26,7 @@ export default defineConfig({
       'src/index.ts',
       'src/installer.ts',
       'src/email-protocol.ts',
+      'src/platform-key.ts',
       'src/plans.ts',
       'src/ai-logging.ts',
       'src/browser-page.ts',

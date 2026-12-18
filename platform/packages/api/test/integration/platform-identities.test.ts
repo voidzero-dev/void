@@ -16,11 +16,12 @@ import {
   platformHumanSessions,
   platformLoginConnections,
   platformLoginIdentities,
-  projectDeployCredentials,
+  projectCredentials,
   users,
 } from '../../src/schema.ts';
 import {
   clearTables,
+  createTestCiCredential,
   createTestProject,
   createTestUser,
   setupEnv,
@@ -310,13 +311,7 @@ describe('platform admission re-check at login', () => {
     const { user } = await resolvePlatformLogin(env.db, env, attempt, identity);
     const session = await openSession(user.id);
     const project = await createTestProject(env.db, user.id);
-    await env.db.insert(projectDeployCredentials).values({
-      id: 'ci-credential',
-      project_id: project.id,
-      issued_by: user.id,
-      name: 'ci',
-      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
-    });
+    await createTestCiCredential(env.db, { projectId: project.id, userId: user.id });
     // The grant still exists, so the account stays admitted.
     expect((await resolvePlatformLogin(env.db, env, attempt, identity)).user.id).toBe(user.id);
     expect(await revokedAt(session)).toBeNull();
@@ -327,7 +322,7 @@ describe('platform admission re-check at login', () => {
       status: 403,
     });
     expect(await revokedAt(session)).not.toBeNull();
-    const [credential] = await env.db.select().from(projectDeployCredentials);
+    const [credential] = await env.db.select().from(projectCredentials);
     expect(credential.revoked_at).not.toBeNull();
   });
 

@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import {
   afterAll,
@@ -10,9 +11,9 @@ import {
   vi,
 } from 'vite-plus/test';
 import { hmacSignState } from '../../src/auth/hmac.ts';
-import { signJwt } from '../../src/auth/jwt.ts';
 import { createResource } from '../../src/db.ts';
 import app from '../../src/index.ts';
+import { requestProxyTokenRotation } from '../../src/proxy-token-rotation.ts';
 import { deriveProxyInternalAuth, deriveProxyToken } from '../../src/proxy-token.ts';
 import type { ProxyInternalRoute } from '../../src/proxy-token.ts';
 import { deployments, projects } from '../../src/schema.ts';
@@ -24,6 +25,7 @@ import {
   JWT_SECRET,
   mockCfApi,
   setupEnv,
+  signLegacyTestJwt,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -51,7 +53,7 @@ afterEach(() => {
  * project token, so its parts look like a project id and its token.
  */
 async function loginJwtAsProjectToken(): Promise<{ projectId: string; token: string }> {
-  const jwt = await signJwt({ sub: 'user_attacker', login: 'attacker', aud: 'api' }, JWT_SECRET);
+  const jwt = await signLegacyTestJwt({ sub: 'user_attacker', login: 'attacker', aud: 'api' });
   const [header, body, signature] = jwt.split('.');
   const projectId = `${header}.${body}`;
   expect(await hmacSignState(projectId, JWT_SECRET)).toBe(signature);
@@ -99,6 +101,7 @@ async function proxyRequest(projectId: string, aiToken: string) {
     }),
     {
       ...env,
+      PLATFORM_PROXY_KEY: await ProxyKeyring.serialize(JWT_SECRET),
       AI: {
         run,
         models: vi.fn(async () => []),
@@ -128,7 +131,7 @@ describe('per-project token checks', () => {
     const project = await createTestProject(env.db, user.id);
     const { response, run } = await proxyRequest(
       project.id,
-      await hmacSignState(project.id, JWT_SECRET),
+      await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1),
     );
     expect(response.status).toBe(200);
     expect(run).toHaveBeenCalledOnce();
@@ -144,7 +147,7 @@ describe('per-project token checks', () => {
     });
   });
 
-  it.each(['resolve-resource', 'resolve-worker', 'verify-prerender-build'])(
+  it.each(['resolve-resource', 'resolve-worker'])(
     'rejects a login JWT presented as a project id and credential at /internal/%s',
     async (route) => {
       const forged = await loginJwtAsProjectToken();
@@ -173,9 +176,13 @@ describe('per-project token checks', () => {
     await createResource(env.db, project.id, 'kv', 'cf-kv-id', 'CACHE');
     await env.ROUTING.put(project.slug, JSON.stringify({ version: deployment.id }));
     mockCfApi();
-    const token = await hmacSignState(project.id, JWT_SECRET);
+    const token = await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1);
     const proxyAuth = async (route: ProxyInternalRoute) => ({
-      'x-void-proxy-internal': await deriveProxyInternalAuth(JWT_SECRET, route, project.id),
+      'x-void-proxy-internal': await deriveProxyInternalAuth(
+        ProxyKeyring.fromRoot(JWT_SECRET),
+        route,
+        project.id,
+      ),
     });
 
     const revalidated = await internalRequest('revalidate', project.id, token, {
@@ -202,17 +209,9 @@ describe('per-project token checks', () => {
       workerName: `user-${project.slug}-${deployment.id}`,
       deploymentId: deployment.id,
       proxyTokenGen: 0,
+      proxyToken: await hmacSignState(project.id, JWT_SECRET),
       limits: { cpuMs: 10, subRequests: 50 },
     });
-
-    const prerender = await internalRequest(
-      'verify-prerender-build',
-      project.id,
-      await proxyAuth('verify-prerender-build'),
-      { userId: user.id },
-    );
-    expect(prerender.status).toBe(200);
-    expect(await prerender.json()).toEqual({ ok: true });
   });
 });
 
@@ -242,7 +241,7 @@ describe('project token generations', () => {
     for (const gen of [1, 2]) {
       const { response } = await proxyRequest(
         project.id,
-        await deriveProxyToken(JWT_SECRET, project.id, gen),
+        await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, gen),
       );
       expect(response.status).toBe(200);
     }
@@ -255,17 +254,19 @@ describe('project token generations', () => {
     expect(run).not.toHaveBeenCalled();
   });
 
-  it('accepts the legacy and generation 1 tokens at /internal/revalidate while no floor is set', async () => {
+  it('accepts generation 1 at /internal/revalidate while no floor is set, and generation 0 only while a rotation is pending', async () => {
     const project = await liveProject();
-    for (const gen of [0, 1]) {
-      const response = await internalRequest(
-        'revalidate',
-        project.id,
-        await deriveProxyToken(JWT_SECRET, project.id, gen),
-        { paths: ['/about'] },
-      );
-      expect(response.status).toBe(200);
-    }
+    const revalidate = async (token: string) =>
+      (await internalRequest('revalidate', project.id, token, { paths: ['/about'] })).status;
+    expect(
+      await revalidate(await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1)),
+    ).toBe(200);
+    const legacy = await hmacSignState(project.id, JWT_SECRET);
+    expect(await revalidate(legacy)).toBe(403);
+    await env.db.transaction((tx) =>
+      requestProxyTokenRotation(tx, project.id, 'operator', 'operator'),
+    );
+    expect(await revalidate(legacy)).toBe(200);
   });
 
   it('applies the floor at /internal/revalidate', async () => {
@@ -275,7 +276,7 @@ describe('project token generations', () => {
       const response = await internalRequest(
         'revalidate',
         project.id,
-        await deriveProxyToken(JWT_SECRET, project.id, gen),
+        await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, gen),
         { paths: ['/about'] },
       );
       expect(response.status).toBe(200);
@@ -314,7 +315,6 @@ describe('proxy credential on the metadata routes', () => {
   const routes: ReadonlyArray<ProxyInternalRoute> = [
     'resolve-worker',
     'resolve-resource',
-    'verify-prerender-build',
     'ai-logging',
   ];
 
@@ -326,7 +326,6 @@ describe('proxy credential on the metadata routes', () => {
     const bodies: Record<ProxyInternalRoute, unknown> = {
       'resolve-worker': {},
       'resolve-resource': { type: 'kv', binding: 'CACHE' },
-      'verify-prerender-build': { userId: user.id },
       'ai-logging': {},
     };
     const expected: Record<ProxyInternalRoute, unknown> = {
@@ -334,10 +333,10 @@ describe('proxy credential on the metadata routes', () => {
         workerName: `user-${project.slug}-${deployment.id}`,
         deploymentId: deployment.id,
         proxyTokenGen: 0,
+        proxyToken: await hmacSignState(project.id, JWT_SECRET),
         limits: { cpuMs: 10, subRequests: 50 },
       },
       'resolve-resource': { cf_id: 'cf-kv-id' },
-      'verify-prerender-build': { ok: true },
       'ai-logging': { mode: 'inherit' },
     };
     return { project, deployment, bodies, expected };
@@ -360,7 +359,13 @@ describe('proxy credential on the metadata routes', () => {
       const response = await internalRequest(
         route,
         project.id,
-        { 'x-void-proxy-internal': await deriveProxyInternalAuth(JWT_SECRET, route, project.id) },
+        {
+          'x-void-proxy-internal': await deriveProxyInternalAuth(
+            ProxyKeyring.fromRoot(JWT_SECRET),
+            route,
+            project.id,
+          ),
+        },
         bodies[route],
       );
       expect(response.status).toBe(200);
@@ -375,7 +380,7 @@ describe('proxy credential on the metadata routes', () => {
       projectId,
       {
         'x-void-proxy-internal': await deriveProxyInternalAuth(
-          JWT_SECRET,
+          ProxyKeyring.fromRoot(JWT_SECRET),
           'resolve-worker',
           projectId,
         ),
@@ -436,7 +441,13 @@ describe('proxy credential on the metadata routes', () => {
       const response = await internalRequest(
         route,
         project.id,
-        { 'x-void-proxy-internal': await deriveProxyInternalAuth(JWT_SECRET, other, project.id) },
+        {
+          'x-void-proxy-internal': await deriveProxyInternalAuth(
+            ProxyKeyring.fromRoot(JWT_SECRET),
+            other,
+            project.id,
+          ),
+        },
         bodies[route],
       );
       expect(response.status).toBe(403);
@@ -456,7 +467,7 @@ describe('proxy credential on the metadata routes', () => {
         project.id,
         {
           'x-void-proxy-internal': await deriveProxyInternalAuth(
-            JWT_SECRET,
+            ProxyKeyring.fromRoot(JWT_SECRET),
             route,
             'proj_000000000999',
           ),
@@ -484,7 +495,7 @@ describe('proxy credential on the metadata routes', () => {
     const get = vi.spyOn(env.ROUTING, 'get');
     for (const token of [
       await hmacSignState(project.id, JWT_SECRET),
-      await deriveProxyToken(JWT_SECRET, project.id, 1),
+      await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1),
     ]) {
       const projectToken = await internalRequest(route, project.id, token, bodies[route]);
       expect(projectToken.status).toBe(401);

@@ -1,15 +1,12 @@
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
-import { hmacSignState } from '../../src/auth/hmac.ts';
 import {
   createDeployment,
   createOrRefreshProjectInvitation,
   createProject,
   getAccessibleProjectsByUserId,
-  removeProjectMember,
   setProjectMemberRole,
 } from '../../src/db.ts';
-import app from '../../src/index.ts';
 import {
   ProjectAccessDeniedError,
   ProjectOwnerSuspendedError,
@@ -199,58 +196,5 @@ describe('project access', () => {
         actorUserId: admin.id,
       }),
     ).rejects.toMatchObject({ reason: 'forbidden', status: 403 });
-  });
-
-  it('keeps the legacy internal verifier URL but live-checks deploy capability', async () => {
-    const owner = await createTestUser(env.db, 'verify-owner');
-    const reader = await createTestUser(env.db, 'verify-reader');
-    const collaborator = await createTestUser(env.db, 'verify-collaborator');
-    const project = await createProject(env.db, owner.id, 'verify-access');
-    await env.db.insert(projectMembers).values([
-      {
-        project_id: project.id,
-        user_id: reader.id,
-        role: 'reader',
-        added_by_user_id: owner.id,
-      },
-      {
-        project_id: project.id,
-        user_id: collaborator.id,
-        role: 'collaborator',
-        added_by_user_id: owner.id,
-      },
-    ]);
-    const proxyOrigin = 'https://proxy.example.com';
-    const internalAuth = await hmacSignState(
-      `void-proxy-owner-v2\n${project.id}\n${proxyOrigin}`,
-      env.JWT_SECRET,
-    );
-    const verify = (userId: string) =>
-      app.fetch(
-        new Request(`http://localhost/internal/verify-owner/${project.id}`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-void-internal': internalAuth,
-          },
-          body: JSON.stringify({ userId, proxyOrigin }),
-        }),
-        env,
-      );
-
-    expect((await verify(owner.id)).status).toBe(200);
-    expect((await verify(collaborator.id)).status).toBe(200);
-    const readerDenied = await verify(reader.id);
-    expect(readerDenied.status).toBe(403);
-    expect(await readerDenied.json()).toEqual({
-      error: 'forbidden',
-      message: 'This account cannot deploy this project.',
-    });
-    await removeProjectMember(env.db, {
-      projectId: project.id,
-      subjectUserId: collaborator.id,
-      actorUserId: owner.id,
-    });
-    expect((await verify(collaborator.id)).status).toBe(403);
   });
 });

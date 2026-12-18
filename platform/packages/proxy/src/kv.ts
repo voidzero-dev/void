@@ -28,7 +28,7 @@ kv.post('/get', async (context) => {
   // Fallback: CF REST API
   let nsId: string;
   try {
-    nsId = await resolveResource(context.env.API, context.env.JWT_SECRET, projectId, 'kv', binding);
+    nsId = await resolveResource(context.env, projectId, 'kv', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
@@ -86,7 +86,7 @@ kv.post('/put', async (context) => {
   // Fallback: CF REST API
   let nsId: string;
   try {
-    nsId = await resolveResource(context.env.API, context.env.JWT_SECRET, projectId, 'kv', binding);
+    nsId = await resolveResource(context.env, projectId, 'kv', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
@@ -155,7 +155,7 @@ kv.post('/delete', async (context) => {
   // Fallback: CF REST API
   let nsId: string;
   try {
-    nsId = await resolveResource(context.env.API, context.env.JWT_SECRET, projectId, 'kv', binding);
+    nsId = await resolveResource(context.env, projectId, 'kv', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
@@ -198,7 +198,7 @@ kv.post('/list', async (context) => {
   // Fallback: CF REST API
   let nsId: string;
   try {
-    nsId = await resolveResource(context.env.API, context.env.JWT_SECRET, projectId, 'kv', binding);
+    nsId = await resolveResource(context.env, projectId, 'kv', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }

@@ -242,6 +242,19 @@ Some upgrades pause application traffic until the new version passes health chec
 
 An upgrade that first installs the security scan scheduler pauses traffic while Cloudflare creates its Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
 
+#### Upgrading to opaque tokens {#opaque-tokens}
+
+The first release with [random platform tokens](../administration/access.md#token-format) changes how people and CI sign in:
+
+- **Everyone signs in again once.** Logins from before [sign-in sessions](../administration/access.md#session-length) stop working. Logins from the previous release keep working until they expire, which can take up to 30 days.
+- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then.
+- **The CLI must be 0.7.10 or later.** The platform refuses older versions.
+- **The upgrade needs the JWT signing key.** The proxy Worker no longer receives it; the upgrade derives the proxy's keys from it instead. On the machine that installed the platform, Void reads the key from its recovery data. Elsewhere, set `VOID_PLATFORM_JWT_SECRET`.
+- **Sign-in cookies move to the `__Host-` prefix.** People sign in to the user dashboard again, and someone partway through connecting an app signs in again. Administrator dashboard sessions from the previous release carry over. Apps can't set the prefixed cookies, so an app sharing the platform's parent domain can't sign visitors in to another account. [Sharing a domain](/guide/platform/installation/domains#adding-a-domain)
+- **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
+- **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
+- **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someones-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
+
 ::: details Migration safety, credential rotation, and rollback
 
 To update the runtime Cloudflare token, GitHub OAuth credentials when GitHub login is enabled, or R2 credentials,

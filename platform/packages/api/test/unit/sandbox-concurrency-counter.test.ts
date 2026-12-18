@@ -849,6 +849,19 @@ export default {
             path: resolve(root, '@void/platform'),
             contents: `export const PLATFORM_USAGE_PROTOCOL_VERSION = ${JSON.stringify(PLATFORM_USAGE_PROTOCOL_VERSION)};`,
           },
+          {
+            type: 'ESModule',
+            path: resolve(root, '@void/platform/platform-key'),
+            contents: stripTypeScriptTypes(
+              readFileSync(
+                resolve(
+                  import.meta.dirname,
+                  '../../../../../packages/platform/src/platform-key.ts',
+                ),
+                'utf8',
+              ),
+            ),
+          },
           ...[
             'sandbox-concurrency-counter.ts',
             'alarm.ts',

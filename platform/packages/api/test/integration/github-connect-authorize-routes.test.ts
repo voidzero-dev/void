@@ -1,3 +1,4 @@
+import { PlatformKey } from '@void/platform/platform-key';
 import { Hono } from 'hono';
 import {
   afterAll,
@@ -9,7 +10,6 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { hmacSignState } from '../../src/auth/hmac.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
 import type { Db } from '../../src/db.ts';
 import type { ApiEnv } from '../../src/env.ts';
@@ -148,7 +148,7 @@ async function mintConnectState(payload: {
       exp: payload.exp,
     }),
   );
-  const signature = await hmacSignState(encoded, JWT_SECRET);
+  const signature = await PlatformKey.sign(JWT_SECRET, 'github-connect', encoded);
   return `${encoded}.${signature}`;
 }
 

@@ -1,6 +1,6 @@
 {
-  "id": "028d6267-9553-4e09-99d4-f3a05f25b3fb",
-  "prevId": "3f570639-84fe-407c-8725-91154b8c4f51",
+  "id": "af598a43-9223-4ad9-b8ba-656e60a35f68",
+  "prevId": "371f83f0-ff58-4d9e-92f3-98177f816346",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -14,11 +14,17 @@
           "primaryKey": true,
           "notNull": true
         },
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "jwt": {
           "name": "jwt",
           "type": "text",
           "primaryKey": false,
-          "notNull": true
+          "notNull": false
         },
         "cli_state": {
           "name": "cli_state",
@@ -46,7 +52,17 @@
         }
       },
       "indexes": {},
-      "foreignKeys": {},
+      "foreignKeys": {
+        "auth_codes_session_id_platform_human_sessions_id_fk": {
+          "name": "auth_codes_session_id_platform_human_sessions_id_fk",
+          "tableFrom": "auth_codes",
+          "tableTo": "platform_human_sessions",
+          "columnsFrom": ["session_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
       "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "policies": {},
@@ -3289,6 +3305,24 @@
           "primaryKey": false,
           "notNull": true
         },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_id": {
+          "name": "parent_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "admin_session_generation": {
+          "name": "admin_session_generation",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
         "access_issuer": {
           "name": "access_issuer",
           "type": "text",
@@ -3366,6 +3400,36 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "platform_human_sessions_parent": {
+          "name": "platform_human_sessions_parent",
+          "columns": [
+            {
+              "expression": "parent_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "platform_human_sessions_token": {
+          "name": "platform_human_sessions_token",
+          "columns": [
+            {
+              "expression": "token_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -3386,6 +3450,15 @@
           "columnsTo": ["id"],
           "onDelete": "no action",
           "onUpdate": "no action"
+        },
+        "platform_human_sessions_parent_id_platform_human_sessions_id_fk": {
+          "name": "platform_human_sessions_parent_id_platform_human_sessions_id_fk",
+          "tableFrom": "platform_human_sessions",
+          "tableTo": "platform_human_sessions",
+          "columnsFrom": ["parent_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
         }
       },
       "compositePrimaryKeys": {},
@@ -3394,7 +3467,11 @@
       "checkConstraints": {
         "platform_human_sessions_audience": {
           "name": "platform_human_sessions_audience",
-          "value": "\"platform_human_sessions\".\"audience\" IN ('api', 'admin')"
+          "value": "\"platform_human_sessions\".\"audience\" IN ('api', 'admin', 'operator', 'link')"
+        },
+        "platform_human_sessions_parent": {
+          "name": "platform_human_sessions_parent",
+          "value": "(\"platform_human_sessions\".\"parent_id\" IS NOT NULL) = (\"platform_human_sessions\".\"audience\" IN ('operator', 'link'))"
         },
         "platform_human_sessions_access_identity": {
           "name": "platform_human_sessions_access_identity",
@@ -3807,6 +3884,13 @@
           "type": "text",
           "primaryKey": true,
           "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'launch'"
         },
         "project_id": {
           "name": "project_id",
@@ -4237,6 +4321,247 @@
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.project_credentials": {
+      "name": "project_credentials",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "project_id": {
+          "name": "project_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "scopes": {
+          "name": "scopes",
+          "type": "text[]",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issued_by": {
+          "name": "issued_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "token_hash": {
+          "name": "token_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "parent_credential_id": {
+          "name": "parent_credential_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "build_id": {
+          "name": "build_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "session_id": {
+          "name": "session_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "approval_id": {
+          "name": "approval_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "expires_at": {
+          "name": "expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "revoked_at": {
+          "name": "revoked_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "project_credentials_project": {
+          "name": "project_credentials_project",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "project_credentials_expiry": {
+          "name": "project_credentials_expiry",
+          "columns": [
+            {
+              "expression": "expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "project_credentials_parent": {
+          "name": "project_credentials_parent",
+          "columns": [
+            {
+              "expression": "parent_credential_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "project_credentials_token": {
+          "name": "project_credentials_token",
+          "columns": [
+            {
+              "expression": "token_hash",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "project_credentials_project_id_projects_id_fk": {
+          "name": "project_credentials_project_id_projects_id_fk",
+          "tableFrom": "project_credentials",
+          "tableTo": "projects",
+          "columnsFrom": ["project_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "project_credentials_issued_by_users_id_fk": {
+          "name": "project_credentials_issued_by_users_id_fk",
+          "tableFrom": "project_credentials",
+          "tableTo": "users",
+          "columnsFrom": ["issued_by"],
+          "columnsTo": ["id"],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        },
+        "project_credentials_parent_credential_id_project_credentials_id_fk": {
+          "name": "project_credentials_parent_credential_id_project_credentials_id_fk",
+          "tableFrom": "project_credentials",
+          "tableTo": "project_credentials",
+          "columnsFrom": ["parent_credential_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "project_credentials_build_id_builds_id_fk": {
+          "name": "project_credentials_build_id_builds_id_fk",
+          "tableFrom": "project_credentials",
+          "tableTo": "builds",
+          "columnsFrom": ["build_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "project_credentials_session_id_platform_human_sessions_id_fk": {
+          "name": "project_credentials_session_id_platform_human_sessions_id_fk",
+          "tableFrom": "project_credentials",
+          "tableTo": "platform_human_sessions",
+          "columnsFrom": ["session_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "project_credentials_approval_id_oauth_requests_id_fk": {
+          "name": "project_credentials_approval_id_oauth_requests_id_fk",
+          "tableFrom": "project_credentials",
+          "tableTo": "oauth_requests",
+          "columnsFrom": ["approval_id"],
+          "columnsTo": ["id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "project_credentials_kind": {
+          "name": "project_credentials_kind",
+          "value": "\"project_credentials\".\"kind\" IN ('ci', 'build', 'prerender', 'approval')"
+        },
+        "project_credentials_scopes": {
+          "name": "project_credentials_scopes",
+          "value": "cardinality(\"project_credentials\".\"scopes\") > 0 AND \"project_credentials\".\"scopes\" <@ ARRAY['deploy', 'secrets', 'bindings', 'publish']::text[]"
+        },
+        "project_credentials_name": {
+          "name": "project_credentials_name",
+          "value": "(\"project_credentials\".\"kind\" = 'ci') = (\"project_credentials\".\"name\" IS NOT NULL) AND (\"project_credentials\".\"name\" IS NULL OR length(\"project_credentials\".\"name\") BETWEEN 1 AND 80)"
+        },
+        "project_credentials_binding": {
+          "name": "project_credentials_binding",
+          "value": "CASE \"project_credentials\".\"kind\"\n        WHEN 'ci' THEN num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"build_id\", \"project_credentials\".\"session_id\", \"project_credentials\".\"approval_id\") = 0\n        WHEN 'build' THEN \"project_credentials\".\"build_id\" IS NOT NULL AND num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"session_id\", \"project_credentials\".\"approval_id\") = 0\n        WHEN 'prerender' THEN num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"session_id\") = 1 AND num_nonnulls(\"project_credentials\".\"build_id\", \"project_credentials\".\"approval_id\") = 0\n        ELSE \"project_credentials\".\"approval_id\" IS NOT NULL AND num_nonnulls(\"project_credentials\".\"parent_credential_id\", \"project_credentials\".\"build_id\", \"project_credentials\".\"session_id\") = 0\n      END"
+        },
+        "project_credentials_token": {
+          "name": "project_credentials_token",
+          "value": "\"project_credentials\".\"token_hash\" IS NOT NULL OR \"project_credentials\".\"kind\" = 'ci'"
+        }
+      },
       "isRLSEnabled": false
     },
     "public.project_database_credentials": {

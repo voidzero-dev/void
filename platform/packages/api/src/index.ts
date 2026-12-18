@@ -115,14 +115,13 @@ import emailConfirm from './routes/email-confirm.ts';
 import emailRoutes from './routes/email.ts';
 import { githubProjectRoutes, githubRoutes } from './routes/github.ts';
 import internalAiLogging from './routes/internal-ai-logging.ts';
+import internalAuthorizeProxy from './routes/internal-authorize-proxy.ts';
 import internalEmailActions from './routes/internal-email-actions.ts';
 import internalEmailDomainCredential from './routes/internal-email.ts';
 import internalGitHubWebhook from './routes/internal-github-webhook.ts';
 import internalResolveResource from './routes/internal-resolve-resource.ts';
 import internalResolveWorker from './routes/internal-resolve-worker.ts';
 import internalRevalidate from './routes/internal-revalidate.ts';
-import internalVerifyOwner from './routes/internal-verify-owner.ts';
-import internalVerifyPrerenderBuild from './routes/internal-verify-prerender-build.ts';
 import me from './routes/me.ts';
 import oauth, { oauthMetadata } from './routes/oauth.ts';
 import platformBootstrapRoutes from './routes/platform-bootstrap.ts';
@@ -145,12 +144,7 @@ import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
 import { sweepSandboxSnapshots } from './sandbox-snapshots.ts';
-import {
-  operatorSessions,
-  platformAuthAttempts,
-  platformLoginTests,
-  platformHumanSessions,
-} from './schema.ts';
+import { platformAuthAttempts, platformLoginTests, platformHumanSessions } from './schema.ts';
 import { SecurityScanControl } from './security/control.ts';
 import { runSecurityMaintenance } from './security/maintenance.ts';
 import { reconcilePendingPublicRequests } from './security/public-gate-flow.ts';
@@ -629,8 +623,7 @@ const app = new Hono<ApiEnv>()
   .route('/internal/resolve-resource', internalResolveResource)
   .route('/internal/ai-logging', internalAiLogging)
   .route('/internal/resolve-worker', internalResolveWorker)
-  .route('/internal/verify-owner', internalVerifyOwner)
-  .route('/internal/verify-prerender-build', internalVerifyPrerenderBuild)
+  .route('/internal/authorize-proxy', internalAuthorizeProxy)
   .use('/webhooks/*', capabilityMiddleware('managedBuilds'))
   .route('/webhooks', webhookRoutes)
   .use('/github/*', capabilityMiddleware('managedBuilds'))
@@ -1010,12 +1003,6 @@ async function runScheduledMaintenance(
   await purgeExpiredAuthCodes(db).catch((err: unknown) =>
     console.error('[scheduled] failed to purge expired auth codes:', err),
   );
-  await db
-    .delete(operatorSessions)
-    .where(lt(operatorSessions.expires_at, new Date().toISOString()))
-    .catch((err: unknown) =>
-      console.error('[scheduled] failed to purge expired operator sessions:', err),
-    );
   for (const table of [platformAuthAttempts, platformLoginTests, platformHumanSessions]) {
     await db
       .delete(table)

@@ -11,8 +11,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
-import { signJwt } from '../../src/auth/jwt.ts';
-import { createHumanSession, validateHumanSession } from '../../src/auth/sessions.ts';
+import { validateHumanSession } from '../../src/auth/sessions.ts';
 import {
   changeUserRole,
   deleteUser,
@@ -29,8 +28,10 @@ import {
   clearTables,
   createOperatorToken,
   createTestProject,
+  createTestSession,
   createTestUser,
   setupEnv,
+  startTestSession,
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -200,18 +201,13 @@ describe('last active administrator protection', () => {
     expect((await browser(former.adminJwt)).headers.get('Location')).toBe('/admin/login');
     expect((await operatorSession(former.jwt)).status).toBe(401);
 
-    const current = await getUser(env.db, former.id);
-    const claims = {
-      sub: former.id,
-      login: former.login,
-      adminSessionGeneration: current?.admin_session_generation ?? undefined,
-    };
-    expect((await browser(await signJwt({ ...claims, aud: 'admin' }, env.JWT_SECRET))).status).toBe(
+    // Sessions started after the new grant carry it.
+    expect((await browser((await createTestSession(env.db, former, 'admin')).token)).status).toBe(
       200,
     );
-    expect(
-      (await operatorSession(await signJwt({ ...claims, aud: 'api' }, env.JWT_SECRET))).status,
-    ).toBe(200);
+    expect((await operatorSession((await createTestSession(env.db, former)).token)).status).toBe(
+      200,
+    );
 
     const successes = (await env.db.select().from(operatorEvents)).filter(
       (event) => event.status === 'success',
@@ -231,7 +227,7 @@ describe('last active administrator protection', () => {
     const user = await createTestUser(env.db, 'managed-user');
     await importLegacyAuthentication(env.db, env);
     const signIn = (userId: string, audience: 'api' | 'admin') =>
-      createHumanSession(env.db, env.JWT_SECRET, {
+      startTestSession(env.db, {
         userId,
         connectionId: 'github',
         revision: 1,

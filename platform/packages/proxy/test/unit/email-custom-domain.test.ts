@@ -1,5 +1,6 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
+import { deriveProxyToken } from '@voidcloud/api/proxy-token';
 /** Custom-domain sends use SQL admission and a customer-account send_raw credential. */
-
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 // `cloudflare:email` is a workerd built-in with no npm shim — same mock as
@@ -18,7 +19,8 @@ const worker = (await import('../../src/index.ts')).default;
 const { requestSendRaw } = await import('../../src/email.ts');
 const { clearProxyTokenStateCache } = await import('../../src/proxy-token.ts');
 
-const JWT_SECRET = 'test-secret-key';
+const ROOT = 'test-secret-key';
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 const EMAIL_SIGNING_SECRET = 'test-email-signing-key-independent';
 const PROD_DOMAIN = 'mail.void.cloud';
 const CUSTOM_DOMAIN = 'acme.com';
@@ -124,7 +126,7 @@ function createMockEnv() {
   const sendEmail = vi.fn(async () => ({ messageId: 'msg_platform' }));
   const env = {
     AI: {},
-    JWT_SECRET,
+    PLATFORM_PROXY_KEY,
     EMAIL_SIGNING_SECRET,
     ROUTING: { get: vi.fn(async () => null) },
     CF_ACCOUNT_ID: 'acct',
@@ -166,7 +168,7 @@ async function postSend(
 async function sendBody(overrides: Record<string, unknown> = {}) {
   return {
     projectId: 'proj_000000000001',
-    aiToken: await signHmac('proj_000000000001', JWT_SECRET),
+    aiToken: await deriveProxyToken(ProxyKeyring.fromRoot(ROOT), 'proj_000000000001', 1),
     from: CUSTOM_FROM,
     recipients: ['dev@example.com'],
     mimeBase64: mimeBase64(),

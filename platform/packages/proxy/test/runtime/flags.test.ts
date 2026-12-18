@@ -1,15 +1,17 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { rolldown } from 'rolldown';
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test';
-import { signJwt } from '../../../api/src/auth/jwt.ts';
 
 type LocalRuntime = {
   dispatchFetch(url: string, init?: RequestInit): Promise<Response>;
   dispose(): Promise<void>;
 };
 
-const JWT_SECRET = 'test-secret-key';
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize('test-secret-key');
+// The API decides bearers; this one stands for a session with deploy access.
+const SESSION_TOKEN = `void_s_${'A'.repeat(43)}`;
 const projectId = 'proj_000000000001';
 
 let runtime: LocalRuntime;
@@ -42,12 +44,17 @@ beforeAll(async () => {
         compatibilityFlags: ['nodejs_compat'],
         script: entry.code,
         bindings: {
-          JWT_SECRET,
+          PLATFORM_PROXY_KEY,
           CF_ACCOUNT_ID: 'test-account-id',
           CF_API_TOKEN: 'test-api-token',
           PLATFORM_CAPABILITIES: '{"flagship":true}',
         },
-        serviceBindings: { API: () => Response.json({ cf_id: 'flags-app' }) },
+        serviceBindings: {
+          API: (request: Request) =>
+            new URL(request.url).pathname === '/internal/authorize-proxy'
+              ? Response.json({ principal: 'session' })
+              : Response.json({ cf_id: 'flags-app' }),
+        },
         outboundService: () => flagshipAnswer(),
       }),
     );
@@ -61,11 +68,10 @@ afterAll(async () => {
 });
 
 it('calls the Flagship API in the Workers runtime and fails on a redirect', async () => {
-  const token = await signJwt({ sub: 'user_1', login: 'testuser', aud: 'api' }, JWT_SECRET);
   const evaluate = () =>
     runtime.dispatchFetch('https://proxy.test/flags/evaluate', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: `Bearer ${SESSION_TOKEN}` },
       body: JSON.stringify({ projectId, flagKey: 'probe' }),
     });
 

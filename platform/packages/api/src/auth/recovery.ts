@@ -6,7 +6,7 @@ import type { ApiEnv } from '../env.ts';
 import { users } from '../schema.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import { requireUncachedAuthenticationDatabase } from './bootstrap.ts';
-import { hmacVerifyState } from './hmac.ts';
+import { verifyInstallerSignature } from './legacy-jwt.ts';
 
 /** Only the ownership-verified CLI can insert this capability using the original recovery key. */
 export async function validateRecoveryTest(
@@ -36,10 +36,11 @@ export async function validateRecoveryTest(
   }
   requireUncachedAuthenticationDatabase(env);
   if (
-    !(await hmacVerifyState(
+    !(await verifyInstallerSignature(
+      env.JWT_SECRET,
+      'auth-recovery',
       platformAuthenticationRecoveryMessage(recovery),
       recovery.signature,
-      env.JWT_SECRET,
     ))
   ) {
     return false;

@@ -17,6 +17,7 @@ import {
   secretCheckpoint,
   createPlatformHealthProbeToken,
   platformWorkerSecretPayload,
+  platformWorkerSecretPolicy,
 } from './platform-installer-secrets.ts';
 import type {
   InstallationCheckpointWriter,
@@ -146,7 +147,7 @@ export async function enableInstallationServices(input: {
       const action = platformWorkerAction(workerActions, key);
       // The Worker exists and its versions keep their secrets. Send only rotated
       // ones, so a live version uploaded earlier can be promoted.
-      const workerSecrets = platformWorkerSecretPayload(
+      const workerSecrets = await platformWorkerSecretPayload(
         key,
         workerDeploymentSecrets,
         plan.account.id,
@@ -186,6 +187,7 @@ export async function enableInstallationServices(input: {
             // verified against its own staged checkpoint, so none may be reused.
             reuseMatchingVersion: false,
             runner: runPinnedPlatformWrangler,
+            secretPolicy: platformWorkerSecretPolicy(key, workerDeploymentSecrets, plan),
             workerExisted: true,
           });
       if (rollback) {

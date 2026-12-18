@@ -206,7 +206,10 @@ export async function readLoginSecret(
   );
 }
 
-/** Called explicitly by configuration/upgrade, never reseeds a previously initialized installation. */
+/**
+ * Imports deployment-time GitHub and Google login on the first sign-in, or when an operator runs
+ * `void platform config auth initialize`. Never reseeds a previously initialized installation.
+ */
 export async function importLegacyAuthentication(
   db: Db,
   env: AuthEnvironment,
@@ -223,6 +226,7 @@ export async function importLegacyAuthentication(
       .values({
         singleton: true,
         admission: { mode: signupOpen ? 'public' : 'restricted' },
+        sessions_required: true,
       })
       .onConflictDoNothing()
       .returning();

@@ -1,8 +1,9 @@
+import { PlatformKey } from '@void/platform/platform-key';
+import type { PlatformKeyPurpose } from '@void/platform/platform-key';
 import { and, asc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError } from '../api-error.ts';
-import { hmacSignState, hmacVerifyState } from '../auth/hmac.ts';
 import {
   CLI_CODE_CHALLENGE_METHOD,
   createCodeChallenge,
@@ -125,6 +126,7 @@ type LinkState = {
  * which account the identity binds to.
  */
 type LinkCode = {
+  purpose: 'link-code';
   providerId: string;
   codeChallenge: string;
   codeChallengeMethod: 'S256';
@@ -219,37 +221,54 @@ type ConnectGrant = {
   exp: number;
 };
 
+type LinkPayload =
+  | InstallState
+  | LinkState
+  | LinkCode
+  | JoinState
+  | JoinCode
+  | ConnectState
+  | ConnectGrant;
+
+const LINK_PAYLOAD_KEYS: Readonly<Record<LinkPayload['purpose'], PlatformKeyPurpose>> = {
+  install: 'github-install',
+  link: 'github-link',
+  'link-code': 'github-link',
+  join: 'github-join',
+  connect: 'github-connect',
+};
+
 /**
- * Sign a state or code payload as `${btoa(JSON.stringify(payload))}.${signature}`
- * (HMAC with `JWT_SECRET`).
+ * Sign a state or code payload as `${btoa(JSON.stringify(payload))}.${signature}`, under the key
+ * derived for its flow, so a value minted for one flow never verifies in another.
  */
-async function signLinkPayload(
-  payload: InstallState | LinkState | LinkCode | JoinState | JoinCode | ConnectState | ConnectGrant,
-  secret: string,
-): Promise<string> {
+async function signLinkPayload(payload: LinkPayload, root: string): Promise<string> {
   const encoded = btoa(JSON.stringify(payload));
-  const signature = await hmacSignState(encoded, secret);
-  return `${encoded}.${signature}`;
+  return `${encoded}.${await PlatformKey.sign(root, LINK_PAYLOAD_KEYS[payload.purpose], encoded)}`;
 }
 
 /**
- * Verify a signed link payload (state or code): split on the LAST `.`, check the
- * HMAC, then `JSON.parse(atob(...))`. Returns `null` on any failure (malformed,
- * bad signature, unparseable) so callers fail closed with a single 400.
+ * Verify a signed link payload (state or code) for `purpose`: split on the LAST `.`, check the
+ * HMAC, then `JSON.parse(atob(...))`. Returns `null` on any failure (malformed, bad signature,
+ * unparseable, another flow) so callers fail closed with a single 400.
  */
-async function verifyLinkPayload<T>(token: string, secret: string): Promise<T | null> {
+async function verifyLinkPayload<T extends LinkPayload>(
+  token: string,
+  root: string,
+  purpose: T['purpose'],
+): Promise<T | null> {
   const dotIndex = token.lastIndexOf('.');
   if (dotIndex === -1) {
     return null;
   }
   const encoded = token.slice(0, dotIndex);
   const signature = token.slice(dotIndex + 1);
-  const valid = await hmacVerifyState(encoded, signature, secret);
-  if (!valid) {
+  if (!(await PlatformKey.verify(root, LINK_PAYLOAD_KEYS[purpose], encoded, signature))) {
     return null;
   }
   try {
-    return JSON.parse(atob(encoded)) as T;
+    const payload = JSON.parse(atob(encoded)) as T;
+    return payload.purpose === purpose ? payload : null;
   } catch {
     return null;
   }
@@ -354,7 +373,7 @@ async function verifyCallbackState<T extends LinkState | JoinState | ConnectStat
   if (!stateParam) {
     return apiError(context, 400, 'invalid_state', 'The state query parameter is required.');
   }
-  const state = await verifyLinkPayload<T>(stateParam, context.env.JWT_SECRET);
+  const state = await verifyLinkPayload<T>(stateParam, context.env.JWT_SECRET, purpose);
   if (
     !state ||
     state.purpose !== purpose ||
@@ -621,6 +640,7 @@ export const githubRoutes = new Hono<ApiEnv>()
     // Mint a stateless, PKCE-bound link_code and redirect it to the initiator's
     // localhost. The bind itself is deferred to the authenticated /complete.
     const linkCode: LinkCode = {
+      purpose: 'link-code',
       providerId,
       codeChallenge: state.codeChallenge,
       codeChallengeMethod: CLI_CODE_CHALLENGE_METHOD,
@@ -654,7 +674,11 @@ export const githubRoutes = new Hono<ApiEnv>()
       );
     }
 
-    const linkCode = await verifyLinkPayload<LinkCode>(body.link_code, context.env.JWT_SECRET);
+    const linkCode = await verifyLinkPayload<LinkCode>(
+      body.link_code,
+      context.env.JWT_SECRET,
+      'link-code',
+    );
     if (!linkCode || typeof linkCode.providerId !== 'string') {
       return apiError(
         context,
@@ -875,7 +899,11 @@ export const githubRoutes = new Hono<ApiEnv>()
       );
     }
 
-    const joinCode = await verifyLinkPayload<JoinCode>(body.join_code, context.env.JWT_SECRET);
+    const joinCode = await verifyLinkPayload<JoinCode>(
+      body.join_code,
+      context.env.JWT_SECRET,
+      'join',
+    );
     if (
       !joinCode ||
       joinCode.purpose !== 'join' ||
@@ -1150,7 +1178,11 @@ export const githubRoutes = new Hono<ApiEnv>()
     if (!stateParam) {
       return apiError(context, 400, 'invalid_state', 'The state query parameter is required.');
     }
-    const state = await verifyLinkPayload<InstallState>(stateParam, context.env.JWT_SECRET);
+    const state = await verifyLinkPayload<InstallState>(
+      stateParam,
+      context.env.JWT_SECRET,
+      'install',
+    );
     // A state without `githubAccountId` cannot prove ownership; reject it
     // rather than binding unverifiably.
     if (
@@ -1656,6 +1688,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       const grant = await verifyLinkPayload<ConnectGrant>(
         body.connectGrant,
         context.env.JWT_SECRET,
+        'connect',
       );
       if (
         !grant ||

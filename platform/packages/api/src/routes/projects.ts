@@ -9,8 +9,8 @@ import {
   publishProjectAiLogging,
 } from '../ai-logging.ts';
 import { apiError, apiErrorSentence } from '../api-error.ts';
-import { deployTokenTtlSecondsForBuildMinutes, signPrerenderToken } from '../auth/deploy-token.ts';
-import { hmacSignState } from '../auth/hmac.ts';
+import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
+import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
 import { isTerminalBuildStatus } from '../build-status.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
@@ -64,7 +64,6 @@ import {
   upsertProjectDatabaseUrl,
   getProjectDatabaseUrl,
   tryCreateEmailDestination,
-  ACTIVE_BUILD_STATUSES,
 } from '../db.ts';
 import { databaseTimestampMs, publishRecentAssetDeployments } from '../deploy/recovery.ts';
 import { parseAssetManifest } from '../deploy/serving-assets.ts';
@@ -381,17 +380,13 @@ function sortProjectList(a: ProjectListItem, b: ProjectListItem): number {
  * Resolve the proxy token to use when re-targeting routing/cron at a
  * historical deployment.
  *
- * Preferred path: fetch the EXACT `__VOID_PROXY_TOKEN` plain_text
- * binding baked into the target worker. Rotating `JWT_SECRET` after
- * that worker was deployed would make a fresh `hmacSignState` value
- * mismatch the worker and 401 every /__void/queue and /__void/scheduled
- * relay.
+ * Read the EXACT `__VOID_PROXY_TOKEN` plain_text binding baked into the
+ * target worker: it may hold an older generation than the issued one, and
+ * any other value would 401 every /__void/queue and /__void/scheduled relay.
  *
- * Legacy workers (deployed before the binding was introduced) report
- * `{kind: "missing"}`. Falling back to the current-secret derivation is
- * safe only if `JWT_SECRET` has not rotated since the worker was
- * deployed; the warning surfaces the risk to operators so they can
- * redeploy instead of relying on the fallback.
+ * Workers deployed before the binding existed report `{kind: "missing"}`.
+ * Their token was a generation-0 token, which the platform no longer mints,
+ * so rolling back to one fails and asks for a redeploy.
  *
  * Transient CF API failures MUST propagate. A silent null that becomes
  * a fallback can write a mismatched token into KV that will 401 the
@@ -417,11 +412,9 @@ async function resolveRollbackProxyToken(
       `rollback: could not read __VOID_PROXY_TOKEN from worker "${workerName}": ${lookup.error.message}`,
     );
   }
-  // lookup.kind === 'missing' — legacy worker.
-  console.warn(
-    `[rollback] worker "${workerName}" has no __VOID_PROXY_TOKEN binding; falling back to current-secret derivation. If JWT_SECRET has rotated since this deployment was live, you must redeploy the project instead.`,
+  throw new Error(
+    `rollback: worker "${workerName}" of project ${projectId} predates the __VOID_PROXY_TOKEN binding. Redeploy the project instead of rolling back to this deployment.`,
   );
-  return hmacSignState(projectId, env.JWT_SECRET);
 }
 
 /**
@@ -652,88 +645,36 @@ const app = new Hono<ApiEnv>()
   // The built application receives this token while it runs under Miniflare,
   // so it must never inherit the caller's full API/deploy credential.
   .post('/:id/prerender-token', projectAccess('deploy'), async (context) => {
-    const { project } = context.get('projectAccess');
-    const user = context.get('user');
-    const deployBuild = context.get('deployBuild');
-    const deployCredential = context.get('deployCredential');
-    const signToken = (buildId?: string) => {
-      const maximumTtl = deployTokenTtlSecondsForBuildMinutes(0);
-      const expiry = context.get('deployTokenExpiresAt');
-      const ttlSeconds =
-        buildId && expiry !== undefined
-          ? Math.min(maximumTtl, Math.floor(expiry - Date.now() / 1000))
-          : maximumTtl;
-      if (ttlSeconds <= 0) {
-        return apiError(
-          context,
-          401,
-          'deploy_token_expired',
-          'The deploy token expired before prerendering. Start a new build to obtain a valid deployment credential.',
-        );
-      }
-      return signPrerenderToken(
-        {
-          projectId: project.id,
-          userId: user.id,
-          login: user.login,
-          buildId,
-          credentialId: deployCredential,
-        },
-        context.env.JWT_SECRET,
-        {
-          // Managed builds retain the deadline admitted by their scoped token,
-          // even if their account's plan changes while they are running. Manual
-          // prerenders use the existing bounded 65-minute ceiling.
-          ttlSeconds,
-        },
-      );
-    };
-
-    let token: string;
-    if (deployBuild) {
-      // The auth middleware checked this build before entering the route, but a
-      // supersede can race that check and token signing. Lock project first
-      // (the platform-wide lock order), then the build row, and revalidate while
-      // minting. Once this transaction releases, the proxy checks the same row
-      // on every request, so a later terminal transition revokes the derived
-      // credential immediately rather than merely waiting for JWT expiry.
-      const minted = await context.get('db').transaction(async (tx) => {
-        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${project.id} FOR SHARE`);
-        await tx.execute(drizzleSql`SELECT id FROM builds WHERE id = ${deployBuild} FOR UPDATE`);
-        const lockedAccess = await requireProjectRouteCapability(context, project.id, 'deploy', tx);
-        if (lockedAccess instanceof Response) {
-          return lockedAccess;
-        }
-        const boundBuild = await getBuild(tx, deployBuild);
-        if (
-          lockedAccess.project.status === 'deleting' ||
-          !boundBuild ||
-          boundBuild.project_id !== project.id ||
-          !ACTIVE_BUILD_STATUSES.includes(boundBuild.status)
-        ) {
-          return null;
-        }
-        return signToken(deployBuild);
-      });
-      if (minted instanceof Response) {
-        return minted;
-      }
-      if (!minted) {
-        return apiError(
-          context,
-          403,
-          'deploy_build_inactive',
-          'This build is no longer active. Start a new build to obtain a valid deployment credential.',
-        );
-      }
-      token = minted;
-    } else {
-      const minted = await signToken();
-      if (minted instanceof Response) {
-        return minted;
-      }
-      token = minted;
+    // The prerender credential lives no longer than what minted it: it is bound to the presenting
+    // credential (a build or CI credential) or human session, and the proxy rechecks that parent on
+    // every request, so superseding the build or logging out ends it at once.
+    const parent = context.get('credential');
+    const humanSession = context.get('humanSession');
+    const binding = parent
+      ? ({ kind: 'prerender', parentCredentialId: parent.id } as const)
+      : humanSession && ({ kind: 'prerender', sessionId: humanSession.id } as const);
+    if (!binding) {
+      // Only the local development bypass authenticates without either.
+      return apiError(context, 401, 'unauthorized', 'Sign in to this platform before continuing.');
     }
+    const maximumTtl = deployTokenTtlSecondsForBuildMinutes(0);
+    const ttlSeconds = parent
+      ? Math.min(maximumTtl, Math.floor((Date.parse(parent.expires_at) - Date.now()) / 1000))
+      : maximumTtl;
+    if (ttlSeconds <= 0) {
+      return apiError(
+        context,
+        401,
+        'deploy_token_expired',
+        'The deploy token expired before prerendering. Start a new build to obtain a valid deployment credential.',
+      );
+    }
+    const { token } = await issueProjectCredential(context.get('db'), {
+      projectId: context.get('projectAccess').project.id,
+      issuedBy: context.get('user').id,
+      binding,
+      expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+    });
     return context.json({ token });
   })
 

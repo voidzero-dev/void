@@ -3,7 +3,7 @@ import {
   platformAuthenticationRecoveryMessage,
 } from '@void/platform';
 import type { PlatformAuthenticationRecovery } from '@void/platform';
-import { eq, sql } from 'drizzle-orm';
+import { eq, ne, sql } from 'drizzle-orm';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { chromium } from 'playwright';
 import {
@@ -29,9 +29,9 @@ import { authenticationSetupRequestHash } from '../../../../../packages/void/src
 import { readPlatformAdministratorSetupConnection } from '../../../../../packages/void/src/cli/platform-installer-database.ts';
 import { AUTH_SETUP_PROOF_PREFIX, initializeAuthentication } from '../../src/auth/bootstrap.ts';
 import { hmacSignState } from '../../src/auth/hmac.ts';
-import { signJwt } from '../../src/auth/jwt.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
 import { hashLoginProof, randomLoginProof } from '../../src/auth/proofs.ts';
+import { issueSessionToken } from '../../src/auth/sessions.ts';
 import { app } from '../../src/index.ts';
 import {
   platformAuthBootstrap,
@@ -42,23 +42,32 @@ import {
   platformLoginTests,
   platformLoginIdentities,
   platformHumanSessions,
-  operatorSessions,
   operatorEvents,
   users,
 } from '../../src/schema.ts';
 import {
   clearTables,
   createTestBuild,
+  createTestBuildCredential,
   createTestProject,
   createTestUser,
   setupEnv,
   teardownEnv,
+  TEST_LOGIN_CONNECTION_ID,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 const origin = 'https://api.example.com';
 const issuer = 'https://identity.bootstrap-example.com';
 const installationId = 'installation-bootstrap';
+/** Login connections the installation configured, without the one test sessions sign in through. */
+function installationConnections() {
+  return env.db
+    .select()
+    .from(platformLoginConnections)
+    .where(ne(platformLoginConnections.id, TEST_LOGIN_CONNECTION_ID));
+}
+
 let env: TestEnv;
 let code: string;
 let privateKey: CryptoKey;
@@ -310,7 +319,7 @@ describe('provider-independent first administrator setup', () => {
     expect(callback.headers.getSetCookie().some((value) => value.startsWith('admin_token='))).toBe(
       false,
     );
-    expect((await env.db.select().from(platformLoginConnections))[0]?.enabled).toBe(false);
+    expect((await installationConnections())[0]?.enabled).toBe(false);
     const database = recoveryDatabase();
     await expect(
       commitAuthenticationRecovery(database, {
@@ -341,55 +350,41 @@ describe('provider-independent first administrator setup', () => {
       [administrator, otherUser].map((user) => ({
         id: `session-${user.id}`,
         user_id: user.id,
-        connection_id: 'company',
+        // The recovered login is disabled, so the administrator's live session uses another login
+        // method. Recovery ends it because it is theirs, and the other user's because of its login.
+        connection_id: user === administrator ? TEST_LOGIN_CONNECTION_ID : 'company',
         generation: 1,
         audience: 'api' as const,
         expires_at: new Date(Date.now() + 600_000).toISOString(),
       })),
     );
-    await env.db.insert(operatorSessions).values({
-      id: 'derived-operator',
+    await env.db.insert(platformHumanSessions).values({
+      id: `admin-session-${administrator.id}`,
       user_id: administrator.id,
-      human_session_id: `session-${administrator.id}`,
+      connection_id: TEST_LOGIN_CONNECTION_ID,
+      generation: 1,
+      audience: 'admin',
+      admin_session_generation: null,
       expires_at: new Date(Date.now() + 600_000).toISOString(),
     });
-    await env.db.insert(operatorSessions).values({
-      id: 'unrelated-legacy-operator',
-      user_id: otherUser.id,
-      expires_at: new Date(Date.now() + 600_000).toISOString(),
-    });
-    // Imported legacy installations permit sessionless JWTs until the first
-    // managed authentication mutation activates authoritative session records.
-    await env.db.update(platformAuthSettings).set({ sessions_required: false });
-    const legacyApiToken = await signJwt(
-      { sub: administrator.id, login: administrator.login, aud: 'api' },
-      env.JWT_SECRET,
-    );
-    const legacyAdminToken = await signJwt(
-      { sub: administrator.id, login: administrator.login, aud: 'admin' },
-      env.JWT_SECRET,
-    );
+    const apiToken = (await issueSessionToken(env.db, `session-${administrator.id}`))!;
+    const adminToken = (await issueSessionToken(env.db, `admin-session-${administrator.id}`))!;
     const project = await createTestProject(env.db, administrator.id, 'recovery-scoped-token');
     const build = await createTestBuild(env.db, {
       projectId: project.id,
       userId: administrator.id,
       status: 'building',
     });
-    const scopedDeployToken = await signJwt(
-      {
-        sub: administrator.id,
-        login: administrator.login,
-        aud: 'deploy',
-        project: project.id,
-        build: build.id,
-      },
-      env.JWT_SECRET,
-    );
+    const scopedDeployToken = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: administrator.id,
+      buildId: build.id,
+    });
     expect(
       (
         await app.fetch(
           new Request(`${origin}/me`, {
-            headers: { Authorization: `Bearer ${legacyApiToken}` },
+            headers: { Authorization: `Bearer ${apiToken}` },
           }),
           bindings(),
         )
@@ -399,7 +394,7 @@ describe('provider-independent first administrator setup', () => {
       new Request(`${origin}/operator/v1/session`, {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${legacyApiToken}`,
+          Authorization: `Bearer ${apiToken}`,
           'Content-Type': 'application/json',
         },
         body: '{}',
@@ -407,12 +402,12 @@ describe('provider-independent first administrator setup', () => {
       bindings(),
     );
     expect(elevation.status).toBe(200);
-    const legacyOperatorToken = (await elevation.json<{ token: string }>()).token;
+    const operatorToken = (await elevation.json<{ token: string }>()).token;
     expect(
       (
         await app.fetch(
           new Request(`${origin}/admin/config/auth`, {
-            headers: { Cookie: `admin_token=${legacyAdminToken}` },
+            headers: { Cookie: `admin_token=${adminToken}` },
           }),
           bindings(),
         )
@@ -426,7 +421,7 @@ describe('provider-independent first administrator setup', () => {
       user_id: administrator.id,
       subject: 'administrator-subject',
     });
-    expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
+    expect((await installationConnections())[0]).toMatchObject({
       enabled: true,
       active_revision: 1,
       generation: 2,
@@ -438,17 +433,17 @@ describe('provider-independent first administrator setup', () => {
     // New installations start with 7-day sessions (design record 0101, decision 5).
     expect((await env.db.select().from(platformAuthSettings))[0]?.session_seconds).toBe(604_800);
     expect(await env.db.select().from(users)).toHaveLength(2);
-    expect(
-      (await env.db.select().from(platformHumanSessions)).every(
-        (session) => session.revoked_at !== null,
-      ),
-    ).toBe(true);
-    expect(await env.db.select().from(operatorSessions)).toHaveLength(0);
+    // Every session of the administrator, and every session through the recovered login, ends.
+    const affected = (await env.db.select().from(platformHumanSessions)).filter(
+      (session) => session.user_id === administrator.id || session.connection_id === 'company',
+    );
+    expect(affected.length).toBeGreaterThan(2);
+    expect(affected.every((session) => session.revoked_at !== null)).toBe(true);
     expect(
       (
         await app.fetch(
           new Request(`${origin}/me`, {
-            headers: { Authorization: `Bearer ${legacyApiToken}` },
+            headers: { Authorization: `Bearer ${apiToken}` },
           }),
           bindings(),
         )
@@ -460,7 +455,7 @@ describe('provider-independent first administrator setup', () => {
           new Request(`${origin}/operator/v1/session`, {
             method: 'POST',
             headers: {
-              Authorization: `Bearer ${legacyApiToken}`,
+              Authorization: `Bearer ${apiToken}`,
               'Content-Type': 'application/json',
             },
             body: '{}',
@@ -473,20 +468,20 @@ describe('provider-independent first administrator setup', () => {
       (
         await app.fetch(
           new Request(`${origin}/operator/v1/config/auth`, {
-            headers: { Authorization: `Bearer ${legacyOperatorToken}` },
+            headers: { Authorization: `Bearer ${operatorToken}` },
           }),
           bindings(),
         )
       ).status,
     ).toBe(401);
-    const legacyAdminResponse = await app.fetch(
+    const adminResponse = await app.fetch(
       new Request(`${origin}/admin/config/auth`, {
-        headers: { Cookie: `admin_token=${legacyAdminToken}` },
+        headers: { Cookie: `admin_token=${adminToken}` },
       }),
       bindings(),
     );
-    expect(legacyAdminResponse.status).toBe(302);
-    expect(legacyAdminResponse.headers.get('Location')).toBe('/admin/login');
+    expect(adminResponse.status).toBe(302);
+    expect(adminResponse.headers.get('Location')).toBe('/admin/login');
     expect(
       (
         await app.fetch(
@@ -668,7 +663,7 @@ describe('provider-independent first administrator setup', () => {
     ).rejects.toThrow(
       'platform: Unrestricted social login does not establish company membership. To recover without changing the login, add "admission": {"mode": "restricted"} to --file.',
     );
-    expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
+    expect((await installationConnections())[0]).toMatchObject({
       enabled: false,
       active_revision: null,
       revision: 2,
@@ -686,7 +681,7 @@ describe('provider-independent first administrator setup', () => {
       identity: { issuer: 'https://accounts.google.com', subject: 'workspace-subject' },
       restrictSignup: true,
     });
-    expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
+    expect((await installationConnections())[0]).toMatchObject({
       enabled: true,
       active_revision: 2,
     });
@@ -968,14 +963,14 @@ describe('provider-independent first administrator setup', () => {
       provider_id: 'administrator-subject',
       plan: 'standard',
     });
-    expect((await env.db.select().from(platformLoginConnections))[0]).toMatchObject({
+    expect((await installationConnections())[0]).toMatchObject({
       enabled: true,
       active_revision: 1,
     });
     const adminCookie = confirmations
       .find((response) => response.status === 302)!
       .headers.getSetCookie()
-      .find((cookie) => cookie.startsWith('admin_token='))!
+      .find((cookie) => cookie.startsWith('__Host-admin_token='))!
       .split(';')[0];
     expect(
       (

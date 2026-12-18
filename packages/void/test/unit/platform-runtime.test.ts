@@ -37,15 +37,17 @@ describe('platform runtime manifest', () => {
     );
   });
 
-  it('declares administrator session generation checks and still parses earlier auth protocols', () => {
+  it('declares opaque sessions and still parses earlier auth protocols', () => {
     const current = readPlatformRuntimeManifest();
-    expect(current.authenticationProtocolVersion).toBe(2);
-    expect(
-      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 1 })
-        .authenticationProtocolVersion,
-    ).toBe(1);
+    expect(current.authenticationProtocolVersion).toBe(3);
+    for (const version of [1, 2] as const) {
+      expect(
+        parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: version })
+          .authenticationProtocolVersion,
+      ).toBe(version);
+    }
     expect(() =>
-      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 3 }),
+      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 4 }),
     ).toThrow('Unsupported authentication protocol version');
   });
 

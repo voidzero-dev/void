@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
@@ -11,7 +12,7 @@ import {
   domains,
   platformSettings,
   projectAuditEvents,
-  projectDeployCredentials,
+  projectCredentials,
   projectInvitations,
   projectMembers,
   projectOwnershipPeriods,
@@ -21,14 +22,15 @@ import {
   resources,
   users,
 } from '../../src/schema.ts';
-import { verifyPrerenderToken } from '../helpers/project-token.ts';
 import {
-  JWT_SECRET,
   clearTables,
+  createTestCiCredential,
   createTestProject,
   createTestUser,
+  JWT_SECRET,
   mockCfApi,
   readBudgetNamespace,
+  readTestCredential,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -67,7 +69,7 @@ async function projectState() {
     env.db.select().from(projectMembers),
     env.db.select().from(projectInvitations),
     env.db.select().from(projectAuditEvents),
-    env.db.select().from(projectDeployCredentials),
+    env.db.select().from(projectCredentials),
     env.db.select().from(deployments),
     env.db.select().from(projectSecrets),
     env.db.select().from(domains),
@@ -222,12 +224,12 @@ describe('project route membership capabilities', () => {
           added_by_user_id: owner.id,
         });
       }
-      await env.db.insert(projectDeployCredentials).values({
+      await createTestCiCredential(env.db, {
         id: 'existing-credential',
-        project_id: project.id,
-        issued_by: owner.id,
+        projectId: project.id,
+        userId: owner.id,
         name: 'private-token-name',
-        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        expiresAt: new Date(Date.now() + 86_400_000),
       });
       const before = await projectState();
       for (const [method, suffix] of [
@@ -566,12 +568,10 @@ describe('project route membership capabilities', () => {
     );
     expect(tokenResponse.status).toBe(200);
     const { token } = await tokenResponse.json<{ token: string }>();
-    const payload = await verifyPrerenderToken(token, JWT_SECRET);
-    expect(payload).toMatchObject({
-      sub: collaborator.id,
-      login: collaborator.login,
-      project: project.id,
-      aud: 'prerender',
+    expect(await readTestCredential(env.db, token)).toMatchObject({
+      kind: 'prerender',
+      issued_by: collaborator.id,
+      project_id: project.id,
     });
   });
 });
@@ -751,7 +751,9 @@ describe('ownership-period account usage', () => {
     expect(graphqlQueries).toHaveLength(1);
     expect(graphqlQueries[0]).toContain(
       `metadataRaw: ${JSON.stringify(
-        JSON.stringify({ projectId: await deriveAiUsageTag(JWT_SECRET, project.id) }),
+        JSON.stringify({
+          projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(JWT_SECRET), project.id),
+        }),
       )}`,
     );
     expect(graphqlQueries[0]).toContain(`datetime_geq: "${ownedFrom.toISOString()}"`);

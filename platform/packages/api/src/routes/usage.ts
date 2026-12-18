@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
 import { apiError } from '../api-error.ts';
@@ -477,7 +478,7 @@ export async function sumAiUsageForWindows(
     if (intervals.length === 0) {
       continue;
     }
-    const usageTag = await deriveAiUsageTag(jwtSecret, projectId);
+    const usageTag = await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), projectId);
     for (const interval of intervals) {
       tasks.push({ usageTag, interval, index });
     }
@@ -840,7 +841,7 @@ async function queryProjectAiUsage(
   // a value signed under JWT_SECRET; filtering on that value means rows the
   // platform did not write are never counted.
   // The proxy owns the whole metadata object and writes only this projectId.
-  const usageTag = await deriveAiUsageTag(jwtSecret, projectId);
+  const usageTag = await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), projectId);
   const query = `query {
   viewer {
     accounts(filter: { accountTag: "${accountId}" }) {

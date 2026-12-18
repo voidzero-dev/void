@@ -9,22 +9,22 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { signDeployToken } from '../../src/auth/deploy-token.ts';
-import { signJwt } from '../../src/auth/jwt.ts';
 import { createDeployment } from '../../src/db.ts';
 import { getProject } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { builds, deployments } from '../../src/schema.ts';
 import {
-  createTestBuild,
-  setupEnv,
-  teardownEnv,
-  clearTables,
-  createTestUser,
-  createTestProject,
-  mockCfApi,
   cfSuccess,
+  clearTables,
+  createTestBuild,
+  createTestBuildCredential,
+  createTestProject,
+  createTestUser,
+  mockCfApi,
   readAllEvents,
+  setupEnv,
+  signLegacyTestJwt,
+  teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -73,7 +73,7 @@ describe('deploy token scope enforcement', () => {
           status: 'building',
         })
       ).id;
-    return signDeployToken({ projectId, userId, login, buildId: boundBuildId }, env.JWT_SECRET);
+    return createTestBuildCredential(env.db, { projectId, userId, buildId: boundBuildId });
   }
 
   it('lets the real deploy endpoint through (auth passes; not 403)', async () => {
@@ -469,15 +469,19 @@ describe('deploy token scope enforcement', () => {
     expect(res.status).not.toBe(403);
   });
 
-  // A deploy token must be bound to a build or a CI credential. One with
-  // neither would skip both the build-state and the revocation checks.
-  it('rejects a deploy token with neither a build nor a credential claim', async () => {
+  // A signed deploy token names no revocable row unless it carries a CI credential, so build-token
+  // JWTs from before opaque credentials are refused rather than trusted until they expire.
+  it('rejects a signed deploy token without a credential claim', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'build-unbound');
-    const token = await signJwt(
-      { sub: user.id, login: user.login, aud: 'deploy', project: project.id },
-      env.JWT_SECRET,
-      { ttlSeconds: 15 * 60 },
+    const build = await createTestBuild(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      status: 'building',
+    });
+    const token = await signLegacyTestJwt(
+      { sub: user.id, login: user.login, aud: 'deploy', project: project.id, build: build.id },
+      15 * 60,
     );
     mockCfApi();
 
@@ -496,7 +500,8 @@ describe('deploy token scope enforcement', () => {
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({
         error: 'invalid or expired token',
-        message: 'This deploy credential is invalid. Ask the project owner to issue a replacement.',
+        message:
+          'Your sign-in or credential is invalid or has expired. Sign in again, or replace the credential used by your automation.',
       });
     }
     const [deployment] = await env.db

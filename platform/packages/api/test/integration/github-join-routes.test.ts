@@ -1,3 +1,4 @@
+import { PlatformKey } from '@void/platform/platform-key';
 import { and, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import {
@@ -10,7 +11,6 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { hmacSignState } from '../../src/auth/hmac.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
 import type { Db } from '../../src/db.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
@@ -152,7 +152,7 @@ async function mintJoinState(payload: {
       exp: payload.exp,
     }),
   );
-  const signature = await hmacSignState(encoded, JWT_SECRET);
+  const signature = await PlatformKey.sign(JWT_SECRET, 'github-join', encoded);
   return `${encoded}.${signature}`;
 }
 
@@ -178,7 +178,7 @@ async function mintJoinCode(payload: {
       exp: payload.exp ?? Date.now() + 5 * 60 * 1000,
     }),
   );
-  const signature = await hmacSignState(encoded, JWT_SECRET);
+  const signature = await PlatformKey.sign(JWT_SECRET, 'github-join', encoded);
   return `${encoded}.${signature}`;
 }
 
@@ -762,7 +762,7 @@ describe('POST /github/join/complete', () => {
         exp: Date.now() - 1000,
       }),
     );
-    const signature = await hmacSignState(encoded, JWT_SECRET);
+    const signature = await PlatformKey.sign(JWT_SECRET, 'github-join', encoded);
     const expiredJoinCode = `${encoded}.${signature}`;
 
     const res = await app.fetch(
@@ -978,7 +978,7 @@ describe('POST /github/join/complete', () => {
         exp: Date.now() + 5 * 60 * 1000,
       }),
     );
-    const signature = await hmacSignState(encoded, JWT_SECRET);
+    const signature = await PlatformKey.sign(JWT_SECRET, 'github-join', encoded);
     const joinCode = `${encoded}.${signature}`;
 
     const res = await app.fetch(
@@ -1011,7 +1011,7 @@ describe('POST /github/join/complete', () => {
         exp: Date.now() + 5 * 60 * 1000,
       }),
     );
-    const signature = await hmacSignState(encoded, JWT_SECRET);
+    const signature = await PlatformKey.sign(JWT_SECRET, 'github-join', encoded);
     const joinCode = `${encoded}.${signature}`;
 
     const res = await app.fetch(

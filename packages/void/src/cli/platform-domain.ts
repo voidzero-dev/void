@@ -30,7 +30,7 @@ import {
   selectAuthoritativePlatformManifest,
   verifyPlatformInstallationOwnership,
 } from './platform-management.ts';
-import { createPlatformInstallPlan } from './platform-plan.ts';
+import { createPlatformInstallPlan, platformSharedSiteWarning } from './platform-plan.ts';
 import type { PlatformInstallPlan } from './platform-plan.ts';
 import {
   acquirePlatformLifecycleLock,
@@ -337,6 +337,8 @@ export async function runPlatformDomainCommand(args: DomainArgs): Promise<void> 
       candidate,
       { authoritativeProvisionIntents: true },
     );
+    // The plan carries the new domain, so this warns before apps move onto the platform's site.
+    const sharedSite = platformSharedSiteWarning(plan);
     note(
       [
         `Applications: *.${domain}`,
@@ -346,6 +348,7 @@ export async function runPlatformDomainCommand(args: DomainArgs): Promise<void> 
           .filter((action) => action.kind === 'zone' || action.kind === 'dns-record')
           .map((action) => `${action.action} ${action.kind}: ${action.name}`),
         ...createApplicationRoutes(target).map((route) => `route ${route.pattern}`),
+        ...(sharedSite ? [`Warning: ${sharedSite}`] : []),
       ].join('\n'),
       'Application domain plan',
     );

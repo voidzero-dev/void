@@ -5,6 +5,7 @@ import type { ApiEnv } from '../env.ts';
 import { requireProxyInternalAuth } from '../internal-proxy-auth.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
 import { resolvePlanLimits } from '../plans.ts';
+import { generationZeroSendToken } from '../proxy-token-generation-zero.ts';
 import { computeDispatchLimits } from '../routing-limits.ts';
 import type { DeployManifest } from '../types.ts';
 
@@ -18,9 +19,12 @@ const app = new Hono<ApiEnv>();
  * POST /internal/resolve-worker/:projectId
  * Returns: { "workerName": "user-<slug>-<deploymentId>", "deploymentId": "...",
  *            "proxyTokenGen": <generation of the token that Worker holds>,
+ *            "proxyToken"?: <that token, only for generation 0>,
  *            "limits": { cpuMs?, subRequests? } }
  * `limits` matches the routing entry fetch dispatches with, and is omitted
- * when the owner's plan sets none.
+ * when the owner's plan sets none. The proxy derives the token for generation 1
+ * and above itself; a generation-0 token needs the root key, which only the API
+ * holds (remove `proxyToken` on or after 2027-03-17).
  * or 409 when the active deployment is static-only.
  */
 app.post('/:projectId', async (context) => {
@@ -74,6 +78,9 @@ app.post('/:projectId', async (context) => {
     workerName: getProjectDeploymentWorkerName(project.slug, deployment.id),
     deploymentId: deployment.id,
     proxyTokenGen: deployment.proxy_token_gen,
+    ...(deployment.proxy_token_gen === 0
+      ? { proxyToken: await generationZeroSendToken(context.env, project.id) }
+      : {}),
     ...(limits ? { limits } : {}),
   });
 });

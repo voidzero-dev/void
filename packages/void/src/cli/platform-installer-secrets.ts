@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { parsePlatformAuthenticationSetup } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { Buffer } from './node-buffer.ts';
 import {
   checkpointPlatformAccessResources,
@@ -532,14 +533,18 @@ export function apiWorkerSecrets(
   });
 }
 
-/** Existing Workers inherit live secrets, including complete encryption keyrings. */
-export function platformWorkerSecretPayload(
+/**
+ * Existing Workers inherit live secrets, including complete encryption keyrings. Secrets derived
+ * from the root follow {@link platformWorkerSecretPolicy} instead, because only the upload knows
+ * whether the active version already holds them.
+ */
+export async function platformWorkerSecretPayload(
   worker: PlatformWorkerKey,
   secrets: PlatformInstallationSecrets,
   accountId: string,
   zoneId: string,
   existingWorker: boolean,
-): Record<string, string> | null {
+): Promise<Record<string, string> | null> {
   if (worker !== 'api' && worker !== 'proxy' && worker !== 'emailGateway') {
     return null;
   }
@@ -567,6 +572,47 @@ export function platformWorkerSecretPayload(
     ),
   );
   return Object.keys(updates).length > 0 ? updates : null;
+}
+
+/** The manifest step recorded once the proxy holds keys derived from the root. */
+export const PROXY_PLATFORM_KEY_STEP = 'proxy-platform-key:v1';
+
+/**
+ * How an upload of an existing platform Worker treats secrets the installer manages beyond its
+ * payload. A derived value is computed, and the root needed, only when it is sent.
+ */
+export type PlatformWorkerSecretPolicy = Readonly<{
+  /** Values derived from the root, sent when the active version lacks them or `rederive` is set. */
+  derived: Readonly<Record<string, () => Promise<string>>>;
+  /** The root is written again with the API Worker, so derived values must follow it. */
+  rederive: boolean;
+  /**
+   * Secrets earlier versions held that the next version must not inherit. The active version
+   * keeps them, so rolling back still works.
+   */
+  retired: ReadonlyArray<string>;
+}>;
+
+/**
+ * The proxy holds keys derived from the root and, since it no longer reads it, must lose the root
+ * an earlier installer gave it. Other platform Workers have no managed secrets beyond their payload.
+ */
+export function platformWorkerSecretPolicy(
+  worker: PlatformWorkerKey,
+  secrets: PlatformInstallationSecrets,
+  plan: PlatformInstallPlan,
+): PlatformWorkerSecretPolicy | null {
+  if (worker !== 'proxy') {
+    return null;
+  }
+  return {
+    derived: { PLATFORM_PROXY_KEY: () => platformProxyKey(secrets) },
+    rederive: plan.actions.some(
+      (action) =>
+        action.key === 'api-worker' && action.kind === 'worker' && action.action === 'create',
+    ),
+    retired: ['JWT_SECRET'],
+  };
 }
 
 export async function resolveBootstrapGitHubId(
@@ -603,15 +649,28 @@ export async function resolveBootstrapGitHubId(
   return id;
 }
 
-function proxyWorkerSecrets(
+/**
+ * The proxy's keys, derived from the platform root. The proxy never receives the root itself, so
+ * a proxy compromise cannot sign sessions or other platform credentials.
+ */
+async function platformProxyKey(secrets: PlatformInstallationSecrets): Promise<string> {
+  if (!secrets.jwtSecret) {
+    throw new Error(
+      'platform: VOID_PLATFORM_JWT_SECRET is required to deploy the proxy Worker, which receives keys derived from it. Restore it from your secret manager and retry.',
+    );
+  }
+  return ProxyKeyring.serialize(secrets.jwtSecret);
+}
+
+async function proxyWorkerSecrets(
   secrets: PlatformInstallationSecrets,
   accountId: string,
-): Record<string, string> {
+): Promise<Record<string, string>> {
   return withoutEmptySecrets({
     CF_ACCOUNT_ID: accountId,
     CF_API_TOKEN: secrets.cloudflareApiToken,
     ...(secrets.emailEnabled ? { EMAIL_SIGNING_SECRET: secrets.emailSigningSecret } : {}),
-    JWT_SECRET: secrets.jwtSecret,
+    PLATFORM_PROXY_KEY: await platformProxyKey(secrets),
   });
 }
 
@@ -704,6 +763,20 @@ export function assertRequiredPlatformSecrets(
   if (missing.size > 0) {
     throw new Error(
       `platform: Creating a missing platform Worker requires: ${[...missing].sort().join(', ')}. Restore these values from your secret manager and retry.`,
+    );
+  }
+  // A proxy that has not yet received its keys needs the root to derive them. Checked before
+  // anything deploys, so the upgrade never stops between the API and the proxy.
+  if (
+    !secrets.jwtSecret &&
+    !manifest.steps.some((step) => step.key === PROXY_PLATFORM_KEY_STEP) &&
+    plan.actions.some(
+      (action) =>
+        action.key === 'proxy-worker' && action.kind === 'worker' && action.action === 'update',
+    )
+  ) {
+    throw new Error(
+      'platform: Upgrading the proxy Worker requires VOID_PLATFORM_JWT_SECRET, because the proxy receives keys derived from it. Restore it from your secret manager and retry.',
     );
   }
 }

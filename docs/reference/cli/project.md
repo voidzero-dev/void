@@ -161,9 +161,11 @@ These commands require security audits on a Void platform. If your installation 
 
 ## `void project token <create|list|renew|revoke>` {#void-project-token-create-list-renew-revoke}
 
-Manage revocable `aud: deploy` credentials for one Void platform project. The
-credential can only call the endpoints used by `void deploy`; it cannot access
-operator, account, secret-writing, project-deletion, or other projects' routes.
+Manage revocable deploy credentials for one Void platform project. Use one
+instead of your own login in CI. The credential can only call the endpoints
+used by `void deploy`; it cannot access operator, account, secret-writing,
+project-deletion, or other projects' routes. Its value starts with `void_p_`
+so secret scanners can recognize it. See [Token format](/guide/platform/administration/access#token-format).
 
 ```sh
 void project token create --name github-actions --expires-in 30

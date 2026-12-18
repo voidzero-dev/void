@@ -3,7 +3,7 @@ import { browserPageLead, browserPageStatus } from '@void/platform/browser-page'
 import { Hono } from 'hono';
 import type { MiddlewareHandler } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
+import { deleteCookie, getCookie } from 'hono/cookie';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { apiError } from '../api-error.ts';
 import { platformAccessVerifier } from '../auth/access.ts';
@@ -15,8 +15,10 @@ import {
   pendingAuthenticationSetup,
 } from '../auth/bootstrap.ts';
 import { AuthenticationConfigurationError, readLoginRevision } from '../auth/configuration.ts';
+import { writeSessionCookie } from '../auth/cookies.ts';
 import { hmacVerifyState } from '../auth/hmac.ts';
 import { startBootstrapLogin } from '../auth/login.ts';
+import { issueSessionToken } from '../auth/sessions.ts';
 import { acceptsBrowserHtml, platformBrowserError, platformBrowserPage } from '../browser-page.ts';
 import { escapeHtml } from '../email.ts';
 import type { ApiEnv } from '../env.ts';
@@ -237,13 +239,16 @@ app.post('/auth/bootstrap/confirm', bodyLimit({ maxSize: 4096 }), async (context
     context.get('companyIdentity'),
   );
   deleteCookie(context, 'void_bootstrap_confirm', { path: '/auth/bootstrap/confirm' });
-  setCookie(context, 'admin_token', result.token, {
-    httpOnly: true,
-    secure: true,
-    sameSite: 'Lax',
-    path: '/',
-    maxAge: Math.max(0, Math.floor((Date.parse(result.session.expires_at) - Date.now()) / 1000)),
-  });
+  const token = await issueSessionToken(context.get('db'), result.session.id);
+  if (!token) {
+    throw new Error('The new administrator session already has a bearer.');
+  }
+  writeSessionCookie(
+    context,
+    'admin_token',
+    token,
+    Math.max(0, Math.floor((Date.parse(result.session.expires_at) - Date.now()) / 1000)),
+  );
   return context.redirect('/admin/');
 });
 export default app;

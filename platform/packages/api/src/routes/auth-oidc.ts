@@ -1,7 +1,8 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError } from '../api-error.ts';
-import { deployTokenTtlSecondsForBuildMinutes, signDeployToken } from '../auth/deploy-token.ts';
+import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
+import { issueProjectCredential } from '../auth/project-credentials.ts';
 import {
   createGithubActionsBuildWithinLimit,
   getGitHubActionsConnectionsByRepo,
@@ -560,22 +561,17 @@ app.post('/github-oidc', async (context) => {
   // install + build + upload + finalize), since some tiers allow builds longer
   // than the 15-min default (e.g. sponsored buildTimeoutMinutes=20). Mirrors
   // the container path's TTL sizing via the shared helper.
-  const token = await signDeployToken(
-    {
-      projectId: connection.project_id,
-      userId: build.user_id,
-      login: billingOwner.login,
-      buildId: build.id,
-    },
-    context.env.JWT_SECRET,
-    {
-      ttlSeconds: deployTokenTtlSecondsForBuildMinutes(
-        result.outcome === 'created'
-          ? result.timeoutMinutes
-          : (await resolvePlanLimits(db, billingOwner.plan)).buildTimeoutMinutes,
-      ),
-    },
+  const ttlSeconds = deployTokenTtlSecondsForBuildMinutes(
+    result.outcome === 'created'
+      ? result.timeoutMinutes
+      : (await resolvePlanLimits(db, billingOwner.plan)).buildTimeoutMinutes,
   );
+  const { token } = await issueProjectCredential(db, {
+    projectId: connection.project_id,
+    issuedBy: build.user_id,
+    binding: { kind: 'build', buildId: build.id },
+    expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+  });
 
   return context.json({ token, projectId: connection.project_id, buildId: build.id });
 });

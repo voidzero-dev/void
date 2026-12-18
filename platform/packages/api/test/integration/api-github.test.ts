@@ -1,3 +1,4 @@
+import { PlatformKey } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import {
@@ -10,8 +11,6 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { signDeployToken } from '../../src/auth/deploy-token.ts';
-import { hmacSignState } from '../../src/auth/hmac.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
 import type { Db } from '../../src/db.ts';
 import {
@@ -44,12 +43,13 @@ import {
   projects,
 } from '../../src/schema.ts';
 import {
-  getTestGitHubInstallationMembers,
-  createTestBuild,
-  JWT_SECRET,
   clearTables,
+  createTestBuild,
+  createTestBuildCredential,
   createTestProject,
   createTestUser,
+  getTestGitHubInstallationMembers,
+  JWT_SECRET,
   recordingBuildManager,
   setupEnv,
   teardownEnv,
@@ -218,14 +218,14 @@ async function mintInstallState(
       ...overrides,
     }),
   );
-  const signature = await hmacSignState(encoded, JWT_SECRET);
+  const signature = await PlatformKey.sign(JWT_SECRET, 'github-install', encoded);
   return `${encoded}.${signature}`;
 }
 
 // A valid 43-char RFC 7636 code_verifier (matches the connect-authorize tests).
 const CONNECT_VERIFIER = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ'; // 43 chars
 
-// Forge a signed `connect_grant` the same `${btoa(json)}.${hmac(JWT_SECRET)}` way
+// Forge a signed `connect_grant` the same `${btoa(json)}.${sign('github-connect')}` way
 // the public connect-authorize callback mints it — used to drive the
 // member connect-redemption path and to forge wrong-repo / wrong-purpose
 // / expired / mismatched-identity grants. Defaults produce a VALID grant whose
@@ -260,7 +260,7 @@ async function mintConnectGrant(
       exp: overrides.exp ?? Date.now() + 5 * 60 * 1000,
     }),
   );
-  const signature = await hmacSignState(encoded, JWT_SECRET);
+  const signature = await PlatformKey.sign(JWT_SECRET, 'github-connect', encoded);
   return `${encoded}.${signature}`;
 }
 
@@ -1958,7 +1958,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
         exp: Date.now() + 5 * 60 * 1000,
       }),
     );
-    const preJoinCode = `${joinEncoded}.${await hmacSignState(joinEncoded, JWT_SECRET)}`;
+    const preJoinCode = `${joinEncoded}.${await PlatformKey.sign(JWT_SECRET, 'github-join', joinEncoded)}`;
     const preGrant = await mintConnectGrant({
       installationId: INSTALL,
       repoFullName: 'org/app',
@@ -2049,7 +2049,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
         exp: Date.now() + 5 * 60 * 1000,
       }),
     );
-    const signature = await hmacSignState(encoded, JWT_SECRET);
+    const signature = await PlatformKey.sign(JWT_SECRET, 'github-connect', encoded);
     const grantWithoutIat = `${encoded}.${signature}`;
 
     const res = await memberConnect(member, project.id, {
@@ -2157,7 +2157,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
         exp: Date.now() + 5 * 60 * 1000,
       }),
     );
-    const joinCode = `${joinEncoded}.${await hmacSignState(joinEncoded, JWT_SECRET)}`;
+    const joinCode = `${joinEncoded}.${await PlatformKey.sign(JWT_SECRET, 'github-join', joinEncoded)}`;
 
     const res = await app.fetch(
       new Request('http://localhost/github/join/complete', {
@@ -3167,10 +3167,11 @@ describe('DELETE /projects/:id/github', () => {
       executor: 'container',
       status: 'building',
     });
-    const deployToken = await signDeployToken(
-      { projectId: project.id, userId: user.id, login: user.login, buildId: build.id },
-      JWT_SECRET,
-    );
+    const deployToken = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      buildId: build.id,
+    });
 
     // A deploy-token endpoint guarded by the same authMiddleware. Before
     // disconnect the build is active, so the guard lets the token through (the

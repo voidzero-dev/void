@@ -1,7 +1,7 @@
 import { browserPageLogo, browserPageStyles } from '@void/platform/browser-page';
 import type { Props } from './login.server.ts';
 
-export default function LoginPage({ methods, platformName, unavailable, devLoginUrl }: Props) {
+export default function LoginPage({ methods, platformName, unavailable }: Props) {
   return (
     <main className="void-auth-page">
       <style>{browserPageStyles}</style>
@@ -38,16 +38,6 @@ export default function LoginPage({ methods, platformName, unavailable, devLogin
               <a className="void-auth-button void-auth-button-primary" href="/login">
                 Try again
               </a>
-            </div>
-          )}
-          {devLoginUrl && (
-            <div className="void-auth-actions">
-              <a className="void-auth-button" href={devLoginUrl}>
-                Dev login (local API)
-              </a>
-              <p className="void-auth-note">
-                Local-development bypass. Requires <code>DEV_AUTH_BYPASS=true</code> on the API.
-              </p>
             </div>
           )}
         </section>

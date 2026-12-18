@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { signJwt } from '../../src/auth/jwt.ts';
 import { generateId, isProjectId } from '../../src/id.ts';
+import { signLegacyJwt } from '../helpers/legacy-jwt.ts';
 
 describe('isProjectId', () => {
   it('accepts generated project ids', () => {
@@ -10,7 +10,7 @@ describe('isProjectId', () => {
   });
 
   it('rejects the signed part of a login JWT', async () => {
-    const jwt = await signJwt({ sub: 'user_1', login: 'octocat', aud: 'api' }, 'secret');
+    const jwt = await signLegacyJwt({ sub: 'user_1', login: 'octocat', aud: 'api' }, 'secret');
     const [header, body] = jwt.split('.');
     expect(isProjectId(`${header}.${body}`)).toBe(false);
   });

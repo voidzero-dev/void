@@ -69,7 +69,7 @@ export type PlatformArgs =
   | OperatorArgs
   | { subcommand: 'list' }
   | { subcommand: 'use'; selector: string }
-  | { subcommand: 'status'; selector: string }
+  | { subcommand: 'status'; selector: string; check: boolean }
   | { subcommand: 'discover'; account: string; selector: string }
   | {
       subcommand: 'domain';
@@ -385,9 +385,16 @@ export function parsePlatformArgs(args: Array<string>): PlatformArgs {
     }
     return { subcommand };
   }
-  if (subcommand === 'use' || subcommand === 'status') {
+  if (subcommand === 'use') {
     const { selector } = parseSelector(rest, subcommand);
     return { subcommand, selector };
+  }
+  if (subcommand === 'status') {
+    const { selector } = parseSelector(
+      rest.filter((arg) => arg !== '--check'),
+      subcommand,
+    );
+    return { subcommand, selector, check: rest.includes('--check') };
   }
   if (subcommand === 'discover') {
     let account = '';

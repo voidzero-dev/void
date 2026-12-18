@@ -321,10 +321,14 @@ export async function commitAuthenticationRecovery(
     await db.query(
       'UPDATE platform_auth_settings SET revision = revision + 1, sessions_required = true WHERE singleton = true',
     );
+    // Operator sessions are children of a login session and copy its user and connection, so this
+    // also ends the administrator's operator sessions and those started through the connection.
     await db.query(
       'UPDATE platform_human_sessions SET revoked_at = now() WHERE (connection_id = $1 OR user_id = $2) AND revoked_at IS NULL',
       [recovery.connectionId, recovery.administratorUserId],
     );
+    // A runtime from before opaque sessions keeps operator sessions in this table instead, and
+    // recovery can run before the installation is upgraded. Remove with the table.
     await db.query('DELETE FROM operator_sessions WHERE user_id = $1 OR human_session_id IS NULL', [
       recovery.administratorUserId,
     ]);

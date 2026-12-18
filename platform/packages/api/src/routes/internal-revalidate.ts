@@ -33,7 +33,7 @@ app.post('/:id', async (context) => {
       'The project token is not valid for this project.',
     );
   }
-  const tokenCheck = await checkTenantProxyToken(context.env, projectId, token);
+  const tokenCheck = await checkTenantProxyToken(context.get('db'), context.env, projectId, token);
   if (tokenCheck === 'unavailable') {
     return apiError(
       context,

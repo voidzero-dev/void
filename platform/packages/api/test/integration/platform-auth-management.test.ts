@@ -12,7 +12,7 @@ import {
   linkTestedIdentity,
 } from '../../src/auth/management.ts';
 import type { AuthenticationActor } from '../../src/auth/management.ts';
-import { createHumanSession, validateHumanSession } from '../../src/auth/sessions.ts';
+import { validateHumanSession } from '../../src/auth/sessions.ts';
 import { createUserForPlatform } from '../../src/db.ts';
 import {
   platformAuthSettings,
@@ -20,7 +20,7 @@ import {
   platformLoginIdentities,
   platformLoginTests,
 } from '../../src/schema.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, createTestUser, setupEnv, startTestSession, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -41,7 +41,7 @@ beforeEach(async () => {
   await clearTables(env.db);
   admin = await createTestUser(env.db, 'admin', 'github', '123', 'custom', 'admin');
   await importLegacyAuthentication(env.db, env);
-  const minted = await createHumanSession(env.db, env.JWT_SECRET, {
+  const minted = await startTestSession(env.db, {
     userId: admin.id,
     connectionId: 'github',
     revision: 1,

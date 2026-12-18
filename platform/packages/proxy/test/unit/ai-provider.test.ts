@@ -1,24 +1,11 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
+import { deriveProxyToken } from '@voidcloud/api/proxy-token';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import worker from '../../src/index.ts';
 
-const JWT_SECRET = 'test-secret-key';
+const ROOT = 'test-secret-key';
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 const PROJECT_ID = 'proj_000000000001';
-
-async function signAiToken(projectId: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(JWT_SECRET),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(projectId)));
-  return btoa(String.fromCharCode(...sig))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/, '');
-}
 
 function createEnv() {
   const getUrl = vi.fn(
@@ -28,7 +15,7 @@ function createEnv() {
     getUrl,
     env: {
       AI: { gateway: vi.fn(() => ({ getUrl })) },
-      JWT_SECRET,
+      PLATFORM_PROXY_KEY,
       ROUTING: { get: vi.fn(async () => null) },
       API: { fetch: vi.fn() },
       DISPATCH: { get: vi.fn() },
@@ -42,7 +29,7 @@ describe('POST /ai/provider', () => {
   let aiToken: string;
 
   beforeAll(async () => {
-    aiToken = await signAiToken(PROJECT_ID);
+    aiToken = await deriveProxyToken(ProxyKeyring.fromRoot(ROOT), PROJECT_ID, 1);
   });
 
   afterEach(() => {

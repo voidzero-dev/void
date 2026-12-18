@@ -1163,6 +1163,11 @@ export class PlatformClient {
     return this.json(`${this.baseUrl}/me`, 'Failed to fetch user info');
   }
 
+  /** Ends the presented login session and the sessions started from it, such as operator sessions. */
+  async logout(): Promise<void> {
+    await this.call(`${this.baseUrl}/auth/logout`, 'Failed to end the session', { method: 'POST' });
+  }
+
   /** Ends every login session of the signed-in account, including this one. */
   async signOutEverywhere(): Promise<void> {
     await this.call(`${this.baseUrl}/me/sessions/revoke`, 'Failed to sign out everywhere', {

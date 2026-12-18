@@ -3,6 +3,7 @@ import {
   platformProjectWorkersDevHostname,
   platformWorkersDevAliasKey,
 } from '@void/platform';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq, sql } from 'drizzle-orm';
 import {
   describe,
@@ -726,7 +727,8 @@ describe('DELETE /projects/:id', () => {
   });
 
   it.each([
-    ['a never-rotated project', null, [0, 1]],
+    // Generation 0 is never derived any more; its checks go through the API (see api-authorize-proxy).
+    ['a never-rotated project', null, [1]],
     ['a rotated project', 2, [1, 2, 3]],
   ])('rejects every proxy token of %s once it is deleted', async (_label, floor, gens) => {
     const user = await createTestUser(env.db);
@@ -737,9 +739,9 @@ describe('DELETE /projects/:id', () => {
     mockCfApi();
     const accepted = async (gen: number) =>
       verifyProxyToken({
-        jwtSecret: env.JWT_SECRET,
+        keyring: ProxyKeyring.fromRoot(env.JWT_SECRET),
         projectId: project.id,
-        token: await deriveProxyToken(env.JWT_SECRET, project.id, gen),
+        token: await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, gen),
         readState: () => readProxyTokenState(env.ROUTING, project.id),
       });
     expect(await accepted(gens.at(-1)!)).toBe(true);
