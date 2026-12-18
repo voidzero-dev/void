@@ -85,7 +85,14 @@ export function createFormController(init: {
   defaults: FormValues;
   data: FormDataAccess;
   pageErrors?: Readonly<FormErrorMessages> | null | undefined;
+  /**
+   * Run a write to the data together with clearing the errors it made stale. Solid passes its
+   * `batch`: its effects would otherwise run inside the write, before the clearing, which
+   * would then drop an error a validator set for the new data.
+   */
+  batch?: ((write: () => void) => void) | undefined;
 }): FormController {
+  const batch = init.batch ?? ((write: () => void) => write());
   const initialDefaults = cloneFormValue(init.defaults);
   let pageErrors = init.pageErrors ?? NO_ERRORS;
   let snapshot: FormSnapshot = {
@@ -130,13 +137,15 @@ export function createFormController(init: {
     if (Object.keys(snapshot.errors).length) {
       observed = cloneFormValue(init.data.read());
     }
-    writing = true;
-    try {
-      init.data.write(values, replace);
-    } finally {
-      writing = false;
-    }
-    dataChanged();
+    batch(() => {
+      writing = true;
+      try {
+        init.data.write(values, replace);
+      } finally {
+        writing = false;
+      }
+      dataChanged();
+    });
   }
 
   async function submit(
