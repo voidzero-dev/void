@@ -1,10 +1,12 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readUserPreferences, writeAuthConfigFile } from '@cloudflare/workers-auth/cf';
+import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { runCloudflareCommand } from '../../src/cli/cloudflare-cmd.ts';
+import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
 import {
   cloudflareApiForProject,
   readCloudflareCredentials,
@@ -170,6 +172,78 @@ describe('the cf profile Void uses for a project', () => {
     await expect(cloudflareApiForProject(paths.project)).rejects.toThrow(
       'Cloudflare authentication is required.',
     );
+  });
+});
+
+describe('an OAuth sign-in across a deploy', () => {
+  const run = (operation: CloudflareOperation) =>
+    executeCloudflareOperation(operation, {
+      root: paths.project,
+      accountId: 'default-account',
+      capture: true,
+    });
+
+  beforeEach(() => {
+    // A sign-in already in the encrypted store, as Void keeps it.
+    vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', 'true');
+  });
+
+  it('reads the encrypted store once for every Cloudflare operation', async () => {
+    const standIn = await startCloudflareStandIn(identities);
+    saveCfSession('default', { token: 'synthetic-default' });
+    paths.keychainReads = 0;
+    const results = await Promise.all([
+      run({ type: 'workers.list' }),
+      run({ type: 'workers.list' }),
+      run({ type: 'auth.whoami' }),
+    ]);
+    results.push(await run({ type: 'auth.token' }), await run({ type: 'workers.list' }));
+    await (await cloudflareApiForProject(paths.project)).request('GET', '/user');
+    expect(results.map((result) => [result.status, result.stderr])).toEqual(
+      Array.from({ length: 5 }, () => [0, '']),
+    );
+    expect(standIn.apiRequests().length).toBeGreaterThan(5);
+    expect(paths.keychainReads).toBe(1);
+  });
+
+  it('refreshes a bearer that expires during the deploy once', async () => {
+    const standIn = await startCloudflareStandIn(
+      { 'synthetic-default': DEFAULT, 'synthetic-refreshed': DEFAULT },
+      { refreshedToken: 'synthetic-refreshed' },
+    );
+    saveCfSession('default', {
+      token: 'synthetic-default',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    await expect(run({ type: 'workers.list' })).resolves.toMatchObject({ status: 0 });
+    vi.setSystemTime(Date.now() + 120_000);
+    await Promise.all([run({ type: 'workers.list' }), run({ type: 'workers.list' })]);
+    const reads = paths.keychainReads;
+    await run({ type: 'workers.list' });
+    expect(paths.keychainReads).toBe(reads);
+    expect(standIn.requests.filter((request) => request.path === '/oauth2/token')).toHaveLength(1);
+    expect(standIn.apiRequests().map((request) => request.headers.authorization)).toEqual([
+      'Bearer synthetic-default',
+      'Bearer synthetic-refreshed',
+      'Bearer synthetic-refreshed',
+      'Bearer synthetic-refreshed',
+    ]);
+  });
+
+  it('uses a sign-in another process saved during the deploy', async () => {
+    const standIn = await startCloudflareStandIn(identities);
+    saveCfSession('default', { token: 'synthetic-default' });
+    await run({ type: 'workers.list' });
+    saveCfSession('default', { token: 'synthetic-personal' });
+    await run({ type: 'workers.list' });
+    expect(standIn.apiRequests().map((request) => request.headers.authorization)).toEqual([
+      'Bearer synthetic-default',
+      'Bearer synthetic-personal',
+    ]);
   });
 });
 

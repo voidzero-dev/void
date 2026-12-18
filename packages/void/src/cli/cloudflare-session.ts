@@ -1,3 +1,4 @@
+import { statSync } from 'node:fs';
 import { setGlobalProxyFromEnv } from 'node:http';
 import { getCloudflareAuthUseKeyringFromEnv } from '@cloudflare/workers-auth';
 import {
@@ -185,18 +186,113 @@ export async function readCloudflareProfileCredentials(
   root: string,
 ): Promise<CloudflareOAuthCredentials | null> {
   const auth = cfAuth(root);
-  const token = await auth.getOAuthTokenFromLocalState();
-  if (!token) {
+  const session = await readOAuthSession(root, auth);
+  if (!session) {
     return null;
   }
-  persistCfKeyringPreference(root);
-  const scopes = auth.getScopes();
   return {
     kind: 'oauth',
-    auth: cloudflareBearerAuth(token),
+    // Asked per request, so an operation that outlives the bearer sends the refreshed one.
+    auth: async () => {
+      const current = await readOAuthSession(root, auth);
+      if (!current) {
+        throw new Error(
+          'The Cloudflare sign-in expired and could not be refreshed. Run `void cloudflare login`.',
+        );
+      }
+      return { Authorization: `Bearer ${current.token}` };
+    },
     profile: auth.getActiveProfile(),
-    token,
-    ...(scopes ? { scopes } : {}),
+    token: session.token,
+    ...(session.scopes ? { scopes: session.scopes } : {}),
+  };
+}
+
+/** An OAuth sign-in as read from a cf profile's credential store. */
+type CloudflareOAuthSession = Readonly<{
+  token: string;
+  /** When the bearer expires, in epoch milliseconds. */
+  expiresAt: number;
+  scopes?: ReadonlyArray<string>;
+  /** The store file's modification time and size when it was read. */
+  storeVersion: string;
+}>;
+
+/**
+ * OAuth sign-ins read in this process, by credential store file. Each read of the encrypted store
+ * asks the OS keychain for its key, which on macOS spawns `security`, and a deploy runs dozens of
+ * Cloudflare operations. So the store is read once, and read again only when its file changes (a
+ * sign-in, sign-out or refresh by any process) or the bearer expires.
+ */
+const oauthSessions = new Map<string, CloudflareOAuthSession>();
+/** Reads in flight, so concurrent operations share one read and one refresh. */
+const oauthSessionReads = new Map<string, Promise<CloudflareOAuthSession | null>>();
+
+function credentialStoreVersion(path: string): string {
+  try {
+    const stats = statSync(path);
+    return `${stats.mtimeMs}:${stats.size}`;
+  } catch {
+    return 'missing';
+  }
+}
+
+async function readOAuthSession(
+  root: string,
+  auth: ReturnType<typeof cfAuth>,
+): Promise<CloudflareOAuthSession | null> {
+  const path = auth.getCredentialStore().path();
+  const session = oauthSessions.get(path);
+  if (
+    session &&
+    Date.now() < session.expiresAt &&
+    session.storeVersion === credentialStoreVersion(path)
+  ) {
+    return session;
+  }
+  let reading = oauthSessionReads.get(path);
+  if (!reading) {
+    reading = readOAuthSessionFromStore(root, auth, path)
+      .then((read) => {
+        if (read) {
+          oauthSessions.set(path, read);
+        } else {
+          oauthSessions.delete(path);
+        }
+        return read;
+      })
+      .finally(() => oauthSessionReads.delete(path));
+    oauthSessionReads.set(path, reading);
+  }
+  return await reading;
+}
+
+async function readOAuthSessionFromStore(
+  root: string,
+  auth: ReturnType<typeof cfAuth>,
+  path: string,
+): Promise<CloudflareOAuthSession | null> {
+  let stored = auth.readAuthCredentials();
+  if (!stored?.oauth_token) {
+    return null;
+  }
+  if (!(Date.now() < Date.parse(stored.expiration_time ?? ''))) {
+    // Refreshes and saves the expired bearer, as cf does.
+    if (!(await auth.getOAuthTokenFromLocalState())) {
+      return null;
+    }
+    stored = auth.readAuthCredentials();
+    if (!stored?.oauth_token) {
+      return null;
+    }
+  }
+  persistCfKeyringPreference(root);
+  return {
+    token: stored.oauth_token,
+    expiresAt: Date.parse(stored.expiration_time ?? ''),
+    ...(stored.scopes ? { scopes: stored.scopes } : {}),
+    // After the read and any refresh, which may have rewritten the file.
+    storeVersion: credentialStoreVersion(path),
   };
 }
 

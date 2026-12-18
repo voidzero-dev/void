@@ -51,9 +51,14 @@ export function bindCfProfile(profile: string, directory: string): void {
 /**
  * Give each test an empty cf config home, a project folder and an in-memory keyring, with no
  * Cloudflare credentials in the environment. Keys never reach the real system keychain.
+ * `keychainReads` counts the key lookups, each of which spawns `security` on macOS.
  */
-export function isolateCloudflareSessionHome(): { home: string; project: string } {
-  const paths = { home: '', project: '' };
+export function isolateCloudflareSessionHome(): {
+  home: string;
+  project: string;
+  keychainReads: number;
+} {
+  const paths = { home: '', project: '', keychainReads: 0 };
   beforeEach(async () => {
     paths.home = await mkdtemp(join(tmpdir(), 'void-cf-home-'));
     paths.project = await realpath(await mkdtemp(join(tmpdir(), 'void-cf-project-')));
@@ -79,11 +84,15 @@ export function isolateCloudflareSessionHome(): { home: string; project: string 
     // Void defaults this to true; stubbing it lets each test start without it.
     vi.stubEnv('CLOUDFLARE_AUTH_USE_KEYRING', undefined);
     clearCredentialStorageState();
+    paths.keychainReads = 0;
     const keys = new Map<string, Uint8Array>();
     setKeyProviderFactoryForTesting((service, profile) => {
       const name = `${service}:${profile}`;
       return {
-        getKey: () => keys.get(name),
+        getKey: () => {
+          paths.keychainReads += 1;
+          return keys.get(name);
+        },
         setKey: (key) => {
           keys.set(name, key);
         },
@@ -183,6 +192,9 @@ export async function startCloudflareStandIn(
         result: identity.accounts,
         result_info: { page: 1, per_page: 50, total_pages: 1 },
       });
+    }
+    if (path !== undefined && /^\/accounts\/[^/]+\/workers\/scripts$/.test(path)) {
+      return envelope([]);
     }
     if (path === '/memberships') {
       // Account-scoped API tokens can't read memberships; cf then uses the account list.
