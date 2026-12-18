@@ -834,7 +834,7 @@ describe('writeWorkerdOutput', () => {
     });
     // The build's own config, Vite's manifest and the source map are not Worker modules.
     expect(await files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
-    // The client build is copied whole, with the generated `_headers`.
+    // The client build is copied with the generated `_headers`.
     expect(await files(join(build.output, 'assets'))).toEqual([
       '.vite/manifest.json',
       '_headers',
@@ -842,6 +842,39 @@ describe('writeWorkerdOutput', () => {
       'hello.txt',
     ]);
     expect(await readFile(join(build.output, 'assets/hello.txt'), 'utf8')).toBe('hello');
+  });
+
+  it('leaves out of the assets what no deploy publishes, at any depth', async () => {
+    const build = await createBuild();
+    // Vite copies `public/` to the client build, with the files whose names start with a dot.
+    const secrets = [
+      '.env',
+      '.env.production',
+      '.envrc',
+      '.dev.vars',
+      '.dev.vars.staging',
+      '.npmrc',
+      '.yarnrc.yml',
+      '.git/config',
+      'docs/.git/HEAD',
+      'docs/.env.local',
+    ];
+    await Promise.all(secrets.map((path) => write(join(build.clientDir, path), 'private')));
+    // Other such files are assets like any other.
+    await write(join(build.clientDir, '.well-known/security.txt'), 'Contact: a@example.com');
+    await write(join(build.clientDir, 'docs/env.txt'), 'public');
+    writeWorkerdOutput(build.root, build);
+
+    expect(await files(join(build.output, 'assets'))).toEqual([
+      '.vite/manifest.json',
+      '.well-known/security.txt',
+      '_headers',
+      'assets/pages-client-abc.js',
+      'docs/env.txt',
+      'hello.txt',
+    ]);
+    // They stay in the build that this reads, where a deployment to Cloudflare skips them.
+    expect(await files(build.clientDir)).toEqual(expect.arrayContaining(secrets));
   });
 
   it('leaves the source maps of the Worker in the build, and copies those of the client build', async () => {

@@ -61,7 +61,7 @@ You can also run the build with `npx vite preview`, as described in [Development
   .wrangler/      ← your app's data, written by workerd
 ```
 
-Each build replaces `wrangler.json`, `worker/`, and `assets/`.
+Each build replaces `wrangler.json`, `worker/`, and `assets/`. As in a [deployment](../guide/app-types.md#pre-built-static-sites), `assets/` leaves out the files that hold repository history or credentials, such as `.git` and `.env`.
 
 ## Data
 

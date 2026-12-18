@@ -15,6 +15,7 @@ import { voidLog, voidWarn } from './log.ts';
 import type { WorkerConfigFields } from './plugin-cloudflare-config.ts';
 import { afterServerReady, isVitestServer } from './plugin-dev-config.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
+import { isPrivateProjectFile } from './shared/cloudflare-asset-ignore.ts';
 import {
   deriveWorkerdConfig,
   findUnsupportedWorkerdFields,
@@ -440,22 +441,22 @@ export function workerdDevWarningPlugin(
   };
 }
 
-/** True for the name of a source map, such as `index.js.map`. */
-function isSourceMap(name: string): boolean {
-  return name.endsWith('.map');
+/** True for a file with the name of a source map, such as `index.js.map`. */
+function isSourceMap(name: string, isDirectory: boolean): boolean {
+  return !isDirectory && name.endsWith('.map');
 }
 
 /**
  * Copy the files below `source`, without the entries of `source` named in `skip` and without
- * the files at any depth whose name `skipFile` accepts. A link is copied as the file or
- * directory it points to, so the copy also works on another machine. (`cpSync` with
- * `dereference` follows only a link passed as its source.)
+ * the files and directories at any depth that `skipEntry` accepts by their names. A link is
+ * copied as the file or directory it points to, so the copy also works on another machine.
+ * (`cpSync` with `dereference` follows only a link passed as its source.)
  */
 function copyFiles(
   source: string,
   destination: string,
   skip?: ReadonlySet<string>,
-  skipFile?: (name: string) => boolean,
+  skipEntry?: (name: string, isDirectory: boolean) => boolean,
 ): void {
   mkdirSync(destination, { recursive: true });
   for (const name of readdirSync(source)) {
@@ -464,9 +465,13 @@ function copyFiles(
     }
     const from = join(source, name);
     const to = join(destination, name);
-    if (statSync(from).isDirectory()) {
-      copyFiles(from, to, undefined, skipFile);
-    } else if (!skipFile?.(name)) {
+    const isDirectory = statSync(from).isDirectory();
+    if (skipEntry?.(name, isDirectory)) {
+      continue;
+    }
+    if (isDirectory) {
+      copyFiles(from, to, undefined, skipEntry);
+    } else {
       copyFileSync(from, to);
     }
   }
@@ -523,7 +528,9 @@ export function writeWorkerdOutput(
   // An app without a client build has no assets. The directory `assets` names must still exist.
   mkdirSync(assetsDir, { recursive: true });
   if (existsSync(source.clientDir)) {
-    copyFiles(source.clientDir, assetsDir);
+    // Without the files that no deploy publishes, such as `.env` and `.git`, which Vite copies
+    // from `public/`: workerd would serve them, and an image of the build would hold them.
+    copyFiles(source.clientDir, assetsDir, undefined, (name) => isPrivateProjectFile(name));
   }
 
   writeFileAtomic(join(outputDir, 'wrangler.json'), `${JSON.stringify(config, null, 2)}\n`);
