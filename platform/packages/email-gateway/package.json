@@ -8,6 +8,7 @@
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
+    "@void/deploy-core": "workspace:*",
     "@void/platform": "workspace:*",
     "@voidcloud/api": "workspace:*",
     "@voidcloud/proxy": "workspace:*",

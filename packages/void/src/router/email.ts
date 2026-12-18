@@ -27,10 +27,10 @@
  */
 
 import { join } from 'pathslash';
-import { globSync } from 'tinyglobby';
+import { listDirectoryFiles } from '../project/source-tree.ts';
 import { compareEmailRoutes, compileEmailPattern } from '../shared/email-pattern.ts';
 import type { CompiledEmailPattern } from '../shared/email-pattern.ts';
-import { DECLARATION_GLOB, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
+import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 
 interface EmailHandlerDefinition {
   /** Original basename without extension, e.g. "support" or "support+[ticket]". */
@@ -114,9 +114,13 @@ function parseEmailFiles(files: Array<string>): ParsedEmailFiles {
 }
 
 export function scanEmailHandlersSync(root: string, emailDir = 'email'): EmailHandlersScan {
-  const pattern = `*.{${SCRIPT_EXTENSIONS.join(',')}}`;
   return parseEmailFiles(
-    globSync(pattern, { cwd: join(root, emailDir), ignore: [DECLARATION_GLOB] }),
+    listDirectoryFiles(join(root, emailDir)).filter(
+      (file) =>
+        !file.startsWith('.') &&
+        !isDeclarationFile(file) &&
+        SCRIPT_EXTENSIONS.some((extension) => file.endsWith(`.${extension}`)),
+    ),
   );
 }
 

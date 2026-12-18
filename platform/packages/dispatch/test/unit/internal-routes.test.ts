@@ -1,7 +1,7 @@
+import { PLATFORM_DISABLED_KEY } from '@void/platform';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { Env } from '../../src/env.ts';
 import app from '../../src/index.ts';
-import { PLATFORM_DISABLED_KEY } from '../../src/platform-lifecycle.ts';
 import { createMockExecutionContext as createCtx } from '../execution-context.ts';
 
 vi.stubGlobal('caches', {
@@ -210,6 +210,17 @@ describe('internal route blocking', () => {
     );
     expect(response.status).toBe(503);
     expect(response.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('reads the disabled flag once for many requests in one isolate', async () => {
+    const env = createEnv(false, true);
+    for (let i = 0; i < 3; i++) {
+      await app.fetch(new Request('https://my-app.void.app/normal-path'), env, createCtx());
+    }
+    const gateReads = vi
+      .mocked(env.ROUTING.get)
+      .mock.calls.filter(([key]) => String(key) === PLATFORM_DISABLED_KEY);
+    expect(gateReads).toHaveLength(1);
   });
 
   it.each(['staging', 'sandbox-drain'])(

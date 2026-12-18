@@ -790,6 +790,24 @@ describe('Sandbox receipts in workerd storage', () => {
 
   it('migrates an old value and sweeps expired days with real Durable Object storage', async () => {
     const root = resolve(import.meta.dirname, '../../src');
+    // The built @void/deploy-core/async entry and the chunks it imports, at the
+    // specifier usage-auth.ts imports.
+    const deployCore = resolve(import.meta.dirname, '../../../../../packages/deploy-core/dist');
+    const asyncEntry = await readFile(resolve(deployCore, 'async.mjs'), 'utf8');
+    const asyncModules = [
+      {
+        type: 'ESModule' as const,
+        path: resolve(root, '@void/deploy-core/async'),
+        contents: asyncEntry,
+      },
+      ...(await Promise.all(
+        Array.from(asyncEntry.matchAll(/from "\.\/([^"]+)"/g), async ([, chunk]) => ({
+          type: 'ESModule' as const,
+          path: resolve(root, '@void/deploy-core', chunk),
+          contents: await readFile(resolve(deployCore, chunk), 'utf8'),
+        })),
+      )),
+    ];
     const source = async (name: string) => ({
       type: 'ESModule' as const,
       path: resolve(root, name),
@@ -849,6 +867,7 @@ export default {
             path: resolve(root, '@void/platform'),
             contents: `export const PLATFORM_USAGE_PROTOCOL_VERSION = ${JSON.stringify(PLATFORM_USAGE_PROTOCOL_VERSION)};`,
           },
+          ...asyncModules,
           {
             type: 'ESModule',
             path: resolve(root, '@void/platform/platform-key'),

@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT, canonicalJson, isFlagValue } from '@void/deploy-core';
+import {
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
+  canonicalJson,
+  isFlagValue,
+  errorMessage,
+} from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
+import { retry, sleep, within } from '@void/deploy-core/async';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
@@ -812,13 +818,12 @@ export type ManifestOnlyDeployPayload = DeployUploadPayload & {
 // Only fetch rejections (TypeError, including a headers timeout) are retried; any
 // HTTP response is final. Every attempt sends the same idempotency key, so the
 // platform answers a replay with the earlier deployment's receipt or a 409.
-const DEPLOY_POST_MAX_RETRIES = 3;
 const DEPLOY_POST_BACKOFF_MS = [1000, 5000, 10_000];
 /**
  * Every transport failure is retried, so a `TypeError` thrown by the deploy
  * POST always comes after this many attempts.
  */
-export const DEPLOY_POST_ATTEMPTS: number = DEPLOY_POST_MAX_RETRIES + 1;
+export const DEPLOY_POST_ATTEMPTS: number = DEPLOY_POST_BACKOFF_MS.length + 1;
 const DEPLOY_OBSERVATION_TIMEOUT_MS = 30_000;
 const DEPLOY_OBSERVATION_DEADLINE_MS = 30 * 60_000;
 const DEPLOY_OBSERVATION_BACKOFF_MS = [1000, 2000, 5000, 10_000, 30_000];
@@ -1905,25 +1910,32 @@ export class PlatformClient {
     cliLog?.info('deploy_post', { url });
 
     let res: Response;
-    let attempt = 0;
-    while (true) {
-      try {
-        res = await this.request(url, init);
-        break;
-      } catch (err) {
-        if (!(err instanceof TypeError) || attempt >= DEPLOY_POST_MAX_RETRIES) {
-          cliLog?.error('deploy_fetch_rejected', err, { url, attempts: attempt + 1 });
-          throw err;
-        }
-        cliLog?.warn('deploy_fetch_retry', {
-          url,
-          attempt: attempt + 1,
-          delayMs: DEPLOY_POST_BACKOFF_MS[attempt],
-          error: err instanceof Error ? err.message : String(err),
-        });
-        await sleep(DEPLOY_POST_BACKOFF_MS[attempt]);
-        attempt++;
-      }
+    let attempts = 0;
+    try {
+      res = await retry(
+        (attempt) => {
+          attempts = attempt + 1;
+          return this.request(url, init);
+        },
+        {
+          delays: DEPLOY_POST_BACKOFF_MS,
+          retryOn: (err, attempt) => {
+            if (!(err instanceof TypeError)) {
+              return false;
+            }
+            cliLog?.warn('deploy_fetch_retry', {
+              url,
+              attempt: attempt + 1,
+              delayMs: DEPLOY_POST_BACKOFF_MS[attempt],
+              error: errorMessage(err),
+            });
+            return true;
+          },
+        },
+      );
+    } catch (err) {
+      cliLog?.error('deploy_fetch_rejected', err, { url, attempts });
+      throw err;
     }
 
     const cfRay = res.headers.get('cf-ray');
@@ -2000,31 +2012,17 @@ export class PlatformClient {
     let eventCount = 0;
     let lastEventName = '<none>';
     let streamFinished = false;
-    let readTimer: ReturnType<typeof setTimeout> | undefined;
-    const read = async () => {
-      const remaining = observationDeadline - Date.now();
-      if (remaining <= 0) {
-        throw new DeploymentObservationTimeoutError(receipt);
-      }
-      try {
-        return await Promise.race([
-          reader.read(),
-          new Promise<never>((_, reject) => {
-            readTimer = setTimeout(
-              () =>
-                reject(
-                  Date.now() >= observationDeadline
-                    ? new DeploymentObservationTimeoutError(receipt)
-                    : new TypeError('Deployment event stream timed out.'),
-                ),
-              Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, remaining),
-            );
-          }),
-        ]);
-      } finally {
-        clearTimeout(readTimer);
-      }
-    };
+    const read = () =>
+      within(
+        {
+          ms: Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, observationDeadline - Date.now()),
+          reason: () =>
+            Date.now() >= observationDeadline
+              ? new DeploymentObservationTimeoutError(receipt)
+              : new TypeError('Deployment event stream timed out.'),
+        },
+        () => reader.read(),
+      );
     const parseLine = (line: string): SequencedDeployEvent | null => {
       if (Buffer.byteLength(line) > DEPLOY_EVENT_MAX_BYTES) {
         throw new DeploymentProtocolError('Deployment event exceeds the platform response limit.');
@@ -2113,7 +2111,6 @@ export class PlatformClient {
         throw err;
       }
     } finally {
-      clearTimeout(readTimer);
       if (!streamFinished) {
         // An underlying cancellation can stall; observer cleanup must not wait
         // indefinitely for a closed or broken network connection.
@@ -2816,10 +2813,4 @@ export class PlatformClient {
       { method: 'DELETE', permission: 'settings' },
     );
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }

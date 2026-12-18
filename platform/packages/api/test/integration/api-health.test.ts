@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import app from '../../src/index.ts';
 import { sandboxDrainCheckpoints } from '../../src/schema.ts';
 import { USAGE_SIGNING_KEY_KV_KEY } from '../../src/usage-auth.ts';
-import { setupEnv, teardownEnv } from './helpers.ts';
+import { MemoryKVNamespace, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -46,6 +46,16 @@ afterAll(async () => {
   await teardownEnv();
 });
 
+/**
+ * Routing KV of its own with the platform disabled. The API keeps its read of the flag per
+ * routing binding for a few seconds, so a case that disables the platform must not share one.
+ */
+async function disabledRouting(): Promise<KVNamespace> {
+  const routing = new MemoryKVNamespace();
+  await routing.put(PLATFORM_DISABLED_KEY, 'disabled');
+  return routing as unknown as KVNamespace;
+}
+
 describe('GET /health', () => {
   it('returns ok', async () => {
     const res = await app.fetch(new Request('http://localhost/health'), env);
@@ -54,17 +64,13 @@ describe('GET /health', () => {
   });
 
   it('rejects health checks while the platform is disabled', async () => {
-    await env.ROUTING.put(PLATFORM_DISABLED_KEY, 'disabled');
-    try {
-      const res = await app.fetch(new Request('http://localhost/health'), {
-        ...env,
-        PLATFORM_INSTALLATION_ID: 'installation-id',
-      });
-      expect(res.status).toBe(503);
-      expect(await res.json()).toEqual({ error: 'Platform disabled' });
-    } finally {
-      await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
-    }
+    const res = await app.fetch(new Request('http://localhost/health'), {
+      ...env,
+      ROUTING: await disabledRouting(),
+      PLATFORM_INSTALLATION_ID: 'installation-id',
+    });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toEqual({ error: 'Platform disabled' });
   });
 
   it('fails closed in staging even when routing KV is missing the disabled value', async () => {
@@ -184,7 +190,6 @@ describe('GET /health', () => {
   });
 
   it('admits installer health checks while public traffic is disabled', async () => {
-    await env.ROUTING.put(PLATFORM_DISABLED_KEY, 'disabled');
     await createInstallationClaim();
     try {
       const res = await app.fetch(
@@ -193,6 +198,7 @@ describe('GET /health', () => {
         }),
         {
           ...env,
+          ROUTING: await disabledRouting(),
           PLATFORM_HEALTH_PROBE_TOKEN: 'probe-token',
           PLATFORM_INSTALLATION_ID: 'installation-id',
         },
@@ -201,27 +207,22 @@ describe('GET /health', () => {
       expect(await res.json()).toEqual({ status: 'ok' });
     } finally {
       await dropInstallationClaim();
-      await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
     }
   });
 
   it('rejects the legacy public installer header while disabled', async () => {
-    await env.ROUTING.put(PLATFORM_DISABLED_KEY, 'disabled');
-    try {
-      const res = await app.fetch(
-        new Request('http://localhost/health', {
-          headers: { 'X-Health-Check': 'void-admin' },
-        }),
-        {
-          ...env,
-          PLATFORM_HEALTH_PROBE_TOKEN: 'probe-token',
-          PLATFORM_INSTALLATION_ID: 'installation-id',
-        },
-      );
-      expect(res.status).toBe(503);
-    } finally {
-      await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
-    }
+    const res = await app.fetch(
+      new Request('http://localhost/health', {
+        headers: { 'X-Health-Check': 'void-admin' },
+      }),
+      {
+        ...env,
+        ROUTING: await disabledRouting(),
+        PLATFORM_HEALTH_PROBE_TOKEN: 'probe-token',
+        PLATFORM_INSTALLATION_ID: 'installation-id',
+      },
+    );
+    expect(res.status).toBe(503);
   });
 
   it('initializes trusted usage signing material without reading the lifecycle gate', async () => {

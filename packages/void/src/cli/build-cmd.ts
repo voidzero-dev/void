@@ -1,4 +1,5 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
+import { sleep } from '@void/deploy-core/async';
 import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import type { BuildArgs } from './build-args.ts';
@@ -23,12 +24,6 @@ function isBuildLogComplete(page: BuildLogsResponse): boolean {
     );
   }
   return page.logsComplete === true;
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }
 
 /**

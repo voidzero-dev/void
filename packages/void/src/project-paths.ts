@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, join, normalize } from 'pathslash';
 import { getConfigFileName, loadVoidConfig, TYPED_CONFIG_FILE } from './config-loader.ts';
 import type { VoidConfig } from './config.ts';
+import { isSourceFile } from './project/source-tree.ts';
 import { MODULE_EXTENSIONS, SCRIPT_EXTENSIONS } from './shared/file-extensions.ts';
 
 const SOURCE_CONVENTION_DIRECTORIES = [
@@ -96,7 +97,7 @@ export function resolveProjectPaths(root: string, config?: VoidConfig): ProjectP
     routesDir: join(sourceRoot, 'routes'),
     workerExportCandidates: WORKER_EXPORT_FILES.map((file) => join(sourceRoot, file)),
     get workerExports() {
-      const files = this.workerExportCandidates.filter(existsSync);
+      const files = this.workerExportCandidates.filter(isSourceFile);
       if (files.length > 1) {
         throw new Error('Use one worker.exports file. Found ' + files.join(', '));
       }

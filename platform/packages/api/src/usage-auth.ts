@@ -1,3 +1,4 @@
+import { hmacKey } from '@void/deploy-core/async';
 import { PLATFORM_USAGE_PROTOCOL_VERSION } from '@void/platform';
 import { PlatformKey } from '@void/platform/platform-key';
 import { encodeBase64Url } from './base64url.ts';
@@ -32,14 +33,7 @@ function decodeBase64url(value: string): Uint8Array {
 }
 
 async function hmac(data: string, secret: string): Promise<ArrayBuffer> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  return crypto.subtle.sign('HMAC', key, encoder.encode(data));
+  return crypto.subtle.sign('HMAC', await hmacKey(secret, 'sign'), encoder.encode(data));
 }
 
 /**
@@ -116,13 +110,7 @@ export async function verifyUsageEnvelope<T>(
     return null;
   }
   try {
-    const signingKey = await crypto.subtle.importKey(
-      'raw',
-      encoder.encode(key),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
+    const signingKey = await hmacKey(key, 'verify');
     const signature = decodeBase64url(envelope.signature);
     const valid = await crypto.subtle.verify(
       'HMAC',

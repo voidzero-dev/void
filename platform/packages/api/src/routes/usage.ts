@@ -1,3 +1,4 @@
+import { mapPool } from '@void/deploy-core/async';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -9,7 +10,6 @@ import {
   readBudgetFor,
 } from '../cloudflare-read-budget.ts';
 import type { ReadBudget } from '../cloudflare-read-budget.ts';
-import { uploadPool } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
@@ -480,12 +480,23 @@ export async function sumAiUsageForWindows(
     batches.push(tasks.slice(start, start + AI_USAGE_BATCH_SIZE));
   }
   // The whole sum fails on the first error, which also ends the request in flight.
-  await uploadPool(batches, AI_USAGE_BATCH_CONCURRENCY, async (batch, _index, signal) => {
-    const neurons = await queryAiUsageBatch(accountId, apiToken, gatewayId, batch, budget, signal);
-    for (const [position, task] of batch.entries()) {
-      totals[task.index] += neurons[position];
-    }
-  });
+  await mapPool(
+    batches,
+    async (batch, _index, signal) => {
+      const neurons = await queryAiUsageBatch(
+        accountId,
+        apiToken,
+        gatewayId,
+        batch,
+        budget,
+        signal,
+      );
+      for (const [position, task] of batch.entries()) {
+        totals[task.index] += neurons[position];
+      }
+    },
+    { concurrency: AI_USAGE_BATCH_CONCURRENCY },
+  );
   return totals;
 }
 

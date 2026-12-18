@@ -4,7 +4,8 @@
 // `EmailMessage` per recipient), or the Void platform proxy, which enforces
 // project policy and quotas.
 
-import { isRecord } from '@void/deploy-core';
+import { isRecord, errorMessage } from '@void/deploy-core';
+import { deadline, readTextPrefix, within } from '@void/deploy-core/async';
 import { bytesToBase64 } from '../../shared/base64.ts';
 import {
   captureMessage,
@@ -26,7 +27,7 @@ import {
   tryGetRawRuntimeEnv,
 } from './inbound.ts';
 import { buildMime, MimeError, newId, normalizeEmail } from './mime.ts';
-import { readBoundedJson, withTimeout } from './protocol.ts';
+import { readBoundedJson } from './protocol.ts';
 import type {
   EmailDeliveryState,
   NormalizedEmail,
@@ -173,11 +174,12 @@ async function sendViaBinding(
     );
   }
   const deliveries: Array<SendEmailRecipientResult> = [];
-  const deadline = Date.now() + PLATFORM_SEND_DEADLINE_MS;
-  const remaining = () => Math.min(EMAIL_PROVIDER_DEADLINE_MS, deadline - Date.now());
+  using batch = deadline(PLATFORM_SEND_DEADLINE_MS, {
+    reason: () => new EmailBindingTimeoutError(),
+  });
   for (let index = 0; index < recipients.length; index++) {
     const recipient = recipients[index];
-    if (remaining() <= 0) {
+    if (batch.aborted) {
       for (const unstarted of recipients.slice(index)) {
         deliveries.push({
           recipient: unstarted,
@@ -192,10 +194,13 @@ async function sendViaBinding(
       break;
     }
     try {
-      const result = await withTimeout(
-        remaining(),
+      const result = await within(
+        {
+          ms: EMAIL_PROVIDER_DEADLINE_MS,
+          parent: batch,
+          reason: () => new EmailBindingTimeoutError(),
+        },
         () => binding.send(new EmailMessage(from, recipient, bytesToReadableStream(raw))),
-        () => new EmailBindingTimeoutError(),
       );
       const mid = typeof result?.messageId === 'string' ? result.messageId : '';
       deliveries.push({ recipient, ok: true, messageId: mid || fallbackId });
@@ -497,11 +502,11 @@ async function readResponseAsResult(
   res: Response,
   recipients: ReadonlyArray<string>,
   fallbackId: string,
-  beforeDeadline: <T>(run: () => Promise<T>) => Promise<T>,
+  signal: AbortSignal,
 ): Promise<SendEmailResult> {
   let body: unknown;
   try {
-    body = await readBoundedJson(res, MAX_PROXY_RESPONSE_BYTES, beforeDeadline);
+    body = await readBoundedJson(res, MAX_PROXY_RESPONSE_BYTES, signal);
   } catch {
     return err(
       'OUTCOME_UNKNOWN',
@@ -596,75 +601,40 @@ const DEV_INBOX_TIMEOUT_MS = 5000;
 /** Bound on the error text a failed capture echoes from the dev server. */
 const DEV_INBOX_ERROR_EXCERPT_CHARS = 200;
 const DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS = 1000;
+/** Most of a refusal body read for its excerpt; the rest is cancelled unread. */
+const DEV_INBOX_ERROR_EXCERPT_MAX_BYTES = 64 * 1024;
 
 /**
- * First line of a refusal, so a 401 names the header it wanted. One chunk
- * under its own deadline: a stalled body must not hang `sendEmail`.
+ * First line of a refusal, so a 401 names the header it wanted. Read under
+ * its own deadline: a stalled body must not hang `sendEmail`.
  */
 async function readErrorExcerpt(res: Response): Promise<string> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = res.body?.getReader();
-    if (!reader) {
-      return '';
-    }
-    const first = await Promise.race([
-      reader.read().then(({ value }) => value),
-      new Promise<undefined>((resolve) => {
-        timer = setTimeout(() => resolve(undefined), DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS);
-      }),
-    ]);
-    void reader.cancel().catch(() => {});
-    if (!first) {
-      return '';
-    }
-    return new TextDecoder()
-      .decode(first)
-      .trim()
-      .split('\n')[0]
-      .slice(0, DEV_INBOX_ERROR_EXCERPT_CHARS);
-  } catch {
-    return '';
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  }
+  using signal = deadline(DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS);
+  const text = await readTextPrefix(res, { limit: DEV_INBOX_ERROR_EXCERPT_MAX_BYTES, signal });
+  return text.trim().split('\n')[0].slice(0, DEV_INBOX_ERROR_EXCERPT_CHARS);
 }
 
 async function postToDevInbox(
   inbox: DevInbox,
   captured: CapturedMessage,
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Serialize first: the deadline is for the dev server's answer.
+  const body = serializeCapturedMessage(captured);
+  using signal = deadline(DEV_INBOX_TIMEOUT_MS, {
+    reason: () => new Error(`no response within ${DEV_INBOX_TIMEOUT_MS}ms`),
+  });
   try {
-    const attempt = Promise.resolve(
+    const res = await within(signal, (signal) =>
       inbox.fetcher.fetch(`http://localhost${DEV_INBOX_CAPTURE_URL}`, {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           ...(inbox.token !== undefined && { [DEV_INBOX_TOKEN_HEADER]: inbox.token }),
         },
-        body: serializeCapturedMessage(captured),
+        body,
+        signal,
       }),
-    ).then(
-      (res) => ({ kind: 'response' as const, res }),
-      (cause: unknown) => ({ kind: 'error' as const, cause }),
     );
-    const settled = await Promise.race([
-      attempt,
-      new Promise<{ kind: 'timeout' }>((resolve) => {
-        timer = setTimeout(() => resolve({ kind: 'timeout' }), DEV_INBOX_TIMEOUT_MS);
-      }),
-    ]);
-    if (settled.kind === 'timeout') {
-      return { ok: false, reason: `no response within ${DEV_INBOX_TIMEOUT_MS}ms` };
-    }
-    if (settled.kind === 'error') {
-      const cause = settled.cause;
-      return { ok: false, reason: cause instanceof Error ? cause.message : String(cause) };
-    }
-    const { res } = settled;
     if (!res.ok) {
       const excerpt = await readErrorExcerpt(res);
       return {
@@ -679,11 +649,7 @@ async function postToDevInbox(
     }
     return { ok: true };
   } catch (e) {
-    return { ok: false, reason: e instanceof Error ? e.message : String(e) };
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
+    return { ok: false, reason: errorMessage(e) };
   }
 }
 
@@ -804,21 +770,17 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
   };
 
   const requestBody = JSON.stringify(body);
-  const controller = new AbortController();
-  const deadline = Date.now() + PLATFORM_SEND_DEADLINE_MS;
-  const beforeDeadline = <T>(run: () => Promise<T>): Promise<T> =>
-    withTimeout(deadline - Date.now(), run, () => {
-      controller.abort();
-      return new Error('email platform send timed out');
-    });
+  using signal = deadline(PLATFORM_SEND_DEADLINE_MS, {
+    reason: () => new Error('email platform send timed out'),
+  });
   let res: Response;
   try {
-    res = await beforeDeadline(() =>
+    res = await within(signal, (signal) =>
       proxy.fetch('https://email-proxy/email/send', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: requestBody,
-        signal: controller.signal,
+        signal,
       }),
     );
   } catch (e) {
@@ -828,7 +790,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
       e,
     );
   }
-  return readResponseAsResult(res, recipients, messageId, beforeDeadline);
+  return await readResponseAsResult(res, recipients, messageId, signal);
 }
 
 /**

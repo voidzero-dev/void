@@ -893,6 +893,43 @@ describe('scheduled() fast tier gate', () => {
     expect((await send('DELETE', owner.jwt)).status).toBeLessThan(400);
     expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).not.toBeNull();
   });
+
+  it('answers a mutating request before arming, and arms in waitUntil', async () => {
+    const owner = await createTestUser(env.db, 'arm-after-response-owner');
+    const project = await createTestProject(env.db, owner.id);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The same store, with the marker write held until the test releases it.
+    const routing: KVNamespace = Object.create(env.ROUTING);
+    routing.put = async (key, ...rest) => {
+      if (key === FAST_MAINTENANCE_KEY) {
+        await held;
+      }
+      return env.ROUTING.put(key, ...rest);
+    };
+    const extended: Array<Promise<unknown>> = [];
+    try {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${owner.jwt}` },
+        }),
+        { ...makeBindings(env), ROUTING: routing },
+        {
+          waitUntil: (promise: Promise<unknown>) => extended.push(promise),
+          passThroughOnException: () => {},
+        } as unknown as ExecutionContext,
+      );
+      expect(response.status).toBeLessThan(400);
+      expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).toBeNull();
+    } finally {
+      release();
+      await Promise.all(extended);
+    }
+    expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).not.toBeNull();
+  });
 });
 
 describe('scheduled() AI logging sweep', () => {

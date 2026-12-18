@@ -306,11 +306,18 @@ function requireEvent<T extends DeployEvent>(events: Array<unknown>, name: strin
   return event!;
 }
 
+/** Skips retry backoff. Run time limits keep their real length, so they never fire early. */
 function mockSetTimeout() {
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
     fn: TimerHandler,
+    delay?: number,
     ...args: Array<unknown>
-  ) => nativeSetTimeout(fn, 0, ...args)) as typeof setTimeout);
+  ) =>
+    nativeSetTimeout(
+      fn,
+      delay !== undefined && delay >= 60_000 ? delay : 0,
+      ...args,
+    )) as typeof setTimeout);
 }
 
 /**

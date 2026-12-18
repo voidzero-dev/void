@@ -1,7 +1,7 @@
 import { PLATFORM_DISABLED_KEY } from '@void/platform';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
 import app from '../../src/index.ts';
-import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, MemoryKVNamespace, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -18,6 +18,16 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTables(env.db);
 });
+
+/**
+ * Routing KV of its own with the platform disabled. The API keeps its read of the flag per
+ * routing binding for a few seconds, so a case that disables the platform must not share one.
+ */
+async function disabledRouting(): Promise<KVNamespace> {
+  const routing = new MemoryKVNamespace();
+  await routing.put(PLATFORM_DISABLED_KEY, 'disabled');
+  return routing as unknown as KVNamespace;
+}
 
 describe('GET /.well-known/void-platform', () => {
   it('describes existing Void Cloud without exposing resource ids or credentials', async () => {
@@ -99,41 +109,33 @@ describe('GET /.well-known/void-platform', () => {
   });
 
   it('admits installer discovery while public traffic is disabled', async () => {
-    await env.ROUTING.put(PLATFORM_DISABLED_KEY, 'disabled');
-    try {
-      const response = await app.fetch(
-        new Request('https://api.void.cloud/.well-known/void-platform', {
-          headers: { 'X-Void-Platform-Probe': 'probe-token' },
-        }),
-        {
-          ...env,
-          PLATFORM_HEALTH_PROBE_TOKEN: 'probe-token',
-          PLATFORM_INSTALLATION_ID: 'installation-id',
-        },
-      );
-      expect(response.status).toBe(200);
-      expect(await response.json()).toMatchObject({ schemaVersion: 1 });
-    } finally {
-      await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
-    }
+    const response = await app.fetch(
+      new Request('https://api.void.cloud/.well-known/void-platform', {
+        headers: { 'X-Void-Platform-Probe': 'probe-token' },
+      }),
+      {
+        ...env,
+        ROUTING: await disabledRouting(),
+        PLATFORM_HEALTH_PROBE_TOKEN: 'probe-token',
+        PLATFORM_INSTALLATION_ID: 'installation-id',
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({ schemaVersion: 1 });
   });
 
   it('rejects the legacy public installer header while disabled', async () => {
-    await env.ROUTING.put(PLATFORM_DISABLED_KEY, 'disabled');
-    try {
-      const response = await app.fetch(
-        new Request('https://api.void.cloud/.well-known/void-platform', {
-          headers: { 'X-Health-Check': 'void-admin' },
-        }),
-        {
-          ...env,
-          PLATFORM_HEALTH_PROBE_TOKEN: 'probe-token',
-          PLATFORM_INSTALLATION_ID: 'installation-id',
-        },
-      );
-      expect(response.status).toBe(503);
-    } finally {
-      await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
-    }
+    const response = await app.fetch(
+      new Request('https://api.void.cloud/.well-known/void-platform', {
+        headers: { 'X-Health-Check': 'void-admin' },
+      }),
+      {
+        ...env,
+        ROUTING: await disabledRouting(),
+        PLATFORM_HEALTH_PROBE_TOKEN: 'probe-token',
+        PLATFORM_INSTALLATION_ID: 'installation-id',
+      },
+    );
+    expect(response.status).toBe(503);
   });
 });

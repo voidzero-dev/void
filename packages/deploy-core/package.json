@@ -20,6 +20,10 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
+    },
+    "./async": {
+      "types": "./dist/async.d.mts",
+      "import": "./dist/async.mjs"
     }
   },
   "publishConfig": {

@@ -71,7 +71,9 @@ describe('loadVoidConfig', () => {
     expect(loadVoidConfig(root)?.value).toEqual({ sourceDir: 'two-b' });
   });
 
-  it('evaluates the config again on every load', async () => {
+  // One build used to evaluate the config about seventy-five times; a process now evaluates it
+  // once until it or a file it imports changes. Loads that opt out of the cache still evaluate.
+  it('evaluates an unchanged config once, unless a load opts out of the cache', async () => {
     const root = await createTempProject(
       'globalThis.__voidConfigLoads = (globalThis.__voidConfigLoads ?? 0) + 1;\n' +
         'export default { sourceDir: "src" };\n',
@@ -82,8 +84,25 @@ describe('loadVoidConfig', () => {
 
     loadVoidConfig(root);
     loadVoidConfig(root);
-    expect(counter.__voidConfigLoads).toBe(2);
+    expect(counter.__voidConfigLoads).toBe(1);
+    loadVoidConfig(root, { fsCache: false });
+    loadVoidConfig(root, { fsCache: false });
+    expect(counter.__voidConfigLoads).toBe(3);
     delete counter.__voidConfigLoads;
+  });
+
+  it('follows the file the config loads when an import matches several', async () => {
+    const root = await createTempProject(
+      'import { SOURCE_DIR } from "./settings";\nexport default { sourceDir: SOURCE_DIR };\n',
+    );
+    await writeFile(join(root, 'settings.ts'), 'export const SOURCE_DIR = "ts";\n');
+    await writeFile(join(root, 'settings.js'), 'export const SOURCE_DIR = "js";\n');
+    const first = loadVoidConfig(root)?.value;
+
+    await writeFile(join(root, 'settings.js'), 'export const SOURCE_DIR = "js-edited";\n');
+    const edited = loadVoidConfig(root)?.value;
+
+    expect([first, edited]).toEqual([{ sourceDir: 'js' }, { sourceDir: 'js-edited' }]);
   });
 
   it('gives a targeted hint when void.config.ts imports through a tsconfig path alias', async () => {

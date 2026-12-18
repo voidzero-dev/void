@@ -1,3 +1,4 @@
+import { PLATFORM_DISABLED_KEY } from '@void/platform';
 import { signEmailReceipt } from '@void/platform/email-protocol';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import {
@@ -8,7 +9,6 @@ import {
 import type { ProxyAuthorizationRequest } from '@voidcloud/api/proxy-token';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite-plus/test';
 import worker from '../../src/index.ts';
-import { PLATFORM_DISABLED_KEY } from '../../src/platform-lifecycle.ts';
 import { clearProxyTokenStateCache } from '../../src/proxy-token.ts';
 import { readRequestJson } from '../../src/request-body.ts';
 import { clearResolveCache } from '../../src/resolve.ts';

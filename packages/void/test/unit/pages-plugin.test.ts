@@ -94,9 +94,10 @@ describe('shared Pages plugin scan lifecycle', () => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: {},
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
     const pending = pendingScan();
     vi.mocked(scanPages).mockReturnValueOnce(pending.promise);
@@ -133,9 +134,10 @@ describe('shared Pages plugin scan lifecycle', () => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: { client: { hot: { send }, moduleGraph: { getModuleById: () => undefined } } },
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
     const file = join(pagesDir, 'index.tsx');
     const save = async (source: string) => {

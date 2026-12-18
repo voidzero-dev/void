@@ -1,3 +1,4 @@
+import { mapPool } from '@void/deploy-core/async';
 /**
  * Remove the `worker-bundles/{projectId}/{deploymentId}/` prefixes no release
  * needs. Retention evicts the bundles of retained deployments and teardown
@@ -8,7 +9,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { AI_LOGGING_SWEEP_KV_BUDGET } from './ai-logging-sweep.ts';
 import { R2_DELETE_BATCH } from './assets.ts';
-import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import type { Db } from './db.ts';
 import { DEPLOYMENT_EXECUTION_LEASE_MS } from './deployment-execution.ts';
 import { deployments, projects } from './schema.ts';
@@ -123,7 +124,7 @@ function parseResume(rest: string): Resume {
  * `BUNDLE_SWEEP_SUBREQUEST_BUDGET`; what does not fit waits for the next
  * hourly run. Returns the number of objects deleted.
  *
- * Projects go in groups of `R2_CONCURRENCY`, the requests one invocation can
+ * Projects go in groups of `R2_CALLS_AWAITING_HEADERS`, the requests one invocation can
  * have waiting at once: the group's listings, then its deletes, run that many
  * at a time. The KV key records the last finished project, or a project and
  * where to resume in it when the sweep stops partway through (`Resume`).
@@ -168,55 +169,63 @@ export async function sweepEndedDeploymentBundles(
   let removed = 0;
   let finished: string | null = null;
   let stopped = false;
-  for (let start = 0; start < projectIds.length && !stopped; start += R2_CONCURRENCY) {
-    const group = projectIds.slice(start, start + R2_CONCURRENCY);
+  for (let start = 0; start < projectIds.length && !stopped; start += R2_CALLS_AWAITING_HEADERS) {
+    const group = projectIds.slice(start, start + R2_CALLS_AWAITING_HEADERS);
     const plans: Array<Plan> = Array.from({ length: group.length });
-    await uploadPool(group, R2_CONCURRENCY, async (projectId, index) => {
-      const project = byId.get(projectId);
-      plans[index] =
-        project?.status === 'deleting'
-          ? { targets: [], complete: true }
-          : project
-            ? await planProject(
-                r2,
-                db,
-                projectId,
-                project.active,
-                ended,
-                budget,
-                now - WORKER_MODULE_PROTECTION_MS,
-                projectId === lastProject ? resume : {},
-              )
-            : // A project row that is gone left a write that landed after teardown.
-              { targets: [{ prefix: `${ROOT}${projectId}/` }], complete: true };
-    });
+    await mapPool(
+      group,
+      async (projectId, index) => {
+        const project = byId.get(projectId);
+        plans[index] =
+          project?.status === 'deleting'
+            ? { targets: [], complete: true }
+            : project
+              ? await planProject(
+                  r2,
+                  db,
+                  projectId,
+                  project.active,
+                  ended,
+                  budget,
+                  now - WORKER_MODULE_PROTECTION_MS,
+                  projectId === lastProject ? resume : {},
+                )
+              : // A project row that is gone left a write that landed after teardown.
+                { targets: [{ prefix: `${ROOT}${projectId}/` }], complete: true };
+      },
+      { concurrency: R2_CALLS_AWAITING_HEADERS },
+    );
     const work = plans.flatMap((plan, index) =>
       plan.targets.map((target, order) => ({ target, index, order })),
     );
-    await uploadPool(work, R2_CONCURRENCY, async ({ target, index, order }) => {
-      if (target.deploymentId) {
-        // Clear the flag first: a delete whose response is lost leaves the
-        // prefix for the next pass to find, but nothing would find a flag
-        // left set on a prefix that is gone. Nothing reads an ended
-        // deployment's bundle, so its asset copies need no protection.
-        await db
-          .update(deployments)
-          .set({ bundle_stored: false })
-          .where(and(eq(deployments.id, target.deploymentId), ended));
-      }
-      const result = await deletePrefix(r2, target, budget);
-      removed += result.removed;
-      // Resume at the first target left undeleted. A target before it that
-      // finished, including a young prefix that was kept, is not listed again.
-      const plan = plans[index];
-      if (!result.complete && (plan.unfinished === undefined || order < plan.unfinished)) {
-        plan.complete = false;
-        plan.unfinished = order;
-        plan.resumeAt = target.listed;
-        // A whole project prefix resumes at its start.
-        plan.nextCursor = undefined;
-      }
-    });
+    await mapPool(
+      work,
+      async ({ target, index, order }) => {
+        if (target.deploymentId) {
+          // Clear the flag first: a delete whose response is lost leaves the
+          // prefix for the next pass to find, but nothing would find a flag
+          // left set on a prefix that is gone. Nothing reads an ended
+          // deployment's bundle, so its asset copies need no protection.
+          await db
+            .update(deployments)
+            .set({ bundle_stored: false })
+            .where(and(eq(deployments.id, target.deploymentId), ended));
+        }
+        const result = await deletePrefix(r2, target, budget);
+        removed += result.removed;
+        // Resume at the first target left undeleted. A target before it that
+        // finished, including a young prefix that was kept, is not listed again.
+        const plan = plans[index];
+        if (!result.complete && (plan.unfinished === undefined || order < plan.unfinished)) {
+          plan.complete = false;
+          plan.unfinished = order;
+          plan.resumeAt = target.listed;
+          // A whole project prefix resumes at its start.
+          plan.nextCursor = undefined;
+        }
+      },
+      { concurrency: R2_CALLS_AWAITING_HEADERS },
+    );
     for (const [index, plan] of plans.entries()) {
       if (!plan.complete) {
         finished =
@@ -268,7 +277,7 @@ async function planProject(
   // `from`, so the listing starts there and skips nothing still to do.
   let startAfter = resume.from === undefined ? undefined : `${prefix}${resume.from}`;
   do {
-    if (!budget.take(1, 2 * Math.max(R2_CONCURRENCY, targets.length))) {
+    if (!budget.take(1, 2 * Math.max(R2_CALLS_AWAITING_HEADERS, targets.length))) {
       if (startAfter !== undefined) {
         // Nothing was listed: resume where this run would have started.
         return { targets, complete: false, resumeAt: resume.from };

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { InvocationBudget } from '../../src/invocation-budget.ts';
 import { verifyManagedDurableObjectApplicationBindings } from '../../src/provisioning/durable-objects.ts';
 import {
   buildDurableObjectUploadMigrations,
@@ -734,7 +735,7 @@ describe('verifyManagedDurableObjectApplicationBindings', () => {
 
     const rejected = expect(
       verifyManagedDurableObjectApplicationBindings(env, 'worker-1', manifest, {
-        deadline: Date.now() + 100,
+        budget: new InvocationBudget(100),
       }),
     ).rejects.toThrow(
       'The deployment reached its time limit while verifying application Durable Object bindings.',
