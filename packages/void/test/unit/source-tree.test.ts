@@ -123,6 +123,24 @@ describe('source tree', () => {
     expect(listSourceFiles(join(root, 'pages'))).toEqual(relinked);
   });
 
+  it('skips a directory link whose target was deleted while watched', () => {
+    write('pages/index.tsx');
+    write('content/post.tsx');
+    symlinkSync(join(root, 'content'), join(root, 'pages/docs'), 'dir');
+    watch();
+    expect(listSourceFiles(join(root, 'pages'))).toEqual(['docs/post.tsx', 'index.tsx']);
+
+    // The watcher reports the target's removal, but nothing for the link.
+    rmSync(join(root, 'content'), { recursive: true });
+    applySourceTreeEvent('unlink', join(root, 'content/post.tsx'));
+    applySourceTreeEvent('unlinkDir', join(root, 'content'));
+    expect(listSourceFiles(join(root, 'pages'))).toEqual(['index.tsx']);
+
+    write('content/post.tsx');
+    applySourceTreeEvent('addDir', join(root, 'content'));
+    expect(listSourceFiles(join(root, 'pages'))).toEqual(['docs/post.tsx', 'index.tsx']);
+  });
+
   it('reads the file system again once the last watcher releases the tree', () => {
     write('pages/index.tsx');
     const first = watchSourceTree(root);

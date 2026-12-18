@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, toSlash } from 'pathslash';
+import { isPathInside } from '../path-inside.ts';
 
 type EntryKind = 'file' | 'directory' | 'linked-directory';
 
@@ -39,12 +40,17 @@ function readEntries(dir: string): DirectoryEntries {
   return entries;
 }
 
-function isWithin(path: string, root: string): boolean {
-  return path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`);
+/** Where a directory link points, or undefined when its target no longer exists. */
+function linkTarget(link: string): string | undefined {
+  try {
+    return realpathSync(link);
+  } catch {
+    return undefined;
+  }
 }
 
 function treeFor(path: string): WatchedTree | undefined {
-  return watchedTrees.find((tree) => isWithin(path, tree.root));
+  return watchedTrees.find((tree) => isPathInside(tree.root, path));
 }
 
 function entriesOf(dir: string): DirectoryEntries {
@@ -88,9 +94,10 @@ export function listSourceFiles(dir: string): Array<string> {
       }
       const child = join(absolute, name);
       if (kind === 'linked-directory') {
-        // A link back to a directory already on the way down would never end.
-        const real = realpathSync(child);
-        if (linked.has(real)) {
+        const real = linkTarget(child);
+        // A link back to a directory already on the way down would never end. A link whose
+        // target was deleted gets no watcher event of its own, so it dangles until it is fixed.
+        if (real === undefined || linked.has(real)) {
           continue;
         }
         linked.add(real);
@@ -173,7 +180,7 @@ export function applySourceTreeEvent(event: SourceTreeEvent, path: string): void
   entries?.delete(name);
   if (event === 'unlinkDir') {
     for (const dir of tree.directories.keys()) {
-      if (isWithin(dir, normalized)) {
+      if (isPathInside(normalized, dir)) {
         tree.directories.delete(dir);
       }
     }

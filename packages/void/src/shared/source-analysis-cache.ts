@@ -1,5 +1,6 @@
 import { readFileSync, statSync } from 'node:fs';
 import { toSlash } from 'pathslash';
+import { isPathInside } from '../path-inside.ts';
 import { isWatchedSource } from '../project/source-tree.ts';
 
 /** `signature` is `watched` for a value a dev server's watcher keeps current. */
@@ -105,9 +106,8 @@ export function deriveFromSource<T>(path: string, kind: string, derive: (source:
  * there, since no watcher reported the events in between.
  */
 export function forgetWatchedSourceAnalyses(root: string): void {
-  const prefix = toSlash(root).replace(/\/?$/, '/');
   for (const [key, entry] of entries) {
-    if (entry.signature === WATCHED && key.startsWith(prefix)) {
+    if (entry.signature === WATCHED && isPathInside(root, key)) {
       entries.delete(key);
     }
   }

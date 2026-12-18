@@ -2,6 +2,7 @@ import { toSlash } from 'pathslash';
 import { readConfig } from '../config.ts';
 import { scanPages } from '../pages/scan.ts';
 import type { PageScanResult } from '../pages/types.ts';
+import { isPathInside } from '../path-inside.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import type { RouteEnvironment } from '../router/parse-filename.ts';
 import { isWatchedSource } from './source-tree.ts';
@@ -68,7 +69,7 @@ export function readProjectPages(
 /** Drop the scans of each pages directory that holds `path`. */
 export function invalidateProjectPages(path: string): void {
   for (const pagesDir of scans.keys()) {
-    if (path === pagesDir || path.startsWith(`${pagesDir}/`) || pagesDir.startsWith(`${path}/`)) {
+    if (isPathInside(pagesDir, path) || isPathInside(path, pagesDir)) {
       scans.delete(pagesDir);
     }
   }

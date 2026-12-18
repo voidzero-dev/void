@@ -4,6 +4,7 @@ import { applyBindingOverrides } from './application-features.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
 import type { InferredBindings } from './inference/walk.ts';
 import { pageFileEnvironment } from './pages/scan.ts';
+import { isPathInside } from './path-inside.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { ProjectPaths } from './project-paths.ts';
 import { hasDotSegment, listSourceFiles } from './project/source-tree.ts';
@@ -26,12 +27,12 @@ import { scanWorkflowModules } from './workflows/scan.ts';
 
 const SOURCE_EXTENSIONS = [...ROUTE_EXTENSIONS, 'astro'];
 
-function isInside(relativePath: string): boolean {
-  return relativePath !== '..' && !relativePath.startsWith('../');
-}
-
 /** Whether `file` is under `prefix` and a glob `<prefix>**\/*.{extensions}` would match it. */
-function matches(file: string, prefix: string, extensions: ReadonlyArray<string>): boolean {
+function isConventionSource(
+  file: string,
+  prefix: string,
+  extensions: ReadonlyArray<string>,
+): boolean {
   return (
     file.startsWith(prefix) &&
     !hasDotSegment(file.slice(prefix.length)) &&
@@ -209,18 +210,21 @@ export function inferProjectBindings(
   // active and inside it, CommonJS Workflow modules.
   const scanSourceFiles = (dirPath: string): Array<string> => {
     const routesPrefix = relative(dirPath, paths.routesDir);
-    const wellKnown = isInside(routesPrefix) ? join(routesPrefix, '.well-known') + '/' : undefined;
-    const withinWorkflows = dirPath === workflowsDir || dirPath.startsWith(`${workflowsDir}/`);
+    const wellKnown = isPathInside(dirPath, paths.routesDir)
+      ? join(routesPrefix, '.well-known') + '/'
+      : undefined;
+    const withinWorkflows = isPathInside(workflowsDir, dirPath);
     const workflowsPrefix = withinWorkflows ? '' : relative(dirPath, workflowsDir);
     const commonJsPrefix =
-      hasWorkflows && isInside(workflowsPrefix)
+      hasWorkflows && (withinWorkflows || isPathInside(dirPath, workflowsDir))
         ? workflowsPrefix && `${workflowsPrefix}/`
         : undefined;
     return listSourceFiles(dirPath).flatMap((file) =>
       !isDeclarationFile(file) &&
-      (matches(file, '', SOURCE_EXTENSIONS) ||
-        (wellKnown !== undefined && matches(file, wellKnown, SOURCE_EXTENSIONS)) ||
-        (commonJsPrefix !== undefined && matches(file, commonJsPrefix, COMMONJS_EXTENSIONS)))
+      (isConventionSource(file, '', SOURCE_EXTENSIONS) ||
+        (wellKnown !== undefined && isConventionSource(file, wellKnown, SOURCE_EXTENSIONS)) ||
+        (commonJsPrefix !== undefined &&
+          isConventionSource(file, commonJsPrefix, COMMONJS_EXTENSIONS)))
         ? [join(dirPath, file)]
         : [],
     );
