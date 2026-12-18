@@ -523,13 +523,79 @@ The signal names a person and carries nothing else, which is the stated exceptio
 above. The dashboard pushes it over its own `void/live` stream. Its client then refetches
 `/api/inbox`, a normal request that carries a fresh grant and calls the inbox for the content.
 
-A subscription, where the dashboard holds a connection open to the inbox, is not in v1. It needs
-a long-lived connection between two Workers and a reconnect story. A grant would also expire under
-it, and the change signal covers the need. Cross-project rooms (shared presence) are not in v1
-either, but nothing here rules them out. An app call is a `Request` through a service binding,
+When one app is the source of truth for data another shows live, such as presence or a people
+directory, the other app subscribes instead (see [live subscriptions](#live-subscriptions)).
+Cross-project rooms (shared presence) are not in v1, but nothing here rules them out. An app call is a `Request` through a service binding,
 which can carry a WebSocket upgrade. An upgrade for a person to a callee room would reuse
 `allowApps` and `getAccessIdentity()`, with the person fixed when the connection opens, as rooms already fix
 `onConnect`'s user. v1 refuses upgrades on app calls with `refused`.
+
+### Live subscriptions
+
+Added after review, and approved with decision 10 as revised. The app that owns the data exposes
+a `void/live` stream, and another app subscribes to its topics and relays them to its own tabs.
+
+The dashboard's stream route takes subscriptions from the inbox through the same `allowApps` as
+any route, and `onSubscribe` decides per topic:
+
+```ts
+// dashboard/routes/live.ts
+export const allowApps: AllowApps = ['inbox'];
+export const GET = defineHandler((c) => live.connect(c));
+export const POST = defineHandler((c) => live.control(c));
+
+// dashboard/src/live.ts
+export const live = defineLiveStream({
+  id: 'app',
+  async onSubscribe(ctx) {
+    if (getCaller()) {
+      // Org-wide data, and per-person topics that only say "changed" (decision 5).
+      if (ctx.topic === 'presence' || /^changed:[^:]+$/.test(ctx.topic)) return;
+      return new Response('Forbidden', { status: 403 });
+    }
+    // ...the dashboard's own tabs
+  },
+});
+```
+
+The inbox relays them into its own stream, where its tabs subscribe as to any inbox topic:
+
+```ts
+// inbox/src/live.ts
+export const live = defineLiveStream({
+  id: 'app',
+  relay: { dashboard: ['presence', 'changed:*'] }, // inbox topics dashboard:presence, dashboard:changed:<email>
+  async onSubscribe(ctx) {
+    if (ctx.topic === 'dashboard:presence') return;
+    if (ctx.topic === `dashboard:changed:${ctx.user?.email}`) return;
+    return new Response('Forbidden', { status: 403 });
+  },
+});
+```
+
+- **One upstream per topic.** When the first inbox tab subscribes to a relayed topic, that topic's
+  Durable Object opens one subscription to the dashboard: an SSE `callApp()` through
+  `AppCallDispatcher`, with the usual checks. It fans each event out to every inbox tab on the
+  topic, and closes the upstream when the last tab leaves.
+- **The app alone, always.** A subscription outlives any request, and the 60-second grant can't
+  cover it, so it never carries a person. Decision 5 decides what it may carry: org-wide data, and
+  per-person change signals with no content. Per-person content still goes through a call for that
+  person: the tab that receives `changed` refetches through its own request.
+- **Transport.** SSE, the existing `void/live` protocol, as a streamed response. No WebSocket
+  upgrade, so v1's refusal of upgrades stays. The relay doesn't use `callApp()`'s 5-second default
+  timeout.
+- **Reconnects and revocation.** The relay reconnects with `void/live`'s backoff and resumes from
+  its last cursor, passing `missed: true` on when it can't tell what it missed. Every reconnect is
+  checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
+  `callers` or `allowApps` takes effect within 15 minutes plus the routing cache.
+- **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
+  subscriptions from one calling app; past that it refuses. Each upstream connection is metered as
+  one `app` request to the dashboard when it opens.
+- **Cost.** A relay holds an outgoing stream, so its Durable Object stays in memory while any tab
+  is subscribed: one per relayed topic.
+- **Tests.** `createTestApp().fetch('/live', { caller })` opens an app subscription through the
+  built Worker. `testLiveApp()` from `void/testing` stands in for the dashboard's stream in
+  `createTestEnv({ apps })`, and its `publish()` sends events to the relay.
 
 ### Local dev and tests
 
@@ -693,8 +759,11 @@ what `getUser()` returns on app calls under decision 4.
    `getAccessIdentity()`. No platform ceiling per caller.
 9. **Native deploys** (approved) use a service binding with props. There, requirements 1 and 2 hold
    only as far as you trust every Worker on the account.
-10. **Live updates are change signals in v1** (approved). Subscriptions and cross-project rooms come
-    later, on the same path.
+10. **Live updates are change signals and app-alone subscriptions** (revised after review;
+    approved). Change signals as first approved, plus [live subscriptions](#live-subscriptions):
+    an app relays another app's `void/live` topics, gated by `callers` and `allowApps`, always
+    as the app alone, closed after 15 minutes, at most 1,000 per calling app per stream. This
+    replaces "subscriptions come later". Cross-project rooms still come later.
 
 ## Open questions
 
@@ -768,6 +837,15 @@ real account.
   that sends machine callers here instead of a public project.
 
 ## Ideas we're not building
+
+- **Subscriptions for a person.** The person would be fixed when the connection opens, as rooms
+  do, but the caller's server would then hold a channel acting for someone after they leave, which
+  breaks decision 2. Signals plus refetch give the same result.
+- **WebSocket upgrades between apps.** Subscriptions flow one way, and SSE reuses `void/live`'s
+  reconnect, resume and limits.
+- **Tabs subscribing to the other app directly.** Cross-origin to another Access-protected
+  hostname means CORS and a second Access login, which this record avoids.
+- **One upstream per tab.** 500 tabs would be 500 app connections and 500 pinned Durable Objects.
 
 <details>
 <summary>Browser cross-origin calls, edge HTTPS, service tokens, other API shapes, and more</summary>
