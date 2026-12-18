@@ -6,14 +6,17 @@
  * the app's rooms run as Durable Objects in the same Miniflare. The public types stay
  * free of Miniflare so another runtime could implement them.
  */
-import { isRecord } from '@void/deploy-core';
+import { appCallBindingName, isRecord } from '@void/deploy-core';
+import type { DeliveredAppCall } from '@void/edge/app-call';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import type { WebSocketRouteMap } from 'void/routes';
+import type { AppName } from '../app-names.ts';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import type { ApplicationAnalysis } from '../application-analysis.ts';
 import { resolveLocalVoidAuthMigration } from '../auth/node.ts';
 import { readRootWranglerConfig } from '../cli/wrangler.ts';
 import { readConfig } from '../config.ts';
+import { recordAppCallScope } from '../runtime/app-call/state.ts';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import { withAuthState } from '../runtime/auth/state.ts';
 import type { MigrationEntry } from '../runtime/db/migrations/d1-handler.ts';
@@ -28,7 +31,14 @@ import { createRoomDriver, testEnvMiniflare } from './rooms.ts';
 import type { TestConnectOptions } from './rooms.ts';
 
 export { createTestApp } from './app.ts';
-export type { TestApp, TestAppLog, TestAppOptions } from './app.ts';
+export type {
+  TestApp,
+  TestAppCaller,
+  TestAppFetchInit,
+  TestAppLog,
+  TestAppOptions,
+} from './app.ts';
+import type { TestAppCaller } from './app.ts';
 export type { TestConnectOptions } from './rooms.ts';
 
 export type TestEnvOptions = {
@@ -41,7 +51,15 @@ export type TestEnvOptions = {
    * test file after a change to the rooms waits for the build. The build is cached.
    */
   rooms?: boolean | undefined;
+  /**
+   * Stand-ins for the apps this app calls, by their name in `apps`: `callApp(name, ...)` inside
+   * `run()` gets the handler's response, as it would the other app's.
+   */
+  apps?: Partial<Record<AppName, TestAppHandler>> | undefined;
 };
+
+/** A stand-in app for `callApp()`. A response with `Void-App-Error` makes it throw `AppCallError`. */
+export type TestAppHandler = (request: Request) => Response | Promise<Response>;
 
 /** WebSocket route patterns from `.void/routes.d.ts`, or any string before types are generated. */
 export type TestRoomPath = [keyof WebSocketRouteMap] extends [never]
@@ -100,6 +118,8 @@ export type TestRunOptions = {
   user?: AuthUser | null | undefined;
   /** The state that `getSession()` returns. */
   session?: AuthState | null | undefined;
+  /** Run as a call from another app: `getCaller()` and `getAccessIdentity()` return it. */
+  caller?: TestAppCaller | undefined;
 };
 
 export type TestEnv = {
@@ -239,6 +259,19 @@ async function createMiniflare(
   );
 }
 
+/** The call a test caller stands for, as the hop in front of the app would deliver it. */
+function testAppCall(caller: TestAppCaller): DeliveredAppCall {
+  const { person } = caller;
+  return {
+    target: '',
+    app: caller.app,
+    depth: 1,
+    person: person
+      ? { email: person.email, name: person.name ?? null, sub: person.sub ?? null }
+      : null,
+  };
+}
+
 /** Create local bindings for the resources the app uses, with migrations applied. */
 export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestEnv> {
   const resources = detectResources(options.root ?? process.cwd());
@@ -290,6 +323,15 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
     }
   }
   Object.assign(env, options.vars);
+  // Hidden from `env` like the platform's `__VOID_APP_*` bindings; `callApp()` reads them.
+  const runtimeEnv = Object.create(env) as Record<string, unknown>;
+  for (const [name, handler] of Object.entries(options.apps ?? {})) {
+    if (handler) {
+      runtimeEnv[appCallBindingName(name)] = {
+        fetch: async (request: Request) => await handler(request),
+      };
+    }
+  }
 
   let disposed = false;
   const assertOpen = () => {
@@ -311,7 +353,13 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
       assertOpen();
       const session = runOptions.session ?? null;
       const user = runOptions.user === undefined ? (session?.user ?? null) : runOptions.user;
-      return withRuntimeRequest(env, () => withAuthState({ user, state: session }, fn));
+      const { caller } = runOptions;
+      return withRuntimeRequest(runtimeEnv, () => {
+        if (caller) {
+          recordAppCallScope({ incoming: testAppCall(caller), outgoing: null });
+        }
+        return withAuthState({ user, state: session }, fn);
+      });
     },
     room(path, ...[roomOptions]) {
       assertOpen();
