@@ -3,6 +3,7 @@
  * objects once per project, admitting a deployment's assets, and collecting
  * segments no protected deployment reads.
  */
+import { errorMessage } from '@void/deploy-core';
 import { mapPool } from '@void/deploy-core/async';
 import { eq, sql } from 'drizzle-orm';
 import { persistedR2AssetSizes, findR2Assets } from '../asset-inventory.ts';
@@ -20,7 +21,8 @@ import {
   findPendingSegments,
   legacyAssetKey,
   markSegmentsStored,
-  takeUnreferencedSegments,
+  revokeUnreferencedSegments,
+  deleteRevokedSegments,
 } from './store.ts';
 
 /** Where 0099 marked a project asset a deploy found damaged and removed. */
@@ -218,31 +220,38 @@ export async function admitDeploymentAssets(
 }
 
 /**
- * Delete every segment of the project no protected deployment reads, from R2
- * and then from PostgreSQL. The rows are deleted in the same transaction that
- * holds the project lock through the R2 deletes, so a failed delete leaves
- * the rows for the next run and an object is never forgotten while it exists.
+ * Delete every segment of the project no protected deployment reads. The
+ * segments are revoked and committed first, so no deploy relies on them, then
+ * deleted from R2, then their rows are deleted. A failed R2 delete leaves
+ * revoked rows that the next run takes again, and never a stored row whose
+ * object is gone.
  */
 export async function collectAssetSegments(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
   db: Db,
   projectId: string,
 ): Promise<number> {
-  return await db.transaction(async (tx) => {
+  const revoked = await db.transaction(async (tx) => {
     await lockProject(tx, projectId);
     const [project] = await tx
       .select({ status: projects.status, backfilled: projects.asset_locations_backfilled_at })
       .from(projects)
       .where(eq(projects.id, projectId));
     if (!project || project.status === 'deleting' || project.backfilled === null) {
-      return 0;
+      return [];
     }
-    const keys = await takeUnreferencedSegments(tx, projectId);
-    for (let index = 0; index < keys.length; index += R2_DELETE_BATCH) {
-      await env.STATIC_ASSETS_R2.delete(keys.slice(index, index + R2_DELETE_BATCH));
-    }
-    return keys.length;
+    return await revokeUnreferencedSegments(tx, projectId);
   });
+  for (let index = 0; index < revoked.length; index += R2_DELETE_BATCH) {
+    await env.STATIC_ASSETS_R2.delete(
+      revoked.slice(index, index + R2_DELETE_BATCH).map((segment) => segment.key),
+    );
+  }
+  await deleteRevokedSegments(
+    db,
+    revoked.map((segment) => segment.id),
+  );
+  return revoked.length;
 }
 
 /** `collectAssetSegments` after a deploy: logged, never thrown, since the deploy is done. */
@@ -259,7 +268,7 @@ export async function collectProjectAssetSegments(
     }
   } catch (e) {
     logger.warn('retention_cleanup', 'asset_segment_collection_failed', {
-      err: e instanceof Error ? e.message : String(e),
+      err: errorMessage(e),
     });
   }
 }

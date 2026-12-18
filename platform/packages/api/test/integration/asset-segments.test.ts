@@ -291,6 +291,39 @@ describe('asset segment collection', () => {
     }
   }, 60_000);
 
+  it('asks for assets again when deleting their segments fails part way', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'failed-delete-owner');
+    const project = await createTestProject(env.db, user.id, 'failed-delete');
+    const client = deployClient(project, user.jwt);
+    const evicted = makeAssets(3, 'old');
+    const kept = makeAssets(2, 'new');
+    await client.deployObjects(evicted);
+    await client.deployObjects(kept);
+    // The first batch of deletes lands, then the next one fails.
+    const remove = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+    let failed = false;
+    const failing = vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation(async (keys) => {
+      await remove(keys);
+      if (Array.isArray(keys) && !failed) {
+        failed = true;
+        throw new Error('R2 delete failed');
+      }
+    });
+
+    await client.deployObjects(kept);
+
+    expect(failed).toBe(true);
+    expect(evicted.filter((asset) => hasObject(`assets/${project.id}/${asset.hash}`))).toEqual([]);
+    expect((await client.preflight(evicted)).size).toBe(evicted.length);
+    failing.mockRestore();
+    await client.deployObjects(kept);
+    const rows = await env.db.execute(
+      sql`SELECT 1 FROM asset_segments WHERE project_id = ${project.id} AND key LIKE ${`assets/${project.id}/%`}`,
+    );
+    expect(rows.rows).toHaveLength(kept.length);
+  });
+
   it('keeps an upload whose protection has not expired', async () => {
     mockCfApi(cloudflareAssets());
     const user = await createTestUser(env.db, 'fresh-owner');

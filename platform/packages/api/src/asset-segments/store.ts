@@ -315,30 +315,57 @@ export async function revokeSegment(db: DbOrTx, projectId: string, key: string):
 }
 
 /**
- * Delete the rows of every segment of the project that is stored, or pending
- * past its expiry, and that no protected deployment reads, and return their
- * keys for the caller to delete from R2. Run under the project lock, so no
- * admission binds a segment in between. Protected deployments are the ones
- * every other collector keeps: retained, holding a stored bundle, active, or
- * not yet terminal.
+ * Revoke every segment of the project that is stored, or pending past its
+ * expiry, and that no protected deployment reads, and return them for the
+ * caller to delete from R2 and then `deleteRevokedSegments`. Revoking removes
+ * their locations, so once this commits no preflight skips their assets and no
+ * admission binds them, even while the R2 delete is still running or after it
+ * fails. A revoked segment stays an expired pending row, which the next run
+ * takes again. Run under the project lock, so no admission binds a segment in
+ * between. Protected deployments are the ones every other collector keeps:
+ * retained, holding a stored bundle, active, or not yet terminal.
  */
-export async function takeUnreferencedSegments(
+export async function revokeUnreferencedSegments(
   tx: DbOrTx,
   projectId: string,
-): Promise<Array<string>> {
-  const result = await tx.execute<{ key: string }>(sql`
-    DELETE FROM asset_segments s
-    WHERE s.project_id = ${projectId}
-      AND (s.state = 'stored' OR s.expires_at <= now())
-      AND NOT EXISTS (
-        SELECT 1 FROM deployment_segments ds
-        JOIN deployments d ON d.id = ds.deployment_id
-        JOIN projects p ON p.id = d.project_id
-        WHERE ds.segment_id = s.id
-          AND (d.retained OR d.bundle_stored OR d.id = p.active_deployment_id
-            OR d.status NOT IN ('live', 'failed', 'canceled'))
-      )
-    RETURNING s.key
+): Promise<Array<Readonly<{ id: string; key: string }>>> {
+  const result = await tx.execute<{ id: string; key: string }>(sql`
+    WITH revoked AS (
+      UPDATE asset_segments s SET state = 'pending', stored_at = NULL, expires_at = now()
+      WHERE s.project_id = ${projectId}
+        AND (s.state = 'stored' OR s.expires_at <= now())
+        AND NOT EXISTS (
+          SELECT 1 FROM deployment_segments ds
+          JOIN deployments d ON d.id = ds.deployment_id
+          JOIN projects p ON p.id = d.project_id
+          WHERE ds.segment_id = s.id
+            AND (d.retained OR d.bundle_stored OR d.id = p.active_deployment_id
+              OR d.status NOT IN ('live', 'failed', 'canceled'))
+        )
+      RETURNING s.id, s.key
+    ),
+    dropped AS (
+      DELETE FROM asset_locations WHERE segment_id IN (SELECT id FROM revoked)
+    )
+    SELECT id, key FROM revoked
   `);
-  return result.rows.map((row) => row.key);
+  return result.rows;
+}
+
+/**
+ * Delete the rows of revoked segments whose objects are gone. A segment
+ * registered again since it was revoked has locations and a later expiry, so
+ * it keeps its row; the upload that registered it writes the object again.
+ */
+export async function deleteRevokedSegments(db: DbOrTx, ids: ReadonlyArray<string>): Promise<void> {
+  if (ids.length === 0) {
+    return;
+  }
+  await db.execute(sql`
+    DELETE FROM asset_segments s
+    WHERE s.id = ANY(string_to_array(${ids.join(',')}, ','))
+      AND s.state = 'pending'
+      AND s.expires_at <= now()
+      AND NOT EXISTS (SELECT 1 FROM asset_locations l WHERE l.segment_id = s.id)
+  `);
 }
