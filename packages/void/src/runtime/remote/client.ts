@@ -1,4 +1,4 @@
-import { readText } from '@void/deploy-core/async';
+import { readTextPrefix } from '@void/deploy-core/async';
 import { cfAccessHeaders } from '../../shared/cf-access.ts';
 
 function readableMessage(value: unknown): string | undefined {
@@ -27,7 +27,7 @@ function isGenericPermissionMessage(message: string): boolean {
 async function proxyError(response: Response): Promise<Error> {
   // Error pages are untrusted and can be large. Read only enough for a diagnostic;
   // an unreadable body should not hide the HTTP status or recovery guidance.
-  const text = await readText(response, { limit: 16_384 }).catch(() => '');
+  const text = await readTextPrefix(response, { limit: 16_384 });
 
   let message: string | undefined;
   let error: string | undefined;

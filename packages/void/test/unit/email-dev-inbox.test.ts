@@ -563,6 +563,24 @@ describe('dev inbox auth (dev-trigger token on every route)', () => {
     }
   });
 
+  it('names what a refusal says even when its body runs past the excerpt read', async () => {
+    const refusing = {
+      async fetch() {
+        return new Response(`capture refused: inbox is full\n${'x'.repeat(70_000)}`, {
+          status: 503,
+        });
+      },
+    };
+    const result = await withRuntimeEnv(devEnv(refusing), () =>
+      sendEmail({ from: 'a@x.dev', to: 'b@y.dev', subject: 'long', text: 't' }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok && 'error' in result) {
+      expect(result.error.message).toContain('dev server responded 503');
+      expect(result.error.message).toContain('capture refused: inbox is full');
+    }
+  });
+
   it('never hangs on a refusal whose body stalls — the excerpt read has its own deadline', async () => {
     vi.useFakeTimers();
     try {

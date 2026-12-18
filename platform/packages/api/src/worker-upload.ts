@@ -283,7 +283,7 @@ export async function readR2Bytes(
     return null;
   }
   const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, {
-    limit: object.size,
+    size: object.size,
     signal,
   });
   if (bytes.length !== object.size) {
