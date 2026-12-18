@@ -166,6 +166,8 @@ const specificErrors: Array<Array<string>> = [
   ['project', 'token', 'create', '--expires-in', '0', '--json'],
   ['project', 'security', 'list', '--state', 'bad', '--json'],
   ['project', 'zero-trust', 'bypass', '--json'],
+  ['project', 'zero-trust', 'bypass', '--reason', 'a', '--reason', 'b'],
+  ['platform', 'user', 'list', '--limit', '1', '--limit', '2', '--json'],
   ['project', 'logs', '--level', 'loud'],
   ['project', 'analytics', '--range', '1y'],
   ['db', 'execute'],

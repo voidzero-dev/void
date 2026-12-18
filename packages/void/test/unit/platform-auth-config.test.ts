@@ -117,6 +117,15 @@ describe('platform config auth arguments', () => {
   )('rejects invalid or unsafe arguments %j', ({ args }) => {
     expect(() => parsePlatformConfigArgs(args)).toThrow();
   });
+  it.each([
+    [['auth', 'disable', 'company', '--yes', '--yes'], 'yes'],
+    [['auth', 'list', '--connection', 'a', '--connection', 'b'], 'connection'],
+    [['auth', 'session', '--lifetime', '7d', '--lifetime', '14d'], 'lifetime'],
+  ])('refuses a repeated option %j', (args, flag) => {
+    expect(() => parsePlatformConfigArgs(args)).toThrow(
+      `platform: --${flag} can only be specified once.`,
+    );
+  });
 });
 
 describe('platform config auth execution', () => {

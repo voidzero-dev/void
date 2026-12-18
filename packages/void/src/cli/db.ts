@@ -514,7 +514,18 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
       dropSqliteTrigger(db, trigger.name);
     }
   }
-  let failure: unknown;
+  // drizzle-kit failed, was aborted or couldn't start, or SQLite rejected a declared trigger. The
+  // tables are as they were, or partly pushed, so put back the triggers dropped above as they
+  // were, not as declared.
+  const restoreTriggers = (): void => {
+    using db = new DatabaseSync(databasePath);
+    const lost = restoreSqliteTriggers(db, before);
+    if (lost.length > 0) {
+      log.warn(
+        `Could not restore these triggers after the failed push: ${lost.join(', ')}. Fix the schema and run \`void db push\` again to recreate them.`,
+      );
+    }
+  };
   try {
     const pushed = await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
       additionalSchemas,
@@ -528,23 +539,10 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
       return;
     }
   } catch (error) {
-    failure = error;
+    restoreTriggers();
+    throw error;
   }
-  // drizzle-kit failed, was aborted or couldn't start, or SQLite rejected a declared trigger. The
-  // tables are as they were, or partly pushed, so put back the triggers dropped above as they
-  // were, not as declared.
-  using db = new DatabaseSync(databasePath);
-  const lost = restoreSqliteTriggers(db, before);
-  if (lost.length > 0) {
-    log.warn(
-      `Could not restore these triggers after the failed push: ${lost.join(', ')}. Fix the schema and run \`void db push\` again to recreate them.`,
-    );
-  }
-  if (failure !== undefined) {
-    throw new Error(failure instanceof Error ? failure.message : String(failure), {
-      cause: failure,
-    });
-  }
+  restoreTriggers();
   // drizzle-kit has already printed its own error.
   process.exit(1);
 }
@@ -1728,10 +1726,11 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       const status = await client.getMigrationStatus(config.projectId, dialect);
       remoteApplied = new Set(status.applied.map((m) => m.name));
     } catch (err) {
+      if (isPlatformBusyError(err)) {
+        throw err;
+      }
       throw new Error(
-        isPlatformBusyError(err)
-          ? err.message
-          : `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
+        `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
         { cause: err },
       );
     }

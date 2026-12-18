@@ -1630,6 +1630,18 @@
 --- stderr
 {"error":"invalid_command","message":"project: A reason is required. Say why, for example: --reason \"Launch today; scanner is down. Will re-check.\""}
 
+=== void project zero-trust bypass --reason a --reason b (exit 1)
+--- stderr
+■ project: --reason can only be specified once.
+
+=== void project zero-trust bypass --reason a --reason b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: --reason can only be specified once."}
+
+=== void platform user list --limit 1 --limit 2 --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --limit can only be specified once."}
+
 === void project logs --level loud (exit 1)
 --- stderr
 ■ project: --level must be error, warn, info, log, debug, or all.
