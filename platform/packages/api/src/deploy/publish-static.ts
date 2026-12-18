@@ -1,3 +1,4 @@
+import { errorMessage } from '@void/deploy-core';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import {
@@ -327,7 +328,7 @@ export async function publishStaticDeployment(input: {
       }
     } catch (e) {
       input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
-        err: e instanceof Error ? e.message : String(e),
+        err: errorMessage(e),
       });
     }
     await collectProjectAssetSegments(context.env, context.get('db'), projectId, input.logger);

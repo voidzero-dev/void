@@ -5,6 +5,7 @@
  * shards dispatch reads are derived from it, and a Durable Object snapshot
  * binds the digest.
  */
+import { sha256Hex } from '@void/deploy-core';
 import { mapPool } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import {
@@ -42,12 +43,6 @@ export function isDeployLocalAsset(path: string): boolean {
 
 export function deploymentAssetIndexKey(projectId: string, deploymentId: string): string {
   return `asset-indexes/${projectId}/${deploymentId}.json`;
-}
-
-async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
-  return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), (byte) =>
-    byte.toString(16).padStart(2, '0'),
-  ).join('');
 }
 
 /** The stored bytes of an index and their SHA-256, which a deployment records. */

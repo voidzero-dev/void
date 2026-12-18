@@ -1,3 +1,4 @@
+import { errorMessage } from '@void/deploy-core';
 import { isrCacheKey } from '@void/isr';
 import {
   isSharedCacheableResponse,
@@ -659,7 +660,7 @@ export async function publishWorkerDeployment(input: {
         await deleteDeploymentAssetIndex(context.env, projectId, old.id).catch((e: unknown) => {
           input.logger.warn('retention_cleanup', 'evicted_asset_index_delete_failed', {
             evictedDeploymentId: old.id,
-            err: e instanceof Error ? e.message : String(e),
+            err: errorMessage(e),
           });
         });
         if (old.manifest) {
@@ -740,7 +741,7 @@ export async function publishWorkerDeployment(input: {
         }
       } catch (e) {
         input.logger.warn('retention_cleanup', 'worker_module_collection_failed', {
-          err: e instanceof Error ? e.message : String(e),
+          err: errorMessage(e),
         });
       }
       const isrStore = createIsrStore(context.env.STATIC_ASSETS_R2, context.env.ISR_CACHE);
