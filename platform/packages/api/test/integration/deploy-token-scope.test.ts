@@ -512,7 +512,7 @@ describe('deploy token scope enforcement', () => {
 
     const res = await read();
     expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ error: 'deploy credential revoked or expired' });
+    expect(await res.json()).toMatchObject({ error: 'deploy_credential_revoked' });
   });
 
   it('rejects a signed deploy token without a credential claim', async () => {
