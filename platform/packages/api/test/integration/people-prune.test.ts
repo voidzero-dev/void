@@ -231,13 +231,15 @@ describe('hourly People prune', () => {
       FROM generate_series(1, 5001) AS n`);
     await addStats(off.id, 1);
     // A full batch of day-row deletes takes 61 seconds of the 60-second budget.
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(NOW);
     const execute = env.db.execute.bind(env.db);
     vi.spyOn(env.db, 'execute').mockImplementation((async (
       query: Parameters<typeof execute>[0],
     ) => {
       const result = await execute(query);
       if (sqlText(query).includes('DELETE FROM people_days') && result.rows.length === 5000) {
-        vi.setSystemTime(Date.now() + 61_000);
+        vi.advanceTimersByTime(61_000);
       }
       return result;
     }) as unknown as typeof execute);

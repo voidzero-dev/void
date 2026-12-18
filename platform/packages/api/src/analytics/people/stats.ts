@@ -19,6 +19,7 @@
  * Areas and weekly return cells under 5 people are hidden here, so every stored body is
  * already safe to show. Actives, new people and cohort sizes are kept as they are.
  */
+import { deadline } from '@void/deploy-core/async';
 import { sql } from 'drizzle-orm';
 import type { Db, DbOrTx } from '../../db.ts';
 import { ALARM_LAG_MS, DAY_MS, HOUR_MS, TICK_MS } from '../insights/plan.ts';
@@ -680,7 +681,7 @@ export async function runPeopleLane(input: PeopleLaneInput): Promise<PeopleLaneR
     state?.hour === hourStart && Array.isArray(state.failed)
       ? state.failed.filter((id) => typeof id === 'string')
       : [];
-  const deadline = Date.now() + input.budgetMs;
+  using time = deadline(input.budgetMs);
   const db = input.db();
   const due = await db.transaction(async (tx) => {
     await limitLaneStatements(tx);
@@ -689,7 +690,7 @@ export async function runPeopleLane(input: PeopleLaneInput): Promise<PeopleLaneR
   let more = due.length >= PEOPLE_PROJECTS_PER_PASS;
   let built = 0;
   for (const project of due) {
-    if (Date.now() >= deadline) {
+    if (time.aborted) {
       more = true;
       break;
     }

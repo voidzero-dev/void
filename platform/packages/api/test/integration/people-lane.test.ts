@@ -214,7 +214,7 @@ function slowFailingProjectDb(projectId: string, onFail: () => void): Db {
         return async (query: SQL) => {
           if (dialect.sqlToQuery(query).params.includes(projectId)) {
             onFail();
-            vi.setSystemTime(Date.now() + 25_000);
+            vi.advanceTimersByTime(25_000);
             throw Object.assign(new Error('statement timeout'), { code: '57014' });
           }
           return target.execute(query);
@@ -686,15 +686,15 @@ describe('People lane in the InsightsScheduler alarm', () => {
     // Each stats write takes 15 s of the faked clock, so a pass starts only 2 projects.
     setTestDb(
       beforeEachStatsWrite(async () => {
-        vi.setSystemTime(Date.now() + 15_000);
+        vi.advanceTimersByTime(15_000);
       }),
     );
 
-    await h.tick(HOUR + 2 * MINUTE_MS);
+    await h.tick(HOUR + 2 * MINUTE_MS, true);
     expect(await statsCount()).toBe(2);
     expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: true });
 
-    await h.tick(HOUR + 7 * MINUTE_MS);
+    await h.tick(HOUR + 7 * MINUTE_MS, true);
     expect(await statsCount()).toBe(3);
     expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: false });
   });
@@ -738,7 +738,7 @@ describe('People lane in the InsightsScheduler alarm', () => {
     );
 
     // Its build fails after the budget is used up, so the first pass builds nothing else.
-    await h.tick(HOUR + 2 * MINUTE_MS);
+    await h.tick(HOUR + 2 * MINUTE_MS, true);
     expect(attempts).toBe(1);
     expect(await statsCount()).toBe(0);
     expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: true, failed: [failing] });
@@ -748,7 +748,7 @@ describe('People lane in the InsightsScheduler alarm', () => {
     });
 
     // The next alarm skips it and builds the rest.
-    await h.tick(HOUR + 7 * MINUTE_MS);
+    await h.tick(HOUR + 7 * MINUTE_MS, true);
     expect(attempts).toBe(1);
     expect(await statsCount()).toBe(3);
     expect(h.storage.get('insights:people')).toEqual({
@@ -758,8 +758,8 @@ describe('People lane in the InsightsScheduler alarm', () => {
     });
 
     // The next hour tries it once more, and the rest are still built.
-    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS);
-    await h.tick(HOUR + HOUR_MS + 7 * MINUTE_MS);
+    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS, true);
+    await h.tick(HOUR + HOUR_MS + 7 * MINUTE_MS, true);
     expect(attempts).toBe(2);
     for (const id of rest) {
       const stats = await statsOf(id);

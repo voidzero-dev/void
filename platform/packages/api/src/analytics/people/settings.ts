@@ -14,6 +14,7 @@
  * "off" project. The hourly prune puts a drifted marker right. Person rows of an "off"
  * project are deleted in the background by that prune.
  */
+import { retry } from '@void/deploy-core/async';
 import { sql } from 'drizzle-orm';
 import type { Db } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
@@ -49,22 +50,16 @@ async function writePeopleMarker(
   generation: number | null,
 ): Promise<void> {
   const key = projectPeopleKey(projectId);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await (generation === null ? routing.delete(key) : routing.put(key, String(generation)));
-      return;
-    } catch (error) {
-      if (attempt === 1) {
-        console.error('[people] marker write failed; the hourly prune repairs it', {
-          project: projectId,
-          code: peopleErrorCode(error),
-        });
-        return;
-      }
-      await new Promise((resolve) => {
-        setTimeout(resolve, MARKER_RETRY_MS);
-      });
-    }
+  try {
+    await retry(
+      () => (generation === null ? routing.delete(key) : routing.put(key, String(generation))),
+      { delays: [MARKER_RETRY_MS], retryOn: () => true },
+    );
+  } catch (error) {
+    console.error('[people] marker write failed; the hourly prune repairs it', {
+      project: projectId,
+      code: peopleErrorCode(error),
+    });
   }
 }
 

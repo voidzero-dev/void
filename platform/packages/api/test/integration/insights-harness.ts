@@ -406,9 +406,9 @@ export function schedulerHarness(
     bound: (extra: Record<string, unknown> = {}) =>
       ({ ...bindings, INSIGHTS_SCHEDULER: namespace, ...extra }) as never,
     state: () => map.get('insights:state') as InsightsState,
-    /** Runs the alarm at `at`. */
-    async tick(at: number) {
-      vi.useFakeTimers({ toFake: ['Date'] });
+    /** Runs the alarm at `at`. `timers` also fakes them, for a budget the test runs out. */
+    async tick(at: number, timers = false) {
+      vi.useFakeTimers({ toFake: timers ? ['Date', 'setTimeout', 'clearTimeout'] : ['Date'] });
       vi.setSystemTime(at);
       await scheduler.alarm();
     },

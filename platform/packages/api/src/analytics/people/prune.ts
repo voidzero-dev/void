@@ -1,3 +1,4 @@
+import { deadline } from '@void/deploy-core/async';
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
@@ -171,7 +172,7 @@ export async function prunePeople(
   env: PruneEnv,
   now: number,
 ): Promise<PeoplePruneResult> {
-  const deadline = Date.now() + PEOPLE_PRUNE_BUDGET_MS;
+  using time = deadline(PEOPLE_PRUNE_BUDGET_MS);
   const minimal = env.PLATFORM_RUNTIME_LOGS === 'minimal';
   const result: PeoplePruneResult = {
     turnedOff: 0,
@@ -204,7 +205,7 @@ export async function prunePeople(
 
   const drain = async (statement: SQL) => {
     for (;;) {
-      if (Date.now() >= deadline) {
+      if (time.aborted) {
         result.more = true;
         return;
       }
@@ -266,7 +267,7 @@ export async function prunePeople(
       WHERE erased_at < ${new Date(now - PEOPLE_ERASED_KEPT * DAY_MS).toISOString()}::timestamptz
       LIMIT ${BATCH})
     RETURNING 1`);
-  if (Date.now() < deadline) {
+  if (!time.aborted) {
     await db.execute(sql`
       UPDATE people_stats SET incomplete_days = ARRAY(
         SELECT d FROM unnest(incomplete_days) d WHERE d >= ${daysFrom}::date ORDER BY d)
