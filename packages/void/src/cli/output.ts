@@ -233,16 +233,17 @@ export function createSpinner(
         log.step(msg);
       }
     },
+    // A finished step stays on stdout with its step line, where a terminal spinner draws it.
     cancel(msg = '') {
       cancelled = true;
       if (msg) {
         // The red ■ that a cancelled spinner leaves in a terminal.
-        log.error(msg);
+        log.error(msg, { output: process.stdout });
       }
     },
     error(msg = '') {
       if (msg) {
-        log.error(msg);
+        log.error(msg, { output: process.stdout });
       }
     },
     pause() {},
