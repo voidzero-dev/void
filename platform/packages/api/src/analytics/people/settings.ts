@@ -1,10 +1,11 @@
 /**
  * The People switch (design doc 0108): `PUT /projects/:id/analytics/people {enabled}`.
  *
- *   on : ensurePeopleRoot (KV; a failure changes nothing) ─▶ lock the project row, check the
- *        caller again ─▶ UPDATE projects (enabled, generation + 1 when it was off, since)
- *   off: lock the project row, check the caller again ─▶ UPDATE projects (enabled = false,
- *        since = NULL) + DELETE people_stats
+ *   on : ensurePeopleRoot (KV; a failure changes nothing) ─▶ the erase key shared, lock the
+ *        project row, check the caller again ─▶ UPDATE projects (enabled, generation + 1
+ *        when it was off, since)
+ *   off: the erase key shared, lock the project row, check the caller again ─▶ UPDATE
+ *        projects (enabled = false, since = NULL) + DELETE people_stats
  *   then, best effort: put project-people:<id> = generation, or delete it
  *
  * Postgres decides: the usage consumer and the lane write only while the saved switch is on
@@ -18,7 +19,7 @@ import type { ApiEnv } from '../../env.ts';
 import { ensurePeopleRoot } from '../../people-actor.ts';
 import { projectPeopleKey } from '../../routing-records.ts';
 import { visitTime } from '../visit-queries.ts';
-import { peopleErrorCode } from './stats.ts';
+import { lockPeopleProjects, peopleErrorCode } from './stats.ts';
 
 /**
  * `PUT /projects/:id/analytics/people`. `startedAt` is when People was turned on, `null` while
@@ -86,6 +87,10 @@ export async function savePeopleSetting(
   const now = new Date().toISOString();
   const on = sql`${enabled}::boolean`;
   const row = await db.transaction(async (tx) => {
+    // An erase that runs now finishes first, so the generation it read is still the
+    // current one when it commits (stats.ts). Taken before the row lock, which an erase
+    // waits for when it stores its cutoffs.
+    await lockPeopleProjects(tx, [projectId], 'shared');
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
     const denied = await authorize(tx);
     if (denied) {

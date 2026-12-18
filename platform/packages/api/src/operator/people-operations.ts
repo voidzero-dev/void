@@ -2,16 +2,18 @@
  * Erase one person (design doc 0108): `POST /operator/v1/people/erase {sub, project?,
  * dryRun?}`. The actor is a one-way code per project and generation, so the service makes
  * it again for every generation a project has had (no scan for it) and deletes the rows by
- * primary key prefix, in one transaction that holds the lock the lane's first-seen merge
- * and the usage consumer's write take, so neither can put back a row the erase removed. The
- * same transaction stores the erase time per actor (`people_erased`, kept 15 days), so a
- * usage message queued before the erase adds nothing when it arrives later. Totals in
- * `people_stats` hold no person and stay. The `sub` is never stored or logged; the audit
- * target names only the project or `all`. A failed query is logged as its code only,
- * because Drizzle puts the actors in its error message.
+ * primary key prefix, in one transaction that holds its projects' erase keys exclusive. The
+ * switch, the lane's first-seen merge and the usage consumer's write take them shared, so
+ * none can start a generation the erase does not cover or put back a row it removed. It
+ * reads the generations only once it holds the keys. The same transaction stores the erase
+ * time per actor (`people_erased`, kept 15 days), so a usage message queued before the erase
+ * adds nothing when it arrives later. Totals in `people_stats` hold no person and stay. The
+ * `sub` is never stored or logged; the audit target names only the project or `all`. A
+ * failed query is logged as its code only, because Drizzle puts the actors in its error
+ * message.
  */
 import { sql } from 'drizzle-orm';
-import { lockPeopleErase, peopleErrorCode } from '../analytics/people/stats.ts';
+import { lockPeopleProjects, peopleErrorCode } from '../analytics/people/stats.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
@@ -22,6 +24,14 @@ import { OperatorError, preview } from './common.ts';
 const SUB_MAX_LENGTH = 320;
 /** Actors per statement. */
 const ACTORS_PER_STATEMENT = 500;
+/** How long an erase waits for the switch, merge and usage writes that hold its keys. */
+const ERASE_LOCK_TIMEOUT_MS = 10_000;
+/**
+ * Added to the stored erase time. The queue stamps a message with its own clock, which can
+ * run ahead of this Worker's: a visit from just before the erase must not pass as later.
+ * Dropping a minute of visits after the erase is the safer side.
+ */
+export const PEOPLE_ERASE_CLOCK_MARGIN_MS = 60_000;
 
 export type PeopleEraseInput = Readonly<{ sub: unknown; project: unknown; dryRun: boolean }>;
 
@@ -113,17 +123,13 @@ export async function erasePerson(
   }
   const sub = input.sub;
   const projectId = input.project;
-  const projects = (
-    await db.execute<{ id: string; generation: number }>(
-      projectId === undefined
-        ? sql`SELECT id, people_generation AS generation FROM projects
-            WHERE people_generation > 0 ORDER BY id`
-        : sql`SELECT id, people_generation AS generation FROM projects WHERE id = ${projectId}`,
-    )
-  ).rows;
-  if (projectId !== undefined && projects.length === 0) {
-    throw new OperatorError(404, 'Project not found.', 'not_found');
+  if (projectId !== undefined) {
+    const found = await db.execute(sql`SELECT 1 FROM projects WHERE id = ${projectId}`);
+    if (found.rows.length === 0) {
+      throw new OperatorError(404, 'Project not found.', 'not_found');
+    }
   }
+  // Before the keys, so no KV call runs while they are held.
   let root: string;
   try {
     root = await ensurePeopleRoot(env.ROUTING, env.JWT_SECRET);
@@ -134,26 +140,59 @@ export async function erasePerson(
       'people_root_unavailable',
     );
   }
-  const matches: Array<Match> = [];
-  for (const project of projects) {
-    for (let generation = 1; generation <= Number(project.generation); generation++) {
-      const key = await peopleProjectKey(root, project.id, generation);
-      matches.push({ project_id: project.id, generation, actor: await peopleActor(key, sub) });
+  const listProjects = async (tx: DbOrTx) =>
+    (
+      await tx.execute<{ id: string; generation: number }>(
+        projectId === undefined
+          ? sql`SELECT id, people_generation AS generation FROM projects
+              WHERE people_generation > 0 ORDER BY id`
+          : sql`SELECT id, people_generation AS generation FROM projects WHERE id = ${projectId}`,
+      )
+    ).rows;
+  const matchesOf = async (projects: ReadonlyArray<{ id: string; generation: number }>) => {
+    const matches: Array<Match> = [];
+    for (const project of projects) {
+      for (let generation = 1; generation <= Number(project.generation); generation++) {
+        const key = await peopleProjectKey(root, project.id, generation);
+        matches.push({ project_id: project.id, generation, actor: await peopleActor(key, sub) });
+      }
     }
-  }
-  const run = async (tx: DbOrTx) => [
+    return matches;
+  };
+  const run = async (tx: DbOrTx, matches: ReadonlyArray<Match>) => [
     ...(await eraseFrom(tx, 'people_days', matches, input.dryRun)),
     ...(await eraseFrom(tx, 'people_first_seen', matches, input.dryRun)),
   ];
   let hits: Array<string>;
   try {
     hits = input.dryRun
-      ? await run(db)
+      ? await run(db, await matchesOf(await listProjects(db)))
       : await db.transaction(async (tx) => {
-          await lockPeopleErase(tx, 'erase');
-          // Taken under the lock: a visit queued before this is dropped when it arrives.
-          const erasedAt = new Date().toISOString();
-          const erased = await run(tx);
+          await tx.execute(
+            sql`SELECT set_config('lock_timeout', ${String(ERASE_LOCK_TIMEOUT_MS)}, true)`,
+          );
+          // Hold every project's key before reading its generation. A project first turned
+          // on after the first list gets its key in a later round, out of ID order. Only a
+          // usage write for that brand-new project at the same moment can then wait in a
+          // circle with the erase; Postgres fails one of them, and an erase can run again.
+          const locked = new Set<string>();
+          let projects = await listProjects(tx);
+          for (;;) {
+            const fresh = projects.map((project) => project.id).filter((id) => !locked.has(id));
+            if (fresh.length === 0) {
+              break;
+            }
+            await lockPeopleProjects(tx, fresh, 'exclusive');
+            for (const id of fresh) {
+              locked.add(id);
+            }
+            projects = await listProjects(tx);
+          }
+          const matches = await matchesOf(projects);
+          // Taken under the keys, plus the clock margin: a visit queued before this is
+          // dropped when it arrives.
+          const erasedAt = new Date(Date.now() + PEOPLE_ERASE_CLOCK_MARGIN_MS).toISOString();
+          const erased = await run(tx, matches);
           await storeCutoffs(tx, matches, erasedAt);
           return erased;
         });

@@ -2,7 +2,7 @@ import { within } from '@void/deploy-core/async';
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
 import { PEOPLE_MAX_AREAS } from './schema.ts';
-import { lockPeopleErase } from './stats.ts';
+import { lockPeopleProjects } from './stats.ts';
 
 /**
  * The usage consumer's People write (design doc 0108). It runs after billing has
@@ -138,13 +138,17 @@ async function withoutErased(
 }
 
 /**
- * Drops erased visits and upserts the rest in one transaction that holds the erase lock
- * shared: an erase either runs after this commits and deletes what it wrote, or commits
- * first, and then this reads its cutoffs.
+ * Drops erased visits and upserts the rest in one transaction that holds the erase keys of
+ * the batch's projects shared: an erase either runs after this commits and deletes what it
+ * wrote, or commits first, and then this reads its cutoffs.
  */
 function writeVisits(db: DbOrTx, visits: ReadonlyArray<PeopleVisit>) {
   return db.transaction(async (tx) => {
-    await lockPeopleErase(tx, 'record');
+    await lockPeopleProjects(
+      tx,
+      visits.map((visit) => visit.projectId),
+      'shared',
+    );
     const kept = await withoutErased(tx, visits);
     if (kept.length > 0) {
       await writeDays(tx, dayRecords(kept));

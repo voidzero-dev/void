@@ -238,24 +238,35 @@ async function dueProjects(
 }
 
 /**
- * Keeps an erase apart from the writes that could bring a person back. The merge reads day
- * rows and writes first-seen rows in one statement, so an erase that ran in between could
- * leave a row behind. The usage consumer's write (`record`) checks the erase cutoffs and
- * then inserts, so an erase that committed in between could miss its row. Both hold this
- * lock shared and an erase holds it exclusive, each inside its own transaction: a write
- * either commits before the erase starts deleting, or starts after the erase committed and
- * sees its cutoffs. Shared holders never wait for each other. One platform-wide key costs
- * little, because an erase is rare and short, and an erase across every project still takes
- * one lock.
+ * Keeps an erase apart from the writes that could bring a person back, with one key per
+ * project. The merge reads day rows and writes first-seen rows in one statement, so an erase
+ * that ran in between could leave a row behind. The usage consumer's write checks the erase
+ * cutoffs and then inserts, so an erase that committed in between could miss its row. The
+ * switch can start a new generation, which an erase that already read the generations would
+ * not cover. All three hold their projects' keys shared and an erase holds them exclusive,
+ * each inside its own transaction, and the erase reads the generations only once it holds
+ * them: each of the others either commits before the erase reads, or starts after the erase
+ * committed. Shared holders never wait for each other. Keys are taken in project ID order in
+ * one statement, so two holders of several keys never wait for each other in a circle.
  */
-export async function lockPeopleErase(
+export async function lockPeopleProjects(
   tx: DbOrTx,
-  mode: 'merge' | 'record' | 'erase',
+  projectIds: Iterable<string>,
+  mode: 'shared' | 'exclusive',
 ): Promise<void> {
+  const ids = [...new Set(projectIds)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (ids.length === 0) {
+    return;
+  }
+  // ORDER BY runs before the lock calls, which are volatile, so they run in this order.
+  const keys = sql`jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)
+    WITH ORDINALITY AS k(id, n)`;
   await tx.execute(
-    mode === 'erase'
-      ? sql`SELECT pg_advisory_xact_lock(hashtextextended('void:platform:people-erase', 0))`
-      : sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('void:platform:people-erase', 0))`,
+    mode === 'exclusive'
+      ? sql`SELECT pg_advisory_xact_lock(hashtextextended('void:people-erase:' || k.id, 0))
+          FROM ${keys} ORDER BY k.n`
+      : sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('void:people-erase:' || k.id, 0))
+          FROM ${keys} ORDER BY k.n`,
   );
 }
 
@@ -521,7 +532,7 @@ export async function buildPeopleStats(
   }
 
   await db.transaction(async (tx) => {
-    await lockPeopleErase(tx, 'merge');
+    await lockPeopleProjects(tx, [project.id], 'shared');
     await mergeFirstSeen(tx, project, from, today);
   });
   const recent = await activesByDay(db, project, from, today);

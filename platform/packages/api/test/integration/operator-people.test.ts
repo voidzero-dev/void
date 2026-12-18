@@ -16,7 +16,12 @@ import { buildPeopleStats } from '../../src/analytics/people/stats.ts';
 import type { DuePeopleProject } from '../../src/analytics/people/stats.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import { app } from '../../src/index.ts';
-import { ensurePeopleRoot, peopleActor, peopleProjectKey } from '../../src/people-actor.ts';
+import {
+  PEOPLE_ROOT_KV_KEY,
+  ensurePeopleRoot,
+  peopleActor,
+  peopleProjectKey,
+} from '../../src/people-actor.ts';
 import {
   operatorEvents,
   peopleDays,
@@ -66,6 +71,19 @@ function erase(body: unknown) {
     }),
     env,
   );
+}
+
+/** The People switch, through its route, as the project owner `jwt`. */
+async function switchPeople(projectId: string, jwt: string, enabled: boolean) {
+  const response = await app.fetch(
+    new Request(`http://localhost/projects/${projectId}/analytics/people`, {
+      method: 'PUT',
+      headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    }),
+    env,
+  );
+  expect(response.status).toBe(200);
 }
 
 /** The actor dispatch makes for `sub` in this project and generation. */
@@ -385,6 +403,54 @@ describe('POST /operator/v1/people/erase', () => {
     expect(await dayActors(project.id)).toEqual([other, sub].sort());
   });
 
+  it('drops a visit the queue stamped up to a minute after the erase, as its clock can run ahead', async () => {
+    const project = await dayOfSub();
+    const sub = await actorOf(project.id, 1, SUB);
+    const before = Date.now();
+    await erase({ sub: SUB, project: project.id });
+    const after = Date.now();
+
+    // Sent before the erase, stamped 30 s later by a queue clock that runs ahead.
+    await deliver([{ projectId: project.id, actor: sub, generation: 1, at: after + 30_000 }]);
+    expect(await dayActors(project.id)).toEqual([]);
+    const [cutoff] = await cutoffs();
+    expect(cutoff.erased_ms).toBeGreaterThanOrEqual(before + 60_000);
+    await deliver([{ projectId: project.id, actor: sub, generation: 1, at: cutoff.erased_ms + 1 }]);
+    expect(await dayActors(project.id)).toEqual([sub]);
+  });
+
+  it('covers the generation an owner starts by turning People off and on while the erase begins', async () => {
+    const owner = await createTestUser(env.db, `people-owner-${crypto.randomUUID()}`);
+    const project = await createTestProject(env.db, owner.id);
+    await seed(project.id, 1);
+    const sub2 = await actorOf(project.id, 2, SUB);
+    // The erase reads the people root; the owner switches off and on just then, and the
+    // person visits again in the new generation.
+    const get = env.ROUTING.get.bind(env.ROUTING) as (key: string) => Promise<string | null>;
+    let switched = false;
+    vi.spyOn(env.ROUTING, 'get').mockImplementation((async (key: string) => {
+      if (key === PEOPLE_ROOT_KV_KEY && !switched) {
+        switched = true;
+        await switchPeople(project.id, owner.jwt, false);
+        await switchPeople(project.id, owner.jwt, true);
+        await env.db
+          .insert(peopleDays)
+          .values({ project_id: project.id, generation: 2, actor: sub2, day: DAY });
+      }
+      return get(key);
+    }) as typeof env.ROUTING.get);
+
+    const res = await erase({ sub: SUB, project: project.id });
+
+    expect(switched).toBe(true);
+    // 2 day rows and 1 first-seen row in generation 1, 1 day row in generation 2.
+    expect(await res.json()).toEqual({ projects: 1, rows: 4 });
+    expect(await dayActors(project.id)).not.toContain(sub2);
+    expect((await cutoffs()).map(({ erased_ms: _, ...key }) => key)).toEqual([
+      { project_id: project.id, generation: 2, actor: sub2 },
+    ]);
+  });
+
   it('answers 503 when the people root cannot be read', async () => {
     vi.spyOn(env.ROUTING, 'get').mockRejectedValue(new Error('KV GET failed: 500'));
     const res = await erase({ sub: SUB, dryRun: true });
@@ -517,6 +583,69 @@ describe('POST /operator/v1/people/erase', () => {
       } finally {
         release();
         await Promise.allSettled([blocker, writing, erasing]);
+      }
+    },
+    15_000,
+  );
+
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'makes a switch off and on wait for an erase that is under way',
+    async () => {
+      const owner = await createTestUser(env.db, `people-owner-${crypto.randomUUID()}`);
+      const project = await createTestProject(env.db, owner.id);
+      await seed(project.id, 1);
+      const actor = await actorOf(project.id, 1, SUB);
+      // Another session holds SUB's day row, so the erase stops in its delete, after it
+      // has taken its keys and read the generation, until that session rolls back.
+      let held!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        held = resolve;
+      });
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const blocker = env.db
+        .transaction(async (tx) => {
+          await tx.execute(sql`
+            SELECT 1 FROM people_days
+            WHERE project_id = ${project.id} AND generation = 1 AND actor = ${actor}
+            FOR UPDATE`);
+          held();
+          await released;
+          tx.rollback();
+        })
+        .catch(() => {});
+      let erasing: Promise<Response> | undefined;
+      let switching: Promise<void> | undefined;
+      try {
+        await holding;
+        erasing = Promise.resolve(erase({ sub: SUB, project: project.id }));
+        await waitUntil(async () => (await lockWaiters()) >= 1);
+        let switched = false;
+        switching = (async () => {
+          await switchPeople(project.id, owner.jwt, false);
+          await switchPeople(project.id, owner.jwt, true);
+        })().finally(() => {
+          switched = true;
+        });
+        // Without the shared key the switch finishes here; with it, it waits for the erase.
+        await waitUntil(async () => switched || (await lockWaiters()) >= 2);
+        release();
+        await blocker;
+        const res = await erasing;
+        await switching;
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ projects: 1, rows: 3 });
+        // The erase committed first, so its cutoff is in the generation it read.
+        expect((await cutoffs()).map(({ erased_ms: _, ...key }) => key)).toEqual([
+          { project_id: project.id, generation: 1, actor },
+        ]);
+        const [row] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+        expect(row).toMatchObject({ people_enabled: true, people_generation: 2 });
+      } finally {
+        release();
+        await Promise.allSettled([blocker, erasing, switching]);
       }
     },
     15_000,
