@@ -14,7 +14,7 @@ void platform upgrade --workload-identity --plan
 void platform upgrade --workload-identity
 ```
 
-The platform generates a signing key, keeps it in the installation's encrypted recovery data, and publishes the public key. Projects get the token binding at their next deploy. Once on, workload identity stays on.
+The plan shows the issuer and warns that the change is permanent. The platform generates a signing key, keeps it in the installation's encrypted recovery data, and publishes the public key. Projects get the token binding at their next deploy. Once on, workload identity stays on.
 
 The issuer is `<API URL>/oidc`. Its discovery document is `<API URL>/oidc/.well-known/openid-configuration` and its keys are at `<API URL>/oidc/.well-known/jwks.json`. With [company Access protection](./access.md) on, Void also creates an Access exception limited to `<API host>/oidc/.well-known`, so federation services can read both.
 
@@ -89,5 +89,5 @@ Supply the new key set with `VOID_PLATFORM_WORKLOAD_IDENTITY_KEYS_JSON` and `VOI
 ## Limits
 
 - Tokens can't be revoked one by one. They expire within 15 minutes, and suspending a project stops new ones.
-- The issuer follows the API URL, so changing the API hostname changes the issuer, and relying parties must trust the new one.
+- The issuer follows the API URL, so adding or changing the API hostname changes the issuer. `void platform upgrade --plan` shows the old and new issuer. Cloud providers and other relying parties outside the platform must trust the new one; projects on the platform pick it up within a minute without a redeploy. Tokens issued before the change are refused until they expire.
 - Outside a Void platform with workload identity on, including `void dev` and native Cloudflare deploys, both functions throw an error that names the requirement. Mock them in tests.

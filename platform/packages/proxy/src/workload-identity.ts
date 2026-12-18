@@ -70,9 +70,24 @@ export async function mintWorkloadToken(
   });
 }
 
+/**
+ * The issuer the proxy signs with now. A project verifies against this rather
+ * than the issuer recorded at its deploy, which is stale once the API hostname changes.
+ */
+export function workloadIdentityIssuer(env: Env): string {
+  if (!env.WORKLOAD_IDENTITY_ISSUER) {
+    throw new Error(WORKLOAD_IDENTITY_UNAVAILABLE);
+  }
+  return env.WORKLOAD_IDENTITY_ISSUER;
+}
+
 /** Tenant `__VOID_IDENTITY` binding. Deploy sets `props.projectId`. */
 export class WorkloadIdentity extends WorkerEntrypoint<Env, WorkloadIdentityProps> {
   async token(options: WorkloadTokenOptions): Promise<{ token: string; expiresAt: number }> {
     return mintWorkloadToken(this.env, this.ctx.props?.projectId, options);
+  }
+
+  async issuer(): Promise<string> {
+    return workloadIdentityIssuer(this.env);
   }
 }

@@ -2,7 +2,11 @@ import { clearWorkloadIdentityKeyCache } from '@voidcloud/api/workload-identity'
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '../../src/platform-lifecycle.ts';
 import type { Env } from '../../src/types.ts';
-import { mintWorkloadToken, WORKLOAD_IDENTITY_UNAVAILABLE } from '../../src/workload-identity.ts';
+import {
+  mintWorkloadToken,
+  WORKLOAD_IDENTITY_UNAVAILABLE,
+  workloadIdentityIssuer,
+} from '../../src/workload-identity.ts';
 
 const PROJECT_ID = 'proj_abc123def456';
 const ISSUER = 'https://api.example.com/oidc';
@@ -137,5 +141,15 @@ describe('mintWorkloadToken', () => {
     await expect(
       mintWorkloadToken(env, PROJECT_ID, { audience: 'aud', lifetimeSeconds: 901 }),
     ).rejects.toThrow(/lifetimeSeconds/);
+  });
+});
+
+describe('workloadIdentityIssuer', () => {
+  it('returns the issuer the proxy signs with now', async () => {
+    expect(workloadIdentityIssuer(await createEnv())).toBe(ISSUER);
+  });
+
+  it('refuses while the feature is off', async () => {
+    expect(() => workloadIdentityIssuer({} as Env)).toThrow(WORKLOAD_IDENTITY_UNAVAILABLE);
   });
 });

@@ -104,6 +104,33 @@ describe('verifyWorkloadToken', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('verifies against the platform’s current issuer, not the one recorded at deploy', async () => {
+    const moved = 'https://platform.example.com/oidc';
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input instanceof Request ? input.url : input)).toBe(
+        `${moved}/.well-known/jwks.json`,
+      );
+      return Response.json(jwks);
+    });
+    vi.stubGlobal('fetch', fetch);
+    const issuer = vi.fn(async () => moved);
+    const env = { ...platform, __VOID_IDENTITY: { token: vi.fn(), issuer } };
+    expect(await verify(`Bearer ${await sign({ iss: moved })}`, env)).toEqual({
+      projectId: 'proj_caller000000',
+    });
+    // A token from before the change names the old issuer and is refused.
+    expect(await verify(`Bearer ${await sign()}`, env)).toBeNull();
+  });
+
+  it('falls back to the recorded issuer when the platform cannot report one', async () => {
+    serveJwks();
+    const issuer = vi.fn(async () => {
+      throw new Error('method not found');
+    });
+    const env = { ...platform, __VOID_IDENTITY: { token: vi.fn(), issuer } };
+    expect(await verify(`Bearer ${await sign()}`, env)).toEqual({ projectId: 'proj_caller000000' });
+  });
+
   it('names the requirement without the issuer binding', async () => {
     await expect(verify('Bearer x', { __PROJECT_ID: RECEIVER })).rejects.toThrow(
       'void platform upgrade --workload-identity',

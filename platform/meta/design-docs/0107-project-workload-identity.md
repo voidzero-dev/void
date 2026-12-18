@@ -108,10 +108,15 @@ The token omits the slug, which can change.
 - `getWorkloadToken({ audience, lifetimeSeconds? })` returns `{ token, expiresAt }`. It mints
   on every call, because some relying parties accept each `jti` once. Apps cache the
   credentials they exchange it for.
-- `verifyWorkloadToken(request)` verifies a bearer token against the JWKS of
-  `__VOID_IDENTITY_ISSUER` (cached by `jose`'s `createRemoteJWKSet`). It checks the signature,
+- `verifyWorkloadToken(request)` verifies a bearer token against the JWKS of the platform's
+  current issuer (cached by `jose`'s `createRemoteJWKSet`). It checks the signature,
   `iss`, `exp`, `nbf`, and that `aud` is `project:` plus the Worker's `__PROJECT_ID`, and
   returns `{ projectId }` or `null`.
+- The current issuer comes from `__VOID_IDENTITY.issuer()`, which returns the proxy's
+  `WORKLOAD_IDENTITY_ISSUER`. An isolate reuses it for 60 seconds. `__VOID_IDENTITY_ISSUER` is
+  the fallback for a proxy without the method. The issuer follows the API hostname, so adding
+  the first custom API hostname changes it. A value fixed at deploy would make every receiving
+  project refuse tokens until it redeployed.
 
 Without the bindings, both throw an error naming the requirement.
 

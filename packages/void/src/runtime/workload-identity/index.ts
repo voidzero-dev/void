@@ -24,6 +24,8 @@ export type WorkloadIdentity = Readonly<{ projectId: string }>;
 
 type IdentityBinding = Readonly<{
   token(options: WorkloadTokenOptions): Promise<WorkloadToken>;
+  /** The issuer the platform signs with now. Absent from platforms built before it. */
+  issuer?(): Promise<string>;
 }>;
 
 const SUBJECT_PREFIX = 'project:';
@@ -64,9 +66,35 @@ function keySet(issuer: string): ReturnType<typeof createRemoteJWKSet> {
   return keys;
 }
 
+// How long an isolate reuses the platform's issuer. An issuer change reaches every project within this time.
+const ISSUER_TTL_MS = 60_000;
+let currentIssuer: { value: string; until: number } | undefined;
+
+/**
+ * The issuer to verify against. The platform's current issuer wins over the one recorded at
+ * deploy, so a new API hostname needs no redeploy of receiving projects.
+ */
+async function verificationIssuer(env: Record<string, unknown>, recorded: string): Promise<string> {
+  if (currentIssuer && currentIssuer.until > Date.now()) {
+    return currentIssuer.value;
+  }
+  const binding = env.__VOID_IDENTITY as IdentityBinding | undefined;
+  try {
+    const value = await binding?.issuer?.();
+    if (typeof value === 'string' && value) {
+      currentIssuer = { value, until: Date.now() + ISSUER_TTL_MS };
+      return value;
+    }
+  } catch {
+    // A platform without the method; the recorded issuer is still the platform's own.
+  }
+  return recorded;
+}
+
 /** @internal Exposed for testing only. */
 export function clearWorkloadIdentityKeySets(): void {
   keySets.clear();
+  currentIssuer = undefined;
 }
 
 /**
@@ -78,15 +106,16 @@ export async function verifyWorkloadToken(
   request: Pick<Request, 'headers'>,
 ): Promise<WorkloadIdentity | null> {
   const env = platformEnv();
-  const issuer = env.__VOID_IDENTITY_ISSUER;
+  const recorded = env.__VOID_IDENTITY_ISSUER;
   const projectId = env.__PROJECT_ID;
-  if (typeof issuer !== 'string' || !issuer || typeof projectId !== 'string' || !projectId) {
+  if (typeof recorded !== 'string' || !recorded || typeof projectId !== 'string' || !projectId) {
     throw new Error(UNAVAILABLE);
   }
   const authorization = request.headers.get('Authorization');
   if (!authorization?.startsWith('Bearer ')) {
     return null;
   }
+  const issuer = await verificationIssuer(env, recorded);
   try {
     const { payload } = await jwtVerify(authorization.slice('Bearer '.length), keySet(issuer), {
       issuer,
