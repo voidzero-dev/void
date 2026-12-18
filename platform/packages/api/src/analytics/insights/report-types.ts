@@ -158,7 +158,11 @@ export type TrafficReportBody = InsightsReportBase & {
     apiRequests: number;
     /** Bot share of requests (0-1). */
     botShare: number;
-    /** Cache hits (incl. stale and storage reads) among requests with a cache status, or `null`. */
+    /**
+     * Requests served from the cache (fresh or stale) or read from static file storage, among
+     * requests with a cache status, or `null`. A storage read is a cache miss, so this is not a
+     * hit rate; the dashboard and CLI call it "Served from cache or storage".
+     */
     cachedShare: number | null;
     /** Change against the previous period of whole hours (24h) or UTC days, or `null`. */
     change: {

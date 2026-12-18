@@ -88,6 +88,7 @@ Read the labels as follows:
 - **Estimates.** `≈` marks a report that holds estimates: percentiles merged from a histogram, a day of list data spread over the 6-hour buckets of `7d`, or a list that keeps only its top entries and counts the rest as one row. Cloudflare can also sample a very busy project. Its counts are then scaled up from the sample, and they are not marked.
 - **Whole UTC days.** On a Void platform without `--path`, `7d`, `30d` and `90d` cover the earlier whole UTC days and today, so `7d` is 6 days and today. `24h` covers the last 24 hours. The totals, a host's numbers and the lists all count the same days. Within the current hour, totals can run ahead, because they refresh every 5 minutes and host numbers and lists every hour.
 - **Previews excluded.** Requests to preview deployments are not counted in any report.
+- **Served from cache or storage.** In `traffic`, this share counts requests answered from the cache, fresh or stale, and static files read from storage after a cache miss. It is not a cache hit rate. The **Cache** chart shows each status on its own.
 - **Bandwidth from `Content-Length`.** Bytes come from the response's `Content-Length` header, so a streamed response without one counts as 0 bytes.
 
 When your platform starts building reports, it fills in the last 90 days. Days from before your platform's upgrade to Insights have no visit, cache, content or deploy data, and they include requests to preview deployments. A report says how many spans have no data, for example after an outage.

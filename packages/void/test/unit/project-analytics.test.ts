@@ -745,7 +745,7 @@ describe('Insights output', () => {
 
     expect(totals(false)).toEqual([
       'Requests 160   Bandwidth 0 B   API 7',
-      'Views 45   Visits 12   Bot share 25%   Cached 50%',
+      'Views 45   Visits 12   Bot share 25%   Served from cache or storage 50%',
     ]);
     expect(totals(true)[0]).toBe('Requests ≈160   Bandwidth 0 B   API ≈7');
   });

@@ -156,7 +156,7 @@ function TrafficReport({ body }: { body: TrafficReportBody }) {
           detail={body.viewsHidden ? undefined : change(totals.change.visits)}
         />
         <Tile label="Bot share" value={percent(totals.botShare)} detail="by user agent" />
-        <Tile label="Cached" value={percent(totals.cachedShare)} />
+        <Tile label="Served from cache or storage" value={percent(totals.cachedShare)} />
         <Tile
           label="API requests"
           value={formatCount(totals.apiRequests)}

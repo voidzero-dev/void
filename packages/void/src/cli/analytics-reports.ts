@@ -203,7 +203,7 @@ function trafficLines(body: Report<'traffic'>, columns: number): Array<string> {
   ];
   if (!body.viewsHidden) {
     lines.push(
-      `Views ${est}${number(totals.views)}${signedPercent(totals.change.views)}   Visits ${est}${number(totals.visits)}${signedPercent(totals.change.visits)}   Bot share ${percent(totals.botShare)}   Cached ${percent(totals.cachedShare)}`,
+      `Views ${est}${number(totals.views)}${signedPercent(totals.change.views)}   Visits ${est}${number(totals.visits)}${signedPercent(totals.change.visits)}   Bot share ${percent(totals.botShare)}   Served from cache or storage ${percent(totals.cachedShare)}`,
     );
   }
   if (totals.requests === 0) {

@@ -386,6 +386,7 @@ describe('insights tabs', () => {
 
   it('shows each tab’s own numbers', () => {
     expect(tab(traffic())).toContain('+12% vs previous');
+    expect(tab(traffic())).toContain('Served from cache or storage');
     expect(tab(pages())).toContain('/guide/intro');
     expect(tab(sources())).toContain('chatgpt.com');
     expect(tab(sources())).toContain('AI assistants · 12 visits');
