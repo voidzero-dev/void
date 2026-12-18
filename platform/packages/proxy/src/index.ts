@@ -78,7 +78,8 @@ app.get('/health', (context) =>
     bindings: {
       ai: !!context.env.AI,
       kv: !!context.env.ROUTING,
-      proxyKey: true,
+      // False on an existing hosted proxy that still derives its keys from JWT_SECRET.
+      proxyKey: context.env.PLATFORM_PROXY_KEY !== undefined,
       api: !!context.env.API,
       sendEmail: !!context.env.SEND_EMAIL,
       browser: !!context.env.BROWSER,
