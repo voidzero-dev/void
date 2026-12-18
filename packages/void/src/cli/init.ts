@@ -73,7 +73,8 @@ import {
 } from './init-vite-plus.ts';
 import { log, confirm, isCancel, cancel, select, text } from './interactive-prompts.ts';
 import { migrateLegacyVoidConfig } from './migrate.ts';
-import { NUXT_BINDINGS_DATE, NUXT_CONFIG, patchNuxtConfig } from './nuxt-config-patch.ts';
+import { NUXT_BINDINGS_DATE, nuxtConfig, patchNuxtConfig } from './nuxt-config-patch.ts';
+import { runsOnRootNuxtConfig } from './nuxt-setup.ts';
 import { formatDuration, formatUrl, note, printSuccess } from './output.ts';
 import { discoverPlatform, saveDiscoveredPlatform } from './platform-cmd.ts';
 import { formatProjectCommand } from './preset.ts';
@@ -2425,7 +2426,7 @@ function noteManualViteConfigSetup(configPath?: string): void {
   );
 }
 
-function noteManualFrameworkConfigSetup(framework: DetectedFramework): void {
+function noteManualFrameworkConfigSetup(framework: DetectedFramework, root: string): void {
   if (framework.name === 'astro') {
     note(
       `Void init could not finish the Astro setup, so complete it by hand.\n\n` +
@@ -2442,10 +2443,11 @@ function noteManualFrameworkConfigSetup(framework: DetectedFramework): void {
     note(
       `Void init could not finish the Nuxt setup, so complete it by hand.\n\n` +
         `Void works with Nuxt ${NUXT_RANGE}. For the Cloudflare bindings of \`nuxt dev\`,\n` +
-        `install \`wrangler\` as a dev dependency, and keep \`compatibilityDate\`\n` +
+        `install \`wrangler@${WRANGLER_MAJOR}\` as a dev dependency, and keep \`compatibilityDate\`\n` +
         `unset or at ${NUXT_BINDINGS_DATE} or later. Then add the Nitro options and\n` +
-        `\`voidPlugin()\` to the config that your app loads:\n\n` +
-        NUXT_CONFIG.trimEnd(),
+        `\`voidPlugin()\` to the config that your app loads, and the \`@schema\` alias\n` +
+        `for \`nuxi typecheck\`:\n\n` +
+        nuxtConfig(readProjectPaths(root).sourceRelative('db/schema')).trimEnd(),
       'Manual Nuxt config step',
     );
     return;
@@ -2484,7 +2486,7 @@ function ensureExistingProjectViteConfig(
   framework?: DetectedFramework,
 ): void {
   if (framework?.class === 'c') {
-    noteManualFrameworkConfigSetup(framework);
+    noteManualFrameworkConfigSetup(framework, root);
     return;
   }
 
@@ -2574,23 +2576,19 @@ const NUXT_CONFIG_FILES = ['js', 'ts', 'mjs', 'cjs', 'mts', 'cts'].map(
 const NUXT_RANGE = '^4.0.0';
 /** Nitro loads Wrangler for those bindings, and no package of a Nuxt app brings it. */
 const NUXT_DEPENDENCIES = { wrangler: `^${wrangler.version}` };
-/** A script that passes Nuxt another root than the project's, or another preset than the config's. */
-const NUXT_SCRIPT_OVERRIDE =
-  /\b(NITRO|SERVER)_PRESET=|\bnux[ti]\b.*--(cwd|preset)\b|\bnux[ti] \w+ +[^-&|; ]/;
-
+/** Init sets up an app that has Wrangler in the major that the setup is tested with: Nitro loads an API that old releases lack. */
+const WRANGLER_MAJOR = wrangler.version.split('.')[0];
 /**
- * Whether init can tell that the app loads the Nuxt config in its root, and builds it with the
- * Nitro that the setup is for. A script can pass another root or preset to Nuxt, and an app that
- * depends on `nitro` builds with Nitro 3, which reads other options.
+ * Whether init can tell that the app runs on the Nuxt config in its root, on the Nuxt and Wrangler
+ * that the setup works with.
  */
 function canSetUpNuxt(root: string): boolean {
-  const pkg = readPackageJson(root) ?? {};
-  const declared = getPackageDependencies(pkg, DEPENDENCY_FIELDS);
-  const otherSetup = Object.values(asRecord(pkg.scripts) ?? {}).some(
-    (script) => typeof script === 'string' && NUXT_SCRIPT_OVERRIDE.test(script),
-  );
+  const declared = getPackageDependencies(readPackageJson(root) ?? {}, DEPENDENCY_FIELDS);
+  const fits = (name: string, range: string) => releaseFits(root, name, range, declared[name]);
   return (
-    !otherSetup && !('nitro' in declared) && releaseFits(root, 'nuxt', NUXT_RANGE, declared.nuxt)
+    runsOnRootNuxtConfig(root) &&
+    fits('nuxt', NUXT_RANGE) &&
+    (!('wrangler' in declared) || fits('wrangler', `^${WRANGLER_MAJOR}.0.0`))
   );
 }
 
@@ -2630,7 +2628,7 @@ function setupExistingFrameworkConfig(
     devDependencies: updated === undefined ? {} : setup.devDependencies,
   });
   if (!file || updated === undefined) {
-    noteManualFrameworkConfigSetup(framework);
+    noteManualFrameworkConfigSetup(framework, root);
   } else if (updated !== original) {
     writeFileSync(join(root, file), updated);
     report.updated(file, setup.summary);
@@ -2658,13 +2656,28 @@ function setupExistingProject(
     });
   }
   if (framework?.name === 'nuxt') {
-    return setupExistingFrameworkConfig(root, report, packageManager, framework, {
+    const supported = canSetUpNuxt(root);
+    // Only type-checking reads the `@schema` alias, so init leaves it to an app with a schema,
+    // and names it for the config that it has set up.
+    let withoutAlias: string | undefined;
+    const needsInstall = setupExistingFrameworkConfig(root, report, packageManager, framework, {
       files: NUXT_CONFIG_FILES,
-      patch: patchNuxtConfig,
-      supported: canSetUpNuxt(root),
+      patch(file, code) {
+        const patched = patchNuxtConfig(file, code);
+        withoutAlias = supported && patched?.schemaAlias === false ? file : undefined;
+        return patched?.code;
+      },
+      supported,
       devDependencies: NUXT_DEPENDENCIES,
       summary: 'set up the Cloudflare preset, void/nitro and voidPlugin()',
     });
+    if (withoutAlias && hasDrizzleSchema(root)) {
+      const schema = readProjectPaths(root).sourceRelative('db/schema');
+      report.next(
+        `Add the \`@schema\` alias for ${schema} to ${withoutAlias} for \`nuxi typecheck\`, as the Nuxt guide shows`,
+      );
+    }
+    return needsInstall;
   }
   const dependencyAdded = ensureExistingProjectPackage(root, report, packageManager, {
     viteSetup: framework?.class !== 'c',

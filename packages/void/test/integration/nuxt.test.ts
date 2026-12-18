@@ -35,21 +35,25 @@ it('builds the Nuxt Worker from the config that void init sets up', async () => 
     );
   };
   try {
-    // The config of a new app, which asks for Nuxt with a caret range.
+    // The config of a new app, which asks for Nuxt with a caret range and has no Wrangler yet.
     await writeFile(
       join(root, 'nuxt.config.ts'),
       "export default defineNuxtConfig({\n  compatibilityDate: '2025-07-15',\n})\n",
     );
     const read = async (file: string) =>
       JSON.parse(await readFile(join(root, file), 'utf8')) as Record<string, unknown>;
+    const manifest = await read('package.json');
     const nuxt = String((await read('node_modules/nuxt/package.json')).version);
-    const dependencies = { nuxt: `^${nuxt}` };
+    const devDependencies = Object.fromEntries(
+      Object.entries(manifest.devDependencies as object).filter(([name]) => name !== 'wrangler'),
+    );
     await writeFile(
       join(root, 'package.json'),
-      JSON.stringify({ ...(await read('package.json')), dependencies }, null, 2),
+      JSON.stringify({ ...manifest, dependencies: { nuxt: `^${nuxt}` }, devDependencies }, null, 2),
     );
     const setup = await init();
     expect(setup[0].match(/voidPlugin\(\)/g)).toHaveLength(1);
+    expect(setup[1]).toContain('"wrangler": "^');
     expect(await init()).toEqual(setup);
     await execFileAsync(process.execPath, [join(root, 'node_modules/nuxt/bin/nuxt.mjs'), 'build'], {
       cwd: root,

@@ -8,10 +8,19 @@ const CONFIG_PATH = './.void-wrangler.jsonc';
 /** Nitro gives `nuxt dev` the Cloudflare bindings from this compatibility date, the default of Nuxt 4. */
 export const NUXT_BINDINGS_DATE = '2025-07-15';
 
-/** The config that init writes into an empty one, which the manual step shows. */
-export const NUXT_CONFIG: string = `import { voidPlugin } from 'void'
+/**
+ * The config that the manual step shows: what init writes into an empty one, and the `@schema`
+ * alias, which only type-checking reads and init leaves to the app. `schema` is the path of the
+ * app's schema without an extension: Nuxt finds a file or a folder of that name.
+ */
+export function nuxtConfig(schema: string): string {
+  return `import { resolve } from 'node:path'
+import { voidPlugin } from 'void'
 
 export default defineNuxtConfig({
+  alias: {
+    '@schema': resolve(import.meta.dirname, '${schema}'),
+  },
   nitro: {
     preset: 'cloudflare-module',
     modules: ['void/nitro'],
@@ -20,19 +29,30 @@ export default defineNuxtConfig({
   vite: { plugins: [voidPlugin()] },
 })
 `;
+}
+
+export type NuxtConfigPatch = {
+  /** The config with the setup. */
+  code: string;
+  /** Whether the config has the `@schema` alias, or aliases that init cannot read. */
+  schemaAlias: boolean;
+};
 
 /**
  * Add the Cloudflare preset, `void/nitro`, the generated Cloudflare config and `voidPlugin()` to a
  * Nuxt config in the standard form: `export default defineNuxtConfig({ ... })` with Nuxt's own
  * helper and plain keys. `nitro`, `nitro.cloudflare.dev` and `vite` are absent or object literals,
  * `nitro.modules` and `vite.plugins` are absent or arrays, and the preset is unset or the
- * Cloudflare module one.
+ * Cloudflare module one. No compatibility date turns the bindings of `nuxt dev` off, and the
+ * Worker is built into `.output` of the folder of the config, where Void deploys it from. No key
+ * gives the app another root, layers, or another bundler or server builder.
  *
- * Returns the code as it is when all of them are set up. Returns `undefined` for every other form,
+ * Returns the code as it is when all of them are set up, and whether the config has the `@schema`
+ * alias, which init leaves to the app. Returns `undefined` for every other form,
  * where init cannot tell which preset, bindings or plugins the app runs with, so the caller prints
  * the manual step.
  */
-export function patchNuxtConfig(filePath: string, code: string): string | undefined {
+export function patchNuxtConfig(filePath: string, code: string): NuxtConfigPatch | undefined {
   const parsed = parseSync(filePath, code);
   const program = parsed.program as Node;
   const body = parsed.errors.length > 0 ? [] : (program.body ?? []);
@@ -59,15 +79,12 @@ export function patchNuxtConfig(filePath: string, code: string): string | undefi
   if (!declaration || !config || !keys || !helper) {
     return undefined;
   }
-  // `$production`, `$development` and `$env` replace keys for one environment. Void writes its
-  // files next to this config, and not into another root.
-  if ([...keys.keys()].some((key) => key.startsWith('$')) || keys.has('rootDir')) {
-    return undefined;
-  }
-  // With an older date, Nitro runs development without the Cloudflare bindings, and says nothing.
-  // `latest` sorts after every date.
-  const date = keys.get('compatibilityDate');
-  if (date && !(typeof date.value === 'string' && date.value >= NUXT_BINDINGS_DATE)) {
+  // `$production`, `$development` and `$env` replace keys for one environment, and `_` starts
+  // the options that Nuxt sets for itself. The named keys give the app another root, a workspace
+  // root that can bring Nitro 3, layers with a config of their own, or another bundler or server
+  // builder than the Vite and Nitro that the setup is for.
+  const elsewhere = ['rootDir', 'workspaceDir', 'extends', 'theme', 'builder', 'server'];
+  if ([...keys.keys()].some((key) => /^[$_]/.test(key)) || elsewhere.some((key) => keys.has(key))) {
     return undefined;
   }
 
@@ -80,10 +97,18 @@ export function patchNuxtConfig(filePath: string, code: string): string | undefi
   const preset = nitroKeys?.get('preset')?.value;
   const modules = nitroKeys?.get('modules');
   const path = devKeys?.get('configPath');
+  // With an older date, for Nuxt or for Nitro alone, development runs without the Cloudflare
+  // bindings and says nothing. `latest` sorts after every date.
+  const dates = [keys.get('compatibilityDate'), nitroKeys?.get('compatibilityDate')];
   if (
     !nitroKeys ||
     !cloudflareKeys ||
     !devKeys ||
+    dates.some(
+      (date) => date && !(typeof date.value === 'string' && date.value >= NUXT_BINDINGS_DATE),
+    ) ||
+    // Void deploys the Worker from `.output` in this folder, and a static site has none.
+    ['static', 'rootDir', 'output'].some((key) => nitroKeys.has(key)) ||
     // Nitro reads `cloudflare_module`, the spelling of its own docs, as the same preset.
     (nitroKeys.has('preset') && preset !== 'cloudflare-module' && preset !== 'cloudflare_module') ||
     (modules && modules.type !== 'ArrayExpression') ||
@@ -166,5 +191,9 @@ export function patchNuxtConfig(filePath: string, code: string): string | undefi
   if (addedKeys.length > 0) {
     prepend(ms, code, config, addedKeys);
   }
-  return ms.toString();
+  const alias = keys.get('alias');
+  return {
+    code: ms.toString(),
+    schemaAlias: alias !== undefined && entries(alias)?.has('@schema') !== false,
+  };
 }

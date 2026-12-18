@@ -1,5 +1,7 @@
 import { expect, it } from 'vite-plus/test';
-import { NUXT_CONFIG, patchNuxtConfig } from '../../src/cli/nuxt-config-patch.ts';
+import { nuxtConfig, patchNuxtConfig } from '../../src/cli/nuxt-config-patch.ts';
+
+const NUXT_CONFIG = nuxtConfig('db/schema');
 
 const PLUGIN = "import { voidPlugin } from 'void'\n";
 const NITRO = `nitro: {
@@ -9,7 +11,7 @@ const NITRO = `nitro: {
   }`;
 
 function patch(code: string): string | undefined {
-  return patchNuxtConfig('nuxt.config.ts', code);
+  return patchNuxtConfig('nuxt.config.ts', code)?.code;
 }
 
 /** A config with these keys, after the statements in `before`. */
@@ -65,10 +67,23 @@ export default defineNuxtConfig({
 `);
 });
 
-it('writes the config of the manual step into an empty one, and leaves that config as it is', () => {
-  expect(patch(config(''))).toBe(NUXT_CONFIG);
+it('writes the setup into an empty config, and leaves the config of the manual step as it is', () => {
+  expect(patch(config(''))).toBe(
+    `${PLUGIN}\nexport default defineNuxtConfig({\n  ${NITRO},\n  vite: { plugins: [voidPlugin()] },\n})\n`,
+  );
   expect(patch(NUXT_CONFIG)).toBe(NUXT_CONFIG);
   expect(patch('export default defineNuxtConfig({});\n')).toContain(PLUGIN.replace('\n', ';\n'));
+});
+
+it.each([
+  ['a config without aliases', config(''), false],
+  ['a comment that names the alias', config('', '// TODO: add @schema\n'), false],
+  ['an alias of another name', config("alias: { '@schema-utils': '/helpers' }"), false],
+  ['the alias', NUXT_CONFIG, true],
+  // Init cannot read these, so it does not tell the app to add one.
+  ['aliases in a variable', config('alias', 'const alias = {}\n'), true],
+])('reads whether the config has the `@schema` alias from %s', (_, code, alias) => {
+  expect(patchNuxtConfig('nuxt.config.ts', code)?.schemaAlias).toBe(alias);
 });
 
 it('indents the Nitro options as the config indents its keys', () => {
@@ -86,8 +101,8 @@ it.each([
     'nitro: { modules: [], cloudflare: { dev: {} } }, vite: { plugins: [] }',
   ],
   [
-    'a module list and a compatibility date',
-    "nitro: { modules: ['a'] }, compatibilityDate: 'latest'",
+    'a module list, and dates that turn the bindings on',
+    "nitro: { modules: ['a'], compatibilityDate: '2025-07-15' }, compatibilityDate: 'latest'",
   ],
 ])('completes %s into a config that needs no further edit', (_, keys) => {
   const patched = patch(config(keys)) ?? '';
@@ -120,12 +135,22 @@ it.each([
   ['a spread', config('...shared', 'const shared = {}\n')],
   ['an override for one environment', config("$production: { nitro: { preset: 'node-server' } }")],
   ['a root of its own', config("rootDir: './site'")],
+  ['a workspace root of its own', config("workspaceDir: '../workspace'")],
+  ['a layer', config("extends: ['./base']")],
+  ['a layer under its older name', config("theme: './base'")],
+  ['another server builder', config("server: { builder: '@nuxt/nitro-v3-server' }")],
+  ['another bundler than Vite', config("builder: 'webpack'")],
+  ['an internal option', config('_nitroMajor: 3')],
   ['a root for Vite', config("vite: { root: 'site' }")],
   ['an older compatibility date', config("compatibilityDate: '2025-07-14'")],
   [
     'a compatibility date for each provider',
     config("compatibilityDate: { default: '2026-01-01' }"),
   ],
+  ['an older compatibility date for Nitro', config("nitro: { compatibilityDate: '2025-07-14' }")],
+  ['a static site', config('nitro: { static: true }')],
+  ['a root for Nitro', config("nitro: { rootDir: './backend' }")],
+  ['another output folder', config("nitro: { output: { dir: './dist' } }")],
   ['Nitro options in a variable', config('nitro', 'const nitro = {}\n')],
   ['Cloudflare options in a variable', config('nitro: { cloudflare }', 'const cloudflare = {}\n')],
   ['dev options in a variable', config('nitro: { cloudflare: { dev } }', 'const dev = {}\n')],

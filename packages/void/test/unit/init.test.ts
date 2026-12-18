@@ -34,7 +34,7 @@ import {
   resolveProjectInstall,
   runInitCommand,
 } from '../../src/cli/init.ts';
-import { NUXT_BINDINGS_DATE, NUXT_CONFIG } from '../../src/cli/nuxt-config-patch.ts';
+import { NUXT_BINDINGS_DATE, nuxtConfig } from '../../src/cli/nuxt-config-patch.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { readDeploymentPlatform } from '../../src/cli/project.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
@@ -1742,6 +1742,8 @@ export default defineNuxtConfig({
 `;
 /** The oldest Nuxt that init sets up. */
 const SUPPORTED_NUXT = '4.0.0';
+/** The config of the manual Nuxt step, for an app with its schema in the default place. */
+const NUXT_CONFIG = nuxtConfig('db/schema');
 
 /** A framework with the oldest release that init sets up, and the config file of a new app. */
 type AppFramework = { name: string; version: string; file: string; config: string };
@@ -1765,6 +1767,8 @@ type FrameworkApp = {
   range?: string;
   devDependencies?: Record<string, string>;
   build?: string;
+  /** The scripts next to `build`. */
+  scripts?: Record<string, string>;
   /** The content of the config file, or an empty string for an app without one. */
   config?: string;
 };
@@ -1777,7 +1781,7 @@ async function writeFrameworkApp(
   const manifest = {
     name: `${framework.name}-app`,
     private: true,
-    scripts: { build: app.build ?? `${framework.name} build` },
+    scripts: { build: app.build ?? `${framework.name} build`, ...app.scripts },
     dependencies: { [framework.name]: app.range ?? `^${framework.version}` },
     devDependencies: app.devDependencies,
   };
@@ -3664,8 +3668,17 @@ jobs:
   it('sets up the config of a Nuxt app, with Wrangler for the bindings of nuxt dev', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      // An option or a second command in a script is no other root or preset.
-      await writeFrameworkApp(root, NUXT, { build: 'nuxt prepare && nuxt build --dotenv .env' });
+      // The value of an option or a second command in a script is no other root or target, and
+      // a script next to `build` may write a static site.
+      await writeFrameworkApp(root, NUXT, {
+        build:
+          'nuxt prepare && nuxt build --dotenv .env --envName staging ' +
+          '--host 0.0.0.0 -h localhost --logLevel silent --port 3000 -p 3001',
+        scripts: { generate: 'nuxt generate', static: 'nuxt build --prerender' },
+      });
+      // A file in `layers` is no layer.
+      await mkdir(join(root, 'layers'));
+      await writeFile(join(root, 'layers', 'README.md'), '');
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
@@ -3679,6 +3692,72 @@ jobs:
         JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
       ).toEqual({ void: expect.any(String), wrangler: `^${wrangler.version}` });
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Nuxt config step');
+      // An app without a schema needs no alias for it.
+      expect(summaryMessages('→')).not.toContainEqual(expect.stringContaining('@schema'));
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each<[string, FrameworkApp, boolean]>([
+    ['names the `@schema` alias for a Nuxt app that has a schema', {}, true],
+    [
+      'names the `@schema` alias for a Nuxt app that has an alias of another name',
+      {
+        config: STANDARD_NUXT_CONFIG.replace(
+          'devtools: { enabled: true }',
+          "alias: { '@schema-utils': '/helpers' }",
+        ),
+      },
+      true,
+    ],
+    ['names no alias for a Nuxt app that has it', { config: NUXT_CONFIG }, false],
+    // Init cannot tell which config the app loads, so it names none to add the alias to.
+    ['names no alias for a Nuxt app that it does not set up', { build: 'nuxt build site' }, false],
+  ])('%s', async (_, app, named) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      await writeFrameworkApp(root, NUXT, app);
+      await mkdir(join(root, 'db', 'schema'), { recursive: true });
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      // Only type-checking reads the alias, so init leaves it to the app.
+      const steps = summaryMessages('→').filter((step) => String(step).includes('@schema'));
+      expect(steps).toEqual(
+        named ? [expect.stringContaining('alias for db/schema to nuxt.config.ts')] : [],
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [
+      'prints the manual Nuxt step for an app with a layer in its layers folder',
+      'layers/base/x',
+      false,
+    ],
+    ['sets up a Nuxt app with a file of the name layers', 'layers', true],
+  ])('%s', async (_, file, edited) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      await writeFrameworkApp(root, NUXT, {});
+      await mkdir(join(root, file, '..'), { recursive: true });
+      await writeFile(join(root, file), '');
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect((await readFile(join(root, 'nuxt.config.ts'), 'utf8')) !== STANDARD_NUXT_CONFIG).toBe(
+        edited,
+      );
+      expect(mockNote.mock.calls.some(([, title]) => title === 'Manual Nuxt config step')).toBe(
+        !edited,
+      );
     } finally {
       await rm(root, { recursive: true, force: true });
     }
@@ -3688,10 +3767,39 @@ jobs:
     ['its Nuxt is older than the setup works with', { installed: { nuxt: '3.21.0' } }],
     ['package.json asks for a tag of Nuxt', { range: 'latest' }],
     ['it builds with Nitro 3', { devDependencies: { nitro: '^3.0.0' } }],
-    ['a script passes another root to Nuxt', { build: 'nuxt build --cwd site' }],
+    ['a script passes another root to Nuxt', { build: 'nuxt --cwd=site build' }],
     ['a script passes a directory to Nuxt', { build: 'nuxi build playground' }],
-    ['a script passes another preset to Nuxt', { build: 'nuxt build --preset node-server' }],
+    ['a script passes another target to Nuxt', { build: 'nuxt build --target=node-server' }],
+    ['a script passes its alias to Nuxt', { build: 'nuxt build --preset=node-server' }],
     ['a script sets another preset for Nuxt', { build: 'NITRO_PRESET=node-server nuxt build' }],
+    ['a script sets another date for Nuxt', { build: 'COMPATIBILITY_DATE=2024-01-01 nuxt build' }],
+    [
+      'a script runs the CLI by its path',
+      { build: './node_modules/.bin/nuxt build --preset=node-server' },
+    ],
+    ['a script runs a release of the CLI', { build: 'npx nuxi@latest build site' }],
+    [
+      'a script runs the CLI in quotes',
+      { build: '"./node_modules/.bin/nuxt" build "--target=node-server"' },
+    ],
+    [
+      'a script runs the CLI as a module',
+      { build: 'node node_modules/nuxt/bin/nuxt.mjs build site' },
+    ],
+    ['a script sets another preset for the server', { build: 'SERVER_PRESET=bun nuxt build' }],
+    ['a script adds a layer', { build: 'nuxt build --extends=./base' }],
+    ['a script adds a layer by the short option', { build: 'nuxt build -ebase' }],
+    ['its build script prerenders every page', { build: 'nuxt build --prerender' }],
+    ['its build script generates a static site', { build: 'nuxt generate' }],
+    ['a directory follows the value of an option', { build: 'nuxt build --logLevel silent site' }],
+    ['a directory follows an option without a value', { build: 'nuxi build --prerender site' }],
+    [
+      'its Wrangler is older than the setup works with',
+      {
+        installed: { nuxt: SUPPORTED_NUXT, wrangler: '2.9.0' },
+        devDependencies: { wrangler: '2.9.0' },
+      },
+    ],
     ['it has no config file', { config: '' }],
     [
       'its compatibility date leaves nuxt dev without the bindings',
@@ -3735,6 +3843,51 @@ jobs:
       );
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    ['prints the manual Nuxt step when a folder above the app depends on Nitro 3', {}, {}, false],
+    [
+      'prints the manual Nuxt step too when a folder between them depends on Nitro 2',
+      {},
+      { nitropack: '^2.14.0' },
+      false,
+    ],
+    [
+      'sets up a Nuxt app that depends on Nitro 2 itself under such a folder',
+      { nitropack: '^2.14.0' },
+      {},
+      true,
+    ],
+  ])('%s', async (_, devDependencies, between, edited) => {
+    const workspace = await mkdtemp(join(tmpdir(), 'void-init-'));
+    const root = join(workspace, 'packages', 'app');
+    try {
+      // Nuxt takes the Nitro of a workspace root when the app names none.
+      await mkdir(root, { recursive: true });
+      await writeFile(
+        join(workspace, 'package.json'),
+        JSON.stringify({ private: true, devDependencies: { nitro: '^3.0.0' } }),
+      );
+      await writeFile(
+        join(workspace, 'packages', 'package.json'),
+        JSON.stringify({ private: true, devDependencies: between }),
+      );
+      await writeFrameworkApp(root, NUXT, { devDependencies });
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect((await readFile(join(root, 'nuxt.config.ts'), 'utf8')) !== STANDARD_NUXT_CONFIG).toBe(
+        edited,
+      );
+      expect(mockNote.mock.calls.some(([, title]) => title === 'Manual Nuxt config step')).toBe(
+        !edited,
+      );
+    } finally {
+      await rm(workspace, { recursive: true, force: true });
     }
   });
 
@@ -3797,9 +3950,9 @@ jobs:
           ([, title]) => title === 'Manual Nuxt config step',
         );
         for (const line of [
-          'install `wrangler` as a dev dependency',
+          `install \`wrangler@${wrangler.version.split('.')[0]}\` as a dev dependency`,
           `unset or at ${NUXT_BINDINGS_DATE} or later`,
-          "preset: 'cloudflare-module',",
+          "'@schema': resolve(import.meta.dirname, 'db/schema'),",
         ]) {
           expect(nuxtNote?.[0]).toContain(line);
         }
