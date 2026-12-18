@@ -55,6 +55,7 @@ export { deliverInProcessAppCall } from '../app-call/entry.ts';
 // `void dev` the check of calls from other dev servers.
 export { admitAppCall } from '../app-call/admit.ts';
 export { enterDevAppCall } from '../app-call/dev-entry.ts';
+export { appCallRouteGate, grantAppCalls } from '../app-call/route-gate.ts';
 import type { DevAppCallEntry } from '../app-call/entry.ts';
 import { readAppCallScope, recordAppCallScope } from '../app-call/state.ts';
 export { createErrorRenderer } from './errors.ts';

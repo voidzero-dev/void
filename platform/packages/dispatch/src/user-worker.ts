@@ -51,3 +51,20 @@ export function getWorker(env: Env, routing: Pick<RoutingEntry, 'workerName' | '
   }
   return env.DISPATCH.get(routing.workerName);
 }
+
+/**
+ * The paths a project Worker reserves for Void, which no outside request may reach: `/__void/*`,
+ * and `/__scheduled` and `/__queue`, where older SDK versions registered their triggers. Other
+ * `__` prefixes (`/__nuxt_content`, `/__og-image__`) are app and framework paths. `path` must be
+ * decoded as the Worker's router decodes it (Hono's `getPath`), where `/%5F%5Fvoid/queue` is
+ * `/__void/queue`.
+ */
+export function isReservedWorkerPath(path: string): boolean {
+  return (
+    path === '/__void' ||
+    path.startsWith('/__void/') ||
+    // TODO: remove once all deployed workers use /__void/* paths. See #88
+    path === '/__scheduled' ||
+    path === '/__queue'
+  );
+}

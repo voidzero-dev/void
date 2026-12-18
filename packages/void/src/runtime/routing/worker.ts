@@ -305,6 +305,13 @@ export function createWorkerFetch(
         async () => {
           recordRuntimeCredentials(credentials);
           recordAppCallScope(appCall);
+          const userEnv = options.filterBindings(env);
+          const render = async (req: Request): Promise<Response> =>
+            options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
+          // An app call reaches only the routed app, whose route gate decides (record 0105).
+          if (appCall.incoming) {
+            return render(request);
+          }
           if (options.emailReceipt && url.pathname === '/__void/email/receipt/v1') {
             return options.emailReceipt(request, env, ctx);
           }
@@ -343,8 +350,6 @@ export function createWorkerFetch(
               return redirect;
             }
           }
-          const render = async (req: Request): Promise<Response> =>
-            options.assets(req, env, await options.app.fetch(req, userEnv, ctx));
           if (
             options.isr &&
             env.ISR_CACHE &&

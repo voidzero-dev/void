@@ -343,6 +343,17 @@ async function rawCall(app: string, path: string, headers: Record<string, string
   return (await response.json()) as RawAnswer;
 }
 
+/** `rawCall` at the whole `url`, kept as the caller wrote it: `new URL(path, base)` would rewrite it. */
+async function rawCallUrl(url: string, headers: Record<string, string> = {}) {
+  const dashboard = await platform.getWorker('dashboard');
+  const response = await dashboard.fetch(
+    `https://dashboard.void.app/raw?app=inbox&url=${encodeURIComponent(url)}`,
+    { headers: { 'x-raw-headers': JSON.stringify(headers) } },
+  );
+  expect(response.status).toBe(200);
+  return (await response.json()) as RawAnswer;
+}
+
 async function visitsOf(slug: string): Promise<Array<InboxVisit>> {
   const worker = await platform.getWorker(slug);
   return (await (
@@ -500,6 +511,52 @@ async function expectRefusedBeforeInbox(response: Response, code: string): Promi
   expect(await visitsOf('inbox')).toEqual([]);
 }
 
+/**
+ * A call as dispatch delivers it, straight to the inbox's Worker: the caller headers dispatch sets,
+ * which the Worker trusts because only dispatch can reach it. Dispatch's own route check never
+ * runs, so the inbox's runtime decides alone.
+ */
+async function deliverToInbox(path: string, init: Record<string, unknown> = {}): Promise<Response> {
+  const inbox = await platform.getWorker('inbox');
+  return await inbox.fetch(`https://inbox.void.app${path}`, {
+    ...init,
+    headers: {
+      [VoidHeader.CallerTarget.name]: PROJECT_IDS.inbox,
+      [VoidHeader.CallerApp.name]: 'dashboard',
+      [VoidHeader.CallerDepth.name]: '1',
+    },
+  });
+}
+
+describe('the callee refuses an app call the route that runs it does not grant', () => {
+  it('runs a route file whose allowApps names the caller (the baseline)', async () => {
+    const response = await deliverToInbox('/api/items/7');
+    expect(await response.json()).toMatchObject({ caller: { app: 'dashboard' } });
+  });
+
+  it.each([
+    ['a static route without allowApps beside a granted dynamic one', '/api/items/secret'],
+    ['a route file without allowApps', '/api/private'],
+    ['a route whose allowApps names another caller', '/api/other-only'],
+    ['files/[...].ts at /files, beside a granted root catch-all', '/files'],
+    ['Better Auth', '/api/auth/get-session'],
+    ['a Void endpoint', '/__void/ready'],
+  ])('refuses %s before it runs', async (_, path) => {
+    const response = await deliverToInbox(path);
+    expect(response.status).toBe(403);
+    expect(response.headers.get(VoidHeader.AppError.name)).toBeNull();
+    await response.body?.cancel();
+    expect(await visitsOf('inbox')).toEqual([]);
+  });
+
+  it('refuses a method the granted route file does not answer', async () => {
+    // The root catch-all answers GET only, so a POST that it would match runs nothing granted.
+    const response = await deliverToInbox('/elsewhere', { method: 'POST', body: '{}' });
+    expect(response.status).toBe(403);
+    await response.body?.cancel();
+  });
+});
+
 describe('a call dispatch refuses before the callee runs', () => {
   it('delivers a listed caller on a listed route (the baseline)', async () => {
     const response = await callFromDashboard('inbox', '/api/whoami', ALICE);
@@ -556,6 +613,45 @@ describe('a call dispatch refuses before the callee runs', () => {
       'refused',
     );
   });
+
+  // Dispatch matched the caller's path, `//h/...`, where the root catch-all grants the call, then
+  // delivered `new URL(pathname, base)`, which reads `//h` as a host and drops it, so the callee
+  // ran a route the match never saw. Now the callee gets the path dispatch matched.
+  it.each([
+    ['https://x//h/api/items/secret', '/api/items/secret'],
+    [String.raw`https://x/\h/api/items/secret`, '/api/items/secret'],
+    ['https://x//h/api/auth/get-session', 'Better Auth'],
+    [String.raw`https://x/\h/api/auth/get-session`, 'Better Auth'],
+  ])('delivers %s as matched, never as %s', async (url) => {
+    const answer = await rawCallUrl(url);
+    expect(answer.status, answer.body).toBe(200);
+    expect(JSON.parse(answer.body)).toMatchObject({
+      route: 'catch-all',
+      path: new URL(url).pathname,
+      caller: { app: 'dashboard' },
+    });
+  });
+
+  it('refuses /files, which the router runs as files/[...].ts, not the granted root catch-all', async () => {
+    // The baseline: the root catch-all takes the call.
+    const granted = await callFromDashboard('inbox', '/elsewhere', ALICE);
+    expect(await granted.json()).toMatchObject({ route: 'catch-all', path: '/elsewhere' });
+    const inbox = await platform.getWorker('inbox');
+    await inbox.fetch('https://inbox.void.app/visits', { method: 'DELETE' });
+    // Dispatch's model takes /files for the catch-all; the inbox's own router runs files/[...].ts,
+    // so its route gate refuses with its own 403, which callApp() returns as the inbox's answer.
+    const response = await callFromDashboard('inbox', '/files', ALICE);
+    expect(response.status).toBe(403);
+    expect(await response.text()).toBe('Forbidden');
+    expect(await visitsOf('inbox')).toEqual([]);
+  });
+
+  it.each(['/__void/ready', '/__void/email/receipt/v1', '/__scheduled', '/__queue'])(
+    'refuses %s, as public dispatch does, under a granted root catch-all',
+    async (path) => {
+      await expectRefusedBeforeInbox(await callFromDashboard('inbox', path, ALICE), 'refused');
+    },
+  );
 
   it('refuses a caller whose owner is suspended', async () => {
     await routing.put(`project-suspended:${PROJECT_IDS.dashboard}`, '1');

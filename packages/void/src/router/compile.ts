@@ -19,6 +19,7 @@ import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
 import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
+import { grantedAppCalls } from './app-callers.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
 
@@ -126,12 +127,12 @@ export type CompileOptions = {
    */
   devAccessEmail?: string;
   /**
-   * `callers` and the routes in router order with the names each grants (`appCallGate`), which
-   * the dev server and the native `VoidAppCall` entrypoint check calls against. Unset without
-   * `callers`, and on a managed build, where dispatch checks calls. Exported as
-   * `__voidAppCallGate`.
+   * The projects allowed to call this app, by their `callers` name (`appCallers`). Mounts the
+   * route gate, which refuses an app call unless the route file that answers it grants the caller.
+   * Exported as `__voidAppCallers`, which the dev server and the native `VoidAppCall` entrypoint
+   * check the calling project against. Unset without `callers`.
    */
-  appCallGate?: AppCallGate;
+  appCallers?: AppCallGate['callers'];
   /** The other apps' dev servers that `callApp()` reaches. Only emitted when `dev` is true. */
   devAppCalls?: DevAppCallTargets;
   /** Auth configuration (null = disabled) */
@@ -302,7 +303,7 @@ export function compileRouteTable(
       `import { withNodeRequest as __withNodeRequest, serveNodeRequest as __serveNodeRequest } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
       `const withRuntimeEnv = (_env, fn) => __withNodeRequest(fn);`,
       // The built Node server and the Node dev server both enter through here.
-      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.dev === true && options.appCallGate ? ', __voidDevAppCall' : ''}); }`,
+      `export function __voidServeNode(request, env) { return __serveNodeRequest(app, request, env, __voidDevAuth${options.dev === true && options.appCallers ? ', __voidDevAppCall' : ''}); }`,
     );
   } else {
     lines.push(`import { withRuntimeEnv } from ${JSON.stringify(options.runtimeEnvPath)};`);
@@ -317,14 +318,17 @@ export function compileRouteTable(
       `globalThis[Symbol.for("void.devAppCalls.v1")] = ${JSON.stringify(options.devAppCalls)};`,
     );
   }
-  if (options.appCallGate) {
-    lines.push(`export const __voidAppCallGate = ${JSON.stringify(options.appCallGate)};`);
+  if (options.appCallers) {
+    lines.push(
+      `export const __voidAppCallers = ${JSON.stringify(options.appCallers)};`,
+      `import { appCallRouteGate as __appCallRouteGate, grantAppCalls as __grantAppCalls } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
+    );
   }
   // The dev server's check of calls from other dev servers. A production build never emits it.
-  if (options.dev === true && options.appCallGate) {
+  if (options.dev === true && options.appCallers) {
     lines.push(
       `import { enterDevAppCall as __enterDevAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};`,
-      'export const __voidDevAppCall = (request) => __enterDevAppCall(request, __voidAppCallGate);',
+      'export const __voidDevAppCall = (request) => __enterDevAppCall(request, __voidAppCallers);',
     );
   }
 
@@ -424,6 +428,10 @@ export function compileRouteTable(
     'app.use(__routingRuntime.requestMiddleware);',
     '',
   );
+  // First, so it refuses an app call before CSP, routing rules, Better Auth or app middleware runs.
+  if (options.appCallers) {
+    lines.push('app.use(__appCallRouteGate);', '');
+  }
   // Before routing rules, auth and app middleware: they read and replace `c.get('csp')`,
   // and the report endpoint must answer signed-out pages too.
   if (options.csp) {
@@ -552,10 +560,12 @@ export function compileRouteTable(
       );
     }
 
+    const apps = options.appCallers ? grantedAppCalls(options.appCallers, route) : [];
     const handler = (method: string) => {
       const unguarded = `__createHttpRouteHandler(${loaderName}, ${JSON.stringify(method)})`;
       const guarded = wrapWithDirectoryMiddleware(route.filePath, unguarded);
-      return guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
+      const marked = guarded === unguarded ? unguarded : `__markRouteHandler(${guarded})`;
+      return apps.length > 0 ? `__grantAppCalls(${marked}, ${JSON.stringify(apps)})` : marked;
     };
     if (route.methods.length === 0) {
       // No recognized HTTP exports — register as all()
@@ -1437,7 +1447,8 @@ export interface WorkerEntryOptions {
    */
   dev?: boolean;
   /**
-   * Whether the route module exports `__voidAppCallGate` (`CompileOptions.appCallGate`). The dev
+   * Whether this entry delivers calls from other apps itself, with `__voidAppCallers` from the route
+   * module (`CompileOptions.appCallers`). The dev
    * entry passes the route module's `__voidDevAppCall` to the runtime to check calls from other dev
    * servers; a built entry exports the `VoidAppCall` entrypoint that other Workers'
    * `__VOID_APP_*` service bindings reach. Without it, neither check is in the Worker.
@@ -1744,7 +1755,7 @@ ${envValidateCall}${remoteEnvSwap}  const userEnv = __filterInternalBindings(env
       ? `import { admitAppCall as __admitAppCall, deliverInProcessAppCall as __deliverInProcessAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 export class VoidAppCall extends WorkerEntrypoint {
   async fetch(request) {
-    const call = __admitAppCall(__voidAppCallGate, this.ctx.props?.caller, request, "");
+    const call = __admitAppCall(__voidAppCallers, this.ctx.props.caller, request, "");
     return call instanceof Response ? call : __voidFetch(__deliverInProcessAppCall(request, call), this.env, this.ctx);
   }
 }
@@ -1799,7 +1810,7 @@ ${envValidateCall}${remoteEnvSwap}${isrDeploymentStamp}  const userEnv = __filte
 
 `
     : '';
-  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? (dev ? ', __voidDevAppCall' : ', __voidAppCallGate') : ''}${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
+  return `${sandboxImport}${entryImport}${liveRuntimeImport}import app, { scheduled, __voidCollectPrerenderPaths, __voidRenderStaticNotFound, __voidHandleInternalRoute, __voidDevAuth, __withRawEnv${acceptsAppCalls ? (dev ? ', __voidDevAppCall' : ', __voidAppCallers') : ''}${queueImport}${emailImport}${routeClasses.length > 0 ? `, ${routeClasses.join(', ')}` : ''}${liveRouteImport} } from 'virtual:void-routes';
 ${workflowEntryImport}${runtimeEnvImport}${emailProxyImport}${envSchemaImport}${remoteImport}${isrImport}${filterBindingsHelper}${assetHelper}
 ${fetchDeclaration}
 ${scheduledHandler}

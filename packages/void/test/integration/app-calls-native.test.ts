@@ -103,7 +103,7 @@ export default defineAuth(({ defaults, env }) => ({
     'routes/api/items/drafts.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ drafts: true }));
 `,
-    // Takes calls on POST only; a GET here would go to a page, which never takes calls.
+    // Takes calls on POST only; the router sends a GET on to the root catch-all.
     'routes/api/submit.ts': `import { defineHandler } from 'void';
 export const allowApps = ['dashboard'];
 export const POST = defineHandler((c) => c.json({ submitted: true }));
@@ -127,6 +127,12 @@ export const POST = defineHandler(async (c) => {
   }
 });
 `,
+    // A granted root catch-all, beside a catch-all without allowApps that Hono also runs for /docs.
+    'routes/[...path].ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => c.json({ catchAll: c.req.path }));
+`,
+    'routes/docs/[...].ts': report,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
 `,
@@ -163,10 +169,18 @@ async function reportFrom(response: Response, app: TestApp): Promise<Report> {
   return JSON.parse(text) as Report;
 }
 
+/** The entrypoint's refusal of who is calling: a caller `callers` doesn't list, depth, an upgrade. */
 async function expectRefused(response: Response): Promise<void> {
   expect(response.status).toBe(403);
   expect(response.headers.get(VoidHeader.AppError.name)).toBe('refused');
   await response.body?.cancel();
+}
+
+/** The route gate's refusal: the callee's own plain 403, before the route runs. */
+async function expectRouteRefused(response: Response): Promise<void> {
+  expect(response.status).toBe(403);
+  expect(response.headers.get(VoidHeader.AppError.name)).toBeNull();
+  expect(await response.text()).toBe('Forbidden');
 }
 
 /** The user table's columns, whatever casing the auth schema uses. */
@@ -281,11 +295,11 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
   });
 
   it('refuses a route file without allowApps', async () => {
-    await expectRefused(await app.fetch('/api/private', { caller: dashboard(KNOWN) }));
+    await expectRouteRefused(await app.fetch('/api/private', { caller: dashboard(KNOWN) }));
   });
 
   it("refuses a route whose allowApps doesn't name the caller", async () => {
-    await expectRefused(await app.fetch('/api/feeds-only', { caller: dashboard(KNOWN) }));
+    await expectRouteRefused(await app.fetch('/api/feeds-only', { caller: dashboard(KNOWN) }));
     const feeds = await app.fetch('/api/feeds-only', { caller: { app: 'feeds' } });
     expect((await reportFrom(feeds, app)).caller).toEqual({ app: 'feeds' });
   });
@@ -303,8 +317,8 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       }),
     );
     expect(answers).toEqual([
-      { path: '/api/items/secret', status: 403, body: '{"error":"refused"}' },
-      { path: '/api/files/admin', status: 403, body: '{"error":"refused"}' },
+      { path: '/api/items/secret', status: 403, body: 'Forbidden' },
+      { path: '/api/files/admin', status: 403, body: 'Forbidden' },
     ]);
   });
 
@@ -315,15 +329,33 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       caller: dashboard(KNOWN),
     });
     expect((await reportFrom(post, app)).caller).toEqual({ app: 'dashboard' });
-    await expectRefused(await app.fetch('/api/items/drafts', { caller: dashboard(KNOWN) }));
+    await expectRouteRefused(await app.fetch('/api/items/drafts', { caller: dashboard(KNOWN) }));
     const submit = await app.fetch('/api/submit', { method: 'POST', caller: dashboard(KNOWN) });
     expect(await submit.json()).toEqual({ submitted: true });
-    await expectRefused(await app.fetch('/api/submit', { caller: dashboard(KNOWN) }));
+    // submit.ts answers POST only, so the router runs a GET on the root catch-all.
+    const get = await app.fetch('/api/submit', { caller: dashboard(KNOWN) });
+    expect(await get.json()).toEqual({ catchAll: '/api/submit' });
   });
 
   it('refuses the Better Auth routes, even under a route file whose allowApps names the caller', async () => {
-    await expectRefused(await app.fetch('/api/auth/get-session', { caller: dashboard(KNOWN) }));
-    await expectRefused(await app.fetch('/api/auth', { caller: dashboard(KNOWN) }));
+    await expectRouteRefused(
+      await app.fetch('/api/auth/get-session', { caller: dashboard(KNOWN) }),
+    );
+    await expectRouteRefused(await app.fetch('/api/auth', { caller: dashboard(KNOWN) }));
+  });
+
+  it('refuses what the router runs instead of a granted root catch-all', async () => {
+    const granted = await app.fetch('/elsewhere', { caller: dashboard(KNOWN) });
+    expect(await granted.json()).toEqual({ catchAll: '/elsewhere' });
+    // docs/[...].ts answers /docs as well as /docs/a.
+    await expectRouteRefused(await app.fetch('/docs', { caller: dashboard(KNOWN) }));
+    await expectRouteRefused(await app.fetch('/docs/a', { caller: dashboard(KNOWN) }));
+    // Void answers its own endpoints ahead of the catch-all.
+    await expectRouteRefused(await app.fetch('/__void/ready', { caller: dashboard(KNOWN) }));
+    // The catch-all answers GET only.
+    await expectRouteRefused(
+      await app.fetch('/elsewhere', { method: 'POST', body: '{}', caller: dashboard(KNOWN) }),
+    );
   });
 
   it('skips routing rules on an app call, as dispatch does on a platform', async () => {
@@ -337,7 +369,7 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
 
   it('refuses a route that names a caller removed from callers', async () => {
     await expectRefused(await app.fetch('/api/retired', { caller: { app: 'retired' } }));
-    await expectRefused(await app.fetch('/api/retired', { caller: dashboard() }));
+    await expectRouteRefused(await app.fetch('/api/retired', { caller: dashboard() }));
   });
 
   it('refuses a WebSocket upgrade', async () => {
