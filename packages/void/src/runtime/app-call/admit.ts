@@ -41,9 +41,9 @@ export function admitAppCall(
 
 /**
  * The native `VoidAppCall` entrypoint: admits a call from the Worker named `caller`, hands it to
- * `fetch` (the Worker's own) without the headers that name a client, and answers without the
- * callee's `Set-Cookie`, since the caller never holds a session with this app. Dispatch does the
- * same on a platform.
+ * `fetch` (the Worker's own) without the headers that name a client or the `cf` the calling Worker
+ * set, and answers without the callee's `Set-Cookie`, since the caller never holds a session with
+ * this app. Dispatch does the same on a platform.
  */
 export async function serveAppCall(
   callers: AppCallGate['callers'],
@@ -57,7 +57,14 @@ export async function serveAppCall(
   }
   const headers = new Headers(request.headers);
   stripAppCallClientHeaders(headers);
-  const response = await fetch(deliverInProcessAppCall(new Request(request, { headers }), call));
+  // A new Request from the URL, not from `request`, which would copy its `cf`.
+  const bare = new Request(request.url, {
+    method: request.method,
+    headers,
+    body: request.body,
+    signal: request.signal,
+  });
+  const response = await fetch(deliverInProcessAppCall(bare, call));
   const answer = new Response(response.body, response);
   answer.headers.delete('Set-Cookie');
   return answer;
