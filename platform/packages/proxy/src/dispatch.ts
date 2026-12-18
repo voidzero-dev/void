@@ -5,7 +5,7 @@ import {
   PROXY_INTERNAL_AUTH_HEADER,
 } from '@voidcloud/api/proxy-token';
 import { proxyKeyring } from './keyring.ts';
-import type { Env } from './types.ts';
+import type { Env, ProxyApiBindings } from './types.ts';
 
 type WorkerResolution = Readonly<{
   workerName: string;
@@ -28,7 +28,7 @@ type DispatchOptions = Readonly<{
  * while rollback changes the active deployment and therefore the worker name.
  */
 async function resolveWorker(
-  env: Pick<Env, 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings,
   projectId: string,
 ): Promise<WorkerResolution | null> {
   const keyring = proxyKeyring(env);

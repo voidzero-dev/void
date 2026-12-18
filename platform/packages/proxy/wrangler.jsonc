@@ -56,7 +56,7 @@
   // __VOID_EMAIL_DOMAIN binding. Never defaulted in code.
   "vars": { "EMAIL_SENDER_DOMAIN": "mail.void.cloud" },
   // Encrypted Worker secrets: PLATFORM_PROXY_KEY, EMAIL_SIGNING_SECRET, CF_ACCOUNT_ID, CF_API_TOKEN.
-  // PLATFORM_PROXY_KEY is ProxyKeyring.serialize(root): the proxy never holds the root key.
+  // Existing hosted proxies can still derive PLATFORM_PROXY_KEY from their JWT_SECRET binding.
   "observability": {
     "logs": {
       "enabled": true,
@@ -67,7 +67,7 @@
   "env": {
     "production": {
       "name": "void-proxy",
-      "secrets": { "required": ["EMAIL_SIGNING_SECRET", "PLATFORM_PROXY_KEY"] },
+      "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "ai": { "binding": "AI" },
       "browser": { "binding": "BROWSER" },
       // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
@@ -110,7 +110,7 @@
     },
     "staging": {
       "name": "void-proxy-staging",
-      "secrets": { "required": ["EMAIL_SIGNING_SECRET", "PLATFORM_PROXY_KEY"] },
+      "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
       "ai": { "binding": "AI" },
       "browser": { "binding": "BROWSER" },
       // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per

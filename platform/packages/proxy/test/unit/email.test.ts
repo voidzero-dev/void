@@ -318,7 +318,7 @@ describe('proxy wrangler config', () => {
       expect(gateway.services).toContainEqual({ binding: 'API', service: scope.name });
       if (name !== 'top level') {
         expect(scope.secrets).toEqual({ required: ['EMAIL_SIGNING_SECRET'] });
-        expect(proxy.secrets).toEqual({ required: ['EMAIL_SIGNING_SECRET', 'PLATFORM_PROXY_KEY'] });
+        expect(proxy.secrets).toEqual({ required: ['EMAIL_SIGNING_SECRET'] });
         expect(gateway.secrets).toEqual({ required: ['EMAIL_SIGNING_SECRET'] });
       }
     }

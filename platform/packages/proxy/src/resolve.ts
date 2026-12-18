@@ -3,7 +3,7 @@ import type { FLAGS_BINDING } from '@void/deploy-core';
 import { isolateCache } from '@void/deploy-core/async';
 import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '@voidcloud/api/proxy-token';
 import { proxyKeyring } from './keyring.ts';
-import type { Env } from './types.ts';
+import type { ProxyApiBindings } from './types.ts';
 
 // Resource mappings are stable (they only change on deploy), so each isolate
 // keeps the ones it has resolved. A binding the project lacks now may exist
@@ -25,19 +25,19 @@ export function clearResolveCache() {
  * subsequent calls return instantly.
  */
 export function resolveResource(
-  env: Pick<Env, 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings,
   projectId: string,
   type: 'd1' | 'kv' | 'r2',
   bindingName: string,
 ): Promise<string>;
 export function resolveResource(
-  env: Pick<Env, 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings,
   projectId: string,
   type: 'flagship',
   bindingName: typeof FLAGS_BINDING,
 ): Promise<string | null>;
 export async function resolveResource(
-  env: Pick<Env, 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings,
   projectId: string,
   type: 'd1' | 'kv' | 'r2' | 'flagship',
   bindingName: string,
@@ -47,7 +47,7 @@ export async function resolveResource(
 }
 
 async function fetchResourceId(
-  env: Pick<Env, 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings,
   projectId: string,
   type: 'd1' | 'kv' | 'r2' | 'flagship',
   bindingName: string,

@@ -8,7 +8,7 @@ import {
   signProxyAuthorization,
 } from '@voidcloud/api/proxy-token';
 import { proxyKeyring } from './keyring.ts';
-import type { Env } from './types.ts';
+import type { ProxyApiBindings } from './types.ts';
 
 /** The API's answer, or the refusal to relay to the caller as `{ error, message }`. */
 export type ProxyAuthorization =
@@ -24,11 +24,11 @@ const UNAVAILABLE: ProxyAuthorization = {
 
 /**
  * Asks the API's one authorization route about a bearer or a generation-0
- * tenant token. The proxy holds no root key, so it cannot check either itself.
+ * tenant token. The API checks the corresponding session or project state.
  * A failed call fails closed as 503.
  */
 export async function authorizeProxyRequest(
-  env: Pick<Env, 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings,
   request: ProxyAuthorizationRequest,
 ): Promise<ProxyAuthorization> {
   const body = JSON.stringify(request);

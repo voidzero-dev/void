@@ -26,7 +26,7 @@ vp run check:platform
 vp test run
 ```
 
-The normal Void Cloud deployment script updates the proxy, email gateway and tail Workers in parallel. If any fails, it waits for the others to finish and stops before dispatch or migrations. Dispatch depends on tail. After dispatch succeeds, the script applies PostgreSQL migrations, deploys the API and then deploys the dashboard, which uses the API for authentication.
+The normal Void Cloud deployment script updates the email gateway and tail Workers in parallel. If either fails, it waits for both to finish and stops before dispatch or migrations. Dispatch depends on tail. After dispatch succeeds, the script applies PostgreSQL migrations and deploys the API, then the proxy, then the dashboard. The proxy needs the API’s `/internal/authorize-proxy` route to check sessions and project credentials.
 
 The email gateway must already be able to relay requests from pages the new API serves, such as the email confirmation form. The first email rollout uses the separate order in [Configure the shared mail zone](#configure-the-shared-mail-zone). The API hosts the build scheduler and build-container Durable Objects.
 
@@ -211,14 +211,16 @@ Keep these values recoverable through the deployment owner's secret manager:
 
 The project-secret keyring is a JSON object mapping key versions to base64-encoded 32-byte keys. The active version must exist in that object. Preserve older keys while any stored secret still uses them; losing a key makes those secrets unreadable. Database backups alone do not contain the decryption keys.
 
-The proxy never holds `JWT_SECRET`. It holds `PLATFORM_PROXY_KEY`, the proxy keys derived from it, and asks the API to check every bearer. After `vp run build:core`, derive the value from the root with the platform package:
+Existing hosted proxies can upgrade with their current `JWT_SECRET` binding. When `PLATFORM_PROXY_KEY` is absent, the proxy derives its three keys from that binding. If the derived key is present but invalid, or both bindings are missing, the proxy returns HTTP 503.
+
+For new proxies, set only `PLATFORM_PROXY_KEY`. To remove the root key from an existing proxy, derive the value after `vp run build:core`.
 
 ```sh
 cd packages/platform
 JWT_SECRET=<root> node --input-type=module -e "import { ProxyKeyring } from '@void/platform/platform-key'; console.log(await ProxyKeyring.serialize(process.env.JWT_SECRET))"
 ```
 
-Set it on the proxy before deploying a proxy that requires it, and set it again whenever `JWT_SECRET` changes. Changing `JWT_SECRET` is a coordinated operation: existing project tokens and the proxy's keys depend on it. Once the new proxy version is live, delete the proxy's old `JWT_SECRET` binding, because Worker deployments preserve existing secrets. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
+Set `PLATFORM_PROXY_KEY` on the proxy and verify the upgraded proxy before deleting its old `JWT_SECRET` binding. Keep `JWT_SECRET` on the API. If you rotate the root, update the derived proxy key and coordinate the change with project token rotation. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
 
 ### Feature flags
 
