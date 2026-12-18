@@ -119,6 +119,8 @@ Run your existing frontend build first if your Worker imports its output. Void u
 
 For a separate frontend build, point `cloudflare.assets.directory` at its output and give the static assets a binding such as `UI_ASSETS`. Keep that directory separate from the Worker's build output. Build the frontend before running `void deploy`. With a standalone Worker, Void uses the prebuilt directory as Vite's `publicDir`. If you set `publicDir` or Vite builds a client entry, Vite controls the client build. If the built directory is empty, check your build command and `.assetsignore`.
 
+When preparing a Cloudflare Worker deployment with `cf`, Void shows the uncompressed sizes of Worker JavaScript, other modules and static assets separately. The Worker totals exclude source maps. Measure runtime memory separately.
+
 Your Worker handles every request, including the deployment check. Register `GET /__void/ready` behind your usual access checks. For example, in a Hono app, add this route after your authentication middleware and before any catch-all route.
 
 ```ts

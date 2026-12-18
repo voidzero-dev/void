@@ -16,6 +16,7 @@ import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
   getRootConfigPath,
+  getWorkerAssetsDir,
   getWorkerBundleDir,
   getWorkerConfigPath,
   readBuildOutput,
@@ -1811,10 +1812,19 @@ it.each([
           JSON.stringify({
             name: 'site',
             compatibilityDate: config.compatibility_date,
-            manifest: { type: 'partial', mainModule: 'index.js', modules: {} },
+            manifest: {
+              type: 'partial',
+              mainModule: 'index.js',
+              modules: { 'payload.txt': { type: 'text' } },
+            },
           }),
         );
         writeFileSync(join(getWorkerBundleDir(root), 'index.js'), nativeEntry);
+        writeFileSync(join(getWorkerBundleDir(root), 'payload.txt'), 'x'.repeat(4096));
+        mkdirSync(getWorkerAssetsDir(root), { recursive: true });
+        writeFileSync(join(getWorkerAssetsDir(root), 'data.txt'), 'y'.repeat(8192));
+        writeFileSync(join(getWorkerAssetsDir(root), '.assetsignore'), 'skip.txt');
+        writeFileSync(join(getWorkerAssetsDir(root), 'skip.txt'), 'z'.repeat(4096));
       },
       activateVersion: async () => {
         const output = pinSecrets.mock.calls[0][0].output!;
@@ -1846,7 +1856,12 @@ it.each([
         expect(pinSecrets).not.toHaveBeenCalled();
         return;
       }
-      await deploy;
+      const output = await captureDeployOutput(async () => {
+        await deploy;
+      });
+      if (native) {
+        expect(output).toMatch(/Worker JavaScript .*4 KB other modules.*8 KB static assets/);
+      }
       expect(pinSecrets).toHaveBeenCalledOnce();
       expect(pinSecrets.mock.calls[0][0].output?.forwardAssetRedirects).toBe(
         appType === undefined ? true : undefined,
