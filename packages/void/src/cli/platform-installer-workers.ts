@@ -1359,10 +1359,10 @@ export async function uploadPlatformWorkerForReview(
     const configPath = join(directory, 'wrangler.json');
     const writeConfig = (value: Record<string, unknown>) =>
       writeFileSync(configPath, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-    writeConfig(withoutPlatformWorkerTrafficAttachments(wranglerConfig));
-    // Like deployPlatformWorker, leave out the Durable Object migrations that
-    // the active version already ran.
-    const active = await readActivePlatformWorkerSnapshot(
+    const uploadConfig = withoutPlatformWorkerTrafficAttachments(wranglerConfig);
+    writeConfig(uploadConfig);
+    // Checks that the active version is a single version this installation owns.
+    await readActivePlatformWorkerSnapshot(
       configPath,
       accountId,
       workerName,
@@ -1370,12 +1370,12 @@ export async function uploadPlatformWorkerForReview(
       readRunner,
       readTriggerConfigFromObject(wranglerConfig),
     );
-    writeConfig(
-      withoutCompletedPlatformWorkerMigrations(
-        withoutPlatformWorkerTrafficAttachments(wranglerConfig),
-        active.migrationTag,
-      ),
-    );
+    // No Durable Object migrations: the ones the active version ran need none,
+    // and Cloudflare refuses a version upload that creates a class. This
+    // version is never deployed, so the active version keeps its migration tag
+    // and the deploy that follows still creates the new class.
+    const { migrations: _, ...withoutMigrations } = uploadConfig;
+    writeConfig(withoutMigrations);
     return await options.runner(
       {
         type: 'versions.upload',

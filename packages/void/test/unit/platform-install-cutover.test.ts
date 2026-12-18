@@ -21,6 +21,7 @@ import {
   recordWorkerLiveVersion,
   verifyPlatformWorkerCutoverVersions,
 } from '../../src/cli/platform-installer-cutover.ts';
+import { uploadPlatformWorkerOutsideChanges } from '../../src/cli/platform-installer-outside-changes.ts';
 import type {
   PlatformInstallerDependencies,
   PlatformInstallationSecrets,
@@ -753,6 +754,8 @@ async function runInstall(
     secrets?: PlatformInstallationSecrets;
     verifyHealth?: PlatformInstallerDependencies['verifyHealth'];
     repairMissing?: boolean;
+    /** API Workers changed in the Cloudflare dashboard that the operator agreed to replace. */
+    dashboardChanges?: ReadonlyArray<string>;
   } = {},
 ) {
   const plan = await planInstallation(
@@ -801,6 +804,26 @@ async function runInstall(
         ),
       verifyHealth: options.verifyHealth ?? (async () => {}),
       ...(options.bootstrapEmail ? { bootstrapEmail: options.bootstrapEmail } : {}),
+      ...(options.dashboardChanges
+        ? {
+            // What the CLI passes after the operator agrees to replace the changes.
+            replaceOutsideChanges: options.dashboardChanges,
+            uploadOutsideChanges: (configs: ReadonlyArray<Record<string, unknown>>) =>
+              uploadPlatformWorkerOutsideChanges(configs, {
+                changes: options.dashboardChanges!.map((name) => ({
+                  key: 'api' as const,
+                  name,
+                  source: 'dash' as const,
+                })),
+                client: {
+                  apiBaseUrl: cloud.client.apiBaseUrl,
+                  getWorkerLastDeployedFrom: async () => 'wrangler',
+                  request: cloud.client.request,
+                },
+                operatorApiToken: 'test-token',
+              }),
+          }
+        : {}),
     },
   );
 }
@@ -976,6 +999,36 @@ it('upgrades an installation with security audits to Insights through a maintena
   const repeated = await runInstall(cloud, upgraded.manifest);
   expect(schedulerSteps(repeated.manifest)).toEqual(steps);
   expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
+});
+
+it('upgrades to Insights after a dashboard change, creating the class only in the deploy', async () => {
+  const cloud = await createFakeCloudflare();
+  const { manifest } = await runInstall(cloud, null, { runtime: runtimeBeforeInsights() });
+  const { apiWorker } = manifest.deployment.resources;
+
+  const start = cloud.commands.length;
+  // The review upload runs before traffic pauses, so it cannot create the class;
+  // a refused upload would fail every retry of the upgrade the same way.
+  const upgraded = await runInstall(cloud, manifest, { dashboardChanges: [apiWorker] });
+  expect(upgraded.manifest.status).toBe('installed');
+  const apiUploads = cloud.commands
+    .slice(start)
+    .filter(
+      ({ args, worker }) =>
+        worker === apiWorker && (args.type === 'worker.deploy' || args.type === 'versions.upload'),
+    );
+  expect(apiUploads.map(({ args }) => args.type)).toEqual([
+    'versions.upload',
+    'worker.deploy',
+    'versions.upload',
+    'versions.upload',
+  ]);
+  const review = apiUploads[0].args;
+  expect(review.type === 'versions.upload' && review.interactive).toBe(true);
+  expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
+  for (const className of SCHEDULER_CLASSES) {
+    expect(await binds(cloud, apiWorker, className)).toBe(true);
+  }
 });
 
 it('refuses to resume an interrupted Insights migration with a runtime that lacks the class', async () => {
