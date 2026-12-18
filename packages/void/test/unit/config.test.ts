@@ -212,6 +212,45 @@ describe('readConfig', () => {
     await cleanup();
   });
 
+  it('evaluates the config once while it and its imports are unchanged', async () => {
+    await setup();
+    try {
+      const counter = '__voidConfigTestEvaluations';
+      await writeFile(
+        join(tmpDir, 'void.config.ts'),
+        `import { worker } from './settings';\n(globalThis as any).${counter} = ((globalThis as any).${counter} ?? 0) + 1;\nexport default { worker };\n`,
+      );
+      await mkdir(join(tmpDir, 'settings'));
+      await writeFile(
+        join(tmpDir, 'settings', 'index.ts'),
+        "export const worker = { compatibility_date: '2026-02-24' };\n",
+      );
+      const evaluations = () => (globalThis as Record<string, unknown>)[counter];
+      const first = readConfig(tmpDir);
+      expect(readConfig(tmpDir)).toBe(first);
+      expect(evaluations()).toBe(1);
+
+      // An edit to an imported module reloads the config.
+      await writeFile(
+        join(tmpDir, 'settings', 'index.ts'),
+        "export const worker = { compatibility_date: '2026-02-25' };\n",
+      );
+      expect(readConfig(tmpDir).worker?.compatibility_date).toBe('2026-02-25');
+      expect(evaluations()).toBe(2);
+
+      // So does a new file that the same import now loads first.
+      await writeFile(
+        join(tmpDir, 'settings.ts'),
+        "export const worker = { compatibility_date: '2026-02-26' };\n",
+      );
+      expect(readConfig(tmpDir).worker?.compatibility_date).toBe('2026-02-26');
+      expect(readConfig(tmpDir).worker?.compatibility_date).toBe('2026-02-26');
+      expect(evaluations()).toBe(3);
+    } finally {
+      await cleanup();
+    }
+  });
+
   it('rejects ambiguous typed and JSON config files', async () => {
     await setup('{}');
     await writeFile(join(tmpDir, 'void.config.ts'), 'export default {};\n');

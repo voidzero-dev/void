@@ -81,8 +81,9 @@ function fakeDevServer(
   const logError = vi.fn();
   const modules = new Map(moduleIds.map((id) => [id, { id }]));
   const server = {
-    config: { logger: { error: logError } },
+    config: { root: tmpdir(), server: { watch: null }, logger: { error: logError } },
     watcher: {
+      close: async () => {},
       on(event: string, handler: (path: string) => Promise<void> | void) {
         handlers.set(event, [...(handlers.get(event) ?? []), handler]);
       },
@@ -134,6 +135,40 @@ describe('routingPlugin', () => {
       const dir = tempDirs.pop()!;
       await rm(dir, { recursive: true, force: true });
     }
+  });
+
+  // jiti runs void.config.ts as CommonJS, so a file the config requires is one of its inputs too.
+  // Vite sets up a new plugin on each config load, as on a restart or the next build.
+  it('routes from the sourceDir a file the config requires names, once that file changes', async () => {
+    const root = await createBareTempRoot();
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'app', 'routes'), { recursive: true });
+    await writeFile(join(root, 'routes', 'first.ts'), 'export const GET = () => new Response();\n');
+    await writeFile(
+      join(root, 'app', 'routes', 'second.ts'),
+      'export const GET = () => new Response();\n',
+    );
+    await writeFile(
+      join(root, 'source-dir.ts'),
+      'export const sourceDir: string | undefined = undefined;\n',
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      "const { sourceDir } = require('./source-dir.ts');\nexport default { sourceDir };\n",
+    );
+    const routes = async () => {
+      const plugin = createRoutingPlugin(root, { isAuthEnabled: () => false });
+      runConfig(plugin, { command: 'build', mode: 'production' });
+      resolveConfig(plugin, 'build');
+      await runBuildStart(plugin);
+      return getHookHandler(plugin.load as (id: string) => Promise<string>)('virtual:void-routes');
+    };
+
+    expect(await routes()).toContain('routes/first.ts');
+    await writeFile(join(root, 'source-dir.ts'), "export const sourceDir = 'app';\n");
+    const changed = await routes();
+    expect(changed).toContain('app/routes/second.ts');
+    expect(changed).not.toContain('routes/first.ts');
   });
 
   it('reports misplaced Pages middleware in the configured sourceDir at build start', async () => {
