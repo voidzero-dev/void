@@ -267,6 +267,33 @@ describe('void project reports', () => {
     ]);
   });
 
+  it('check exits 1 for SQL that does not compile, with --json too', async () => {
+    const root = await linkedProject({ slug: 'shop' });
+    writeFileSync(join(root, 'q.sql'), 'SELECT path,\n  count( AS hits FROM requests');
+    const refused = {
+      ok: false,
+      errors: [{ message: 'expected an expression', offset: 20, line: 2, column: 9 }],
+    };
+    let answer: unknown = refused;
+    platform((url, init) =>
+      url.pathname === '/projects/project_1/reports/check' && init?.method === 'POST'
+        ? Response.json(answer)
+        : undefined,
+    );
+    expect(JSON.parse(await run(root, ['check', '--file', 'q.sql', '--json']))).toEqual(refused);
+    expect(process.exitCode).toBe(1);
+
+    process.exitCode = undefined;
+    const output = await run(root, ['check', '--file', 'q.sql']);
+    expect(output).toContain('q.sql:2:9: expected an expression');
+    expect(process.exitCode).toBe(1);
+
+    process.exitCode = undefined;
+    answer = { ok: true, columns: [], sensitiveColumns: [], estimated: false };
+    expect(JSON.parse(await run(root, ['check', '--file', 'q.sql', '--json']))).toEqual(answer);
+    expect(process.exitCode).toBeUndefined();
+  });
+
   it('previews by name and cleans every cell', async () => {
     const root = await linkedProject({ slug: 'shop' });
     const fetchMock = platform((url, init) => {

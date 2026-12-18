@@ -246,6 +246,10 @@ export async function runProjectReportsCommand(
       sql,
       ...(args.window ? { window: args.window } : {}),
     });
+    // SQL that does not compile fails the command in either output format.
+    if (!body.ok) {
+      process.exitCode = 1;
+    }
     if (args.json) {
       print(args, body, []);
     } else if (body.ok) {
@@ -267,7 +271,6 @@ export async function runProjectReportsCommand(
         'The report SQL does not compile:',
         ...sqlErrorLines(args.file, body.errors),
       ]);
-      process.exitCode = 1;
     }
     return;
   }
