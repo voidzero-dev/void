@@ -5191,8 +5191,8 @@ https://void.cloud
 │  time window. Save it as a draft, preview it (at most 100 rows, counted      │
 │  toward an hourly limit if an administrator set one), then submit it. The    │
 │  platform estimates its cost, then starts it or asks an administrator to     │
-│  approve it. Results are kept 91 days. Built-in reports: void project        │
-│  analytics --report <name>.                                                  │
+│  approve it. Results are kept 91 days. Built-in reports: `void project       │
+│  analytics --report <name>`.                                                 │
 │                                                                              │
 │  Usage                                                                       │
 │    void project reports <command> [<name>] [options]                         │
