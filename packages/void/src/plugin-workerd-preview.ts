@@ -240,7 +240,11 @@ function describeExit(code: number | null, signal: NodeJS.Signals | null): strin
 }
 
 /**
- * Ends this process as `signal` does when nothing listens for it: sends it the signal.
+ * Sends this process `signal` again, once the preview no longer listens for it. With no listener
+ * left, the signal ends the process, as it does when nothing listens for it. A listener that is
+ * left gets the signal a second time. That ends the process too when the listener left the exit
+ * to the preview's: `signal-exit`, which many tools load, ends a process by the signal only
+ * while no other listener is there.
  *
  * Linux gives the first process of a PID namespace no signal whose action is the default. As PID 1
  * of a container without an init, this process therefore stays after the signal it sends itself,
@@ -415,9 +419,8 @@ async function startWorkerd(
   function stopOnSignal(signal: NodeJS.Signals): void {
     void stop().then(() => {
       removeProcessListeners();
-      if (process.listenerCount(signal) === 0) {
-        endBySignal(signal);
-      }
+      // Also next to another listener for the signal, which may have waited for this one.
+      endBySignal(signal);
     });
   }
   function removeProcessListeners(): void {
