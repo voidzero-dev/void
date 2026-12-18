@@ -22,7 +22,7 @@ import {
   legacyAssetKey,
   markSegmentsStored,
   revokeUnreferencedSegments,
-  deleteRevokedSegments,
+  takeRevokedSegments,
 } from './store.ts';
 
 /** Where 0099 marked a project asset a deploy found damaged and removed. */
@@ -220,11 +220,19 @@ export async function admitDeploymentAssets(
 }
 
 /**
- * Delete every segment of the project no protected deployment reads. The
- * segments are revoked and committed first, so no deploy relies on them, then
- * deleted from R2, then their rows are deleted. A failed R2 delete leaves
- * revoked rows that the next run takes again, and never a stored row whose
- * object is gone.
+ * Delete every segment of the project no protected deployment reads.
+ *
+ * Invariant: GC deletes an object from R2 only under the project lock, in the
+ * transaction that deletes its row while that row is still revoked, so no
+ * segment a deploy can find, register or bind ever loses its object.
+ *
+ * The first transaction revokes the segments, removing their locations so no
+ * preflight skips their assets and no admission binds them. The second takes
+ * the lock again, keeps only the segments still revoked (a deploy may have
+ * registered the same key in between), deletes their rows and then their
+ * objects. Registration and admission wait on the lock, so nothing revives a
+ * row mid-delete. A failed delete rolls back the second transaction only: the
+ * rows stay revoked and the next run finishes.
  */
 export async function collectAssetSegments(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
@@ -242,16 +250,20 @@ export async function collectAssetSegments(
     }
     return await revokeUnreferencedSegments(tx, projectId);
   });
-  for (let index = 0; index < revoked.length; index += R2_DELETE_BATCH) {
-    await env.STATIC_ASSETS_R2.delete(
-      revoked.slice(index, index + R2_DELETE_BATCH).map((segment) => segment.key),
-    );
+  if (revoked.length === 0) {
+    return 0;
   }
-  await deleteRevokedSegments(
-    db,
-    revoked.map((segment) => segment.id),
-  );
-  return revoked.length;
+  return await db.transaction(async (tx) => {
+    await lockProject(tx, projectId);
+    const keys = await takeRevokedSegments(
+      tx,
+      revoked.map((segment) => segment.id),
+    );
+    for (let index = 0; index < keys.length; index += R2_DELETE_BATCH) {
+      await env.STATIC_ASSETS_R2.delete(keys.slice(index, index + R2_DELETE_BATCH));
+    }
+    return keys.length;
+  });
 }
 
 /** `collectAssetSegments` after a deploy: logged, never thrown, since the deploy is done. */

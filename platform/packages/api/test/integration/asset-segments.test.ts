@@ -324,6 +324,42 @@ describe('asset segment collection', () => {
     expect(rows.rows).toHaveLength(kept.length);
   });
 
+  it('keeps the object of a segment a deploy registers again while GC deletes it', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'revived-owner');
+    const project = await createTestProject(env.db, user.id, 'revived-segment');
+    const client = deployClient(project, user.jwt);
+    const evicted = makeAssets(3, 'old');
+    const kept = makeAssets(2, 'new');
+    await client.deployObjects(evicted);
+    await client.deployObjects(kept);
+    const evictedKeys = new Set(evicted.map((asset) => `assets/${project.id}/${asset.hash}`));
+    const remove = env.STATIC_ASSETS_R2.delete.bind(env.STATIC_ASSETS_R2);
+    let redeploy: Promise<string> | undefined;
+    vi.spyOn(env.STATIC_ASSETS_R2, 'delete').mockImplementation(async (keys) => {
+      if (!redeploy && Array.isArray(keys) && keys.some((key) => evictedKeys.has(key))) {
+        // A deploy of the same assets starts after the segments were revoked
+        // and before their objects are deleted. It may finish first, or wait
+        // for GC to let go of the project.
+        redeploy = client.deployObjects(evicted);
+        await Promise.race([
+          redeploy.catch(() => {}),
+          new Promise((resolve) => {
+            setTimeout(resolve, 3000);
+          }),
+        ]);
+      }
+      await remove(keys);
+    });
+
+    await client.deployObjects(kept);
+    expect(redeploy).toBeDefined();
+    const live = await redeploy!;
+
+    expect((await getDeployment(env.db, live))?.status).toBe('live');
+    expect([...evictedKeys].filter((key) => !hasObject(key))).toEqual([]);
+  }, 60_000);
+
   it('keeps an upload whose protection has not expired', async () => {
     mockCfApi(cloudflareAssets());
     const user = await createTestUser(env.db, 'fresh-owner');
