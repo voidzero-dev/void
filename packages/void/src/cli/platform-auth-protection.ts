@@ -303,6 +303,7 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
             },
             ownershipNonce: currentManifest.ownershipNonce,
             protection: true,
+            workloadIdentity: currentManifest.deployment.capabilities.workloadIdentity === true,
             additionalOrigins: origins,
             spec,
             client: cloudflare,

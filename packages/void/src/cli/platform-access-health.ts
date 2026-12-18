@@ -15,6 +15,7 @@ import {
   createPlatformAccessResource,
   platformAccessFingerprint,
   platformAccessPublicDestinations,
+  platformAccessWorkloadIdentityDestination,
   readRecordedPublicApplication,
   recoverPlatformAccessResource,
   verifyPublicApplication,
@@ -41,11 +42,6 @@ export function platformAccessHealthTargets(
       destination,
     },
   ];
-}
-
-/** The one path on the API hostname that the workload identity issuer exception makes public. */
-export function platformAccessWorkloadIdentityDestination(apiUrl: string): string {
-  return `${new URL(apiUrl).hostname.toLowerCase()}/oidc/.well-known`;
 }
 
 /**

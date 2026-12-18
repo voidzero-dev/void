@@ -1,13 +1,13 @@
 import { parsePlatformAccessProtection } from '@void/platform';
 import type { PlatformAccessProtection, PlatformInstallationManifest } from '@void/platform';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
-import { platformAccessWorkloadIdentityDestination } from './platform-access-health.ts';
 import {
   inspectPlatformAccess,
   PlatformAccessClient,
   platformAccessNonce,
   platformAccessOverlapsOrigins,
   platformAccessPublicDestinations,
+  platformAccessWorkloadIdentityDestination,
   verifyPlatformAccessApplication,
 } from './platform-access-provision.ts';
 import type { PlatformAccessCheckpoint } from './platform-access-provision.ts';

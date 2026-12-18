@@ -261,6 +261,7 @@ export async function collectInstallationAuthentication(
           ...(dashboardUrl ? { additionalOrigins: [dashboardUrl] } : {}),
           ownershipNonce: access.ownershipNonce,
           protection: !!selection.authentication.accessProtection,
+          workloadIdentity: plan.deployment.capabilities.workloadIdentity === true,
           ...(accessEntry
             ? {
                 login: {
