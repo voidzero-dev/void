@@ -20,8 +20,10 @@ export type { AppCallErrorCode, AppName };
  * as from crons, queues and Durable Objects. Throws `AppCallError` when the call was refused or
  * couldn't be delivered.
  *
- * Without a `signal` in `init`, the call aborts after 5 seconds. Pass a shorter
- * `AbortSignal.timeout()` for a call on a page's critical path.
+ * Without a `signal` in `init`, the call aborts if the callee's headers take over 5 seconds; the
+ * body may take as long as it needs. A `signal`, or a `Request` input's own signal, replaces that
+ * default and covers the whole call, body included. Pass a shorter `AbortSignal.timeout()` for a
+ * call on a page's critical path.
  */
 export function callApp(
   name: AppName,
