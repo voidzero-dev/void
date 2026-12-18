@@ -320,11 +320,9 @@ export async function runFullDeploy(
     }
   }
 
-  // This app ships a Worker. runDeploy checked secrets before the build unless the app's output is
-  // static, which only now is known to need a Worker.
-  if (voidConfig.output === 'static' && !isFrameworkMode) {
-    await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
-  }
+  // This app ships a Worker. The build can write env.ts or make a key required, so check the final
+  // schema before Hyperdrive and the upload. A static-output app is checked here for the first time.
+  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
   // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
   // Migrations on disk also gate this — even if inference says needsD1: false,

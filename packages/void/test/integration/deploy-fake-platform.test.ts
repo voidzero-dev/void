@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -252,23 +253,21 @@ it('never publishes repository data or local secrets from a static output folder
   ]);
 });
 
+/** A Void app and an Astro app, with the output their builds leave behind. */
+const VOID_APP_FILES = {
+  'package.json': '{"name":"pg-app"}',
+  'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
+  'dist/client/index.html': '<h1>Home</h1>',
+};
+const ASTRO_APP_FILES = {
+  'package.json': '{"name":"pg-app","dependencies":{"astro":"*"}}',
+  'dist/server/entry.mjs': 'export default { fetch() { return new Response("ok"); } };',
+  'dist/client/index.html': '<h1>Home</h1>',
+};
+
 it.each([
-  {
-    app: 'a Void app',
-    files: {
-      'package.json': '{"name":"pg-app"}',
-      'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
-      'dist/client/index.html': '<h1>Home</h1>',
-    },
-  },
-  {
-    app: 'an Astro app',
-    files: {
-      'package.json': '{"name":"pg-app","dependencies":{"astro":"*"}}',
-      'dist/server/entry.mjs': 'export default { fetch() { return new Response("ok"); } };',
-      'dist/client/index.html': '<h1>Home</h1>',
-    },
-  },
+  { app: 'a Void app', files: VOID_APP_FILES },
+  { app: 'an Astro app', files: ASTRO_APP_FILES },
 ])('stops $app on a missing secret before it builds or sets up Hyperdrive', async ({ files }) => {
   const { fake } = await linkFakePlatform(successScenario());
   // The fixture env.ts only has to exist: the test registers the schema with defineEnv.
@@ -295,6 +294,49 @@ it.each([
   expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/resources`);
   expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/database`);
 });
+
+/** An env.ts that requires STRIPE_KEY, or gives it a default. */
+function stripeKeyEnv(defaulted: boolean): string {
+  const runtime = (file: string) =>
+    JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src/runtime/env', file)).href);
+  return [
+    `import { defineEnv } from ${runtime('public.ts')};`,
+    `import { string } from ${runtime('helpers.ts')};`,
+    `export default defineEnv({ STRIPE_KEY: ${defaulted ? "string().default('dev')" : 'string()'} });`,
+  ].join('\n');
+}
+
+it.each([
+  { app: 'a Void app', change: 'generates env.ts', files: VOID_APP_FILES },
+  { app: 'an Astro app', change: 'generates env.ts', files: ASTRO_APP_FILES },
+  { app: 'a Void app', change: 'makes a defaulted key required', files: VOID_APP_FILES },
+  { app: 'an Astro app', change: 'makes a defaulted key required', files: ASTRO_APP_FILES },
+])(
+  'stops $app before the upload when its build $change and a secret is missing',
+  async ({ change, files }) => {
+    const { fake } = await linkFakePlatform(successScenario());
+    const generated = change === 'generates env.ts';
+    await writeFile(join(root, 'build-env.ts'), stripeKeyEnv(false));
+    const build = `node -e "require('node:fs').copyFileSync('build-env.ts', 'env.ts')"`;
+    for (const [path, content] of Object.entries({
+      ...files,
+      'void.config.ts': `export default ${JSON.stringify({ inference: { build } })};`,
+      ...(!generated && { 'env.ts': stripeKeyEnv(true) }),
+    })) {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }
+
+    await expect(runDeploy(root)).rejects.toThrow('env.ts schema is not satisfied');
+
+    const errors = stripVTControlCharacters(output.errors());
+    expect(errors).toContain('Missing required env vars:');
+    expect(errors).toContain('• STRIPE_KEY');
+    expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy/upload-urls`);
+    expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/deploy`);
+  },
+  30_000,
+);
 
 /** A static-output app with a stand-in for its built Worker, which has no extra paths to prerender. */
 async function writeStaticOutputApp(files: Record<string, string> = {}): Promise<void> {

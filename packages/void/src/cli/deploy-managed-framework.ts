@@ -13,6 +13,7 @@ import {
   generateDeployWrapperIfNeeded,
   resolveDeployWranglerCompat,
   validateDeployMigrations,
+  assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
 } from './deploy-helpers.ts';
@@ -142,6 +143,10 @@ export async function runFrameworkDeploy(
     dialect,
     paths.sourceRelative,
   );
+
+  // The build can write env.ts or make a key required, so check the final schema before Hyperdrive
+  // and the upload.
+  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
   // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
   if (dialect !== 'sqlite' && analysis.needsDatabase) {
