@@ -226,7 +226,7 @@ Keep `JWT_SECRET` on the API. If you rotate the root, update the proxy's key at 
 
 Hosted proxies deployed before proxies required `PLATFORM_PROXY_KEY` derived their keys from a `JWT_SECRET` binding. Move each one once, staging first, then production, in this order:
 
-1. Make sure the live proxy reports `rootKeyFallback` from `/health`. Proxies from before that field cannot show whether the migration worked; deploy a release that has it first.
+1. Make sure the live proxy's `/health` reports `"proxyKey":false`. Earlier proxies report `true` whichever binding they use, so they cannot show whether the migration worked; deploy a release with the corrected field first.
 2. Where the environment's root key is available, derive its `PLATFORM_PROXY_KEY` with the command above. Staging and production have different roots, so derive each separately. The deploy workflows do not hold the root, so this is a manual step for whoever holds the environment's secrets.
 3. Set the secret on the proxy. `wrangler secret put` deploys a new version with the current code, which prefers `PLATFORM_PROXY_KEY` to `JWT_SECRET`, so traffic is not interrupted:
 
@@ -235,13 +235,13 @@ Hosted proxies deployed before proxies required `PLATFORM_PROXY_KEY` derived the
    vp exec wrangler secret put PLATFORM_PROXY_KEY --env staging
    ```
 
-4. Check the proxy reports its own key and no fallback:
+4. Check the proxy reports its own key:
 
    ```sh
    curl -s https://proxy.staging.void.cloud/health
    ```
 
-   The response must include `"rootKeyFallback":false` and `"proxyKey":true`. Then run the [health and smoke tests](#health-and-smoke-tests) for that environment.
+   The response must include `"proxyKey":true`. Then run the [health and smoke tests](#health-and-smoke-tests) for that environment.
 
 5. Deploy the release that removes the fallback. Its proxy deploy fails if step 3 was skipped, instead of deploying a proxy without keys.
 6. Delete the proxy's old root binding, which Worker deployments preserve, and confirm `JWT_SECRET` is no longer listed:
