@@ -1,16 +1,18 @@
 import { existsSync, lstatSync } from 'node:fs';
 import { cleanBuildOutputDir } from '@cloudflare/build-output-utils';
 import {
+  appendCloudflareAssetsIgnore,
   parseRootWranglerConfig,
   readStoredResourceName,
   resolveD1MigrateTarget,
   assertCloudflareDurableObjectLifecycleSupported,
 } from '@void/deploy-cloudflare';
-import { dirname, join, relative } from 'pathslash';
+import { dirname, join, relative, resolve } from 'pathslash';
 import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import { PRIVATE_PROJECT_FILES } from '../shared/cloudflare-asset-ignore.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
   CLOUDFLARE_QUEUE_NAMES_BUILD_ENV,
@@ -435,6 +437,16 @@ export async function buildCloudflareWorker(input: {
   const generatedConfigPath =
     native?.configPath ??
     (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
+  if (!native) {
+    // Wrangler uploads the build's asset folder with only its .assetsignore to go by. cf uploads
+    // a staged copy that already leaves these files out.
+    const assets = record(parseRootWranglerConfig(generatedConfigPath).assets)?.directory;
+    const assetsDirectory =
+      typeof assets === 'string' ? resolve(dirname(generatedConfigPath), assets) : undefined;
+    if (assetsDirectory && existsSync(assetsDirectory)) {
+      appendCloudflareAssetsIgnore(assetsDirectory, PRIVATE_PROJECT_FILES);
+    }
+  }
   let astroImages: { binding: string } | undefined;
   if (astroConfig) {
     const canonical = readGeneratedWranglerConfigFile(generatedConfigPath);

@@ -2138,6 +2138,35 @@ describe('existing Cloudflare site handoff', () => {
       runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps),
     ).resolves.toBeUndefined();
   });
+  it('keeps private files in the client output out of the Wrangler upload', async () => {
+    const root = site();
+    const { deps, trace } = harness({
+      readExistingWorker: async () => existing,
+      runBuild: () => {
+        build(root);
+        const generatedPath = join(root, 'dist/ssr/wrangler.json');
+        const generated = JSON.parse(readFileSync(generatedPath, 'utf8'));
+        writeFileSync(
+          generatedPath,
+          JSON.stringify({ ...generated, assets: { directory: '../client', binding: 'ASSETS' } }),
+        );
+        // Vite copies public/ into the client output, dotfiles included.
+        mkdirSync(join(root, 'dist/client'), { recursive: true });
+        writeFileSync(join(root, 'dist/client/index.html'), '<h1>Site</h1>');
+        writeFileSync(join(root, 'dist/client/.env'), 'SECRET=1');
+        writeFileSync(join(root, 'dist/client/.assetsignore'), 'drafts/\n!.env\n');
+      },
+    });
+
+    await runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps);
+
+    expect(trace).toContain('wrangler:deploy');
+    // Wrangler matches .assetsignore with the same gitignore rules.
+    const ignored = ignore().add(readFileSync(join(root, 'dist/client/.assetsignore'), 'utf8'));
+    expect(ignored.ignores('.env')).toBe(true);
+    expect(ignored.ignores('drafts/post.html')).toBe(true);
+    expect(ignored.ignores('index.html')).toBe(false);
+  });
   it('records the resolved traffic snapshot across ordinary deployments', async () => {
     const root = site();
     const trafficConfig = {
@@ -4224,6 +4253,42 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(entry).toContain('void/edge');
     expect(entry).not.toContain('alwaysUseHttps');
     expect(wranglerArgs.at(-1)).toContain(toSlash(join(root, '.void/deploy/cloudflare/assets')));
+  });
+
+  it('never stages repository data or local secrets for upload', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+      'dist/.git/config': '[remote "origin"]',
+      'dist/.dev.vars': 'SECRET=1',
+      'dist/.env.production': 'SECRET=1',
+      'dist/.npmrc': '//registry.npmjs.org/:_authToken=secret',
+    });
+    const { deps, exitCalls } = harness();
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+    const staged = join(root, '.void/deploy/cloudflare/assets');
+    expect(readdirSync(staged)).toEqual(['index.html']);
+  });
+
+  it('refuses a symlink in the static output, which Wrangler would follow', async () => {
+    const root = makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+      '.env': 'SECRET=1',
+    });
+    symlinkSync('../.env', join(root, 'dist/creds'));
+    const { deps, trace } = harness();
+
+    await expect(
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    ).rejects.toThrow('deploy: Refusing to upload symlink as an asset: /creds');
+    expect(trace).not.toContain('wrangler:deploy');
   });
 
   it.each([
