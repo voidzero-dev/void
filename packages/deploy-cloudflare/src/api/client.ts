@@ -185,7 +185,10 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** Whether a failure leaves a retry safe and worthwhile. */
+/**
+ * Whether a failure leaves a retry safe and worthwhile. A deadline timeout is not retried: the
+ * attempt already waited the whole deadline, and retrying would multiply a hung call's wait.
+ */
 function retryable(error: unknown, idempotent: boolean): boolean {
   if (error instanceof CloudflareApiError) {
     return error.status === 429 || (idempotent && error.status >= 500);
