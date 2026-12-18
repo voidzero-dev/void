@@ -1771,8 +1771,6 @@ const dispatcher = {
       const fallbackOriginPathname = pathname;
       let assetIndex: DeploymentAssetIndex | null;
       let requested: ResolvedDeploymentAsset | null;
-      let resolved: ResolvedDeploymentAsset | null;
-      let routedAssetTimeoutMs: number;
       try {
         assetIndex = await openDeploymentAssetIndex(
           env,
@@ -1781,12 +1779,25 @@ const dispatcher = {
           timeoutMs,
         );
         requested = assetIndex && (await assetIndex.resolve(pathname, assetConfig));
-        resolved = requested;
+      } catch (err) {
+        return assetIndexFailure(err);
+      }
+      if (!assetIndex) {
+        return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
+      }
+
+      // A failed fallback read is reported only after the history lookup below,
+      // which can still serve a hashed file of another deployment without it.
+      let routed:
+        | { resolved: ResolvedDeploymentAsset | null; timeoutMs: number }
+        | { error: unknown };
+      try {
+        let resolved = requested;
         // Fallback rules run on an asset miss, before serving a custom 404 page.
         // Single-pass: re-resolve with rewritten path, no further fallbacks.
         // `fallbackRules` are status-200-only (enforced at API ingest), so
         // `applyRoutingRules` only ever yields `type: 'rewrite'` here.
-        if (assetIndex && (!resolved || resolved.notFound) && routing.fallbackRules?.length) {
+        if ((!resolved || resolved.notFound) && routing.fallbackRules?.length) {
           const fallback = applyRoutingRules(pathname, routing.fallbackRules, url.hostname);
           if (fallback?.type === 'rewrite') {
             // Same trust model as the redirectRules rewrite above — framework +
@@ -1799,12 +1810,9 @@ const dispatcher = {
         // The index, the fallback's shard and the routed file share a budget.
         // The advisory history read below runs after the index lookups, on its
         // own deadline, so it cannot exhaust the time left for any of them.
-        routedAssetTimeoutMs = remainingTimeoutBudget(staticAssetStartedAt, timeoutMs);
-      } catch (err) {
-        return assetIndexFailure(err);
-      }
-      if (!assetIndex) {
-        return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
+        routed = { resolved, timeoutMs: remainingTimeoutBudget(staticAssetStartedAt, timeoutMs) };
+      } catch (error) {
+        routed = { error };
       }
 
       // Requests the shared cache skips (credentials, Range) reach here. The
@@ -1821,6 +1829,10 @@ const dispatcher = {
         }
       }
 
+      if ('error' in routed) {
+        return assetIndexFailure(routed.error);
+      }
+      const { resolved, timeoutMs: routedAssetTimeoutMs } = routed;
       if (!resolved) {
         return meter(createErrorResponse(request, 404, 'Not Found'));
       }
