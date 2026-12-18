@@ -10,6 +10,7 @@ import {
   publishProjectAiLogging,
 } from '../ai-logging.ts';
 import { apiError, apiErrorSentence } from '../api-error.ts';
+import { publishAppCallRouting } from '../app-calls.ts';
 import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
 import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
@@ -1285,6 +1286,7 @@ const app = new Hono<ApiEnv>()
               assetManifestId: targetHasAssets ? target.id : undefined,
               assetConfig: targetHasAssets ? manifest?.assetConfig : undefined,
               zeroTrust,
+              appCalls: await publishAppCallRouting(tx, context.env, project, manifest),
             });
           }
 

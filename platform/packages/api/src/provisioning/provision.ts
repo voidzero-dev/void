@@ -1,6 +1,7 @@
 import { isCloudflareAlreadyExists } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING } from '@void/edge';
+import type { AppCallBindingProps } from '@void/edge/app-call';
 import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -37,7 +38,7 @@ export type WorkerBinding = Readonly<{
   /** Named `WorkerEntrypoint` export of `service`. */
   entrypoint?: string;
   /** Identity Cloudflare fixes on a service binding; the callee reads it as `ctx.props`. */
-  props?: Readonly<Record<string, string>>;
+  props?: Readonly<Record<string, string>> | AppCallBindingProps;
   text?: string;
 }>;
 

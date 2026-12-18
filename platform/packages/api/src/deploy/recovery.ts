@@ -1,4 +1,5 @@
 import { and, desc, eq, ne, sql as drizzleSql } from 'drizzle-orm';
+import { publishAppCallRouting } from '../app-calls.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
@@ -404,6 +405,7 @@ export async function replayDeploymentCutover(
         assetManifestId: hasAssets ? deployment.id : undefined,
         assetConfig: hasAssets ? manifest.assetConfig : undefined,
         zeroTrust,
+        appCalls: await publishAppCallRouting(db, env, project, manifest),
       });
 
   // Complete every PostgreSQL read and validation before the first external
