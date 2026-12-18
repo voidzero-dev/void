@@ -126,7 +126,7 @@ A group run without a command, such as `void db`, opens a menu of its commands i
 
 Options take a value as `--name value` or `--name=value`. If an option is repeated, the last value wins, except for options such as `void deploy --project` where a repeat is an error. Free text may start with `-`, as in `--reason "-scanner down"` or `void flags set beta -off`, and so may negative numbers. Any other value that starts with `-` needs the `=` form, as in `--output=-x`; put `--` before such an argument.
 
-`void` prints errors on stderr and exits with status 1. With `--json` anywhere on the command line, the error is one JSON object, so scripts can read it:
+`void` prints error messages on stderr and exits with status 1. With `--json` anywhere on the command line, a mistake in the command line is one JSON object on stderr, and so is a failure of a command that has JSON output, so scripts can read it. A command without JSON output rejects `--json` the same way. Progress and warnings may also appear on stderr; the error is its last line. One exception remains: `void deploy --preview --json` prints some deploy failures as text, so read its exit status.
 
 ```json
 { "error": "invalid_command", "message": "db: Unknown option '--bogus'." }

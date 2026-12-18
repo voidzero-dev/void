@@ -173,9 +173,25 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
         purgeResources: flag('purge-resources'),
         yes: flag('yes'),
       };
+    case 'upgrade':
+    case 'repair':
+    case 'disable':
+    case 'enable':
+      return toInstalledLifecycleArgs(subcommand, input);
+    default:
+      // Operator groups reach their own converter from the table, never this one.
+      throw new Error(`platform: Unknown command '${input.path.join(' ')}'.`);
   }
+}
 
-  // upgrade, repair, disable, enable: each command's table entry admits only its own options.
+/** upgrade, repair, disable, enable: each command's table entry admits only its own options. */
+function toInstalledLifecycleArgs(
+  subcommand: InstalledLifecycleSubcommand,
+  input: CliInput,
+): PlatformArgs {
+  const string = (name: string) => input.values[name] as string | undefined;
+  const flag = (name: string) => input.values[name] === true;
+  const selector = (input.args.id as string | undefined) ?? '';
   const outbound = string('outbound') as 'on' | 'off' | undefined;
   const outboundDenyInput = string('outbound-deny');
   // An empty list clears the operator's entries; the platform's own hostnames stay denied.
@@ -190,7 +206,7 @@ export function toPlatformArgs(input: CliInput): PlatformArgs {
   const runtimeLogs = string('runtime-logs') as PlatformRuntimeLogsChoice | undefined;
   const storageLocation = string('storage-location');
   return {
-    subcommand: subcommand as InstalledLifecycleSubcommand,
+    subcommand,
     selector,
     plan: flag('plan'),
     runtime: string('runtime') ?? '',
