@@ -18,6 +18,7 @@ import astroCloudflare from '@astrojs/cloudflare/package.json' with { type: 'jso
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import wrangler from 'wrangler/package.json' with { type: 'json' };
 import { parse as parseYaml } from 'yaml';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { ASTRO_CONFIG } from '../../src/cli/astro-config-patch.ts';
@@ -33,6 +34,7 @@ import {
   resolveProjectInstall,
   runInitCommand,
 } from '../../src/cli/init.ts';
+import { NUXT_BINDINGS_DATE, NUXT_CONFIG } from '../../src/cli/nuxt-config-patch.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { readDeploymentPlatform } from '../../src/cli/project.ts';
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
@@ -1731,37 +1733,68 @@ const ASTRO_ADAPTER = astroCloudflare.name;
 /** The oldest Astro that the bundled adapter release runs on. */
 const SUPPORTED_ASTRO = /\d+\.\d+\.\d+/.exec(astroCloudflare.peerDependencies.astro)?.[0] ?? '';
 
-type AstroApp = {
+/** The config of a new Nuxt app. */
+const STANDARD_NUXT_CONFIG = `// https://nuxt.com/docs/api/configuration/nuxt-config
+export default defineNuxtConfig({
+  compatibilityDate: '2025-07-15',
+  devtools: { enabled: true }
+})
+`;
+/** The oldest Nuxt that init sets up. */
+const SUPPORTED_NUXT = '4.0.0';
+
+/** A framework with the oldest release that init sets up, and the config file of a new app. */
+type AppFramework = { name: string; version: string; file: string; config: string };
+const ASTRO: AppFramework = {
+  name: 'astro',
+  version: SUPPORTED_ASTRO,
+  file: 'astro.config.mjs',
+  config: STANDARD_ASTRO_CONFIG,
+};
+const NUXT: AppFramework = {
+  name: 'nuxt',
+  version: SUPPORTED_NUXT,
+  file: 'nuxt.config.ts',
+  config: STANDARD_NUXT_CONFIG,
+};
+
+type FrameworkApp = {
   /** The packages in `node_modules`, as an install leaves them. */
   installed?: Record<string, string>;
-  /** The range of Astro that package.json asks for. */
-  astro?: string;
+  /** The range of the framework that package.json asks for. */
+  range?: string;
   devDependencies?: Record<string, string>;
   build?: string;
-  /** The content of `astro.config.mjs`, or an empty string for an app without one. */
+  /** The content of the config file, or an empty string for an app without one. */
   config?: string;
 };
 
-async function writeAstroApp(root: string, app: AstroApp): Promise<void> {
+async function writeFrameworkApp(
+  root: string,
+  framework: AppFramework,
+  app: FrameworkApp,
+): Promise<void> {
   const manifest = {
-    name: 'astro-app',
+    name: `${framework.name}-app`,
     private: true,
-    scripts: { build: app.build ?? 'astro build' },
-    dependencies: { astro: app.astro ?? `^${SUPPORTED_ASTRO}` },
+    scripts: { build: app.build ?? `${framework.name} build` },
+    dependencies: { [framework.name]: app.range ?? `^${framework.version}` },
     devDependencies: app.devDependencies,
   };
   await writeFile(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   await Promise.all(
-    Object.entries(app.installed ?? { astro: SUPPORTED_ASTRO }).map(async ([name, version]) => {
-      await mkdir(join(root, 'node_modules', name), { recursive: true });
-      await writeFile(
-        join(root, 'node_modules', name, 'package.json'),
-        JSON.stringify({ version }),
-      );
-    }),
+    Object.entries(app.installed ?? { [framework.name]: framework.version }).map(
+      async ([name, version]) => {
+        await mkdir(join(root, 'node_modules', name), { recursive: true });
+        await writeFile(
+          join(root, 'node_modules', name, 'package.json'),
+          JSON.stringify({ version }),
+        );
+      },
+    ),
   );
   if (app.config !== '') {
-    await writeFile(join(root, 'astro.config.mjs'), app.config ?? STANDARD_ASTRO_CONFIG);
+    await writeFile(join(root, framework.file), app.config ?? framework.config);
   }
 }
 
@@ -3489,7 +3522,7 @@ jobs:
   ])('%s, with the packages of the Cloudflare adapter', async (_, config) => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      await writeAstroApp(root, { config });
+      await writeFrameworkApp(root, ASTRO, { config });
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
@@ -3513,16 +3546,16 @@ jobs:
 
   const installedAdapter = { astro: SUPPORTED_ASTRO, [ASTRO_ADAPTER]: astroCloudflare.version };
   const declaredAdapter = { [ASTRO_ADAPTER]: `^${astroCloudflare.version}` };
-  it.each<[string, AstroApp]>([
+  it.each<[string, FrameworkApp]>([
     ['its Astro is older than the adapter runs on', { installed: { astro: '1.0.0' } }],
     ['its Astro is a prerelease', { installed: { astro: `${SUPPORTED_ASTRO}-beta.1` } }],
     [
       'package.json asks for a range of Astro that init does not read',
-      { astro: '>=1.0.0-beta.0 <1.1.0' },
+      { range: '>=1.0.0-beta.0 <1.1.0' },
     ],
     [
       'package.json asks for such a range, and no Astro is installed',
-      { installed: {}, astro: `^${SUPPORTED_ASTRO}+build.1 || ^1.0.0` },
+      { installed: {}, range: `^${SUPPORTED_ASTRO}+build.1 || ^1.0.0` },
     ],
     [
       'package.json asks for another major of the adapter',
@@ -3569,7 +3602,7 @@ jobs:
     const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     const configPath = join(root, 'astro.config.mjs');
     try {
-      await writeAstroApp(root, app);
+      await writeFrameworkApp(root, ASTRO, app);
       const config = (await pathExists(configPath))
         ? await readFile(configPath, 'utf8')
         : undefined;
@@ -3606,7 +3639,7 @@ jobs:
         wrangler: astroCloudflare.peerDependencies.wrangler,
         void: '*',
       };
-      await writeAstroApp(root, {
+      await writeFrameworkApp(root, ASTRO, {
         installed: { astro: SUPPORTED_ASTRO, void: '1.0.0' },
         devDependencies,
         config: '',
@@ -3628,8 +3661,112 @@ jobs:
     }
   });
 
+  it('sets up the config of a Nuxt app, with Wrangler for the bindings of nuxt dev', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      // An option or a second command in a script is no other root or preset.
+      await writeFrameworkApp(root, NUXT, { build: 'nuxt prepare && nuxt build --dotenv .env' });
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      const written = await readFile(join(root, 'nuxt.config.ts'), 'utf8');
+      expect(written).toContain("preset: 'cloudflare-module',\n    modules: ['void/nitro'],");
+      expect(written).toContain("cloudflare: { dev: { configPath: './.void-wrangler.jsonc' } }");
+      expect(written).toContain('vite: { plugins: [voidPlugin()] }');
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual({ void: expect.any(String), wrangler: `^${wrangler.version}` });
+      expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Nuxt config step');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it.each<[string, FrameworkApp]>([
+    ['its Nuxt is older than the setup works with', { installed: { nuxt: '3.21.0' } }],
+    ['package.json asks for a tag of Nuxt', { range: 'latest' }],
+    ['it builds with Nitro 3', { devDependencies: { nitro: '^3.0.0' } }],
+    ['a script passes another root to Nuxt', { build: 'nuxt build --cwd site' }],
+    ['a script passes a directory to Nuxt', { build: 'nuxi build playground' }],
+    ['a script passes another preset to Nuxt', { build: 'nuxt build --preset node-server' }],
+    ['a script sets another preset for Nuxt', { build: 'NITRO_PRESET=node-server nuxt build' }],
+    ['it has no config file', { config: '' }],
+    [
+      'its compatibility date leaves nuxt dev without the bindings',
+      { config: STANDARD_NUXT_CONFIG.replace('2025-07-15', '2024-11-01') },
+    ],
+    [
+      // The adapter-path step at the end of init stops at this config.
+      'its config loads nitro-cloudflare-dev',
+      {
+        config: STANDARD_NUXT_CONFIG.replace(
+          'devtools: { enabled: true }',
+          "nitro: { preset: 'cloudflare_module', modules: ['nitro-cloudflare-dev'] }",
+        ),
+      },
+    ],
+  ])('prints the manual Nuxt step and leaves the config of an app when %s', async (_, app) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    const configPath = join(root, 'nuxt.config.ts');
+    try {
+      await writeFrameworkApp(root, NUXT, app);
+      const config = (await pathExists(configPath))
+        ? await readFile(configPath, 'utf8')
+        : undefined;
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect((await pathExists(configPath)) ? await readFile(configPath, 'utf8') : undefined).toBe(
+        config,
+      );
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual({
+        ...app.devDependencies,
+        void: expect.any(String),
+      });
+      expect(mockNote).toHaveBeenCalledWith(
+        expect.stringContaining(NUXT_CONFIG.trimEnd()),
+        'Manual Nuxt config step',
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('installs Wrangler for a Nuxt app that has the setup, and adds nothing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
+    try {
+      // An earlier run added Wrangler without an install.
+      const devDependencies = { wrangler: `^${wrangler.version}`, void: '*' };
+      await writeFrameworkApp(root, NUXT, {
+        installed: { nuxt: SUPPORTED_NUXT, void: '1.0.0' },
+        devDependencies,
+        config: '',
+      });
+      await writeFile(join(root, 'nuxt.config.mjs'), NUXT_CONFIG);
+      mockSelect.mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
+
+      await runInitCommand(root);
+
+      expect(await readFile(join(root, 'nuxt.config.mjs'), 'utf8')).toBe(NUXT_CONFIG);
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual(devDependencies);
+      expect(mockSpawnSync).toHaveBeenCalledWith('npm', ['install'], expect.anything());
+      expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Nuxt config step');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it.each(['peerDependencies', 'optionalDependencies'] as const)(
-    'prints a Nuxt-specific manual config step and keeps void declared in %s',
+    'prints the manual Nuxt step and keeps void declared in %s',
     async (field) => {
       const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
@@ -3655,25 +3792,14 @@ jobs:
         expect(pkg[field].void).toBe('^0.6.0');
         expect(pkg.devDependencies?.void).toBeUndefined();
         expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
-        expect(mockNote).toHaveBeenCalledWith(
-          expect.stringContaining('Add `voidPlugin()` to the Nuxt Vite plugins option'),
-          'Manual Nuxt config step',
-        );
-        expect(mockNote).toHaveBeenCalledWith(
-          expect.stringContaining('export default defineNuxtConfig'),
-          'Manual Nuxt config step',
-        );
-        // Without the preset Nuxt builds a Node server; without the dev config, dev has no env;
-        // without the top-level alias, `nuxi typecheck` cannot find `@schema`.
+        // Without Wrangler or with an older date, `nuxt dev` has no bindings and does not say so.
         const nuxtNote = mockNote.mock.calls.find(
           ([, title]) => title === 'Manual Nuxt config step',
         );
         for (const line of [
-          'import { resolve } from "node:path";',
-          '  alias: {\n    "@schema": resolve(import.meta.dirname, "db/schema.ts"),\n  },\n  nitro: {',
-          'preset: "cloudflare-module",',
-          'modules: ["void/nitro"],',
-          'cloudflare: { dev: { configPath: "./.void-wrangler.jsonc" } },',
+          'install `wrangler` as a dev dependency',
+          `unset or at ${NUXT_BINDINGS_DATE} or later`,
+          "preset: 'cloudflare-module',",
         ]) {
           expect(nuxtNote?.[0]).toContain(line);
         }

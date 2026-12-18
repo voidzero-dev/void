@@ -525,6 +525,7 @@
   ],
   "manifestOnlyDependencies": [
     "@astrojs/cloudflare",
-    "vite-plus"
+    "vite-plus",
+    "wrangler"
   ]
 }

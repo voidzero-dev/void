@@ -9,6 +9,12 @@ Use Void with [Nuxt](https://nuxt.com/) for resource detection, typed database q
 
 ## Setup
 
+In an existing Nuxt 4 app, [`void init`](../../reference/cli/setup.md#void-init) does steps 2 to 4 for you. Of step 3, it leaves the `@schema` alias and the `externals` entry for Nuxt 4.6.0 to you. It edits a Nuxt config in the standard form: `export default defineNuxtConfig({ ... })` with Nuxt’s own helper, where `nitro` and `vite` are unset or objects, `nitro.preset` is unset or `cloudflare-module`, and `nitro.modules` and `vite.plugins` are unset or arrays.
+
+For any other config, and for an app without a config file, init prints the config for you to apply. It does the same for a config with `rootDir`, with overrides such as `$production`, or with a `compatibilityDate` before `2025-07-15`. It does so too when a script passes Nuxt a directory, `--cwd`, `--preset` or `NITRO_PRESET`, when the app depends on `nitro`, and when the Nuxt release that you have installed, or that package.json asks for, is not Nuxt 4. Init reads a version or a caret range in package.json, and prints the step for another range, a tag such as `latest` or a catalog entry.
+
+Init reads your Nuxt config and no other file. If a layer or a module of yours sets Nitro options or registers `voidPlugin()`, check after init that your app gets each one once.
+
 ### 1. Create a new project
 
 ```bash
@@ -19,8 +25,10 @@ cd my-app
 ### 2. Install dependencies
 
 ```bash
-npm install -D void
+npm install -D void wrangler
 ```
+
+Nuxt loads `wrangler` to give `nuxt dev` your Cloudflare bindings.
 
 ### 3. Configure `nuxt.config.ts`
 
