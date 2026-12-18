@@ -1,0 +1,266 @@
+---
+description: 'Call another Void app from your server code, for the person using your app or as the app alone, without public endpoints, tokens or CORS.'
+outline: deep
+---
+
+# Calling Another App
+
+One Void app can call another app's routes with `callApp()`. The platform checks which app is calling, and the call carries the person using your app when Void verified who they are. Neither app stores a secret, and the call never goes through the public hostname, so it works between projects behind [Zero Trust](./platform/administration/zero-trust.md).
+
+This guide follows one example: a dashboard shows the unread count from an inbox app.
+
+## Let the Inbox Accept Calls
+
+The app being called lists who may call it in `callers`. Each key is the name the app's routes use, and each value is the platform project allowed to call:
+
+```ts [inbox/void.config.ts]
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  callers: { dashboard: 'dashboard-prod' },
+});
+```
+
+Then each route file that takes calls lists the callers in `allowApps`. It covers every method the file exports:
+
+```ts [inbox/routes/api/notifications/count.ts]
+import { defineHandler, getAccessIdentity } from 'void';
+import type { AllowApps } from 'void';
+import { countUnread } from '../../../src/notifications';
+
+export const allowApps: AllowApps = ['dashboard'];
+
+export const GET = defineHandler(async (c) => {
+  const person = getAccessIdentity(c.req.raw);
+  if (!person) {
+    return c.json({ error: 'sign in' }, 401);
+  }
+  return c.json({ unread: await countUnread(person.email) });
+});
+```
+
+A project with no `callers`, and a route file with no `allowApps`, accept no calls. The platform refuses a call from anyone else before the inbox's code runs.
+
+`getAccessIdentity()` returns the person the call is for, verified by Void exactly as on that person's own visit, or `null` on a call made by the app alone. Annotating `allowApps` with `AllowApps` makes a name that isn't in `callers` a type error, because `void prepare` and the dev server generate the names from your config.
+
+## Call the Inbox From the Dashboard
+
+The calling app declares the apps it calls in `apps`:
+
+```ts [dashboard/void.config.ts]
+import { defineConfig } from 'void/config';
+
+export default defineConfig({
+  apps: { inbox: { project: 'inbox-prod' } },
+});
+```
+
+Deploy the inbox first. A deploy whose `callers` or `apps` names a project the platform doesn't have fails and names the project to deploy first.
+
+Then call it by name from any server code:
+
+```ts [dashboard/routes/api/badge.ts]
+import { defineHandler } from 'void';
+import { callApp } from 'void/apps';
+
+export const GET = defineHandler(async (c) => {
+  const res = await callApp('inbox', '/api/notifications/count');
+  return c.json(await res.json<{ unread: number }>());
+});
+```
+
+`callApp(name, input, init?)` takes a path or a `Request`, and returns the inbox's own `Response`, whatever its status. JSON, form data with files, binary and streamed bodies pass through as they are.
+
+## Who the Call Is For
+
+There's no flag to set. When the dashboard's request comes from a person Void verified through Cloudflare Access, every call made while handling it is for that person. Otherwise the call goes as the dashboard alone, and the inbox sees `getAccessIdentity()` return `null`. That's the case for:
+
+- crons, queues, Workflows and rooms or other Durable Objects;
+- calls made more than 60 seconds after the person's request began, such as late `waitUntil()` work;
+- a dashboard that signs people in some other way, such as GitHub through Better Auth;
+- a request that is itself a call from another app. Calls for a person don't chain: if the inbox calls a third app while it handles the dashboard's call, that call goes as the inbox alone.
+
+A call for a person only needs the person to be using the dashboard right now. They don't need a session in the inbox, and they never see a sign-in prompt for it.
+
+## Which App Called
+
+`getCaller()` returns the calling app's name from your `callers`, or `null` on a browser request, cron or queue. Use it for logs and rate limits:
+
+```ts [inbox/routes/api/notifications/count.ts]
+import { defineHandler, getCaller } from 'void';
+
+export const GET = defineHandler(async (c) => {
+  const caller = getCaller(); // { app: 'dashboard' } or null
+  console.log('unread count for', caller?.app ?? 'a browser');
+  // ...
+});
+```
+
+Listing an app in `allowApps` trusts it to act for the people using it, on that route.
+
+## Local Users in the Called App
+
+Forwarding the person and giving them an account in your app are separate. `getAccessIdentity()` always returns the forwarded person. `getUser()` returns null on a call from another app, unless your app uses [`cloudflareAccess()`](./auth.md) and opts in with `appCallUsers`:
+
+```ts [inbox/auth.ts]
+import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+
+export default defineAuth(({ defaults }) => ({
+  ...defaults,
+  plugins: [
+    cloudflareAccess({
+      teamDomain: 'https://your-team.cloudflareaccess.com',
+      audience: 'your-application-aud-tag',
+      appCallUsers: 'existing',
+    }),
+  ],
+}));
+```
+
+| `appCallUsers` | `getUser()` on a call for a person                                    |
+| -------------- | --------------------------------------------------------------------- |
+| omitted        | `null`                                                                |
+| `'existing'`   | The user whose verified email matches, or `null`. Nothing is created. |
+| `'create'`     | The same, and a new user when nobody has that email.                  |
+
+`'create'` gives your app an account, and the verified identity, of someone who never opened it. Use it only when your app needs its own user ID for everyone the caller sends.
+
+A call never saves a session, never sets a cookie and never changes an existing account. An account whose email nobody verified, such as an email-and-password sign-up that was never confirmed, isn't matched, and `'create'` doesn't add a second one. The person's own visit through Access marks the email verified, and calls match it from then on.
+
+## Calls Without a Person
+
+A call from a cron or queue has no person. A route that answers such a call should keep to signals and totals that aren't about one person, such as "a feed import finished" or a count across all users. Never take a person from the request body and act on it: a route that does trusts the caller with every person.
+
+One exception is a change signal that names a person and carries nothing else. It only tells the receiver to fetch again for that person.
+
+### Live Updates
+
+Here the inbox tells the dashboard that someone's notifications changed. The inbox lists the dashboard in `apps`, and the dashboard lists the inbox in `callers`:
+
+```ts [inbox/src/notify.ts]
+import { callApp } from 'void/apps';
+
+// Called from a queue consumer, so no person goes with it.
+export async function notificationsChanged(email: string) {
+  await callApp('dashboard', '/api/hooks/inbox', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+}
+```
+
+```ts [dashboard/routes/api/hooks/inbox.ts]
+import { defineHandler } from 'void';
+import type { AllowApps } from 'void';
+import { live } from '../../../src/live';
+
+export const allowApps: AllowApps = ['inbox'];
+
+export const POST = defineHandler(async (c) => {
+  const { email } = await c.req.json<{ email: string }>();
+  await live.publish(`inbox:${email}`, { changed: true });
+  return c.body(null, 204);
+});
+```
+
+The dashboard pushes the signal to the browser over [`void/live`](./live.md). The browser then fetches `/api/badge` again, a normal request from the person, which calls the inbox for that person.
+
+## Failures and Timeouts
+
+`callApp()` throws `AppCallError` when the call didn't reach the inbox's code. Its `code` says why:
+
+| `code`           | When                                                                                                             |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `not_configured` | This app has no target for that name. Thrown without a network call.                                             |
+| `refused`        | The inbox doesn't list this app in `callers`, the route's `allowApps` doesn't name it, or calls nested too deep. |
+| `unavailable`    | The platform is in maintenance, or the inbox has no deployment, is suspended, threw or ran past its limits.      |
+| `timeout`        | The call ran past its signal, 5 seconds by default.                                                              |
+
+Any response the inbox's code returns, including a 404 or 500, comes back as a `Response`.
+
+Without a `signal`, a call aborts after 5 seconds. Pass a shorter one for calls on a page's critical path, so a slow inbox costs one part of the page instead of the whole request:
+
+```ts
+import { AppCallError, callApp } from 'void/apps';
+
+let unread: number | null = null;
+try {
+  const res = await callApp('inbox', '/api/notifications/count', {
+    signal: AbortSignal.timeout(1000),
+  });
+  unread = (await res.json<{ unread: number }>()).unread;
+} catch (error) {
+  if (!(error instanceof AppCallError)) throw error;
+}
+```
+
+Calls nest at most 4 deep: an app called by an app called by an app can't call a fifth. Each call counts as a request to the inbox against its plan, and as one subrequest for the dashboard.
+
+## Local Development
+
+In `void dev`, an app has no target, so `callApp()` throws `not_configured` and your app runs on its own. To call another app's dev server, set `VOID_APP_<NAME>_URL`, and tell the other dev server which project you are with `VOID_PROJECT`, the value its `callers` names. A linked project's slug works too:
+
+```sh
+# The inbox, with callers: { dashboard: 'dashboard-prod' }
+cd inbox && vp dev --port 5174
+
+# The dashboard
+cd dashboard
+VOID_APP_INBOX_URL=http://localhost:5174 VOID_PROJECT=dashboard-prod VOID_DEV_ACCESS_EMAIL=dev@example.com vp dev
+```
+
+The inbox's dev server checks the call against its `callers` and `allowApps`, and the person is the dashboard's `VOID_DEV_ACCESS_EMAIL`. This code exists only on the dev server.
+
+To leave an app unset in a deploy, use an unset variable: `apps: { inbox: { project: process.env.INBOX_PROJECT } }` builds without a target when `INBOX_PROJECT` isn't set.
+
+## Testing
+
+[`void/testing`](./testing.md) stands in for the other side. In the inbox's tests, `createTestApp()` sends a call through your built Worker, so `callers`, `allowApps` and `appCallUsers` apply:
+
+```ts [inbox/test/notifications.test.ts]
+import { expect, test } from 'vitest';
+import { createTestApp } from 'void/testing';
+
+test('the dashboard reads the unread count', async () => {
+  await using inbox = await createTestApp();
+  const res = await inbox.fetch('/api/notifications/count', {
+    caller: { app: 'dashboard', person: { email: 'person@example.com' } },
+  });
+  expect(res.status).toBe(200);
+});
+```
+
+In the dashboard's tests, `createTestEnv()` takes a stand-in inbox, and `run()` can run code as a call from another app:
+
+```ts [dashboard/test/badge.test.ts]
+import { expect, test } from 'vitest';
+import { callApp } from 'void/apps';
+import { createTestEnv } from 'void/testing';
+
+test('reads the badge from the inbox', async () => {
+  await using env = await createTestEnv({
+    apps: { inbox: () => Response.json({ unread: 3 }) },
+  });
+  const res = await env.run(() => callApp('inbox', '/api/notifications/count'));
+  expect(await res.json()).toEqual({ unread: 3 });
+});
+```
+
+`env.run(fn, { caller: { app: 'inbox', person } })` makes `getCaller()` and `getAccessIdentity()` return that caller inside `fn`. A stand-in that returns a response with a `Void-App-Error` header holding a code makes `callApp()` throw that `AppCallError`.
+
+## Native Cloudflare
+
+With `void deploy --platform cloudflare`, `project` in `apps` and the values in `callers` are Worker names. The build gives the dashboard a service binding to the inbox Worker, and the inbox Worker checks `callers` and `allowApps` itself. The person is the one `cloudflareAccess()` verified on the dashboard's request.
+
+There's no platform in between, so the inbox trusts the binding's claim of which Worker is calling, and of which person. Any Worker on the account can make that claim. On native deploys, who's calling and for whom are only as trustworthy as everyone who can deploy a Worker to that Cloudflare account.
+
+## Limits
+
+- Calls for a person need an Access identity at the caller, which means a project behind [Zero Trust](./platform/administration/zero-trust.md).
+- Preview deployments can't call other apps, and requests to previews carry no person.
+- `allowApps` is read from route files under `routes/`, not from pages.
+- Astro and TanStack Start Workers can't call or be called.
+- Calls can't open a WebSocket to the other app.
+- After the inbox is renamed, the dashboard's calls fail with `unavailable` until the dashboard deploys again.

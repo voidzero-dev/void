@@ -408,6 +408,8 @@ On each request, Void verifies the signed token that Access adds in the `Cf-Acce
   - That connection's `getSession()` has an ID that matches no stored session. To [close connections](./websockets.md#server-side-actions) when access is revoked, key them by user ID.
   - `databaseHooks.session.create` doesn't run for it, so fields those hooks add are missing.
 - `devUser` signs in on `void dev` when a request has no Access token. Production builds ignore it.
+- Signing in to an existing account whose email wasn’t verified marks it verified, because Access verified it.
+- `appCallUsers` decides whether a [call from another app](./calling-another-app.md#local-users-in-the-called-app) gets a local user: omitted, `getUser()` is `null` on app calls; `'existing'` matches a user with that verified email; `'create'` also creates one.
 
 This works the same whether you deploy directly to Cloudflare or to a Void platform. No extra bindings or paid features are required. To read the visitor's identity on a Void platform without Void auth, use [`getAccessIdentity()`](./platform/administration/zero-trust.md#what-your-app-receives).
 

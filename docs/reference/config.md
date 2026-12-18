@@ -95,6 +95,8 @@ export default defineConfig({
 
 When `project` is unset, as when `INBOX_PROJECT` isn't set, the app still builds and `callApp('inbox', ...)` throws `AppCallError` with code `not_configured`. Names start with a letter and use letters, digits, `_` and `-`. Two names that differ only by case or `-` versus `_` are an error. `void prepare` and the dev server generate the `AppName` type from these keys, so `callApp()` rejects a name you haven't declared. `apps` and `callers` work in Void apps: deploying an Astro or TanStack Start Worker that sets either fails.
 
+See [Calling Another App](../guide/calling-another-app.md) for both sides of a call, dev and tests.
+
 ### `auth`
 
 High-level Better Auth configuration.
@@ -177,6 +179,8 @@ export const GET = defineHandler((c) => c.json({ unread: 3 }));
 Without `callers`, or in a route file without `allowApps`, the app accepts no calls from other apps. `allowApps` must be an array of string literals declared with `export const` in the route file; Void reads it at build time. It applies to route files under `routes/`, not to pages.
 
 To revoke a project, remove it from `callers` and deploy. Route files that still name it don't need to change: the build ignores a name that isn't in `callers` and warns about each file that lists it. Annotating `allowApps` with `AllowApps` makes such a name a type error too, since `void prepare` and the dev server generate `CallerName` from the keys of `callers`. A value left unset, such as `process.env.DASHBOARD_PROJECT` when the variable isn't set, grants nothing, and the build treats that name as removed. Two names can't list the same project.
+
+See [Calling Another App](../guide/calling-another-app.md) for what a route receives on a call, and `appCallUsers` for local accounts.
 
 ### `database`
 
