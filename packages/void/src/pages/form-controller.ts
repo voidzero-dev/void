@@ -45,6 +45,11 @@ export type FormSubmission = {
    * Form helpers called meanwhile act on that reply's state.
    */
   settled?: ((reply: FormReply) => void | Promise<void>) | undefined;
+  /**
+   * Set by React, which shows the outcome when its transition commits, possibly long after
+   * the reply. `recentlySuccessful` then starts counting down at `successShown()`.
+   */
+  showsSuccessOnCommit?: boolean | undefined;
 };
 
 export type FormController = {
@@ -65,6 +70,8 @@ export type FormController = {
   setError(this: void, field: string, message: string | undefined): void;
   clearErrors(this: void, ...fields: ReadonlyArray<string>): void;
   clearError(this: void): void;
+  /** Start the time `recentlySuccessful` stays true, for a submission with `showsSuccessOnCommit`. */
+  successShown(this: void): void;
 };
 
 const NO_ERRORS: Readonly<FormErrorMessages> = Object.freeze({});
@@ -128,7 +135,12 @@ export function createFormController(init: {
 
   async function submit(
     send: (data: FormValues) => Promise<FormReply>,
-    { data = cloneFormValue(init.data.read()), resetOnSuccess, settled }: FormSubmission = {},
+    {
+      data = cloneFormValue(init.data.read()),
+      resetOnSuccess,
+      settled,
+      showsSuccessOnCommit,
+    }: FormSubmission = {},
   ) {
     const request = ++latestRequest;
     clearTimeout(successTimer);
@@ -177,12 +189,17 @@ export function createFormController(init: {
       await settled?.(reply);
     } finally {
       if (request === latestRequest) {
-        finish(reply, data, resetOnSuccess);
+        finish(reply, data, resetOnSuccess, showsSuccessOnCommit);
       }
     }
   }
 
-  function finish(reply: FormReply, data: FormValues, resetOnSuccess: boolean | undefined) {
+  function finish(
+    reply: FormReply,
+    data: FormValues,
+    resetOnSuccess: boolean | undefined,
+    showsSuccessOnCommit: boolean | undefined,
+  ) {
     if (reply.kind !== 'success') {
       update({ pending: false });
       return;
@@ -192,6 +209,13 @@ export function createFormController(init: {
       writeData(cloneFormValue(initialDefaults), true);
     }
     update({ pending: false, recentlySuccessful: true });
+    if (!showsSuccessOnCommit) {
+      successShown();
+    }
+  }
+
+  function successShown() {
+    clearTimeout(successTimer);
     successTimer = setTimeout(() => update({ recentlySuccessful: false }), RECENT_SUCCESS_MS);
   }
 
@@ -243,6 +267,7 @@ export function createFormController(init: {
     clearError() {
       update({ error: null });
     },
+    successShown,
   };
 }
 

@@ -95,6 +95,7 @@ export function useForm(
           data: submitted.data,
           resetOnSuccess: options?.resetOnSuccess,
           settled: (reply) => runFormCallback(reply, options),
+          showsSuccessOnCommit: true,
         },
       );
       return null;
@@ -114,6 +115,14 @@ export function useForm(
     };
   }, [dispatch, readData]);
 
+  const recentlySuccessful = !pending && snapshot.recentlySuccessful;
+  // The success shows once the transition commits, which can be well after the reply.
+  useLayoutEffect(() => {
+    if (recentlySuccessful) {
+      controller.successShown();
+    }
+  }, [controller, recentlySuccessful]);
+
   return {
     data,
     setData,
@@ -122,7 +131,7 @@ export function useForm(
     pending,
     hasChanges: formHasChanges(data, snapshot.defaults),
     wasSuccessful: !pending && snapshot.wasSuccessful,
-    recentlySuccessful: !pending && snapshot.recentlySuccessful,
+    recentlySuccessful,
     result: pending ? undefined : snapshot.result,
     ...methods,
     reset: controller.reset,
