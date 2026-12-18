@@ -397,6 +397,7 @@ describe('insights tabs', () => {
     const perf = tab(performance());
     expect(perf).toContain('≈ 380 ms');
     expect(perf).toContain('/search');
+    expect(perf).toContain('Slowest of the busiest paths');
     expect(perf).toContain('Not page load time');
   });
 

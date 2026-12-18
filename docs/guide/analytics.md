@@ -56,7 +56,7 @@ void project analytics --report errors --range 24h
 | `audience`    | Countries, devices and browsers                                                       | every hour  |
 | `bots`        | Crawlers by name, the files they read, and `llms.txt` and `robots.txt` reads          | every hour  |
 | `errors`      | 5xx and 4xx rates, 404s, and the paths that failed most                               | every 5 min |
-| `performance` | Server response time by request type, and the slowest paths                           | every 5 min |
+| `performance` | Server response time by request type, and the slowest of the busiest paths            | every 5 min |
 | `deploys`     | Requests and errors per production deploy, before and after each cutover              | every 5 min |
 
 In the dashboard, each report is a tab on the **Insights** page. Time charts mark each production deploy with a dashed line, and a new project shows when its first update is due. The **Errors** tab keeps 404s apart from the 4xx rate, because most 404s come from bots and scanners.
@@ -82,6 +82,7 @@ Read the labels as follows:
 
 - **By user agent.** Bots and AI are recognized by the `User-Agent` header. A crawler that claims to be a browser counts as human.
 - **Server response time.** Performance measures the time until your app sent the response headers, not the time a visitor waited for the page.
+- **Slowest of the busiest paths.** Performance keeps the SSR, ISR and API paths with the most requests and ranks them by p95. A slow path with little traffic may be missing, and paths with fewer than 20 requests are left out.
 - **Direct counts arrivals.** In `sources`, direct or unknown counts one view per visit that came with no referrer. The pages a visitor opens after arriving are not counted there, because the browser sends your own site as their referrer.
 - **Visits, not visitors.** A visit is a human view whose referrer is missing or names another site. Views by bots and AI never start a visit. Moving between two of a project's own hosts starts a new visit. Void does not count unique visitors.
 - **Estimates.** `≈` marks a report that holds estimates: percentiles merged from a histogram, a day of list data spread over the 6-hour buckets of `7d`, or a list that keeps only its top entries and counts the rest as one row. Cloudflare can also sample a very busy project. Its counts are then scaled up from the sample, and they are not marked.

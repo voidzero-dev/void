@@ -598,15 +598,19 @@ function PerformanceReport({ body }: { body: PerformanceReportBody }) {
         </Section>
       ))}
       <Section
-        title="Slowest dynamic paths"
-        note="SSR, ISR and API paths with at least 20 requests."
+        title="Slowest of the busiest paths"
+        note="The busiest SSR, ISR and API paths, ranked by p95. A slow path with little traffic may be missing, and paths with fewer than 20 requests are left out."
       >
         {body.slowPaths === null ? (
           <p className="chart-empty">{NOT_RECORDED}</p>
         ) : (
           <DataTable
-            caption="Slowest dynamic paths"
-            emptyText={listEmptyText('Slowest paths', body.lists, 'None in this range.')}
+            caption="Slowest of the busiest paths"
+            emptyText={listEmptyText(
+              'Slowest of the busiest paths',
+              body.lists,
+              'None in this range.',
+            )}
             columns={columns('Path', 'Type', 'Requests', 'p50', 'p95')}
             rows={body.slowPaths.map((entry) => ({
               key: `${entry.path} ${entry.type}`,

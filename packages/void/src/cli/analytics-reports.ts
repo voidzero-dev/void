@@ -417,7 +417,7 @@ function performanceLines(body: Report<'performance'>, columns: number): Array<s
     lines.push(
       '',
       ...grid(
-        [flex('Slowest path'), { title: 'Type' }, right('Requests'), right('p95')],
+        [flex('Slowest of the busiest paths'), { title: 'Type' }, right('Requests'), right('p95')],
         body.slowPaths
           .slice(0, SHOWN)
           .map((row) => [row.path || '/', row.type, number(row.requests), `≈${ms(row.p95)}`]),

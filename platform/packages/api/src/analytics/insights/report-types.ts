@@ -303,7 +303,11 @@ export type PerformanceReportBody = InsightsReportBase & {
   /** Server response time until headers, per request type, WebSocket left out (≈). */
   byType: Array<{ type: string; requests: number; p50: number | null; p95: number | null }>;
   series: Array<{ t: string; byType: Record<string, LatencyPoint> }>;
-  /** Slowest dynamic paths (ssr, isr, api) with at least 20 requests; p95 from coarse bins. */
+  /**
+   * Slowest of the busiest dynamic paths (ssr, isr, api): the list keeps the paths with the
+   * most requests, then these are ranked by p95 from coarse bins. A slow path with little
+   * traffic can be missing; paths with fewer than 20 requests are left out.
+   */
   slowPaths: Array<{
     path: string;
     type: string;

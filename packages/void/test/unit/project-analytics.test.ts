@@ -750,6 +750,19 @@ describe('Insights output', () => {
     expect(totals(true)[0]).toBe('Requests ≈160   Bandwidth 0 B   API ≈7');
   });
 
+  it('names the slow path table for what it holds: the slowest of the busiest paths', () => {
+    const body: Extract<InsightsReportBody, { report: 'performance' }> = {
+      ...reportBase('performance'),
+      report: 'performance',
+      byType: [{ type: 'ssr', requests: 500, p50: 42, p95: 380 }],
+      slowPaths: [{ path: '/search', type: 'ssr', requests: 40, p95: 1800 }],
+    };
+    const lines = plain(reportLines(body, { columns: 100, now: NOW }));
+    expect(lines.find((line) => line.startsWith('Slowest'))).toBe(
+      'Slowest of the busiest paths  Type  Requests     p95',
+    );
+  });
+
   it('strips terminal escape codes from every report cell', () => {
     const bots: BotsReportBody = {
       ...reportBase('bots'),

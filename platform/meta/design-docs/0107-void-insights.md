@@ -340,6 +340,8 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - Referrers equal to the request host (www. ignored) are dropped when the list is built.
   `slow_paths` keeps the busiest dynamic paths (ssr, isr, api) with 8 coarse latency bins
   (50, 100, 250, 500, 1000, 2500, 5000 ms); Phase 5 ranks them by p95 from those bins (`coarseQuantile`).
+  The dashboard, CLI and guide call it "slowest of the busiest paths": a slow path with little
+  traffic is not in the list.
 - Provisional rows (new-project pass, D5 pass, boost) never replace an exact row; the
   bundle replaces a provisional row. A provisional row replaces another only when it covers
   at least as much: every row stores the end of its read window under `host_totals.$through`
