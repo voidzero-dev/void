@@ -21,8 +21,8 @@ export type PlatformKeyPurpose =
   | 'usage-events';
 
 /**
- * The purposes the proxy Worker signs or verifies. The installer sends only these keys
- * to the proxy, serialized as its `PLATFORM_PROXY_KEY` secret.
+ * The purposes the proxy Worker signs or verifies. It receives these keys, serialized as its
+ * `PLATFORM_PROXY_KEY` secret, and never the root key.
  */
 export type ProxyKeyPurpose = 'proxy-token' | 'proxy-internal' | 'ai-usage';
 

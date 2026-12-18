@@ -213,16 +213,45 @@ Keep these values recoverable through the deployment owner's secret manager:
 
 The project-secret keyring is a JSON object mapping key versions to base64-encoded 32-byte keys. The active version must exist in that object. Preserve older keys while any stored secret still uses them; losing a key makes those secrets unreadable. Database backups alone do not contain the decryption keys.
 
-Existing hosted proxies can upgrade with their current `JWT_SECRET` binding. When `PLATFORM_PROXY_KEY` is absent, the proxy derives its three keys from that binding. If the derived key is present but invalid, or both bindings are missing, the proxy returns HTTP 503.
-
-For new proxies, set only `PLATFORM_PROXY_KEY`. To remove the root key from an existing proxy, derive the value after `vp run build:core`.
+The proxy never holds `JWT_SECRET`. It holds `PLATFORM_PROXY_KEY`, the proxy keys derived from it, and asks the API to check every bearer. Its Wrangler configuration requires the secret, so a proxy deploy fails if it is not set. A proxy whose key is set but invalid returns HTTP 503. After `vp run build:core`, derive the value from the root with the platform package:
 
 ```sh
 cd packages/platform
 JWT_SECRET=<root> node --input-type=module -e "import { ProxyKeyring } from '@void/platform/platform-key'; console.log(await ProxyKeyring.serialize(process.env.JWT_SECRET))"
 ```
 
-Set `PLATFORM_PROXY_KEY` on the proxy and verify the upgraded proxy before deleting its old `JWT_SECRET` binding. Keep `JWT_SECRET` on the API. If you rotate the root, update the derived proxy key and coordinate the change with project token rotation. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
+Keep `JWT_SECRET` on the API. If you rotate the root, update the proxy's key at the same time and coordinate the change with project token rotation. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
+
+### Move a hosted proxy off the root key
+
+Hosted proxies deployed before proxies required `PLATFORM_PROXY_KEY` derived their keys from a `JWT_SECRET` binding. Move each one once, staging first, then production, in this order:
+
+1. Make sure the live proxy reports `rootKeyFallback` from `/health`. Proxies from before that field cannot show whether the migration worked; deploy a release that has it first.
+2. Where the environment's root key is available, derive its `PLATFORM_PROXY_KEY` with the command above. Staging and production have different roots, so derive each separately. The deploy workflows do not hold the root, so this is a manual step for whoever holds the environment's secrets.
+3. Set the secret on the proxy. `wrangler secret put` deploys a new version with the current code, which prefers `PLATFORM_PROXY_KEY` to `JWT_SECRET`, so traffic is not interrupted:
+
+   ```sh
+   cd platform/packages/proxy
+   vp exec wrangler secret put PLATFORM_PROXY_KEY --env staging
+   ```
+
+4. Check the proxy reports its own key and no fallback:
+
+   ```sh
+   curl -s https://proxy.staging.void.cloud/health
+   ```
+
+   The response must include `"rootKeyFallback":false` and `"proxyKey":true`. Then run the [health and smoke tests](#health-and-smoke-tests) for that environment.
+
+5. Deploy the release that removes the fallback. Its proxy deploy fails if step 3 was skipped, instead of deploying a proxy without keys.
+6. Delete the proxy's old root binding, which Worker deployments preserve, and confirm `JWT_SECRET` is no longer listed:
+
+   ```sh
+   vp exec wrangler secret delete JWT_SECRET --env staging
+   vp exec wrangler secret list --env staging
+   ```
+
+Repeat with `--env production` and `https://proxy.void.cloud/health`. Self-hosted installations need no manual step: `void platform upgrade` sends the proxy its key and drops `JWT_SECRET` from the new version.
 
 ### Feature flags
 

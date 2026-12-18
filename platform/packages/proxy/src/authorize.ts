@@ -24,7 +24,7 @@ const UNAVAILABLE: ProxyAuthorization = {
 
 /**
  * Asks the API's one authorization route about a bearer or a generation-0
- * tenant token. The API checks the corresponding session or project state.
+ * tenant token. The proxy holds no root key, so it cannot check either itself.
  * A failed call fails closed as 503.
  */
 export async function authorizeProxyRequest(
