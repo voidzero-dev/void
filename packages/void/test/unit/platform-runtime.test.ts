@@ -8,6 +8,7 @@ import {
   readPlatformRuntimeManifest,
   resolvePlatformRuntime,
 } from '@void/platform/installer';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { describe, expect, it } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -245,6 +246,9 @@ describe('platform runtime manifest', () => {
       const miniflare = new Miniflare(
         convertV4MiniflareOptions({
           bindings: {
+            ...(name === 'proxy'
+              ? { PLATFORM_PROXY_KEY: await ProxyKeyring.serialize('test-platform-root') }
+              : {}),
             PLATFORM_HEALTH_PROBE_TOKEN: 'probe',
             PLATFORM_TRAFFIC_STATE: 'staging',
           },
