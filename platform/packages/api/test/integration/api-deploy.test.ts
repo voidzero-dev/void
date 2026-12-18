@@ -8323,3 +8323,44 @@ describe('asset segment reads and damaged segments (design doc 0107)', () => {
     });
   });
 });
+
+describe('rollback to a deployment from before segments', () => {
+  it('refuses a target whose recorded assets cannot be read', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'corrupt-asset-rollback');
+    mockCfApi();
+    const deployStatic = async (body: string) =>
+      requireEvent<DoneEvent>(
+        await readAllEvents(
+          await app.fetch(
+            await buildDeployRequest(env, project.id, user.jwt, {
+              assets: { 'index.html': body },
+            }),
+            env,
+          ),
+        ),
+        'done',
+      ).deployment;
+    const original = await deployStatic('<html>first</html>');
+    await deployStatic('<html>second</html>');
+    // A pre-segment row records its assets only in asset_hashes.
+    await env.db
+      .update(deployments)
+      .set({ asset_count: null, asset_bytes: null, asset_index: null, asset_hashes: '{not json' })
+      .where(eq(deployments.id, original));
+
+    const rollback = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/rollback`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${user.jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deploymentId: original }),
+      }),
+      env,
+    );
+
+    expect(rollback.status).toBe(400);
+    expect(await rollback.json()).toMatchObject({
+      error: 'target deployment has invalid asset metadata',
+    });
+  });
+});
