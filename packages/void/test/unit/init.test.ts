@@ -294,6 +294,33 @@ describe('init scaffold arguments', () => {
     }
   });
 
+  it.each(['static', 'sqlite'])(
+    'pins the %s starter compatibility date without generating .void-wrangler.jsonc',
+    async (starter) => {
+      await withTempDirAsync(async (root) => {
+        await runInitCommand(
+          root,
+          parseInitArgs([
+            '--framework',
+            'react',
+            '--starter',
+            starter,
+            '--deploy',
+            'none',
+            '--no-install',
+            '--no-git',
+          ]),
+        );
+
+        expect(readConfig(root)).toMatchObject({
+          worker: { compatibility_date: LATEST_KNOWN_COMPAT_DATE },
+        });
+        // The Vite plugin generates this file on dev and build.
+        expect(await pathExists(join(root, '.void-wrangler.jsonc'))).toBe(false);
+      });
+    },
+  );
+
   it('uses the delegated package manager for a starter', async () => {
     vi.stubEnv('VOID_PACKAGE_MANAGER', 'npm');
     const root = await mkdtemp(join(tmpdir(), 'void-init-delegated-pm-'));
