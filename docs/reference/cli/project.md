@@ -380,7 +380,7 @@ Permanently delete a hosted Void project and all its resources (databases, KV na
 
 After deletion, the slug and any email alias are [held for 30 days](../../guide/platform/administration/projects.md#deleted-project-names): only you or a platform administrator can reuse them.
 
-If `[name]` is omitted, uses the linked project.
+Omit the name to delete the linked project. In scripts, quote the name as in `void project delete "$NAME"` so Void stops if the variable is empty.
 
 For direct Cloudflare targets this command refuses to run. Inferred resources can be shared, so Void never performs automatic teardown; verify ownership and remove resources explicitly with Cloudflare tooling.
 

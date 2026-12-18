@@ -338,6 +338,11 @@ export function toProjectArgs(input: CliInput): ProjectArgs {
     case 'cancel':
       return { subcommand, deployId };
     case 'delete':
+      if (input.args.name === '') {
+        throw new Error(
+          'project: Refusing to delete with an empty project name. Check the name and try again.',
+        );
+      }
       return { subcommand, name, force: values.force === true };
     default:
       return { subcommand: 'purge-cache', projectSlug: base.projectSlug };
