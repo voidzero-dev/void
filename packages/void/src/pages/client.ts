@@ -658,6 +658,8 @@ export async function createVoidRouter<Component = unknown>(
   /** Publish the browser query after hydration renders, before page mount hooks run. */
   syncInitialUrl(this: void): void;
   commitInitialRender(this: void): void;
+  /** Stop navigation if the adapter loses its root before a visit renders. */
+  failNavigation(this: void, error: unknown): void;
 }> {
   const engine = await createPageNavigationEngine(config);
   const { adapter } = config;
@@ -670,7 +672,8 @@ export async function createVoidRouter<Component = unknown>(
     (serverRendered ? prerenderedRouteUrl(initialPageData.url, currentUrl()) : null) ?? routeUrl;
   let routeParams = initialPageData.params ?? {};
   let routeQuery = initialPageData.query ?? {};
-  let activeNavigationId: number | null = null;
+  let activeNavigation: PageNavigationResource<Component> | null = null;
+  let terminal: { error: unknown } | null = null;
   // The page in the address bar, and the page on screen with its instance key. They differ
   // while a visit has rendered but not committed, and after its commit fails. A page is on
   // screen once the adapter reports it shown, so a visit that never renders keys nothing.
@@ -716,6 +719,9 @@ export async function createVoidRouter<Component = unknown>(
     rendering = superseded;
     let shown;
     try {
+      if (terminal) {
+        throw terminal.error;
+      }
       shown = await adapter.applyUpdate(page.pageData, page.component, page.layouts, {
         pageKey: key,
         url,
@@ -751,7 +757,7 @@ export async function createVoidRouter<Component = unknown>(
   async function applyNavigationResource(
     resource: PageNavigationResource<Component>,
   ): Promise<PageData | undefined> {
-    activeNavigationId = resource.id;
+    activeNavigation = resource;
     rendering?.abort();
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     const { showPending } = adapter;
@@ -767,7 +773,7 @@ export async function createVoidRouter<Component = unknown>(
       );
       // A cached shell settles before the next paint; show nothing for that visit.
       requestAnimationFrame(() => {
-        if (!shellSettled && activeNavigationId === resource.id) {
+        if (!shellSettled && activeNavigation === resource) {
           showPending(ready);
         }
       });
@@ -779,10 +785,13 @@ export async function createVoidRouter<Component = unknown>(
       }
 
       const { pageData } = result;
-      // submitAction delivers validation to the caller. Publishing those same errors
-      // to every form on the page would overwrite local edits and onError callbacks.
+      const preserveState = resource.options.preserveState;
+      // A retained form handles its own validation. A replacement page needs the
+      // response errors because the submitting form unmounts.
       const page =
-        resource.options._onActionResult && pageData.errors
+        resource.options._onActionResult &&
+        pageData.errors &&
+        keepsPageInstance(shownPage.pageData, pageData, preserveState)
           ? { ...result, pageData: { ...pageData, errors: null } }
           : result;
       const url = pageRouteUrl(
@@ -793,7 +802,6 @@ export async function createVoidRouter<Component = unknown>(
       routeParams = pageData.params ?? {};
       routeQuery = pageData.query ?? {};
 
-      const preserveState = resource.options.preserveState;
       const renderAndCommit = async (): Promise<boolean> => {
         if (!(await renderPage(page, url, preserveState, discardVisit(resource)))) {
           return false;
@@ -816,7 +824,7 @@ export async function createVoidRouter<Component = unknown>(
         // The new state is captured once the visit has committed its head and scroll.
         let transitionCommitted = false;
         const transition = document.startViewTransition(async () => {
-          if (activeNavigationId === resource.id) {
+          if (activeNavigation === resource) {
             transitionCommitted = await renderAndCommit();
           }
         });
@@ -831,7 +839,7 @@ export async function createVoidRouter<Component = unknown>(
         throw new DOMException('Navigation aborted', 'AbortError');
       }
       committedPage = page;
-      if (activeNavigationId === resource.id) {
+      if (activeNavigation === resource) {
         setRouteState(
           committedRouteUrl(pageData.url, currentUrl()),
           pageData.params ?? {},
@@ -850,8 +858,8 @@ export async function createVoidRouter<Component = unknown>(
       throw error;
     } finally {
       // A same-page hash visit can settle before this one, so no visit may be active.
-      const ownsNavigation = activeNavigationId === resource.id;
-      if (ownsNavigation || activeNavigationId === null) {
+      const ownsNavigation = activeNavigation === resource;
+      if (ownsNavigation || activeNavigation === null) {
         let restored = false;
         if (failedRender && shownPage.pageData !== committedPage.pageData) {
           const { preserveState } = failedRender;
@@ -872,11 +880,11 @@ export async function createVoidRouter<Component = unknown>(
         }
         const committedUrl = committedRouteUrl(committedPage.pageData.url, currentUrl());
         // A newer visit may have started while the committed page was applied.
-        const settled = ownsNavigation && activeNavigationId === resource.id;
+        const settled = ownsNavigation && activeNavigation === resource;
         if (settled) {
-          activeNavigationId = null;
+          activeNavigation = null;
         }
-        if (settled || (restored && activeNavigationId === null)) {
+        if (settled || (restored && activeNavigation === null)) {
           // A superseded render may have exposed its params before it was dropped.
           setRouteState(
             committedUrl,
@@ -942,14 +950,25 @@ export async function createVoidRouter<Component = unknown>(
     },
 
     visit(url, options = {}) {
+      if (terminal) {
+        return Promise.reject(terminal.error);
+      }
       const resource = engine.prepareVisit(normalizeUrl(url), options);
       if (resource.immediate) {
         return applyImmediateResource(resource);
       }
       const rendered = applyNavigationResource(resource);
-      return resource.options.resolveOn === 'data' || resource.options._resolveOnShell
-        ? resolveOnData(resource, rendered)
-        : rendered;
+      const visit =
+        resource.options.resolveOn === 'data' || resource.options._resolveOnShell
+          ? resolveOnData(resource, rendered)
+          : rendered;
+      // GET visits normally swallow aborts. A failed root must reject both render
+      // and data waiters with the original error instead.
+      return visit.finally(() => {
+        if (terminal) {
+          throw terminal.error;
+        }
+      });
     },
 
     refresh(options = {}) {
@@ -993,6 +1012,10 @@ export async function createVoidRouter<Component = unknown>(
     initialPageKey: shownPage.key,
     initialRouteUrl,
     start: engine.start,
+    failNavigation(error) {
+      terminal = { error };
+      activeNavigation?.abort();
+    },
     syncInitialUrl,
     commitInitialRender() {
       engine.commitInitialRender();

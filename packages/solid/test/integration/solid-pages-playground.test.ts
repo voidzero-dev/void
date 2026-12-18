@@ -72,7 +72,7 @@ export const actions = {
   ),
 };
 `,
-  'index.tsx': `import { createEffect } from 'solid-js';
+  'index.tsx': `import { createEffect, createMemo } from 'solid-js';
 import { Form, useForm } from '@void/solid';
 
 declare global {
@@ -83,7 +83,8 @@ declare global {
 }
 
 export default function FormResultPage() {
-  const form = useForm('/form-result?report', { reason: 'spam' });
+  const current = createMemo(() => useForm('/form-result?report', { reason: 'spam' }));
+  const form = current();
 
   createEffect(() => {
     window.__dirtyStates = [...(window.__dirtyStates ?? []), form.hasChanges];
@@ -98,6 +99,7 @@ export default function FormResultPage() {
 
   return (
     <Form form={form}>
+      <output data-testid="current-reason">{current().data.reason}</output>
       <input aria-label="Reason" value={form.data.reason} onInput={event => form.setData('reason', event.currentTarget.value)} />
       <output data-testid="form-result">{JSON.stringify(form.result)}</output>
       <button type="submit" disabled={form.pending}>
@@ -297,6 +299,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       const input = page.getByLabel('Reason');
       await input.fill('a');
       await input.fill('ab');
+      expect(await page.getByTestId('current-reason').textContent()).toBe('ab');
       await input.fill('spam');
       expect(await page.evaluate(() => window.__dirtyStates)).toEqual([false, true, false]);
     } finally {

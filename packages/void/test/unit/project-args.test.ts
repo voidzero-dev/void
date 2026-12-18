@@ -6,6 +6,16 @@ import { parseProjectArgs } from '../helpers/cli-args.ts';
 const projectMenu = subcommandMenu(projectCommand);
 
 describe('parseProjectArgs', () => {
+  it('only defaults to deleting the linked project when the name is omitted', () => {
+    expect(() => parseProjectArgs(['delete', '', '--force'])).toThrow('empty project name');
+    expect(parseProjectArgs(['delete', '--force'])).toEqual({
+      subcommand: 'delete',
+      name: '',
+      force: true,
+    });
+    expect(parseProjectArgs(['delete', 'demo', '-f'])).toMatchObject({ name: 'demo', force: true });
+  });
+
   describe('token', () => {
     it('parses bounded credential creation and revocation', () => {
       expect(

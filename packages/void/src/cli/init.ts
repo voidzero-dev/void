@@ -128,11 +128,6 @@ function readDelegatedPackageManager(): PackageManager | undefined {
 
 export function toInitArgs(input: CliInput): InitArgs {
   const values = input.values as {
-    tsconfig?: boolean;
-    github?: boolean;
-    'no-install'?: boolean;
-    git?: boolean;
-    'no-git'?: boolean;
     framework?: ScaffoldFramework;
     starter?: ScaffoldStarterMode;
     deploy?: DeploymentPlatform;
@@ -142,17 +137,19 @@ export function toInitArgs(input: CliInput): InitArgs {
   if (values.toolchain !== undefined && values.toolchain !== 'vite-plus') {
     throw new Error('init: --toolchain is no longer supported. New apps use Vite+.');
   }
-  // Like `vp create`, the last of --git and --no-git wins. Only options count, not what follows `--`.
+  // A wrapper may supply defaults before the user's flags. The last spelling wins.
   const end = input.argv.includes('--') ? input.argv.indexOf('--') : input.argv.length;
-  const gitFlag = input.argv
-    .slice(0, end)
-    .reverse()
-    .find((arg) => arg === '--git' || arg === '--no-git');
+  const flags = input.argv.slice(0, end);
+  function toggle(name: string): boolean | undefined {
+    const on = flags.lastIndexOf(`--${name}`);
+    const off = flags.lastIndexOf(`--no-${name}`);
+    return on === off ? undefined : on > off;
+  }
   return {
-    tsconfig: values.tsconfig === true,
-    github: values.github === true,
-    install: values['no-install'] ? false : undefined,
-    git: gitFlag === undefined ? undefined : gitFlag === '--git',
+    tsconfig: toggle('tsconfig') === true,
+    github: toggle('github') === true,
+    install: toggle('install') === false ? false : undefined,
+    git: toggle('git'),
     framework: values.framework,
     starter: values.starter,
     deploy: values.deploy,

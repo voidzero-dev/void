@@ -70,7 +70,14 @@ export function useForm(
 
   // The submission's state commits with the page it renders, so it shows once pending ends.
   const [, dispatch, pending] = useActionState(
-    async (_: null, submitted: { method: string; data: Record<string, unknown> }) => {
+    async (
+      _: null,
+      submitted: {
+        method: string;
+        data: Record<string, unknown>;
+        dataAtDispatch: Record<string, unknown>;
+      },
+    ) => {
       await controller.submit(
         async (body) => {
           if (!router) {
@@ -93,6 +100,7 @@ export function useForm(
         },
         {
           data: submitted.data,
+          dataAtDispatch: submitted.dataAtDispatch,
           resetOnSuccess: options?.resetOnSuccess,
           settled: (reply) => runFormCallback(reply, options),
           showsSuccessOnCommit: true,
@@ -105,8 +113,10 @@ export function useForm(
 
   // Each submit sends the data from when it was dispatched, even while an earlier one runs.
   const methods = useMemo(() => {
-    const submit = (method: string) => (_formData: FormData) =>
-      dispatch({ method, data: cloneFormValue(readData()) });
+    const submit = (method: string) => (_formData: FormData) => {
+      const dataAtDispatch = readData();
+      dispatch({ method, data: cloneFormValue(dataAtDispatch), dataAtDispatch });
+    };
     return {
       post: submit('POST'),
       put: submit('PUT'),

@@ -46,6 +46,8 @@ type CliCommandFields<Options extends CliOptions, Args extends ReadonlyArray<str
   readonly args?: Args;
   /** Arguments that are free text and may start with `-`, such as a flag value. */
   readonly dashArgs?: ReadonlyArray<ArgName<Args[number]>>;
+  /** Required arguments for which an explicit empty string is a valid value. */
+  readonly allowEmptyArgs?: ReadonlyArray<ArgName<Args[number]>>;
   readonly options?: Options;
   /** Usage lines, when one synopsis built from the arguments doesn't describe the command. */
   readonly usage?: ReadonlyArray<string>;
@@ -64,9 +66,10 @@ type CliCommandFields<Options extends CliOptions, Args extends ReadonlyArray<str
 
 export type CliCommand = Omit<
   CliCommandFields<CliOptions, ReadonlyArray<string>>,
-  'run' | 'dashArgs'
+  'run' | 'dashArgs' | 'allowEmptyArgs'
 > & {
   readonly dashArgs?: ReadonlyArray<string>;
+  readonly allowEmptyArgs?: ReadonlyArray<string>;
   run?(input: CliInput): Promise<void>;
 };
 
@@ -378,7 +381,11 @@ export function parseCliInput(
     } else {
       args[name] = positionals[index];
     }
-    if (spec.startsWith('<') && positionals.length <= index) {
+    if (
+      spec.startsWith('<') &&
+      (positionals.length <= index ||
+        (positionals[index] === '' && !command.allowEmptyArgs?.includes(name)))
+    ) {
       throw new Error(`${prefix}: Usage: ${commandUsage(path, command)[0]}.`);
     }
   }

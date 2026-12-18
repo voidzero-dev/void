@@ -39,6 +39,8 @@ export type FormDataAccess = {
 export type FormSubmission = {
   /** The data to send, when the adapter took it earlier than the submission starts. */
   data?: FormValues | undefined;
+  /** React replaces this object on every edit, even when a user re-enters the same text. */
+  dataAtDispatch?: FormValues | undefined;
   resetOnSuccess?: boolean | undefined;
   /**
    * Runs once the latest submission's reply is applied, while it still counts as pending.
@@ -57,7 +59,7 @@ export type FormController = {
   subscribe(this: void, listener: () => void): () => void;
   /** Report an edit to the data, which clears the errors of the fields that changed. */
   dataChanged(this: void): void;
-  /** Show the page response's validation errors when they differ from the last ones seen. */
+  /** Apply validation errors from a new page response, even if its messages repeat. */
   syncPageErrors(this: void, errors: Readonly<FormErrorMessages>): void;
   /** Send the data. A newer submission owns the state, even when an older one completes. */
   submit(
@@ -88,6 +90,7 @@ export function createFormController(init: {
 }): FormController {
   const initialDefaults = cloneFormValue(init.defaults);
   let pageErrors = init.pageErrors ?? NO_ERRORS;
+  let showingPageErrors = Object.keys(pageErrors).length > 0;
   let snapshot: FormSnapshot = {
     errors: pageErrors,
     error: null,
@@ -99,7 +102,8 @@ export function createFormController(init: {
   };
   const listeners = new Set<() => void>();
   // The data as of the last edit, to tell which fields the next edit changed.
-  let observed = cloneFormValue(init.data.read());
+  // Reading the reactive store here would subscribe a Solid memo that creates the form.
+  let observed = cloneFormValue(initialDefaults);
   let writing = false;
   let latestRequest = 0;
   let successTimer: ReturnType<typeof setTimeout> | undefined;
@@ -142,12 +146,16 @@ export function createFormController(init: {
     send: (data: FormValues) => Promise<FormReply>,
     {
       data = cloneFormValue(init.data.read()),
+      dataAtDispatch,
       resetOnSuccess,
       settled,
       showsSuccessOnCommit,
     }: FormSubmission = {},
   ) {
     const request = ++latestRequest;
+    // A submit takes ownership of this form. Dropping the native POST errors when
+    // its page commits must not clear a newer validation result or onError edit.
+    showingPageErrors = false;
     clearTimeout(successTimer);
     update({
       errors: NO_ERRORS,
@@ -191,15 +199,20 @@ export function createFormController(init: {
     }
 
     try {
-      await settled?.(reply);
+      // Without a callback, finish before watchers run for the new validation errors.
+      if (settled) {
+        await settled(reply);
+      }
     } finally {
       if (request === latestRequest) {
-        finish(reply, data, resetOnSuccess, showsSuccessOnCommit);
+        const reset = resetOnSuccess && (!dataAtDispatch || dataAtDispatch === init.data.read());
+        finish(request, reply, data, reset, showsSuccessOnCommit);
       }
     }
   }
 
   function finish(
+    request: number,
     reply: FormReply,
     data: FormValues,
     resetOnSuccess: boolean | undefined,
@@ -212,9 +225,13 @@ export function createFormController(init: {
     // An edit made during the submission stays; otherwise a create form starts over.
     if (resetOnSuccess && isEqualFormValue(init.data.read(), data)) {
       writeData(cloneFormValue(initialDefaults), true);
+      // Resetting reactive data can synchronously submit the next item.
+      if (request !== latestRequest) {
+        return;
+      }
     }
     update({ pending: false, recentlySuccessful: true });
-    if (!showsSuccessOnCommit) {
+    if (request === latestRequest && !showsSuccessOnCommit) {
       successShown();
     }
   }
@@ -232,10 +249,17 @@ export function createFormController(init: {
     },
     dataChanged,
     syncPageErrors(errors) {
-      if (isEqualFormValue(errors, pageErrors)) {
+      // A new response can repeat a message that an edit cleared. Adapters may also
+      // supply a fresh empty object on every render, which must preserve client errors.
+      if (errors === pageErrors) {
         return;
       }
       pageErrors = errors;
+      const hasErrors = Object.keys(errors).length > 0;
+      if (!hasErrors && !showingPageErrors) {
+        return;
+      }
+      showingPageErrors = hasErrors;
       update({ errors });
     },
     submit,

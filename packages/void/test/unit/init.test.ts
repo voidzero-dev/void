@@ -180,6 +180,19 @@ describe('init Git arguments', () => {
     expect(parseInitArgs(['--install', '--no-tsconfig', '--no-github'])).toEqual(parseInitArgs([]));
   });
 
+  it('lets a later flag override the setup options supplied by a wrapper', () => {
+    expect(parseInitArgs(['--tsconfig', '--github', '--no-github'])).toMatchObject({
+      tsconfig: true,
+      github: false,
+    });
+    expect(parseInitArgs(['--github', '--tsconfig', '--no-tsconfig'])).toMatchObject({
+      github: true,
+      tsconfig: false,
+    });
+    expect(parseInitArgs(['--no-install', '--install'])).toEqual(parseInitArgs([]));
+    expect(parseInitArgs(['--install', '--no-install']).install).toBe(false);
+  });
+
   it.each(['--git', '--no-git'])('keeps the full starter flow with %s', async (flag) => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-git-flow-'));
     try {

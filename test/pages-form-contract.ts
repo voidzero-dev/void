@@ -57,6 +57,28 @@ export function registerSharedFormTests({
       // A page-level error belongs to its field like any other: editing the field clears it.
       await page.getByLabel('Title', { exact: true }).fill('Draft');
       await expect.poll(() => readJson(page.getByTestId('errors'))).toEqual({});
+
+      // A client retry gets its own validation result as the page drops the native errors.
+      await page.getByLabel('Title', { exact: true }).fill('');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect.poll(() => readJson(page.getByTestId('other-errors'))).toEqual({});
+      await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('shows validation on the destination when submitting from another page', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-contract/start');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.waitForURL(BASE + '/form-contract/errors');
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
     } finally {
       await page.context().close();
     }
@@ -75,6 +97,27 @@ export function registerSharedFormTests({
         .toEqual({ title: 'Title is required' });
       await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
       expect(await readJson(page.getByTestId('other-errors'))).toEqual({});
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('reset clears errors only for fields whose values change', async ({ expect }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-contract/errors');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const title = page.getByLabel('Title', { exact: true });
+      await title.fill('Draft');
+      await page.getByRole('button', { name: 'Set title error' }).click();
+      await page.getByRole('button', { name: 'Set note error' }).click();
+      expect(await readJson(page.getByTestId('errors'))).toEqual({
+        title: 'Invalid',
+        note: 'Set while saving',
+      });
+      await page.getByRole('button', { name: 'Reset' }).click();
+      expect(await title.inputValue()).toBe('');
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ note: 'Set while saving' });
     } finally {
       await page.context().close();
     }
@@ -196,7 +239,9 @@ export default function FormContractErrors() {
         Title
         <input value={form.data.title} onChange={(event) => form.setData('title', event.currentTarget.value)} />
       </label>
+      <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
+      <button type="button" onClick={() => form.reset()}>Reset</button>
       <button type="submit">Save</button>
     </Form>
   );
@@ -244,7 +289,9 @@ onMounted(() => {
     <output data-testid="other-errors">{{ JSON.stringify(other.errors) }}</output>
     <output data-testid="pending">{{ String(form.pending) }}</output>
     <label>Title<input v-model="form.data.title" /></label>
+    <button type="button" @click="form.setError('title', 'Invalid')">Set title error</button>
     <button type="button" @click="form.setError('note', 'Set while saving')">Set note error</button>
+    <button type="button" @click="form.reset()">Reset</button>
     <button type="submit">Save</button>
   </Form>
 </template>
@@ -288,7 +335,9 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
   <output data-testid="pending">{String(form.pending)}</output>
   <label>Title<input bind:value={form.data.title} /></label>
+  <button type="button" onclick={() => form.setError('title', 'Invalid')}>Set title error</button>
   <button type="button" onclick={() => form.setError('note', 'Set while saving')}>Set note error</button>
+  <button type="button" onclick={() => form.reset()}>Reset</button>
   <button type="submit">Save</button>
 </Form>
 `,
@@ -331,7 +380,9 @@ export default function FormContractErrors() {
         Title
         <input value={form.data.title} onInput={(event) => form.setData('title', event.currentTarget.value)} />
       </label>
+      <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
+      <button type="button" onClick={() => form.reset()}>Reset</button>
       <button type="submit">Save</button>
     </Form>
   );
@@ -370,5 +421,9 @@ export async function writeFormContractFixtures(
     const path = join(root, 'pages/form-contract', file);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, source);
+    // Two pages with the same form, both submitting to the validation action on /errors.
+    if (file.startsWith('errors.') && file !== 'errors.server.ts') {
+      await writeFile(join(dirname(path), file.replace('errors.', 'start.')), source);
+    }
   }
 }
