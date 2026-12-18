@@ -7,7 +7,14 @@
  * lets a test swap in a rebuilt dashboard or a `testLiveApp()` served from this process.
  */
 import { once } from 'node:events';
-import { copyFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+} from 'node:fs';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -17,6 +24,7 @@ import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
   getRootConfigPath,
+  getWorkerBundleDir,
   getWorkerConfigPath,
   getWorkerDir,
 } from '@cloudflare/build-output-utils';
@@ -901,4 +909,52 @@ describe('the dashboard taking app subscriptions', () => {
     ]);
     expect((await second.send([subscribe('4')])).results).toMatchObject([{ ok: true }]);
   });
+});
+
+describe('a live app without relay', () => {
+  it('leaves the relay and the live client out of what its Worker loads at startup', async () => {
+    const root = await build('plain-live', {
+      'void.config.ts': "export default { cloudflare: { compatibility_date: '2026-03-24' } };",
+      'src/live.ts': `import { defineLiveStream } from 'void/live';
+export const live = defineLiveStream({ id: 'app', allowAnonymousControl: true });
+`,
+      'routes/live.ts': inboxFiles['routes/live.ts'],
+    });
+    const bundleDir = getWorkerBundleDir(root);
+    const { manifest } = JSON.parse(readFileSync(getWorkerConfigPath(root), 'utf8')) as {
+      manifest: { mainModule: string };
+    };
+    // The entry and every module it imports statically. A dynamic import() loads only when run.
+    const loaded = new Set<string>();
+    const pending = [join(bundleDir, manifest.mainModule)];
+    for (let file = pending.pop(); file; file = pending.pop()) {
+      if (loaded.has(file)) {
+        continue;
+      }
+      loaded.add(file);
+      const code = readFileSync(file, 'utf8');
+      for (const [, specifier] of code.matchAll(
+        /\b(?:import|export)\s*(?:[\w$*{}\s,]+from\s*)?["']([^"']+)["']/g,
+      )) {
+        if (specifier.startsWith('.')) {
+          pending.push(join(dirname(file), specifier));
+        }
+      }
+    }
+    const startup = [...loaded].map((file) => readFileSync(file, 'utf8')).join('\n');
+    const emitted = readdirSync(bundleDir, { recursive: true, encoding: 'utf8' })
+      .filter((name) => name.endsWith('.js'))
+      .map((name) => readFileSync(join(bundleDir, name), 'utf8'))
+      .join('\n');
+    // The relay, the SSE reader it opens the other app's stream with, and the live client.
+    const markers = [
+      'stops until the topic',
+      'live: the stream ended.',
+      'live: retryDelay must be a non-negative finite number.',
+    ];
+    for (const marker of markers) {
+      expect(emitted.includes(marker), `emitted: ${marker}`).toBe(true);
+      expect(startup.includes(marker), `loaded at startup: ${marker}`).toBe(false);
+    }
+  }, 240_000);
 });
