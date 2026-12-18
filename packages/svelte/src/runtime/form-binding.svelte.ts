@@ -65,10 +65,16 @@ export function useFormController(
   const recentlySuccessful = $derived(snapshot.recentlySuccessful);
   const result = $derived(snapshot.result);
   const currentDefaults = $derived(snapshot.defaults);
-  const errors = editableFormErrors(() => currentErrors, controller);
+  // A handler can edit a field and set its new error before the data effect runs.
+  // Keep the read of the other fields out of the validator's dependencies.
+  const setError: FormController['setError'] = (field, message) => {
+    untrack(() => controller.dataChanged());
+    controller.setError(field, message);
+  };
+  const errors = editableFormErrors(() => currentErrors, { setError });
   const hasChanges = $derived(formHasChanges(data, currentDefaults));
   return {
-    controller,
+    controller: { ...controller, setError },
     get data() {
       return data;
     },

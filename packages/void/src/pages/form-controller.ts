@@ -248,8 +248,6 @@ export function createFormController(init: {
       writeData(values, false);
     },
     setError(field, message) {
-      // A handler can edit a field and set its new error before the adapter reports the edit.
-      dataChanged();
       const errors = omitFormErrors(snapshot.errors, [field]);
       update({ errors: message === undefined ? errors : { ...errors, [field]: message } });
     },

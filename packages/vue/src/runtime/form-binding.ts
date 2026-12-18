@@ -14,7 +14,7 @@ type FormBinding = {
   /** The state `useForm()` and `useIslandForm()` share, to return in a reactive object. */
   shared: {
     data: Record<string, unknown>;
-    errors: Record<string, string>;
+    errors: ShallowRef<Record<string, string>>;
     error: ComputedRef<VoidActionError | null>;
     pending: ComputedRef<boolean>;
     hasChanges: ComputedRef<boolean>;
@@ -51,8 +51,8 @@ export function useFormController(
     snapshot,
     shared: {
       data,
-      // Apps assign and delete keys of `errors`; the controller applies those edits.
-      errors: editableFormErrors(() => currentErrors.value, controller),
+      // Keep Vue from wrapping the editable proxy and tracking its reads during assignment.
+      errors: shallowRef(editableFormErrors(() => currentErrors.value, controller)),
       error: computed(() => snapshot.value.error),
       pending: computed(() => snapshot.value.pending),
       hasChanges: computed(() => formHasChanges(data, snapshot.value.defaults)),
