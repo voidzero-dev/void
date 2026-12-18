@@ -343,7 +343,9 @@ describe('void db drizzle-kit subprocesses', () => {
     });
 
     await expect(runDbCommand(root, { action: 'generate' })).rejects.toThrow('process.exit:1');
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('0000.sql'));
+    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('0000.sql'), {
+      output: process.stderr,
+    });
     expect(existsSync(migrations)).toBe(false);
   });
 
@@ -1277,7 +1279,9 @@ describe('void db status', () => {
 
     await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('process.exit:1');
 
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'));
+    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'), {
+      output: process.stderr,
+    });
     expect(mockLog.info).not.toHaveBeenCalled();
   });
 
@@ -1289,6 +1293,7 @@ describe('void db status', () => {
 
     expect(mockLog.error).toHaveBeenCalledWith(
       expect.stringContaining('DATABASE_URL not found in .env'),
+      { output: process.stderr },
     );
     expect(mockLog.info).not.toHaveBeenCalled();
   });

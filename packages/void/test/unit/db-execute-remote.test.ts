@@ -405,7 +405,7 @@ describe('void db execute --remote (D1)', () => {
 
     await expect(
       runDbCommand(root, { action: 'execute', command: 'SELECT 1', remote: true }),
-    ).rejects.toThrow('process.exit:1');
+    ).rejects.toThrow('db: Proxy request failed with 302');
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(mockEnsurePlatformAccessToken).not.toHaveBeenCalled();
@@ -492,7 +492,7 @@ describe('void db execute --remote (D1)', () => {
 
     await expect(
       runDbCommand(root, { action: 'execute', command: 'SELECT 1', remote: true }),
-    ).rejects.toThrow('process.exit:1');
+    ).rejects.toThrow('Not logged in. Run `void account login` first.');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -502,7 +502,7 @@ describe('void db execute --remote (D1)', () => {
 
     await expect(
       runDbCommand(root, { action: 'execute', command: 'SELECT 1', remote: true }),
-    ).rejects.toThrow('process.exit:1');
+    ).rejects.toThrow('No project linked. Run `void deploy` first or link a project.');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
@@ -526,7 +526,7 @@ describe('void db execute --remote (D1)', () => {
 
     await expect(
       runDbCommand(root, { action: 'execute', command: 'SELECT 1', remote: true }),
-    ).rejects.toThrow('process.exit:1');
+    ).rejects.toThrow("db: Proxy request failed with 500: 'Internal Server Error'.");
   });
 
   it('prompts for confirmation on destructive statement in TTY', async () => {
@@ -724,7 +724,7 @@ describe('void db execute --remote (D1)', () => {
       expect(jsonOutput()).toEqual([{ results: [], success: true, meta: {} }]);
     });
 
-    it('writes errors to stderr and leaves stdout empty', async () => {
+    it('throws errors for the CLI to report on stderr and leaves stdout empty', async () => {
       mockGetToken.mockReturnValue(null);
 
       await expect(
@@ -734,21 +734,19 @@ describe('void db execute --remote (D1)', () => {
           remote: true,
           json: true,
         }),
-      ).rejects.toThrow('process.exit:1');
+      ).rejects.toThrow('Not logged in');
 
       const { log: clackLog } = await import('@voidzero-dev/vite-plus-prompts');
-      expect(clackLog.error).toHaveBeenCalledWith(expect.stringContaining('Not logged in'), {
-        output: process.stderr,
-      });
+      expect(clackLog.error).not.toHaveBeenCalled();
       expect(stdoutWrite).not.toHaveBeenCalled();
     });
   });
 
   it('runs execute without --remote against the local database, not the proxy', async () => {
     const root = createProjectRoot();
-    // No local database exists, so the local path exits.
+    // No local database exists, so the local path fails.
     await expect(runDbCommand(root, { action: 'execute', command: 'SELECT 1' })).rejects.toThrow(
-      'process.exit:1',
+      'No local database found. Start the dev server first.',
     );
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -832,20 +830,13 @@ describe('void db execute --remote (PostgreSQL)', () => {
     const { PlatformApiError } = await import('../../src/cli/client.ts');
     mockGetDatabaseUrl.mockRejectedValue(new PlatformApiError('test', 404, '{}'));
 
-    const { log: clackLog } = await import('@voidzero-dev/vite-plus-prompts');
-
     await expect(
       runDbCommand(root, {
         action: 'execute',
         command: 'SELECT 1',
         remote: true,
       }),
-    ).rejects.toThrow('process.exit:1');
-
-    const errorCalls = (clackLog.error as ReturnType<typeof vi.fn>).mock.calls
-      .map((c: Array<unknown>) => String(c[0]))
-      .join('\n');
-    expect(errorCalls).toContain('void db set-url');
+    ).rejects.toThrow('void db set-url');
   });
 
   it('re-throws non-404 errors from getDatabaseUrl', async () => {

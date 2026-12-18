@@ -119,7 +119,9 @@ describe('runDomainCommand top-level guards', () => {
 
     await runExpectingExit(root, { subcommand: 'list' });
 
-    expect(mockLogError).toHaveBeenCalledWith('Not logged in. Run `void account login` first.');
+    expect(mockLogError).toHaveBeenCalledWith('Not logged in. Run `void account login` first.', {
+      output: process.stderr,
+    });
     expect(mockExit).toHaveBeenCalledWith(1);
   });
 
@@ -144,12 +146,10 @@ describe('runDomainCommand top-level guards', () => {
   it('errors when no project resolvable', async () => {
     mockReadProjectConfig.mockReturnValue(null);
 
-    await runExpectingExit(root, { subcommand: 'list' });
-
-    expect(mockLogError).toHaveBeenCalledWith(
+    await expect(runDomainCommand(root, { subcommand: 'list' })).rejects.toThrow(
       'No linked project. Run `void project link` or pass --project <name>.',
     );
-    expect(mockExit).toHaveBeenCalledWith(1);
+    expect(mockListDomains).not.toHaveBeenCalled();
   });
 });
 
@@ -223,6 +223,7 @@ describe('domainStatus rollup', () => {
 
     expect(mockLogError).toHaveBeenCalledWith(
       "domain: Domain 'foo.example.com' not found on this project.",
+      { output: process.stderr },
     );
     expect(mockExit).toHaveBeenCalledWith(1);
   });
@@ -501,6 +502,7 @@ describe('domainRemove', () => {
 
     expect(mockLogError).toHaveBeenCalledWith(
       "domain: Domain 'foo.example.com' not found on this project.",
+      { output: process.stderr },
     );
     expect(mockExit).toHaveBeenCalledWith(1);
   });

@@ -150,8 +150,9 @@ function fakeDns(mx: Record<string, Array<string>>): EmailDns {
 function captureLog(): { lines: Array<string>; restore: () => void } {
   const lines: Array<string> = [];
   const spies = (['message', 'info', 'warn', 'error', 'success', 'step'] as const).map((level) =>
-    vi.spyOn(log, level).mockImplementation((...args: Array<unknown>) => {
-      lines.push(args.map(String).join(' '));
+    // Records the message only: `log.error` also passes its stderr output option.
+    vi.spyOn(log, level).mockImplementation((message: unknown) => {
+      lines.push(String(message));
     }),
   );
   const success = vi.spyOn(terminalOutput, 'printSuccess').mockImplementation((message) => {

@@ -554,7 +554,9 @@ describe('init summary', () => {
           ),
         ).rejects.toThrow('vp install failed with exit code 1');
 
-        expect(mockLogError.mock.calls).toEqual([['Failed to install dependencies with vp']]);
+        expect(mockLogError.mock.calls).toEqual([
+          ['Failed to install dependencies with vp', { output: process.stderr }],
+        ]);
         expect(write.mock.calls.map(([chunk]) => String(chunk)).join('')).toBe(
           'resolving packages\nERR registry unreachable\n',
         );
@@ -640,7 +642,9 @@ describe('init summary', () => {
 
       // The stopped step comes first. Without a terminal it is a red ■ line,
       // as a cancelled spinner is in a terminal.
-      expect(mockLogError.mock.calls).toEqual([['Installing dependencies with vp']]);
+      expect(mockLogError.mock.calls).toEqual([
+        ['Installing dependencies with vp', { output: process.stderr }],
+      ]);
       expect(mockLogWarn.mock.calls).toEqual([['Setup did not finish. Done so far:']]);
       expect(mockLogError.mock.invocationCallOrder[0]).toBeLessThan(
         mockLogWarn.mock.invocationCallOrder[0],
@@ -722,7 +726,9 @@ describe('init summary', () => {
       if (process.platform !== 'win32') {
         expect(kill.mock.calls).toEqual([[-HANGING_COMMAND_PID, 'SIGTERM']]);
       }
-      expect(mockLogError.mock.calls).toEqual([['Generating the initial database migration']]);
+      expect(mockLogError.mock.calls).toEqual([
+        ['Generating the initial database migration', { output: process.stderr }],
+      ]);
       expect(mockLogWarn.mock.calls).toEqual([['Setup did not finish. Done so far:']]);
       expect(summaryMessages('✓')).toEqual([
         'Created a React Pages starter with D1 (SQLite)',

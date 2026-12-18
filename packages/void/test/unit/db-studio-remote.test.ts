@@ -255,6 +255,7 @@ describe('void db studio and push (local)', () => {
 
     expect(clackLog.error).toHaveBeenCalledWith(
       'No local database found. Start the dev server first.',
+      { output: process.stderr },
     );
     expect(mockGetDatabaseUrl).not.toHaveBeenCalled();
     expect(mockExecFileSync).not.toHaveBeenCalled();

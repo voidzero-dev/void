@@ -153,7 +153,7 @@ const specificErrors: Array<Array<string>> = [
   ['platform', 'use', 'a', 'b'],
   ['platform', 'status', '--plan'],
   ['platform', 'user', 'list', '--limit', '0', '--json'],
-  ['platform', 'user', 'list', '--json', '--json'],
+  ['email', 'usage', '--project', 'a', '--project', 'b'],
   ['platform', 'user', 'show', '--json'],
   ['platform', 'config', 'plans', 'set', '--json'],
   ['platform', 'config', 'auth', 'show', '--json'],
