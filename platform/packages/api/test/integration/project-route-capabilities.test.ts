@@ -100,6 +100,7 @@ const PROJECT_ROUTE_CAPABILITIES: Record<string, PermissionKey | 'unchecked'> = 
   'PUT /projects/:id/security/budget': 'settings',
   'PUT /projects/:id/security/model': 'settings',
   'PUT /projects/:id/zero-trust': 'settings',
+  'PUT /projects/:id/zero-trust/managed-oauth': 'settings',
 };
 
 /** Routes that pass their capability check and then admit only the owner. */

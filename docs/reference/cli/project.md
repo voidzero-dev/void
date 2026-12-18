@@ -62,7 +62,13 @@ void project zero-trust protect [--project <slug>]
 void project zero-trust public [--project <slug>]
 void project zero-trust bypass --reason "<text>" [--yes] [--project <slug>]
 void project zero-trust reconcile [--project <slug>]
+void project zero-trust enable-oauth [--project <slug>]
+void project zero-trust disable-oauth [--project <slug>]
 ```
+
+`enable-oauth` turns on Cloudflare Access [Managed OAuth](/guide/platform/administration/zero-trust#managed-oauth)
+so MCP clients and CLIs can sign users in. It applies while the project is
+protected.
 
 Project selection follows `--project`, then `VOID_PROJECT`, then the linked
 project.

@@ -74,6 +74,17 @@ Installation administrators can do the same from the project page in the adminis
 
 Deploys and rollbacks wait until a project's protection change is finished. If one is refused, run `void project zero-trust status` to see why; the owner or a project administrator can run `void project zero-trust reconcile` before you try again. A protected project can have up to 100 custom domains.
 
+### Managed OAuth {#managed-oauth}
+
+A browser can follow the Access login redirect, but an MCP client or CLI cannot. To let those clients sign in, the owner or a project administrator turns on Cloudflare Access [Managed OAuth](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/managed-oauth/):
+
+```sh
+void project zero-trust enable-oauth
+void project zero-trust disable-oauth
+```
+
+The project gets its own Access application with the platform's identity providers and policies. Clients on localhost or loopback redirect URIs can register, and tokens refresh for 14 days. The app reads the same Access headers as before. It applies while the project is protected.
+
 ## Approve Public Projects
 
 With public approval set to `admin`, only installation administrators can make a protected project public. When a project owner or project administrator runs `void project zero-trust public`, Void saves a public request and the project stays protected. Use this on installations where anyone in your company can sign in and publish.
