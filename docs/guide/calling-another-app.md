@@ -130,7 +130,7 @@ export default defineAuth(({ defaults }) => ({
 
 `'create'` gives your app an account, and the verified identity, of someone who never opened it. Use it only when your app needs its own user ID for everyone the caller sends.
 
-A call never saves a session, never sets a cookie and never changes an existing account. An account whose email nobody verified, such as an email-and-password sign-up that was never confirmed, isn't matched, and `'create'` doesn't add a second one. The person's own visit through Access marks the email verified, and calls match it from then on.
+A call never saves a session, never sets a cookie and never changes an existing account. An account whose email nobody verified, such as an email-and-password sign-up that was never confirmed, isn't matched, and `'create'` doesn't add a second one. The person's own visit through Access marks the email verified, after deleting the account's password and other logins and ending its sessions, and calls match it from then on.
 
 ## Calls Without a Person
 
