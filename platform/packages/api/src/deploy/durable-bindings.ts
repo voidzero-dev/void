@@ -206,6 +206,22 @@ export function enrichWebSocketManifest(
   };
 }
 
+/**
+ * A void/live class is fixed once deployed: a Worker that stops exporting it orphans the live
+ * streams' Durable Objects, and Cloudflare rejects the upload. The build picks a new class only
+ * when an app resource takes the old name or the project's recorded names are lost.
+ */
+export function liveClassChangeError(
+  manifest: Pick<DeployManifest, 'live'>,
+  previousManifest: Pick<PreviousDeployManifest, 'live'> | null,
+): string | undefined {
+  const previous = previousManifest?.live;
+  if (!manifest.live || !previous?.className || manifest.live.className === previous.className) {
+    return undefined;
+  }
+  return `This build's void/live class is ${manifest.live.className}, but the active deployment's live streams use ${previous.className}. Rename the Durable Object, WebSocket route or Workflow that now uses ${previous.className} so void/live keeps it, then rebuild.`;
+}
+
 export function enrichLiveManifest(
   manifest: DeployManifest,
   previousManifest: Pick<PreviousDeployManifest, 'live'> | null,

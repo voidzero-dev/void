@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { createDeployArtifact } from '@void/deploy-core';
 import { eq, isNull, sql } from 'drizzle-orm';
 import {
@@ -11,6 +14,7 @@ import {
   expect,
   vi,
 } from 'vite-plus/test';
+import { prepareDeployArtifact } from 'void/deploy';
 import { aiLoggingKey, PLAN_AI_LOGGING_SETTING } from '../../src/ai-logging-policy.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
@@ -51,6 +55,7 @@ import {
   mockCfApi,
   cfSuccess,
   readAllEvents,
+  skipOrphanSweepDelay,
   startTestSession,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
@@ -184,7 +189,11 @@ async function publishApproval(profile: string, slug: string, prepared = artifac
     headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
   });
   expect(opened.status).toBe(200);
-  return { id, cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt };
+  return {
+    id,
+    cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt,
+    html: await opened.text(),
+  };
 }
 beforeAll(async () => {
   env = await setupEnv();
@@ -920,6 +929,114 @@ describe('registered OAuth applications', () => {
       error: 'invalid_request',
       error_description: expect.stringContaining('void platform upgrade'),
     });
+  });
+  it('publishes prepared void/live and Sandbox apps and refuses a changed live class', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-prepared-live-'));
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
+    const image = `registry.cloudflare.com/account/code-sandbox@sha256:${'a'.repeat(64)}`;
+    await mkdir(join(root, 'routes'));
+    await mkdir(join(root, 'dist/server'), { recursive: true });
+    await mkdir(join(root, 'dist/client'), { recursive: true });
+    await writeFile(
+      join(root, 'routes/feed.ts'),
+      "import { defineLiveStream } from 'void/live'; export const feed = defineLiveStream({ id: 'feed' }); export const GET = () => feed;",
+    );
+    await writeFile(
+      join(root, 'routes/run.ts'),
+      "import { getSandbox } from 'void/sandbox'; export const GET = (c) => getSandbox(c.env);",
+    );
+    await writeFile(
+      join(root, 'void.config.ts'),
+      `export default ${JSON.stringify({ sandbox: { image: './Dockerfile', platformImage: image } })};`,
+    );
+    await writeFile(
+      join(root, 'dist/server/index.js'),
+      "export class VoidLiveStreamDurableObject {} export class SandboxV1 {} export default { fetch() { return new Response('ok') } }",
+    );
+    await writeFile(
+      join(root, 'dist/server/wrangler.json'),
+      JSON.stringify({ main: 'index.js', compatibility_date: '2026-10-08' }),
+    );
+    await writeFile(join(root, 'dist/client/index.html'), '<h1>Live</h1>');
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'live-sandbox-app');
+    const cf = mockCfApi();
+    skipOrphanSweepDelay();
+    async function publish() {
+      const { artifact: prepared, assets } = await prepareDeployArtifact(root);
+      for (const [path, entry] of Object.entries(prepared.assetManifest)) {
+        await env.STATIC_ASSETS_R2.put(
+          'assets/' + project.id + '/' + entry.hash,
+          Uint8Array.from(atob(assets[path]), (char) => char.charCodeAt(0)),
+        );
+      }
+      const flow = await publishApproval(token.access_token, project.slug, prepared);
+      // The approving user sees the Sandbox and live streams the artifact brings.
+      expect(flow.html).toContain('Resources: sandbox, live.');
+      const consent = await approve(flow.id, flow.cookie);
+      const { access_token: access } = await (
+        await exchange(new URL(consent.headers.get('Location')!).searchParams.get('code')!)
+      ).json<{ access_token: string }>();
+      const result = await request('/projects/' + project.id + '/deploy', {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer ' + access,
+          'Content-Type': 'application/json',
+          'x-void-deploy-idempotency-key': flow.id,
+        },
+        body: JSON.stringify(prepared),
+      });
+      return readAllEvents(result) as Promise<Array<{ event: string; message?: string }>>;
+    }
+    function liveScript() {
+      return [...cf.state.hostScripts.values()].find((script) =>
+        script.bindings.some((binding) => binding.name === 'VOID_LIVE'),
+      );
+    }
+
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    expect(liveScript()?.bindings).toContainEqual(
+      expect.objectContaining({
+        type: 'durable_object_namespace',
+        name: 'VOID_LIVE',
+        class_name: 'VoidLiveStreamDurableObject',
+      }),
+    );
+    expect(liveScript()?.bindings).toContainEqual(
+      expect.objectContaining({ type: 'service', name: '__VOID_SANDBOX' }),
+    );
+    // The Sandbox controller runs the pushed image the artifact references.
+    expect(
+      [...cf.state.hostScripts.values()].flatMap(
+        (script) => (script.metadata.containers as Array<unknown> | undefined) ?? [],
+      ),
+    ).toContainEqual(expect.objectContaining({ images: { default: image } }));
+    const classes = new Map(liveScript()!.classes);
+    const [first] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+
+    // A republish keeps the class, so the live streams keep their Durable Objects.
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    expect(liveScript()!.classes).toEqual(classes);
+    const [second] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(second.active_deployment_id).not.toBe(first.active_deployment_id);
+
+    // A Durable Object that takes the live class name moves void/live to a new class.
+    await mkdir(join(root, 'durable-objects'));
+    await writeFile(
+      join(root, 'durable-objects/void-live-stream.ts'),
+      "import { defineDurableObject } from 'void/durable'; export default defineDurableObject({ name: 'void-live-stream', class: class Stream {} });",
+    );
+    expect(await publish()).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: expect.stringMatching(
+          /void\/live class is VoidLiveStreamDurableObject_[0-9a-f]{8}, but the active deployment's live streams use VoidLiveStreamDurableObject\. Rename the Durable Object, WebSocket route or Workflow that now uses VoidLiveStreamDurableObject/,
+        ),
+      }),
+    );
+    const [refused] = await env.db.select().from(projects).where(eq(projects.id, project.id));
+    expect(refused.active_deployment_id).toBe(second.active_deployment_id);
+    expect(liveScript()!.classes).toEqual(classes);
   });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {
     const { token } = await connect();
