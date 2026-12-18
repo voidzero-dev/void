@@ -402,6 +402,9 @@ https://void.cloud
 │  identity                                                                    │
 │  logout                             Sign out of the selected destination     │
 │                                                                              │
+│  Options                                                                     │
+│  --platform <cloudflare|void>       Choose the destination explicitly        │
+│                                                                              │
 │  Run `void help auth <command>` for command-specific help.                   │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -597,6 +600,12 @@ https://void.cloud
 │  token                              Print an operator token; exchange an     │
 │  API session with --token-stdin                                              │
 │                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│                                                                              │
 │  Run `void help platform auth <command>` for command-specific help.          │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -695,6 +704,12 @@ https://void.cloud
 │  sign-out <id>                      End every login session of a user        │
 │  restore <id>                       Restore a suspended user                 │
 │  delete <id>                        Delete a user and all owned resources    │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
 │                                                                              │
 │  Run `void help platform user <command>` for command-specific help.          │
 │                                                                              │
@@ -902,6 +917,12 @@ https://void.cloud
 │  2 minutes                                                                   │
 │  owner <id> <userId>                Transfer project ownership to another    │
 │  registered user                                                             │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
 │                                                                              │
 │  Run `void help platform project <command>` for command-specific help.       │
 │                                                                              │
@@ -1113,6 +1134,12 @@ https://void.cloud
 │   platform default                                                           │
 │  project-reconcile <id>             Repair Access configuration drift for    │
 │  one project                                                                 │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
 │                                                                              │
 │  Run `void help platform zero-trust <command>` for command-specific help.    │
 │                                                                              │
@@ -1388,6 +1415,12 @@ https://void.cloud
 │  bypass <id>                        Bypass the gate scan of a project’s      │
 │  public request                                                              │
 │  bypasses                           List bypass records, newest first        │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
 │                                                                              │
 │  Run `void help platform security <command>` for command-specific help.      │
 │                                                                              │
@@ -2017,6 +2050,12 @@ https://void.cloud
 │  logs <id>                          Read runtime logs (JSON follow emits     │
 │  one object per line)                                                        │
 │                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│                                                                              │
 │  Run `void help platform deployment <command>` for command-specific help.    │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -2145,6 +2184,12 @@ https://void.cloud
 │  logs <id>                          Read build logs (JSON follow emits one   │
 │  object per line)                                                            │
 │                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│                                                                              │
 │  Run `void help platform build <command>` for command-specific help.         │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -2208,6 +2253,12 @@ https://void.cloud
 │   identity grant                                                             │
 │  remove <type> <pattern>            Remove a GitHub or email allowlist       │
 │  pattern (compatibility alias)                                               │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
 │                                                                              │
 │  Run `void help platform signup <command>` for command-specific help.        │
 │                                                                              │
@@ -2365,6 +2416,12 @@ https://void.cloud
 │  email addresses                                                             │
 │  revoke <id>                        Revoke an invitation                     │
 │                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│                                                                              │
 │  Run `void help platform invitation <command>` for command-specific help.    │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -2460,6 +2517,12 @@ https://void.cloud
 │  container applications                                                      │
 │  rotate-proxy-tokens                Rotate project proxy tokens on tenant    │
 │  Workers                                                                     │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
 │                                                                              │
 │  Run `void help platform system <command>` for command-specific help.        │
 │                                                                              │
@@ -2671,6 +2734,12 @@ https://void.cloud
 │  approve <id> <hostname>            Let a project add a hostname in a        │
 │  verified zone without its TXT record                                        │
 │                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│                                                                              │
 │  Run `void help platform custom-domains <command>` for command-specific      │
 │  help.                                                                       │
 │                                                                              │
@@ -2784,6 +2853,12 @@ https://void.cloud
 │  domain-rotate-secret <domain>      Rotate an email domain's ingress secret  │
 │  domain-remove <domain>             Remove an email domain and its           │
 │  Cloudflare setup                                                            │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
 │                                                                              │
 │  Run `void help platform email <command>` for command-specific help.         │
 │                                                                              │
@@ -3200,6 +3275,13 @@ https://void.cloud
 │  events [batchId]                   List hosted worker events or inspect a   │
 │  batch                                                                       │
 │                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Choose a registered connection;          │
+│  otherwise use VOID_API_URL or the active connection                         │
+│  --json                             Write structured JSON to stdout (JSON    │
+│  Lines while following logs)                                                 │
+│  --environment <production|staging> production or staging                    │
+│                                                                              │
 │  Run `void help platform worker <command>` for command-specific help.        │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -3325,6 +3407,10 @@ https://void.cloud
 │  protection, and provider recovery                                           │
 │  plans [command]                    Manage plans, account limits, and the    │
 │  default plan                                                                │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --json                             Print structured output                  │
 │                                                                              │
 │  Run `void help platform config <command>` for command-specific help.        │
 │                                                                              │
@@ -3587,6 +3673,10 @@ https://void.cloud
 │  applications, and revoke human sessions                                     │
 │  show                               Print the live protection settings as    │
 │  JSON                                                                        │
+│                                                                              │
+│  Options                                                                     │
+│  --connection <slug-or-url>         Select a registered platform             │
+│  --json                             Print structured output                  │
 │                                                                              │
 │  Run `void help platform config auth protection <command>` for               │
 │  command-specific help.                                                      │
@@ -3954,6 +4044,17 @@ https://void.cloud
 │  Commands                                                                    │
 │  set <domain>                       Add an application domain to a test      │
 │  platform                                                                    │
+│                                                                              │
+│  Options                                                                     │
+│  --installation <id>                Choose an installed platform; otherwise  │
+│   select interactively                                                       │
+│  --zone <domain>                    Containing Cloudflare zone; detected     │
+│  when it already exists                                                      │
+│  --dedicated-zone                   Add catch-all routes for a zone          │
+│  dedicated to this platform                                                  │
+│  --plan                             Preview without making changes           │
+│  --yes                              Apply without an interactive             │
+│  confirmation                                                                │
 │                                                                              │
 │  Run `void help platform domain <command>` for command-specific help.        │
 │                                                                              │
@@ -4343,6 +4444,10 @@ https://void.cloud
 │  the old one stops working                                                   │
 │  revoke <credential-id>             Revoke a credential now                  │
 │                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
 │  Examples                                                                    │
 │  void project token create --name github-actions --expires-in 30 Create a    │
 │  CI deploy credential                                                        │
@@ -4596,6 +4701,10 @@ https://void.cloud
 │  reconcile                          Repair Cloudflare Access configuration   │
 │  drift                                                                       │
 │                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
 │  Run `void help project zero-trust <command>` for command-specific help.     │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -4716,6 +4825,10 @@ https://void.cloud
 │   budget                                                                     │
 │  open                               Open the read-only security page (link   │
 │  works for 15 minutes)                                                       │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
 │                                                                              │
 │  Examples                                                                    │
 │  void project security list --urgent Show findings to fix first              │
@@ -5110,6 +5223,10 @@ https://void.cloud
 │  delete <name>                      Delete a Cloudflare Preview made with    │
 │  void deploy --preview                                                       │
 │                                                                              │
+│  Options                                                                     │
+│  --platform <cloudflare>            Delete it after a one-off Cloudflare     │
+│  deploy                                                                      │
+│                                                                              │
 │  Run `void help project preview <command>` for command-specific help.        │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -5191,6 +5308,9 @@ https://void.cloud
 │  delete <name>                      Delete a project secret          │
 │  sync <file>                        Sync secrets from a dotenv file  │
 │                                                                      │
+│  Options                                                             │
+│  --project <name>                   Project name override            │
+│                                                                      │
 │  Run `void help secret <command>` for command-specific help.         │
 │                                                                      │
 ╰──────────────────────────────────────────────────────────────────────╯
@@ -5266,6 +5386,10 @@ https://void.cloud
 │  set <key> <value>                  Set a boolean, string, number, or JSON   │
 │  flag default                                                                │
 │                                                                              │
+│  Options                                                                     │
+│  --replace-definition               Add a missing variation by replacing     │
+│  the full flag. Concurrent edits can be overwritten.                         │
+│                                                                              │
 │  Run `void help flags <command>` for command-specific help.                  │
 │                                                                              │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -5299,6 +5423,9 @@ https://void.cloud
 │  delete <hostname>                  Remove a custom domain             │
 │  list                               List custom domains and status     │
 │  status <hostname>                  Check domain verification status   │
+│                                                                        │
+│  Options                                                               │
+│  --project <name>                   Project name override              │
 │                                                                        │
 │  Run `void help domain <command>` for command-specific help.           │
 │                                                                        │
@@ -5505,6 +5632,9 @@ https://void.cloud
 │  with a deployment probe                                                     │
 │  remove <domain>                    Disable the domain assignment and        │
 │  reconcile shared resources                                                  │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
 │                                                                              │
 │  Run `void help email domain <command>` for command-specific help.           │
 │                                                                              │
@@ -5807,6 +5937,12 @@ https://void.cloud
 │  Commands                                                                    │
 │  logs [build]                       Stream, tail, or download logs for a     │
 │  build                                                                       │
+│                                                                              │
+│  Options                                                                     │
+│  --follow, -f                       Live-tail until the build finishes       │
+│  --output <file>, -o                Write logs to a file instead of stdout   │
+│  --project <slug>, -p               Target project (else linked /            │
+│  VOID_PROJECT)                                                               │
 │                                                                              │
 │  Run `void help build <command>` for command-specific help.                  │
 │                                                                              │

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { defineCommand, resolveCliCommand } from '../../src/cli/cli-command.ts';
+import { defineCommand, helpOptions, resolveCliCommand } from '../../src/cli/cli-command.ts';
 import { menuChoiceArgs, parseCliArgs, subcommandMenu } from '../../src/cli/cli-run.ts';
 
 const tool = defineCommand({
@@ -137,6 +137,16 @@ describe('resolveCliCommand', () => {
       kind: 'command',
       rest: ['--', '--help'],
     });
+  });
+});
+
+describe('help options', () => {
+  it('lists on a group page the options every one of its commands takes', () => {
+    expect(helpOptions(tool.subcommands?.group ?? tool).map(([name]) => name)).toEqual([
+      'connection',
+    ]);
+    // `copy` and `group add` share nothing, so the root lists no options.
+    expect(helpOptions(tool)).toEqual([]);
   });
 });
 

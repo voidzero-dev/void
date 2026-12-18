@@ -441,6 +441,29 @@ export function visibleOptions(command: CliCommand): Array<[name: string, option
   return Object.entries(command.options ?? {}).filter(([, option]) => !option.hidden);
 }
 
+/**
+ * The options a help page lists: a command's own, and for a group also those every one of its
+ * commands takes the same way, such as `--platform` on each `void auth` command.
+ */
+export function helpOptions(command: CliCommand): Array<[name: string, option: CliOption]> {
+  const own = visibleOptions(command);
+  const children = Object.values(command.subcommands ?? {}).map(helpOptions);
+  const [first = [], ...rest] = children;
+  const shared = first.filter(
+    ([name, option]) =>
+      !own.some(([ownName]) => ownName === name) &&
+      rest.every((options) =>
+        options.some(
+          ([otherName, other]) =>
+            otherName === name &&
+            optionLabel(otherName, other) === optionLabel(name, option) &&
+            other.description === option.description,
+        ),
+      ),
+  );
+  return [...own, ...shared];
+}
+
 export function optionLabel(name: string, option: CliOption): string {
   const value =
     option.type === 'string'

@@ -5,6 +5,7 @@ import {
   commandLabel,
   commandUsage,
   findCliCommand,
+  helpOptions,
   optionLabel,
   visibleOptions,
 } from './cli-command.ts';
@@ -37,10 +38,7 @@ export function printCommandHelp(root: CliCommand, path: ReadonlyArray<string>):
     ],
     [
       'Options',
-      visibleOptions(command).map(([name, option]) => [
-        optionLabel(name, option),
-        option.description,
-      ]),
+      helpOptions(command).map(([name, option]) => [optionLabel(name, option), option.description]),
     ],
     ['Examples', [...(command.examples ?? [])]],
   ];
