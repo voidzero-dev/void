@@ -185,7 +185,9 @@ export async function republishAssetIndexKv(
 /**
  * Delete a deployment's asset index: its KV shards, then the header or the
  * legacy map at `manifest:{id}`, then the index object. The header says how
- * many shards there are, so a caller needs nothing but the id.
+ * many shards there are; when it is missing or unreadable, the index object
+ * says, since it is written first and deleted last. So a caller needs nothing
+ * but the id, even after a publish or a cleanup that stopped partway.
  */
 export async function deleteDeploymentAssetIndex(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket; ROUTING: KVNamespace }>,
@@ -197,15 +199,17 @@ export async function deleteDeploymentAssetIndex(
       () => null,
     ),
   );
-  if (header) {
-    await mapPool(
-      Array.from({ length: header.shards }, (_, number) =>
-        assetIndexShardKey(deploymentId, number),
-      ),
-      (key) => env.ROUTING.delete(key),
-      { concurrency: KV_WRITE_CONCURRENCY },
-    );
+  let shards = header?.shards ?? 0;
+  if (!header) {
+    const object = await env.STATIC_ASSETS_R2.get(deploymentAssetIndexKey(projectId, deploymentId));
+    const index = object && (await object.json<DeploymentAssetIndex>());
+    shards = index ? assetIndexShardCount(index.files.filter((file) => file[3] >= 0).length) : 0;
   }
+  await mapPool(
+    Array.from({ length: shards }, (_, number) => assetIndexShardKey(deploymentId, number)),
+    (key) => env.ROUTING.delete(key),
+    { concurrency: KV_WRITE_CONCURRENCY },
+  );
   await env.ROUTING.delete(assetManifestKey(deploymentId));
   await env.STATIC_ASSETS_R2.delete(deploymentAssetIndexKey(projectId, deploymentId));
 }

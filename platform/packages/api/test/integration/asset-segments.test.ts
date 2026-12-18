@@ -36,6 +36,7 @@ import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
 import {
+  cfError,
   cfSuccess,
   clearTables,
   createTestDeployment,
@@ -277,6 +278,73 @@ async function expirePendingUploads(): Promise<void> {
 function hasObject(key: string): boolean {
   return (env.STATIC_ASSETS_R2 as unknown as { store: Map<string, unknown> }).store.has(key);
 }
+
+/** The KV shards of a project's deployments' asset indexes that are still stored. */
+async function storedIndexShards(projectId: string): Promise<Array<string>> {
+  const rows = await env.db.execute<{ id: string }>(
+    sql`SELECT id FROM deployments WHERE project_id = ${projectId}`,
+  );
+  const keys: Array<string> = [];
+  for (const { id } of rows.rows) {
+    const listed = await env.ROUTING.list({ prefix: `manifest:${id}:` });
+    keys.push(...listed.keys.map((key) => key.name));
+  }
+  return keys;
+}
+
+/** A header key, `manifest:{deploymentId}`, as opposed to one of its shards. */
+const INDEX_HEADER = /^manifest:[^:]+$/;
+
+describe('asset index cleanup', () => {
+  // Three shards of 512 files.
+  const SHARDED = 1100;
+
+  it('deletes every shard of an index whose header write failed', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'header-write-owner');
+    const project = await createTestProject(env.db, user.id, 'header-write');
+    const client = deployClient(project, user.jwt);
+    const list = makeAssets(SHARDED, 'site');
+    await client.uploadSegment(list);
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, ...rest) => {
+      if (INDEX_HEADER.test(key)) {
+        throw new Error('KV header write failed');
+      }
+      return put(key, ...rest);
+    });
+
+    await expect(client.deploy(list)).rejects.toThrow('deploy failed');
+
+    expect(await storedIndexShards(project.id)).toEqual([]);
+  });
+
+  it('deletes every shard when the header cannot be read during cleanup', async () => {
+    mockCfApi({
+      ...cloudflareAssets(),
+      uploadWorker: () => cfError('Worker upload refused', 400),
+    });
+    const user = await createTestUser(env.db, 'header-read-owner');
+    const project = await createTestProject(env.db, user.id, 'header-read');
+    const client = deployClient(project, user.jwt);
+    const list = makeAssets(SHARDED, 'site');
+    await client.uploadSegment(list);
+    const get = env.ROUTING.get.bind(env.ROUTING) as (...args: Array<unknown>) => unknown;
+    vi.spyOn(env.ROUTING, 'get').mockImplementation((async (
+      key: string,
+      ...rest: Array<unknown>
+    ) => {
+      if (INDEX_HEADER.test(key)) {
+        throw new Error('KV read failed');
+      }
+      return get(key, ...rest);
+    }) as typeof env.ROUTING.get);
+
+    await expect(client.deploy(list)).rejects.toThrow('deploy failed');
+
+    expect(await storedIndexShards(project.id)).toEqual([]);
+  });
+});
 
 describe('asset segment collection', () => {
   it('deletes an abandoned upload that sorts after 250 live assets on the next deploy', async () => {

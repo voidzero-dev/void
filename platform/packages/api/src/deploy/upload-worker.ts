@@ -476,6 +476,8 @@ export async function uploadDeploymentWorker(input: {
 
     // The deployment's index, and the KV shards dispatch's fallback reads
     // when Cloudflare's asset store answers with its missing-asset stub.
+    // Recorded first, so compensation also cleans up a publish that fails partway.
+    input.wfpMirroredManifestDeploymentId = deployment.id;
     assetIndexDigest = await publishDeploymentAssetIndex(
       context.env,
       context.get('db'),
@@ -483,7 +485,6 @@ export async function uploadDeploymentWorker(input: {
       deployment.id,
       buildDeploymentAssetIndex(assetManifest, assetLocations),
     );
-    input.wfpMirroredManifestDeploymentId = deployment.id;
   }
 
   input.currentStep = 'worker_upload';
