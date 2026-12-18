@@ -50,6 +50,7 @@ import {
   reconcileSharedEmailRecipient,
 } from '../email/shared-recipient-service.ts';
 import type { ApiEnv } from '../env.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
@@ -95,7 +96,7 @@ import {
   resolvePersistedDeploymentType,
   databaseTimestampMs,
   CUTOVER_RECOVERY_STALE_MS,
-  hostRestoreDeadline,
+  hostRestoreBudget,
   replayDeploymentCutover,
   publishRecentAssetDeployments,
   clearProjectExternalState,
@@ -130,7 +131,8 @@ type AdmissionTakeover = Readonly<{
   claim: string;
   promote: boolean;
   target: Deployment | null;
-  deadline: number;
+  /** The time its host moves may take. */
+  hostMoves: InvocationBudget;
   /** The intent marker the claiming admission wrote, which later ones reuse. */
   marker: CutoverMarker;
 }>;
@@ -1244,7 +1246,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 claim,
                 promote: replayProtectedDeployment,
                 target: replayProtectedDeployment ? protectedDeployment : committedActive,
-                deadline: ownTakeover?.deadline ?? hostRestoreDeadline(Date.now(), undefined),
+                hostMoves: ownTakeover?.hostMoves ?? hostRestoreBudget(undefined),
                 marker: recoveryMarker,
               },
             } as const;
@@ -1404,7 +1406,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
                 projectId,
                 claimed.target,
                 {
-                  deadline: claimed.deadline,
+                  budget: claimed.hostMoves,
                   owns: async () => {
                     if (
                       !(await holdsDeploymentCompensation(
@@ -1431,7 +1433,7 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
             lastHostAttempt = lastAttempt;
             return admit();
           },
-          { deploymentId: claimed.deploymentId, deadline: claimed.deadline },
+          { deploymentId: claimed.deploymentId, budget: claimed.hostMoves },
         );
       }
     } finally {

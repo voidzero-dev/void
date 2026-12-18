@@ -272,6 +272,69 @@ describe('live Durable Object runtime', () => {
     expect(await harness.subscriberCount('live:app:topic:topic-key')).toBe(0);
   });
 
+  it('cancels a delivery attempt that runs out of time', async () => {
+    const signals: Array<AbortSignal> = [];
+    const harness = createHarness({
+      fetch(_name, request) {
+        if (new URL(request.url).pathname === '/deliver') {
+          signals.push(request.signal);
+          return new Promise<Response>(() => {});
+        }
+      },
+    });
+    const topic = harness.stub('live:app:topic:topic-key');
+    await registerSubscribers(topic, 1);
+
+    const response = await topic.fetch(
+      jsonRequest('/publish', {
+        streamId: 'app',
+        topic: 'post:12',
+        topicKey: 'topic-key',
+        data: { body: 'hello' },
+        limits: { ...LIMITS, deliveryAttemptTimeoutMs: 10 },
+      }),
+    );
+
+    expect(response.ok).toBe(true);
+    expect(signals).toHaveLength(1);
+    expect(signals[0].aborted).toBe(true);
+  });
+
+  it('starts the next delivery as soon as one finishes, without waiting for a slow one', async () => {
+    let releaseSlow!: (response: Response) => void;
+    const started: Array<string> = [];
+    const harness = createHarness({
+      fetch(name, request) {
+        if (new URL(request.url).pathname === '/deliver') {
+          started.push(name);
+          if (name === 'live:app:connection:connection-0') {
+            return new Promise<Response>((resolve) => {
+              releaseSlow = resolve;
+            });
+          }
+          return Promise.resolve(Response.json({ delivered: 1, stale: [] }));
+        }
+      },
+    });
+    const topic = harness.stub('live:app:topic:topic-key');
+    await registerSubscribers(topic, 7);
+
+    const publish = topic.fetch(
+      jsonRequest('/publish', {
+        streamId: 'app',
+        topic: 'post:12',
+        topicKey: 'topic-key',
+        data: { body: 'hello' },
+        limits: LIMITS,
+      }),
+    );
+
+    // The seventh connection is sent to while the first is still being delivered.
+    await vi.waitFor(() => expect(started).toHaveLength(7), { timeout: 500 });
+    releaseSlow(Response.json({ delivered: 1, stale: [] }));
+    expect((await publish).ok).toBe(true);
+  });
+
   it('propagates delivery 413 without starting another fanout batch', async () => {
     let calls = 0;
     const harness = createHarness({

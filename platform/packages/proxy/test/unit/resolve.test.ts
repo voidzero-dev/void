@@ -65,6 +65,26 @@ describe('resolveResource', () => {
     expect((api.fetch as ReturnType<typeof vi.fn>).mock.calls).toHaveLength(1);
   });
 
+  it('asks again for a missing flags binding without evicting resolved ones', async () => {
+    const resolved = createMockApi({ 'proj_000000000001:d1:DB': 'd1-uuid-123' });
+    const missing = { fetch: vi.fn(async () => new Response(null, { status: 204 })) };
+    await resolveResource(resolved, JWT_SECRET, 'proj_000000000001', 'd1', 'DB');
+    for (let read = 0; read < 3; read++) {
+      expect(
+        await resolveResource(
+          missing as unknown as Fetcher,
+          JWT_SECRET,
+          'proj_000000000001',
+          'flagship',
+          'FLAGS',
+        ),
+      ).toBeNull();
+    }
+    await resolveResource(resolved, JWT_SECRET, 'proj_000000000001', 'd1', 'DB');
+    expect(missing.fetch).toHaveBeenCalledTimes(3);
+    expect(resolved.fetch).toHaveBeenCalledTimes(1);
+  });
+
   it('authenticates with the proxy credential only', async () => {
     const api = createMockApi({ 'proj_000000000001:d1:DB': 'd1-uuid-123' });
     await resolveResource(api, JWT_SECRET, 'proj_000000000001', 'd1', 'DB');

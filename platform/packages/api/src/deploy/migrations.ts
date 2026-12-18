@@ -1,3 +1,6 @@
+import { deadline } from '@void/deploy-core/async';
+import type { DeadlineSignal } from '@void/deploy-core/async';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 
 /**
@@ -148,23 +151,19 @@ const MIGRATION_MIN_START_MS = 30_000;
 export const MIGRATION_OUT_OF_TIME = 'Migrations ran out of deploy time. Deploy again.';
 
 /**
- * How long a migration request may take: `capMs`, cut to the time left before
- * the queued run's `deadline`. Throws MIGRATION_OUT_OF_TIME when less than
+ * The signal of a migration request: it aborts after `capMs`, or when the
+ * queued run's `budget` ends. Throws MIGRATION_OUT_OF_TIME when less than
  * `minimumMs` is left, so a request that would be cut short never starts.
  */
-export function migrationTimeoutMs(
-  deadline: number | undefined,
+export function migrationSignal(
+  budget: InvocationBudget | undefined,
   capMs = MIGRATION_REQUEST_MS,
   minimumMs = MIGRATION_MIN_START_MS,
-): number {
-  if (deadline === undefined) {
-    return capMs;
-  }
-  const left = deadline - Date.now();
-  if (left < Math.min(minimumMs, capMs)) {
+): DeadlineSignal {
+  if (budget !== undefined && budget.remainingMs() < Math.min(minimumMs, capMs)) {
     throw new Error(MIGRATION_OUT_OF_TIME);
   }
-  return Math.min(capMs, left);
+  return deadline(Math.min(capMs, budget?.remainingMs() ?? capMs), { parent: budget?.signal });
 }
 
 export async function dispatchStableAppMigration(
@@ -173,33 +172,34 @@ export async function dispatchStableAppMigration(
   attemptId: string,
   deploymentId: string,
   logger: DeployLogger,
-  deadline?: number,
+  budget?: InvocationBudget,
 ): Promise<UserWorkerMigrationResult> {
+  using signal = migrationSignal(budget);
   const request = new Request('https://internal/__void/migrate/app', {
     body: JSON.stringify({ attemptId, deploymentId }),
     headers: { 'content-type': 'application/json', 'x-void-internal': token },
     method: 'POST',
-    signal: AbortSignal.timeout(migrationTimeoutMs(deadline)),
+    signal,
   });
   try {
     const response = await userWorker.fetch(request);
     const text = await response.text();
     if (isCfAssetPlainText(text)) {
       // oxlint-disable-next-line typescript/return-await -- A failed status reconciliation must propagate without invoking the same probe again.
-      return reconcileStableAppMigration(userWorker, token, attemptId, deadline);
+      return reconcileStableAppMigration(userWorker, token, attemptId, budget);
     }
     try {
       return normalizeUserWorkerMigrationResult(JSON.parse(text), text.slice(0, 500));
     } catch {
       // oxlint-disable-next-line typescript/return-await -- A failed status reconciliation must propagate without invoking the same probe again.
-      return reconcileStableAppMigration(userWorker, token, attemptId, deadline);
+      return reconcileStableAppMigration(userWorker, token, attemptId, budget);
     }
   } catch (err) {
     logger.warn('migrate', 'app_attempt_unknown', {
       attemptId,
       err: err instanceof Error ? err.message : String(err),
     });
-    return reconcileStableAppMigration(userWorker, token, attemptId, deadline);
+    return await reconcileStableAppMigration(userWorker, token, attemptId, budget);
   }
 }
 
@@ -207,14 +207,14 @@ async function reconcileStableAppMigration(
   userWorker: DeployWorker,
   token: string,
   attemptId: string,
-  deadline: number | undefined,
+  budget: InvocationBudget | undefined,
 ): Promise<UserWorkerMigrationResult> {
   // Finding out what an interrupted request did may use the last of the run.
-  const timeoutMs = migrationTimeoutMs(deadline, 30_000, 1);
+  using signal = migrationSignal(budget, 30_000, 1);
   const response = await userWorker.fetch(
     new Request(`https://internal/__void/migrate/app/attempt/${encodeURIComponent(attemptId)}`, {
       headers: { 'x-void-internal': token },
-      signal: AbortSignal.timeout(timeoutMs),
+      signal,
     }),
   );
   const text = await response.text();
@@ -234,13 +234,14 @@ async function reconcileStableAppMigration(
 export async function dispatchStableAuthMigration(
   userWorker: DeployWorker,
   token: string,
-  deadline?: number,
+  budget?: InvocationBudget,
 ): Promise<void> {
+  using signal = migrationSignal(budget);
   const response = await userWorker.fetch(
     new Request('https://internal/__void/migrate/auth', {
       headers: { 'x-void-internal': token },
       method: 'POST',
-      signal: AbortSignal.timeout(migrationTimeoutMs(deadline)),
+      signal,
     }),
   );
   const text = await response.text();

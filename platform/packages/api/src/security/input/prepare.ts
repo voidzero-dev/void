@@ -1,3 +1,4 @@
+import { mapPool, readBytes } from '@void/deploy-core/async';
 /**
  * The I/O side of the scan input (M10), for `SecurityScanControl.input()`:
  *
@@ -7,7 +8,7 @@
  *   misses (scans in parts that ran out of turns) ─► batch caps
  *   diff on a hosted install with GitHub ─► T1 (`t1-github.ts`), else T2 ─► build ─► tar
  *
- * Modules are read `R2_CONCURRENCY` at a time and their bytes counted (over 50 MB is
+ * Modules are read `R2_CALLS_AWAITING_HEADERS` at a time and their bytes counted (over 50 MB is
  * input_missing). The caller's `signal` stops the work when it gives up waiting.
  * Snapshot `security-scans/{project}/{deployment}/`: modules/{i}, modules.json,
  * original-sources.json (the deployment's original sources), sources.json, assets.json,
@@ -16,18 +17,13 @@
  */
 import { and, desc, eq, isNotNull, ne } from 'drizzle-orm';
 import { SCAN_INPUT_LIMITS } from '../../../../security-scanner/src/runner/limits.ts';
-import { R2_CONCURRENCY, uploadPool } from '../../concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../../concurrency.ts';
 import type { Db } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { loadStoredWorkerModules } from '../../provisioning/durable-objects.ts';
 import { deploymentOperations, deployments } from '../../schema.ts';
 import { retainedOriginalSourcesHash, workerModuleKey } from '../../worker-modules.ts';
-import {
-  WorkerModuleIntegrityError,
-  getR2Object,
-  readR2Bytes,
-  readStreamBytes,
-} from '../../worker-upload.ts';
+import { WorkerModuleIntegrityError, getR2Object, readR2Bytes } from '../../worker-upload.ts';
 import { errorMessage } from '../../zero-trust/errors.ts';
 import {
   pokeSecurityScanScheduler,
@@ -352,7 +348,10 @@ async function readR2Module(
     await object.body.cancel();
     throw error;
   }
-  const bytes = await readStreamBytes(object.body as ReadableStream<Uint8Array>, signal);
+  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, {
+    size: object.size,
+    signal,
+  });
   charge(bytes.length - object.size);
   return bytes;
 }
@@ -362,7 +361,7 @@ function isBinaryModule(name: string, type: string): boolean {
 }
 
 /**
- * Reads the modules `R2_CONCURRENCY` at a time (hashed, copied to `copyTo`, kept only as
+ * Reads the modules `R2_CALLS_AWAITING_HEADERS` at a time (hashed, copied to `copyTo`, kept only as
  * text). Each lands at its own index, so the snapshot keeps the module order.
  */
 async function readModules(
@@ -379,9 +378,8 @@ async function readModules(
   const charge = moduleBudget();
   const modules: Array<HeadModule> = Array.from({ length: sources.length });
   const files: Array<SecurityModuleFile> = Array.from({ length: sources.length });
-  await uploadPool(
+  await mapPool(
     sources,
-    R2_CONCURRENCY,
     async (source, index, reads) => {
       const bytes = await source.read(charge, reads);
       const sha256 = source.sha256 ?? sha256Hex(bytes);
@@ -397,7 +395,7 @@ async function readModules(
       const text = isBinaryModule(source.name, source.type) ? '' : decoder.decode(bytes);
       files[index] = securityModuleFile(source.name, sha256, text);
     },
-    signal,
+    { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
   );
   const sidecar = original && (await readOriginalSources(r2, original, charge, signal));
   if (sidecar && copyTo !== null) {
@@ -436,7 +434,10 @@ async function readOriginalSources(
     await object.body.cancel();
     throw error;
   }
-  const bytes = await readStreamBytes(object.body as ReadableStream<Uint8Array>, signal);
+  const bytes = await readBytes(object.body as ReadableStream<Uint8Array>, {
+    size: object.size,
+    signal,
+  });
   charge(bytes.length - object.size);
   const sha256 = sha256Hex(bytes);
   if (source.sha256 !== null && sha256 !== source.sha256) {
@@ -526,7 +527,7 @@ async function loadHeadModules(
         charge(module.size);
         let bytes: Uint8Array;
         try {
-          bytes = await readStreamBytes(await module.open(), reads);
+          bytes = await readBytes(await module.open(), { size: module.size, signal: reads });
         } catch (error) {
           if (error instanceof WorkerModuleIntegrityError) {
             throw new SecurityInputMissing(`stored module ${module.name}: ${error.message}`);
@@ -688,9 +689,8 @@ async function loadBaseSnapshot(
   const hashes = entries.map((entry) => entry.sha256 ?? '');
   const unhashed = [...entries.keys()].filter((index) => entries[index].sha256 === undefined);
   let missing = false;
-  await uploadPool(
+  await mapPool(
     unhashed,
-    R2_CONCURRENCY,
     async (index, _index, reads) => {
       const bytes = missing ? null : await readR2Bytes(r2, entries[index].key, reads);
       if (!bytes) {
@@ -699,7 +699,7 @@ async function loadBaseSnapshot(
       }
       hashes[index] = sha256Hex(bytes);
     },
-    signal,
+    { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
   );
   if (missing) {
     return null;
@@ -775,7 +775,7 @@ async function loadAssets(
   for (const asset of changedTextAssets(head, base)) {
     wanted.set(asset.path, asset);
   }
-  // Chosen by their recorded sizes, then read `R2_CONCURRENCY` at a time. One gone from
+  // Chosen by their recorded sizes, then read `R2_CALLS_AWAITING_HEADERS` at a time. One gone from
   // storage, or larger than recorded past the limit, is `unread` and the next scan retries it.
   const list = [...wanted.values()];
   const chosen = new Set<SecurityAssetEntry>();
@@ -787,13 +787,12 @@ async function loadAssets(
     }
   }
   const texts = new Map<SecurityAssetEntry, string | null>();
-  await uploadPool(
+  await mapPool(
     [...chosen],
-    R2_CONCURRENCY,
     async (asset, _index, reads) => {
       texts.set(asset, await readAsset(env, projectId, asset.hash, reads));
     },
-    signal,
+    { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
   );
   const assets: Array<SecurityInputAsset> = [];
   const unread: Array<string> = [];

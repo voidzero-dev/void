@@ -1,3 +1,4 @@
+import { deadline, within } from '@void/deploy-core/async';
 import { isRecord } from './validate.ts';
 
 /** Worker-safe wire contract shared by the platform gateway and tenant entry. */
@@ -107,12 +108,12 @@ export async function readEmailEnvelope(
     throw new Error('missing email envelope');
   }
   const limit = 4 + EMAIL_MAX_INBOUND_HEADER_BYTES + EMAIL_MAX_INBOUND_BYTES;
-  const deadline = Date.now() + deadlineMs;
+  using signal = deadline(deadlineMs, { reason: () => new Error('email envelope timeout') });
   const { bytes, total } = await withReader(stream, async (reader) => {
     let bytes = new Uint8Array(1024);
     let total = 0;
     for (;;) {
-      const chunk = await readBeforeDeadline(reader, deadline, 'email envelope timeout');
+      const chunk = await within(signal, () => reader.read());
       if (chunk.done) {
         return { bytes, total };
       }
@@ -340,8 +341,8 @@ export async function readEmailActions(
     const actions: Array<EmailWireAction> = [];
     let stash: Uint8Array = new Uint8Array(0);
     let total = 0;
-    const deadline = Date.now() + deadlineMs;
-    const readChunk = () => readBeforeDeadline(reader, deadline, 'email response timeout');
+    using signal = deadline(deadlineMs, { reason: () => new Error('email response timeout') });
+    const readChunk = () => within(signal, () => reader.read());
     async function exact(length: number): Promise<Uint8Array> {
       const result = new Uint8Array(length);
       let offset = 0;
@@ -434,28 +435,6 @@ export async function readEmailActions(
       } else {
         throw new Error('unknown email action');
       }
-    }
-  });
-}
-
-async function readBeforeDeadline(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  deadline: number,
-  timeoutMessage: string,
-) {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) {
-    throw new Error(timeoutMessage);
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    reader.read(),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(timeoutMessage)), remaining);
-    }),
-  ]).finally(() => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
     }
   });
 }

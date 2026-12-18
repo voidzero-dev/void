@@ -1,3 +1,4 @@
+import { retry } from '@void/deploy-core/async';
 import type { ApiEnv } from './env.ts';
 
 export type CronSyncState = Readonly<{
@@ -21,28 +22,24 @@ async function callWithRetry(
   projectId: string,
   fn: () => Promise<Response>,
 ): Promise<Response> {
-  const delaysMs = [0, 100, 400];
-  let lastErr: unknown;
-  for (const delay of delaysMs) {
-    if (delay > 0) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, delay);
-      });
-    }
-    try {
-      const response = await fn();
-      if (!response.ok) {
-        throw new Error(`CronScheduler ${label} returned HTTP ${response.status}`);
-      }
-      return response;
-    } catch (err) {
-      lastErr = err;
-    }
+  const delaysMs = [100, 400];
+  try {
+    return await retry(
+      async () => {
+        const response = await fn();
+        if (!response.ok) {
+          throw new Error(`CronScheduler ${label} returned HTTP ${response.status}`);
+        }
+        return response;
+      },
+      { delays: delaysMs, retryOn: () => true },
+    );
+  } catch (err) {
+    throw new Error(
+      `CronScheduler ${label} failed for ${projectId} after ${delaysMs.length + 1} attempts`,
+      { cause: err },
+    );
   }
-  throw new Error(
-    `CronScheduler ${label} failed for ${projectId} after ${delaysMs.length} attempts`,
-    { cause: lastErr },
-  );
 }
 
 /**

@@ -4523,7 +4523,7 @@ describe('BuildManager.pollLogs (DO log pull-loop)', () => {
   });
 
   it('finalizes the check run when the terminal write commits after its deadline', async () => {
-    // `withDeadline` rejects at TERMINAL_WRITE_TIMEOUT_MS but cannot cancel the query,
+    // The terminal write rejects at TERMINAL_WRITE_TIMEOUT_MS but cannot cancel the query,
     // so a slow write can still commit afterwards. That rejection leaves `terminal`
     // null, so nothing finalizes — and once the late write lands the row IS terminal,
     // so retries and `onStop` early-out and the stale reaper (ACTIVE rows only) skips
@@ -4580,7 +4580,7 @@ describe('BuildManager.pollLogs (DO log pull-loop)', () => {
     expect(vi.mocked(completeCheckRun)).not.toHaveBeenCalled();
     expect(scheduledTasks(m).some((t) => t.callback === 'reconcileTerminalWrite')).toBe(true);
 
-    // The in-flight UPDATE now commits, exactly as `withDeadline` allows.
+    // The in-flight UPDATE now commits, exactly as the terminal write timeout allows.
     dbState.status.set('b1', 'failed');
     await runDueSchedules(m);
 

@@ -1,19 +1,11 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { join, relative } from 'pathslash';
-import { parseSync } from 'vite';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
-import { bindingNames, bindingResolver } from '../shared/ast-bindings.ts';
-import { asAstProgram, isIdentifier, moduleExportName } from '../shared/ast.ts';
-import type {
-  AstCallExpression,
-  AstExportDefaultDeclaration,
-  AstExportNamedDeclaration,
-  AstExportSpecifier,
-  AstFunctionDeclaration,
-  AstNode,
-  AstVariableDeclaration,
-} from '../shared/ast.ts';
+import { isSourceFile } from '../project/source-tree.ts';
+import { bindingResolver } from '../shared/ast-bindings.ts';
+import { isIdentifier } from '../shared/ast.ts';
+import type { AstCallExpression, AstNode } from '../shared/ast.ts';
+import { readModuleExports } from '../shared/module-exports.ts';
 import { unwrapStaticExpression } from '../shared/static-exports.ts';
 
 const SSR_ENTRY_EXTENSIONS = ['ts', 'tsx'];
@@ -48,7 +40,7 @@ function resolveSingleEntry(
       relativePath: relative(root, join(paths.ssrDir, entryName)),
       absolutePath: join(paths.ssrDir, entryName),
     };
-    return existsSync(entry.absolutePath) ? [entry] : [];
+    return isSourceFile(entry.absolutePath) ? [entry] : [];
   });
 
   if (matches.length === 0) {
@@ -76,19 +68,7 @@ export function hasSsrEntry(root: string, paths: ProjectPaths = readProjectPaths
 function validateServerRenderExport(entry: ResolvedEntry): void {
   const { absolutePath, relativePath } = entry;
 
-  const source = readFileSync(absolutePath, 'utf8');
-  let parsed: ReturnType<typeof parseSync>;
-  try {
-    parsed = parseSync(relativePath, source);
-  } catch (err) {
-    throw new Error(
-      `ssr: Invalid entry '${relativePath}'. Could not parse source: '${err instanceof Error ? err.message : String(err)}'.`,
-      { cause: err },
-    );
-  }
-
-  const program = asAstProgram(parsed.program);
-  const body = program.body ?? [];
+  const { exports, program } = readModuleExports(absolutePath);
   let resolve: ReturnType<typeof bindingResolver> | undefined;
   const binding = (node: AstNode, name: string) =>
     (resolve ??= bindingResolver(program))(node, name);
@@ -134,41 +114,22 @@ function validateServerRenderExport(entry: ResolvedEntry): void {
     return false;
   }
 
-  const hasRenderExport = body.some((node: AstNode) => {
-    if (node.type === 'ExportDefaultDeclaration') {
-      return isRenderer((node as AstExportDefaultDeclaration).declaration);
-    }
-    if (node.type !== 'ExportNamedDeclaration') {
-      return false;
-    }
-    // `export type { render }` exports no runtime value.
-    if ((node as AstExportNamedDeclaration).exportKind === 'type') {
-      return false;
-    }
-
-    const declaration = (node as AstExportNamedDeclaration).declaration;
-    if (declaration?.type === 'FunctionDeclaration') {
-      const fn = declaration as AstFunctionDeclaration;
-      return isIdentifier(fn.id) && fn.id.name === 'render';
-    }
-    if (declaration?.type === 'VariableDeclaration') {
-      return ((declaration as AstVariableDeclaration).declarations ?? []).some((decl) =>
-        bindingNames(decl.id).includes('render'),
-      );
-    }
-
-    const specifiers = (node as AstExportNamedDeclaration).specifiers ?? [];
-    return specifiers.some((specifier: AstExportSpecifier) => {
-      if (specifier.exportKind === 'type') {
+  const hasRenderExport = exports.some(({ name, typeOnly, form }) => {
+    switch (form.type) {
+      case 'default':
+        return isRenderer(form.declaration);
+      case 'function':
+      case 'variable':
+        return !typeOnly && name === 'render';
+      case 'specifier':
+        return (
+          !typeOnly &&
+          (name === 'render' ||
+            (name === 'default' && (form.source !== undefined || isRenderer(form.local))))
+        );
+      default:
         return false;
-      }
-      const exported = moduleExportName(specifier.exported);
-      return (
-        exported === 'render' ||
-        (exported === 'default' &&
-          (!!(node as AstExportNamedDeclaration).source || isRenderer(specifier.local)))
-      );
-    });
+    }
   });
 
   if (!hasRenderExport) {

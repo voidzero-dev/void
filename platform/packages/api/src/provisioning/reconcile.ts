@@ -2,6 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import { getDeployment, getProject, getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { InvocationBudget } from '../invocation-budget.ts';
 import { resources as resourceTable } from '../schema.ts';
 import type { DeployManifest } from '../types.ts';
 import { reconcileManagedDurableObjects, verifyManagedDurableObjects } from './durable-objects.ts';
@@ -32,7 +33,7 @@ export async function reconcileManagedResources(
   } else {
     await reconcileManagedDurableObjects(env, db, projectId, deploymentId, manifest, {
       recordUndo,
-      deadline,
+      budget: deadline === undefined ? undefined : new InvocationBudget(deadline - Date.now()),
       resources,
     });
   }

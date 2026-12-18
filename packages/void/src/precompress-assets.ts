@@ -2,6 +2,7 @@ import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { availableParallelism } from 'node:os';
 import { promisify } from 'node:util';
 import { brotliCompress, constants, gzip } from 'node:zlib';
+import { mapPool } from '@void/deploy-core/async';
 import { dirname, extname, join, relative } from 'pathslash';
 
 export const PRECOMPRESSED_ASSET_DIR = '.void-precompressed';
@@ -56,16 +57,9 @@ export async function precompressAssets(dir: string, output: string): Promise<vo
   const files = entries
     .filter((entry) => entry.isFile() && COMPRESSIBLE_EXTENSIONS.has(extname(entry.name)))
     .map((entry) => join(entry.parentPath, entry.name));
-  let next = 0;
-  const work = async () => {
-    while (next < files.length) {
-      const file = files[next++];
-      if (file !== undefined) {
-        await precompressFile(file, output, relative(dir, file));
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(files.length, availableParallelism()) }, work));
+  await mapPool(files, (file) => precompressFile(file, output, relative(dir, file)), {
+    concurrency: availableParallelism(),
+  });
 }
 
 async function precompressFile(file: string, output: string, assetPath: string): Promise<void> {

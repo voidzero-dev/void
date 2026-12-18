@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
@@ -88,8 +87,7 @@ function getPropertyName(node: AstNode | undefined): string | null {
 const WEBSOCKET_HELPERS = ['defineRoom', 'defineWebSocket'] as const;
 
 export function detectWebSocketDefinition(absPath: string): WebSocketSourceInfo | null {
-  const code = readFileSync(absPath, 'utf8');
-  const definition = readResourceDefinition(absPath, code, 'void/ws', WEBSOCKET_HELPERS);
+  const definition = readResourceDefinition(absPath, 'void/ws', WEBSOCKET_HELPERS);
   if (!definition) {
     return null;
   }

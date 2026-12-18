@@ -53,6 +53,26 @@ describe('managed Container image preparation', () => {
     await result;
   });
 
+  it('cancels a request still running at the deadline and names the timeout', async () => {
+    vi.useFakeTimers();
+    const started = Date.now();
+    // Pending until 10 s before the deadline, then a request that never answers.
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      if (Date.now() - started < 15 * 60_000 - 10_000) {
+        return response('pending');
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+      });
+    });
+    vi.stubGlobal('fetch', fetch);
+    const result = expect(prepareContainerImage('account', 'token', image)).rejects.toThrow(
+      'Cloudflare Container image preparation timed out',
+    );
+    await vi.advanceTimersByTimeAsync(15 * 60_000);
+    await result;
+  });
+
   it('does not probe Cloudflare for its built-in base image', async () => {
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);

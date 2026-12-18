@@ -3,6 +3,7 @@ import type { IncomingMessage } from 'node:http';
 import type { TLSSocket } from 'node:tls';
 import type { Plugin } from 'vite';
 import { Buffer } from './cli/node-buffer.ts';
+import { forgetLoadedVoidConfigs } from './config-loader.ts';
 import { PAGE_FALLBACK_ATTRIBUTE } from './pages/page-fallback/index.ts';
 import { safeJsonStringify } from './pages/protocol.ts';
 
@@ -214,6 +215,20 @@ export function restartPlugin(): Plugin {
     },
 
     configureServer(server) {
+      // Vite sets up the new server, loading the config, before it closes the old one, so the
+      // loaded config is dropped as the restart starts. Every restart goes through this method,
+      // including the one Vite runs when an env file changes.
+      const restart = server.restart.bind(server);
+      server.restart = (forceOptimize) => {
+        forgetLoadedVoidConfigs();
+        return restart(forceOptimize);
+      };
+      const close = server.close.bind(server);
+      server.close = () => {
+        forgetLoadedVoidConfigs();
+        return close();
+      };
+
       let restartPending = false;
       // This instance checks its own token; `load` serves the latest one.
       const token = randomBytes(16).toString('base64url');

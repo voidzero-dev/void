@@ -63,11 +63,18 @@ afterEach(() => {
 
 const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
 
+/** Skips retry backoff. Run time limits keep their real length, so they never fire early. */
 function mockSetTimeout() {
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
     fn: TimerHandler,
+    delay?: number,
     ...args: Array<unknown>
-  ) => nativeSetTimeout(fn, 0, ...args)) as typeof setTimeout);
+  ) =>
+    nativeSetTimeout(
+      fn,
+      delay !== undefined && delay >= 60_000 ? delay : 0,
+      ...args,
+    )) as typeof setTimeout);
 }
 
 // Synthetic 32-hex blake3 / md5 strings. Real hashes round-trip through the
@@ -493,7 +500,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       expect(events.find((event) => isEvent(event, 'error'))).toBeUndefined();
       expect(events.find((event) => isEvent(event, 'done'))).toBeDefined();
       expect(head).not.toHaveBeenCalled();
-      expect(pending).toHaveLength(1);
+      // The orphan sweep, and arming the two-minute maintenance tier after the response.
+      expect(pending).toHaveLength(2);
       await vi.waitFor(() =>
         expect(list.mock.calls.filter(([options]) => options?.prefix === assetPrefix)).toHaveLength(
           1,

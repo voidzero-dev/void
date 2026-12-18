@@ -1136,11 +1136,12 @@ export function ensureVoidWorkerCompatibilityDate(root: string, report: InitRepo
     }
     return;
   }
-  config.worker = {
-    ...worker,
-    compatibility_date: compatibilityDate,
-  };
-  writeConfigFile(root, config, report, 'pinned compatibility_date');
+  writeConfigFile(
+    root,
+    { ...config, worker: { ...worker, compatibility_date: compatibilityDate } },
+    report,
+    'pinned compatibility_date',
+  );
 }
 
 /** Write `void.config.ts` and record it with `detail`. */

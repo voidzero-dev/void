@@ -2,8 +2,10 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { watchSourceTree } from '../../src/project/source-tree.ts';
 import {
   deriveFromSource,
+  forgetWatchedSourceAnalyses,
   invalidateSourceAnalysis,
 } from '../../src/shared/source-analysis-cache.ts';
 
@@ -79,6 +81,50 @@ describe('deriveFromSource', () => {
     deriveFromSource(file, 'source', derive);
 
     expect(derive).toHaveBeenCalledTimes(2);
+  });
+
+  it('trusts a watched file until an event invalidates it, without its stat', async () => {
+    const file = join(dir, 'page.ts');
+    await writeFile(file, 'one');
+    const release = watchSourceTree(dir);
+    try {
+      const derive = vi.fn((source: string) => source);
+      // Written inside the racy window, which only stat-checked values wait out.
+      expect(deriveFromSource(file, 'source', derive)).toBe('one');
+      await writeFile(file, 'two');
+      expect(deriveFromSource(file, 'source', derive)).toBe('one');
+      expect(derive).toHaveBeenCalledTimes(1);
+
+      invalidateSourceAnalysis(file);
+      expect(deriveFromSource(file, 'source', derive)).toBe('two');
+      forgetWatchedSourceAnalyses(dir);
+      await writeFile(file, 'three');
+      expect(deriveFromSource(file, 'source', derive)).toBe('three');
+      expect(derive).toHaveBeenCalledTimes(3);
+    } finally {
+      release();
+    }
+  });
+
+  it('keeps a value derived before watching only if the file has not changed since', async () => {
+    const unchanged = join(dir, 'unchanged.ts');
+    const edited = join(dir, 'edited.ts');
+    await writeFile(unchanged, 'same');
+    await writeFile(edited, 'before');
+    settle();
+    const derive = vi.fn((source: string) => source);
+    deriveFromSource(unchanged, 'source', derive);
+    deriveFromSource(edited, 'source', derive);
+    await writeFile(edited, 'after');
+
+    const release = watchSourceTree(dir);
+    try {
+      expect(deriveFromSource(unchanged, 'source', derive)).toBe('same');
+      expect(deriveFromSource(edited, 'source', derive)).toBe('after');
+      expect(derive).toHaveBeenCalledTimes(3);
+    } finally {
+      release();
+    }
   });
 
   it('reports a missing file as a read error', () => {

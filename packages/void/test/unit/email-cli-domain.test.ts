@@ -222,7 +222,6 @@ describe('emailDomainAdd', () => {
       waitForEnter: neverEnter,
       watchIntervalMs: 1,
       watchTimeoutMs: 40,
-      sleep: vi.fn(async () => {}),
       exit: exitSpy(),
       ...overrides,
     };
@@ -449,7 +448,12 @@ describe('emailDomainAdd', () => {
     const api = client();
     api.addEmailDomain.mockRejectedValue(new Error('connection reset'));
     api.getEmailOperation.mockRejectedValue(new PlatformApiError('not found', 404, '{}'));
-    await expect(emailDomainAdd(api, 'prj_1', 'acme.com', addDeps())).rejects.toThrow('exit 1');
+    vi.useFakeTimers();
+    const added = expect(emailDomainAdd(api, 'prj_1', 'acme.com', addDeps())).rejects.toThrow(
+      'exit 1',
+    );
+    await vi.advanceTimersByTimeAsync(14_000);
+    await added;
     expect(api.getEmailOperation).toHaveBeenCalledTimes(15);
     expect(printed(errorSpy)).toContain('outcome is unknown');
     expect(printed(errorSpy)).toContain('Nothing was revoked');
@@ -756,7 +760,6 @@ describe('emailDomainRotateSecret', () => {
       { rotateEmailDomainSecret, getEmailOperation },
       'prj_1',
       'acme.com',
-      { sleep: vi.fn(async () => {}) },
     );
     expect(rotateEmailDomainSecret).toHaveBeenCalledWith('prj_1', 'acme.com', attemptId);
     expect(getEmailOperation).toHaveBeenCalledWith('prj_1', attemptId);

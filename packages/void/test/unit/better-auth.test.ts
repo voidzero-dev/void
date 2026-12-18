@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { resolveVoidAuthOptions } from '../../src/runtime/auth/better-auth-d1.ts';
 import { voidAuthPassword } from '../../src/runtime/auth/better-auth-shared.ts';
+import { AUTH_CONFIG_REQUEST_REMOVED } from '../../src/runtime/auth/config-context.ts';
+import type { VoidAuthConfigContext } from '../../src/runtime/auth/index.ts';
 import { withRuntimeEnv } from '../../src/runtime/env/runtime.ts';
 
 describe('resolveVoidAuthOptions', () => {
@@ -22,6 +24,39 @@ describe('resolveVoidAuthOptions', () => {
       password: voidAuthPassword,
     });
     expect(options.socialProviders).toBeUndefined();
+  });
+
+  it('gives an auth.ts config function the origin, and throws when it reads request', async () => {
+    const seen: Array<string> = [];
+    const options = await resolveVoidAuthOptions(
+      new Request('https://example.com/api/auth'),
+      { BETTER_AUTH_SECRET: 'secret' },
+      {
+        dialect: 'sqlite',
+        providers: null,
+        userConfig: ({ defaults, origin }) => {
+          seen.push(origin);
+          return { ...defaults, trustedOrigins: [origin, 'https://admin.example.com'] };
+        },
+      },
+      {},
+    );
+    expect(seen).toEqual(['https://example.com']);
+    expect(options.trustedOrigins).toEqual(['https://example.com', 'https://admin.example.com']);
+
+    // An auth.ts written for the old context, which had the request.
+    const readsRequest = (context: VoidAuthConfigContext) => {
+      const { request } = context as VoidAuthConfigContext & { request: Request };
+      return { baseURL: new URL(request.url).origin };
+    };
+    await expect(
+      resolveVoidAuthOptions(
+        new Request('https://example.com/api/auth'),
+        { BETTER_AUTH_SECRET: 'secret' },
+        { dialect: 'sqlite', providers: null, userConfig: readsRequest },
+        {},
+      ),
+    ).rejects.toThrow(AUTH_CONFIG_REQUEST_REMOVED);
   });
 
   it('resolves configured social providers from standardized env vars', async () => {
