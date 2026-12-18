@@ -301,8 +301,9 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
       ─▶ daily (hour 0 UTC, slot = bundle slot + 2: 1h→1d core in Postgres, D1-D5 over the day)
       ─▶ fast provisional passes (D5 at 30m: :35 … :55; D1-D4 only if set below 1h)
       ─▶ low lanes, from what is left: new projects ─▶ boost ─▶ catch-up ─▶ backfill
-      ─▶ Postgres only: 30d/90d lists (100 projects per tick), daily prune
+      ─▶ Postgres only: 30d/90d lists (100 projects per tick; a failing one goes to the back)
  alarm, before any pause check (minimal mode, until done) ─▶ strip path data + Tier 2 results
+ alarm, before any pause check (once a UTC day, until done) ─▶ prune
 ```
 
 - Sets per dim (`insight_dims.entries` is `{ <set>: { rows, floor, complete } }`; `other` is
@@ -366,9 +367,14 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - Degrade ladder, on the planned peak of an ordinary hour (the daily pass is not part of it and
   never degrades): 1 fast DIMS → 1h, 2 CORE 5m → 15m, 3 CORE 15m → 30m, 4 bundles over 11
   slots. The tick report carries the step and the tiers used.
-- Prune once a day after the daily pass, 5,000 rows per grain per round: core 5m 26 h, 1h 8 d,
-  1d `coreDailyRetentionDays`; dims 1h 25 h, 1d 91 d; the lists of a project with no 1d dims
-  row in the last 89 days (the rebuild no longer reaches them).
+- Prune once a UTC day, from the first alarm after midnight, 4 rounds per alarm of 5,000 rows
+  per grain until done: core 5m 26 h, 1h 8 d, 1d `coreDailyRetentionDays`; dims 1h 25 h, 1d
+  91 d; the lists of a project with no 1d dims row in the last 89 days (the rebuild no longer
+  reaches them). It needs no AE call, so it has its own day marker and failure boundary: it
+  runs while paused, blocked or held back, and whatever the daily pass or the lists did.
+- 30d/90d list rebuilds: a rebuild that throws counts the failure, logs it and goes to the
+  back of the queue, so the rebuilds behind it still run. It retries on later ticks until the
+  next daily pass queues a new rebuild for its range.
 - Minimal mode: each alarm empties pages, sources and paths dims, drops `agent_files` from
   bots, deletes the path and referrer lists and clears up to 10,000 sensitive Tier 2 results,
   until no backlog is left. It needs no AE call, so it also runs while the scheduler is

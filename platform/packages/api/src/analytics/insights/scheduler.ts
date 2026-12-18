@@ -11,9 +11,9 @@
  *     > fast provisional passes > new projects > deploy boost > catch-up/backfill
  *   each call: 1 `scheduled` unit ─▶ AE (25 s over headers and body) ─▶ one Postgres
  *   transaction ─▶ watermark moves only after the commit; no new call after 10 min
- *   then Postgres only: 30d/90d list rebuilds, daily prune
- *   minimal mode, every alarm until done (paused or not): strip stored path
- *   data and Tier 2 sensitive results
+ *   then Postgres only: 30d/90d list rebuilds (a failing one goes to the back)
+ *   every alarm, paused or not: minimal mode until done (strip stored path data
+ *   and Tier 2 sensitive results); the daily prune once a UTC day until done
  *
  * A shard with no rows opens no Postgres connection, and the capacity comes
  * with the hourly poke, so a quiet tick touches only Durable Object storage,
@@ -145,8 +145,8 @@ const BOOSTS_PER_OWNER_PER_HOUR = 2;
 /** 30d/90d list rebuilds per tick, and per Postgres round. */
 const LIST_PROJECTS_PER_TICK = 100;
 const LIST_PROJECTS_PER_ROUND = 25;
-/** Prune rounds per tick (each deletes up to 5,000 rows per grain). */
-const PRUNE_ROUNDS_PER_TICK = 4;
+/** Prune rounds per alarm (each deletes up to 5,000 rows per grain). */
+const PRUNE_ROUNDS_PER_ALARM = 4;
 /** A shard that cannot split raises a family's HAVING floor by this factor, from 2. */
 const FLOOR_STEP = 4;
 
@@ -161,6 +161,8 @@ const TIER2_POKE_KEY = 'insights:tier2-poke';
 const BOOST_QUEUE_KEY = 'insights:boost-queue';
 /** `true` once minimal mode's cleanup finished; reset when minimal mode is off. */
 const MINIMAL_CLEANED_KEY = 'insights:minimal-cleaned';
+/** The UTC day start whose daily prune finished. */
+const PRUNE_DAY_KEY = 'insights:prune-day';
 
 export type InsightsGap = Readonly<{
   family: 'core' | 'settle' | 'dims';
@@ -218,6 +220,8 @@ type ListWork = {
   hi: string | null;
   dayEnd: number;
   after: string | null;
+  /** Rebuilds of this work that threw; each sends it to the back of the queue. */
+  failures?: number;
 };
 
 export type InsightsState = {
@@ -244,10 +248,6 @@ export type InsightsState = {
   boostCalls: Array<[number, number]>;
   degradeStep: number;
   lists: Array<ListWork>;
-  /** The UTC day start a daily pass finished for, which the prune follows. */
-  pruneFor: number | null;
-  /** The UTC day start whose prune finished. */
-  pruneDay: number | null;
   /** Tier 2 lane: due time, round-robin cursor, its own call record and daily count. */
   tier2: Tier2State;
   /** The UTC day start whose daily shard re-plan (merging quiet neighbours) ran. */
@@ -271,8 +271,6 @@ export function emptyInsightsState(): InsightsState {
     boostCalls: [],
     degradeStep: 0,
     lists: [],
-    pruneFor: null,
-    pruneDay: null,
     tier2: emptyTier2State(),
     replannedDay: null,
   };
@@ -1140,9 +1138,6 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
           target.dailyThrough = today;
           queueLists(target, today);
         },
-        done: () => {
-          state.pruneFor = today;
-        },
       });
     });
   }
@@ -1361,12 +1356,15 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     }
   }
 
-  // --- Postgres only: 30d/90d lists, then the daily prune ------------------
-  try {
-    let budget = LIST_PROJECTS_PER_TICK;
-    while (state.lists.length > 0 && budget > 0) {
-      const work = state.lists[0];
-      const limit = Math.min(LIST_PROJECTS_PER_ROUND, budget);
+  // --- Postgres only: 30d/90d lists (the daily prune runs on its own) --------
+  // Each work fails alone: one that throws counts the failure and goes to the back, so it
+  // never holds the works behind it. A work already failed this tick ends the round.
+  let listBudget = LIST_PROJECTS_PER_TICK;
+  const failedLists = new Set<ListWork>();
+  while (state.lists.length > 0 && listBudget > 0 && !failedLists.has(state.lists[0])) {
+    const work = state.lists[0];
+    const limit = Math.min(LIST_PROJECTS_PER_ROUND, listBudget);
+    try {
       const result = await rebuildProjectLists(openDb(), {
         range: rangeOf(work),
         dayEnd: work.dayEnd,
@@ -1375,26 +1373,26 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         minimal,
         tier: '1d',
       });
-      budget -= Math.max(1, result.projects);
+      listBudget -= Math.max(1, result.projects);
       report.rowsWritten += result.written;
       if (result.projects < limit) {
         state.lists.shift();
       } else {
         work.after = result.last;
       }
+    } catch (error) {
+      work.failures = (work.failures ?? 0) + 1;
+      console.error('[insights] a 30d/90d list rebuild failed; it goes to the back', {
+        range: shardKey(work),
+        dayEnd: work.dayEnd,
+        failures: work.failures,
+        error,
+      });
+      listBudget -= limit;
+      failedLists.add(work);
+      state.lists.push(state.lists.shift() ?? work);
+      failed = true;
     }
-    if (state.pruneFor !== null && (state.pruneDay ?? -Infinity) < state.pruneFor) {
-      let more = true;
-      for (let round = 0; round < PRUNE_ROUNDS_PER_TICK && more; round++) {
-        ({ more } = await pruneInsights(openDb(), now, deps.capacity.coreDailyRetentionDays));
-      }
-      if (!more) {
-        state.pruneDay = state.pruneFor;
-      }
-    }
-  } catch (error) {
-    console.error('[insights] list rebuild or prune failed', error);
-    failed = true;
   }
 
   // Tier 2 calls have their own record (state.tier2.calls), so they never count against
@@ -1741,6 +1739,31 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
     }
   }
 
+  /**
+   * The daily prune: Postgres only, so it has its own schedule (once a UTC day, from the
+   * first alarm after midnight) and its own failure boundary. It runs whether or not the
+   * scheduler is paused, held back by a 429 or without credentials, and whatever the daily
+   * Analytics Engine pass or the list rebuilds did. Up to 4 rounds per alarm until done.
+   */
+  private async pruneDaily(capacity: InsightsCapacity, now: number): Promise<void> {
+    const today = dayStart(now);
+    if (((await this.ctx.storage.get<number>(PRUNE_DAY_KEY)) ?? -Infinity) >= today) {
+      return;
+    }
+    try {
+      const db = createDb(this.env.HYPERDRIVE.connectionString);
+      let more = true;
+      for (let round = 0; round < PRUNE_ROUNDS_PER_ALARM && more; round++) {
+        ({ more } = await pruneInsights(db, now, capacity.coreDailyRetentionDays));
+      }
+      if (!more) {
+        await this.ctx.storage.put(PRUNE_DAY_KEY, today);
+      }
+    } catch (error) {
+      console.error('[insights] daily prune failed', error);
+    }
+  }
+
   async alarm(): Promise<void> {
     const now = Date.now();
     // The same stop as the cron: a disabled or staged platform reads nothing.
@@ -1758,6 +1781,7 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
       await this.ctx.storage.setAlarm(now + RETRY_MS);
       return;
     }
+    await this.pruneDaily(capacity, now);
     const state = await this.state();
     const lag = insightsAlarmLag(state);
     if (capacity.paused || !this.env.CF_ACCOUNT_ID || !this.env.CF_API_TOKEN) {

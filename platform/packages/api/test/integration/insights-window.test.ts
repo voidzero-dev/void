@@ -248,7 +248,7 @@ describe('one window per range', () => {
     fakeAnalytics();
     const h = schedulerHarness(env, { state: backfilledState({ dailyThrough: day(1) }) });
     await h.tick(TODAY + 12 * MINUTE_MS);
-    expect(h.state().pruneDay).toBe(TODAY);
+    expect(h.storage.get('insights:prune-day')).toBe(TODAY);
 
     vi.setSystemTime(TODAY + 30 * MINUTE_MS);
     clearInsightListCache();

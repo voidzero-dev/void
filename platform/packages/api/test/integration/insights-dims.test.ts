@@ -354,7 +354,7 @@ describe('daily job', () => {
     expect(again).toMatchObject({ projects: 1, written: 0 });
 
     // Prune: each grain keeps its retention.
-    expect(h.state().pruneDay).toBe(TODAY);
+    expect(h.storage.get('insights:prune-day')).toBe(TODAY);
     const left = await env.db
       .select({ grain: insightCore.grain, bucket: insightCore.bucket_start })
       .from(insightCore)

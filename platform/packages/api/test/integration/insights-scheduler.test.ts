@@ -19,7 +19,7 @@ import { customReportRevisions, customReports } from '../../src/analytics/schema
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import app, { scheduled } from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
-import { insightCore, insightDims, projects } from '../../src/schema.ts';
+import { insightCore, insightDims, insightLists, projects } from '../../src/schema.ts';
 import {
   captureQueries,
   clearTables,
@@ -37,6 +37,7 @@ import {
   fakeAnalytics,
   familyOf,
   schedulerHarness,
+  seedCore,
   seedDims,
 } from './insights-harness.ts';
 
@@ -181,8 +182,9 @@ describe('InsightsScheduler', () => {
 
   it('a tick with no traffic opens no Postgres connection', async () => {
     const fake = fakeAnalytics();
-    // The hourly poke stored the capacity.
+    // The hourly poke stored the capacity, and today's prune is done.
     const h = schedulerHarness(env, { capacity: {} });
+    h.storage.set('insights:prune-day', TODAY);
     const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 2 * MINUTE_MS));
     expect(queries).toEqual([]);
     // CORE and the slot-0 bundle (SETTLE + D1-D5) ran and moved their watermarks.
@@ -842,5 +844,47 @@ describe('InsightsScheduler', () => {
       ],
       stale: { cachedAt: '2026-12-14T10:02:00Z', reason: 'rate_limited', retryAfterSeconds: 300 },
     });
+  });
+
+  it('prunes once a UTC day on its own, while paused and before any daily pass', async () => {
+    const [projectId] = await twoProjects();
+    const fake = fakeAnalytics();
+    // A 5m row past its 26 h retention, and a recent one.
+    await seedCore(env.db, projectId, [
+      { grain: '5m', at: HOUR - 2 * DAY_MS, requests: 1 },
+      { grain: '5m', at: HOUR - HOUR_MS, requests: 2 },
+    ]);
+    const h = schedulerHarness(env, { capacity: { paused: true } });
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    expect(fake.queries).toEqual([]);
+    expect((await coreRows('5m')).map((row) => row.requests)).toEqual([2]);
+    expect(h.storage.get('insights:prune-day')).toBe(TODAY);
+    // Done for today: the next alarm opens no Postgres connection for it.
+    const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 7 * MINUTE_MS));
+    expect(queries).toEqual([]);
+  });
+
+  it('sends a 30d/90d list rebuild that throws to the back, and rebuilds the ones behind it', async () => {
+    const [projectId] = await twoProjects();
+    fakeAnalytics();
+    await seedDims(env.db, projectId, 'd1', [{ key: ['h', '/', 'document'], measures: [3, 2] }], {
+      grain: '1d',
+      bucketStart: TODAY - DAY_MS,
+    });
+    const state = backfilledState();
+    // A work whose day end is past the last valid date, so its rebuild throws every time.
+    const broken = { lo: null, hi: null, dayEnd: 9e15, after: null };
+    state.lists = [broken, { lo: null, hi: null, dayEnd: TODAY, after: null }];
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const h = schedulerHarness(env, { state });
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    const lists = await env.db
+      .select()
+      .from(insightLists)
+      .where(eq(insightLists.project_id, projectId));
+    expect(lists.length).toBeGreaterThan(0);
+    expect(h.state().lists).toEqual([{ ...broken, failures: 1 }]);
   });
 });
