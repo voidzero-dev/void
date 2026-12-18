@@ -704,6 +704,18 @@ describe('people tab', () => {
     expect(html).not.toContain('≈');
   });
 
+  it('says a project without Project Zero Trust counts no one while People is on', () => {
+    const hint = 'This project is not protected by Project Zero Trust, so no one signs in';
+    const on = { enabled: true, startedAt: '2026-11-20T09:30:00Z' };
+    const open = people({ people: { ...on, accessProtected: false }, active: null, series: [] });
+    expect(text(render(ownerProps(open)))).toContain(hint);
+    // Protected, or a platform that does not say: no hint.
+    expect(
+      text(render(ownerProps(people({ people: { ...on, accessProtected: true } })))),
+    ).not.toContain(hint);
+    expect(text(render(ownerProps(people())))).not.toContain(hint);
+  });
+
   it('says People is off, not offered, has no counts, or waits for the daily update', () => {
     const off = people({ people: { enabled: false, startedAt: null }, active: null, series: [] });
     expect(text(render(ownerProps(off)))).toContain('People analytics is off for this project.');

@@ -18,7 +18,14 @@ import type { PeopleReportBody } from '../../src/analytics/insights/report-types
 import { PeopleRangeError, readPeopleBody } from '../../src/analytics/people/read.ts';
 import type { ProjectAnalyticsBody } from '../../src/analytics/visit-queries.ts';
 import app from '../../src/index.ts';
-import { domains, peopleDays, peopleStats, projectMembers, projects } from '../../src/schema.ts';
+import {
+  domains,
+  peopleDays,
+  peopleStats,
+  projectMembers,
+  projectZeroTrust,
+  projects,
+} from '../../src/schema.ts';
 import {
   captureQueries,
   clearTables,
@@ -286,6 +293,8 @@ describe('GET /projects/:id/analytics?report=people', () => {
       json<PeopleReportBody>(await get(projectId, owner.jwt, '?report=people')),
     );
     expect(off.queries.some((query) => query.includes('people_stats'))).toBe(false);
+    // While off, no protection read either.
+    expect(off.result.people).toEqual({ enabled: false, startedAt: null });
     expect(off.result).toMatchObject({
       report: 'people',
       range: '7d',
@@ -321,6 +330,36 @@ describe('GET /projects/:id/analytics?report=people', () => {
       people: { enabled: false, startedAt: null },
       active: null,
     });
+  });
+
+  it('says whether Project Zero Trust protects the project, before and after the first pass', async () => {
+    const { owner, projectId } = await setup();
+    await env.db
+      .update(projects)
+      .set({ people_enabled: true, people_generation: 1, people_since: '2026-12-01T00:00:00Z' })
+      .where(eq(projects.id, projectId));
+    const read = async () =>
+      (await json<PeopleReportBody>(await get(projectId, owner.jwt, '?report=people'))).people;
+
+    // No stats row yet, and no protection: nobody signs in through Access.
+    expect(await read()).toEqual({
+      enabled: true,
+      startedAt: '2026-12-01T00:00:00Z',
+      accessProtected: false,
+    });
+    await env.db
+      .insert(projectZeroTrust)
+      .values({ project_id: projectId, desired_protected: true, effective_protected: true });
+    expect((await read()).accessProtected).toBe(true);
+
+    await schedulerHarness(env, { capacity: { paused: true } }).tick(NOW);
+    vi.setSystemTime(NOW);
+    expect((await read()).accessProtected).toBe(true);
+    await env.db
+      .update(projectZeroTrust)
+      .set({ desired_protected: false, effective_protected: false })
+      .where(eq(projectZeroTrust.project_id, projectId));
+    expect((await read()).accessProtected).toBe(false);
   });
 
   it('answers empty counts with the next update before the first pass of a new generation', async () => {

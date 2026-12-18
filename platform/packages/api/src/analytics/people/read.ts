@@ -1,8 +1,9 @@
 /**
  * The People read path (design doc 0108): `GET /projects/:id/analytics?report=people` and
- * the overview's `people` field. One `people_stats` select, only while People is on: no
- * Cloudflare call, no KV read and no read budget. The lane (`stats.ts`) already hid groups
- * under 5, so the stored body is shown as it is.
+ * the overview's `people` field. One `people_stats` select, which also reads whether the
+ * project is protected, only while People is on: no Cloudflare call, no KV read and no read
+ * budget. The lane (`stats.ts`) already hid groups under 5, so the stored body is shown as
+ * it is.
  */
 import { sql } from 'drizzle-orm';
 import type { DbOrTx } from '../../db.ts';
@@ -35,11 +36,12 @@ export type PeopleProject = Pick<
 >;
 
 type StatsRow = {
-  generation: number;
+  generation: number | null;
   body: unknown;
   generated_ms: number | null;
   daily_through: string | null;
   incomplete: unknown;
+  access_protected: boolean;
 };
 
 type PeopleStats = Readonly<{
@@ -65,27 +67,39 @@ function timeMs(value: string | null): number | null {
   return Number.isFinite(ms) ? ms : null;
 }
 
-/** The project's stats of its current generation, or `null` before the lane's first pass. */
-async function readStats(db: DbOrTx, project: PeopleProject): Promise<PeopleStats | null> {
+/**
+ * The project's stats of its current generation, or `null` before the lane's first pass, and
+ * whether Project Zero Trust protects it, in one select.
+ */
+async function readStats(
+  db: DbOrTx,
+  project: PeopleProject,
+): Promise<{ stats: PeopleStats | null; accessProtected: boolean }> {
   const [row] = (
     await db.execute<StatsRow>(sql`
-      SELECT generation, body,
-        (extract(epoch from generated_at) * 1000)::float8 AS generated_ms,
-        to_char(daily_through, 'YYYY-MM-DD') AS daily_through,
-        to_jsonb(ARRAY(SELECT to_char(d, 'YYYY-MM-DD') FROM unnest(incomplete_days) AS d
-          ORDER BY d)) AS incomplete
-      FROM people_stats WHERE project_id = ${project.id}`)
+      SELECT s.generation, s.body,
+        (extract(epoch from s.generated_at) * 1000)::float8 AS generated_ms,
+        to_char(s.daily_through, 'YYYY-MM-DD') AS daily_through,
+        to_jsonb(ARRAY(SELECT to_char(d, 'YYYY-MM-DD') FROM unnest(s.incomplete_days) AS d
+          ORDER BY d)) AS incomplete,
+        EXISTS (SELECT 1 FROM project_zero_trust z
+          WHERE z.project_id = ${project.id} AND z.desired_protected) AS access_protected
+      FROM (SELECT 1) AS one LEFT JOIN people_stats s ON s.project_id = ${project.id}`)
   ).rows;
-  if (!row || Number(row.generation) !== project.people_generation) {
-    return null;
+  const accessProtected = row?.access_protected === true;
+  if (!row || row.generation === null || Number(row.generation) !== project.people_generation) {
+    return { stats: null, accessProtected };
   }
   return {
-    body: parseStoredPeopleBody(row.body),
-    generatedAt: row.generated_ms === null ? null : Number(row.generated_ms),
-    dailyThrough: row.daily_through,
-    incompleteDays: Array.isArray(row.incomplete)
-      ? row.incomplete.filter((day): day is string => typeof day === 'string')
-      : [],
+    stats: {
+      body: parseStoredPeopleBody(row.body),
+      generatedAt: row.generated_ms === null ? null : Number(row.generated_ms),
+      dailyThrough: row.daily_through,
+      incompleteDays: Array.isArray(row.incomplete)
+        ? row.incomplete.filter((day): day is string => typeof day === 'string')
+        : [],
+    },
+    accessProtected,
   };
 }
 
@@ -183,7 +197,7 @@ export async function readPeopleBody(
     };
   }
 
-  const stats = await readStats(db, project);
+  const { stats, accessProtected } = await readStats(db, project);
   const stored = stats?.body ?? emptyStoredPeopleBody();
   const generatedAt = stats?.generatedAt ?? null;
   const sinceDay = sinceMs === null ? null : utcDay(sinceMs);
@@ -204,6 +218,7 @@ export async function readPeopleBody(
   const dailyThrough = stats?.dailyThrough ?? null;
   return {
     ...base,
+    people: { ...base.people, accessProtected },
     ...(oldest !== null && oldest !== undefined && oldest > firstDay
       ? { since: iso(dayStartMs(oldest)) }
       : {}),

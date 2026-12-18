@@ -289,8 +289,12 @@ type PeopleActive = { day: string; daily: number; weekly: number; monthly: numbe
 /** People signed in through Cloudflare Access, per UTC day. Counts are exact. */
 export type PeopleReportBody = InsightsReportBase & {
   report: 'people';
-  /** `startedAt` is when People was last turned on, `null` while off. */
-  people: { enabled: boolean; startedAt: string | null };
+  /**
+   * `startedAt` is when People was last turned on, `null` while off. While it is on,
+   * `accessProtected` says whether Project Zero Trust protects the project; older platforms
+   * leave it out.
+   */
+  people: { enabled: boolean; startedAt: string | null; accessProtected?: boolean };
   active: PeopleActive | null;
   series: Array<PeopleActive & { new: number; partial?: boolean }>;
   newByWeek: Array<{ week: string; people: number }>;

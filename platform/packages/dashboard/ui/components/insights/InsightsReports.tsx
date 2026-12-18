@@ -747,6 +747,13 @@ function PeopleReport({ body }: { body: PeopleReportBody }) {
       <Note text={`${since}Only people who sign in through Cloudflare Access are counted.`} />
       <Note
         text={
+          body.people.accessProtected === false
+            ? 'This project is not protected by Project Zero Trust, so no one signs in through Cloudflare Access and People counts no one.'
+            : null
+        }
+      />
+      <Note
+        text={
           body.gaps.length === 1
             ? '1 day in this range may miss some people.'
             : body.gaps.length > 1

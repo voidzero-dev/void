@@ -376,8 +376,13 @@ export type PeopleActive = { day: string; daily: number; weekly: number; monthly
  */
 export type PeopleReportBody = InsightsReportBase & {
   report: 'people';
-  /** The People switch. `startedAt` is when it was last turned on, `null` while off. */
-  people: { enabled: boolean; startedAt: string | null };
+  /**
+   * The People switch. `startedAt` is when it was last turned on, `null` while off. While it
+   * is on, `accessProtected` says whether Project Zero Trust protects the project (its saved
+   * protection); without it nobody signs in through Access and People counts no one.
+   * Platforms before it leave it out.
+   */
+  people: { enabled: boolean; startedAt: string | null; accessProtected?: boolean };
   /** The newest day with counts, or `null` before the first hourly update. */
   active: PeopleActive | null;
   /** One entry per UTC day of the range; `new` counts first visits. Today is `partial`. */

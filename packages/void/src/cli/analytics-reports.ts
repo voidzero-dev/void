@@ -563,6 +563,11 @@ function peopleLines(body: Report<'people'>, columns: number): Array<string> {
   }
   const since = body.people.startedAt ? `On since ${day(body.people.startedAt)}. ` : '';
   const lines = [dim(`${since}Only people who sign in through Cloudflare Access are counted.`)];
+  if (body.people.accessProtected === false) {
+    lines.push(
+      'This project is not protected by Project Zero Trust, so no one signs in through Cloudflare Access and People counts no one. See `void project zero-trust status`.',
+    );
+  }
   // Each People gap is a day the platform could not save in full, not a day without data.
   const gaps = body.gaps.length;
   if (gaps > 0) {

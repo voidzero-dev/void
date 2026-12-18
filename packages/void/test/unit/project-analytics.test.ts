@@ -1154,6 +1154,26 @@ describe('People report output', () => {
     ]);
   });
 
+  it('says a project without Project Zero Trust counts no one while People is on', () => {
+    const hint =
+      'This project is not protected by Project Zero Trust, so no one signs in through Cloudflare Access and People counts no one. See `void project zero-trust status`.';
+    const on = { enabled: true, startedAt: '2026-11-20T09:30:00Z' };
+    const open = peopleReport({
+      people: { ...on, accessProtected: false },
+      generatedAt: null,
+      active: null,
+      series: [],
+      areas: null,
+    });
+    expect(people(open).slice(2, 4)).toEqual([
+      'On since 2026-11-20. Only people who sign in through Cloudflare Access are counted.',
+      hint,
+    ]);
+    // Protected, or a platform that does not say: no hint.
+    expect(people(peopleReport({ people: { ...on, accessProtected: true } }))).not.toContain(hint);
+    expect(people(peopleReport())).not.toContain(hint);
+  });
+
   it('waits for the daily update before new people per week, weekly return and areas', () => {
     const lines = people(peopleReport({ areas: null, cohorts: [], newByWeek: [] }));
     expect(lines.slice(4)).toEqual([
