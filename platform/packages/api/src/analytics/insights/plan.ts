@@ -48,15 +48,24 @@ export type Span = [number, number];
 export type ShardState = {
   lo: string | null;
   hi: string | null;
-  /** CORE has written (or recorded as missing) every 5m bucket before this. */
+  /**
+   * Scheduled up to: CORE has written (or queued as missing) every 5m bucket before this.
+   * Reads show `coreDone`, which only a commit moves.
+   */
   coreThrough: number | null;
-  /** SETTLE has written (or recorded as missing) every hour before this. */
+  /** The end of the newest CORE data committed to Postgres. */
+  coreDone: number | null;
+  /** Epoch ms of the tick that last committed CORE data of this shard. */
+  coreDoneAt: number | null;
+  /** SETTLE has written (or queued as missing) every hour before this. */
   settleThrough: number | null;
   /** Spans waiting for the catch-up lane, oldest first. */
   missingCore: Array<Span>;
   missingSettle: Array<Span>;
-  /** The hourly D1-D5 bundle has written (or recorded as missing) every hour before this. */
+  /** Scheduled up to: D1-D5 have written (or queued as missing) every hour before this. */
   dimsThrough: number | null;
+  /** The end of the newest hour of D1-D5 lists committed to Postgres. */
+  dimsDone: number | null;
   /** Hours waiting for DIMS catch-up. */
   missingDims: Array<Span>;
   /** The daily pass has run every UTC day before this. */
@@ -79,10 +88,13 @@ export function newShard(range: ShardRange): ShardState {
     lo: range.lo,
     hi: range.hi,
     coreThrough: null,
+    coreDone: null,
+    coreDoneAt: null,
     settleThrough: null,
     missingCore: [],
     missingSettle: [],
     dimsThrough: null,
+    dimsDone: null,
     missingDims: [],
     dailyThrough: null,
     missingDays: [],
@@ -92,9 +104,23 @@ export function newShard(range: ShardRange): ShardState {
   };
 }
 
+/** Where committed data ends: before a missing span that reaches the scheduled watermark. */
+function doneBefore(through: number | null, missing: ReadonlyArray<Span>): number | null {
+  const last = missing.at(-1);
+  return through !== null && last !== undefined && last[1] >= through ? last[0] : through;
+}
+
 /** Fills fields a shard stored before they existed. */
 export function normalizeShard(shard: Partial<ShardState> & ShardRange): ShardState {
-  return { ...newShard({ lo: shard.lo, hi: shard.hi }), ...shard };
+  const full = { ...newShard({ lo: shard.lo, hi: shard.hi }), ...shard };
+  // Stored before the committed watermarks existed: derive them from the missing spans.
+  if (shard.coreDone === undefined) {
+    full.coreDone = doneBefore(full.coreThrough, full.missingCore);
+  }
+  if (shard.dimsDone === undefined) {
+    full.dimsDone = doneBefore(full.dimsThrough, full.missingDims);
+  }
+  return full;
 }
 
 export function floorTo(at: number, sizeMs: number): number {

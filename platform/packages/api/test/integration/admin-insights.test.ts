@@ -133,8 +133,16 @@ function scheduler(state: InsightsState): Record<string, unknown> {
 function stateWithTick(overrides: Partial<InsightsState> = {}): InsightsState {
   const state = emptyInsightsState();
   state.shards = [
-    { ...newShard({ lo: null, hi: 'proj_5' }), coreThrough: HOUR - 5 * MINUTE_MS },
-    { ...newShard({ lo: 'proj_5', hi: null }), coreThrough: HOUR - 5 * MINUTE_MS },
+    {
+      ...newShard({ lo: null, hi: 'proj_5' }),
+      coreThrough: HOUR - 5 * MINUTE_MS,
+      coreDone: HOUR - 5 * MINUTE_MS,
+    },
+    {
+      ...newShard({ lo: 'proj_5', hi: null }),
+      coreThrough: HOUR - 5 * MINUTE_MS,
+      coreDone: HOUR - 5 * MINUTE_MS,
+    },
   ];
   state.lastTick = tick();
   state.drift = [[HOUR - 2 * HOUR_MS, 0.004]];

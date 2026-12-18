@@ -727,11 +727,19 @@ describe('Insights freshness and the legacy stale field', () => {
   it('answers /freshness from the scheduler state of the project shard', async () => {
     const state = emptyInsightsState();
     state.shards = [
-      { ...newShard({ lo: null, hi: 'proj_m' }), coreThrough: HOUR, dimsThrough: LAST_HOUR },
+      {
+        ...newShard({ lo: null, hi: 'proj_m' }),
+        coreThrough: HOUR,
+        coreDone: HOUR,
+        dimsThrough: LAST_HOUR,
+        dimsDone: LAST_HOUR,
+      },
       {
         ...newShard({ lo: 'proj_m', hi: null }),
         coreThrough: HOUR - 5 * MINUTE_MS,
+        coreDone: HOUR - 5 * MINUTE_MS,
         dimsThrough: HOUR,
+        dimsDone: HOUR,
       },
     ];
     state.pausedUntil = NOW + 2 * MINUTE_MS;

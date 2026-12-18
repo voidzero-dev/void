@@ -157,6 +157,8 @@ export type InsightsGap = Readonly<{
   family: 'core' | 'settle' | 'dims';
   from: number;
   to: number;
+  /** Queued for catch-up: no data yet, but a later tick may still fill it. */
+  pending?: boolean;
 }>;
 
 const LANES = [
@@ -972,6 +974,12 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     return all;
   };
 
+  /** CORE data of `target` up to `end` is in Postgres now. */
+  const coreCommitted = (target: ShardState, end: number) => {
+    target.coreDone = Math.max(target.coreDone ?? end, end);
+    target.coreDoneAt = now;
+  };
+
   const queueLists = (shard: ShardRange, dayEnd: number) => {
     state.lists = state.lists.filter((work) => !(work.dayEnd <= dayEnd && contains(shard, work)));
     state.lists.push({ lo: shard.lo, hi: shard.hi, dayEnd, after: null });
@@ -989,6 +997,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
             jobs: [makeJob({ family: 'core', lane: 'core', range: rangeOf(shard), span })],
             finish: (target) => {
               target.coreThrough = Math.max(target.coreThrough ?? boundary, boundary);
+              coreCommitted(target, boundary);
             },
           } satisfies Group;
         })
@@ -1021,6 +1030,9 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
           jobs,
           finish: (target) => {
             target[through] = Math.max(target[through] ?? hourEnd, hourEnd);
+            if (through === 'dimsThrough') {
+              target.dimsDone = Math.max(target.dimsDone ?? hourEnd, hourEnd);
+            }
           },
         });
       }
@@ -1200,6 +1212,11 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       ) => {
         const finish = (target: ShardState) => {
           target[key] = removeSpan(target[key], span);
+          if (key === 'missingCore') {
+            coreCommitted(target, span[1]);
+          } else if (key === 'missingDims') {
+            target.dimsDone = Math.max(target.dimsDone ?? span[1], span[1]);
+          }
           after?.(target);
         };
         candidates.push({

@@ -396,7 +396,7 @@ export function schedulerHarness(
 export function schedulerAnswering(freshness: Partial<InsightsFreshness>) {
   const calls: Array<string> = [];
   const value: InsightsFreshness = {
-    lastTickAt: HOUR + 4.5 * MINUTE_MS,
+    updatedAt: HOUR + 4.5 * MINUTE_MS,
     coreThrough: HOUR + 5 * MINUTE_MS,
     dimsThrough: HOUR,
     dailyThrough: null,

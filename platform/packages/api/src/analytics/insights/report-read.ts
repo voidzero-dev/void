@@ -334,7 +334,7 @@ function fallbackFreshness(capacity: InsightsCapacity, now: number): InsightsFre
     return floorTo(now - ALARM_LAG_MS, size) + size + ALARM_LAG_MS;
   };
   return {
-    lastTickAt: null,
+    updatedAt: null,
     coreThrough: null,
     dimsThrough: null,
     dailyThrough: null,
@@ -398,7 +398,7 @@ function buildMeta(
   const now = loaded.input.now;
   const value = loaded.freshness.value;
   const generated =
-    value.lastTickAt ??
+    value.updatedAt ??
     rows.reduce<number | null>((newest, row) => Math.max(newest ?? -Infinity, row.updatedAt), null);
   // The newest end of a core row, capped at `now`.
   const through =

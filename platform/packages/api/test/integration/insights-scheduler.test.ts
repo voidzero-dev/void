@@ -11,11 +11,13 @@ import {
 } from 'vite-plus/test';
 import { INSIGHTS_CAPACITY_SETTING } from '../../src/analytics/insights/capacity.ts';
 import { writeCoreRows } from '../../src/analytics/insights/core-writer.ts';
+import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshness.ts';
+import type { InsightsFreshness } from '../../src/analytics/insights/freshness.ts';
 import { DAY_MS, HOUR_MS, MINUTE_MS, TICK_MS } from '../../src/analytics/insights/plan.ts';
 import { QUERY_TIMEOUT_MS } from '../../src/analytics/insights/scheduler.ts';
 import { customReportRevisions, customReports } from '../../src/analytics/schema.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
-import { scheduled } from '../../src/index.ts';
+import app, { scheduled } from '../../src/index.ts';
 import { setPlatformSetting } from '../../src/platform-settings.ts';
 import { insightCore, insightDims, projects } from '../../src/schema.ts';
 import {
@@ -689,6 +691,68 @@ describe('InsightsScheduler', () => {
     const lists = fake.queries.filter((query) => familyOf(query) !== 'core');
     expect(lists).toHaveLength(15);
     expect(h.state().lastTick).toMatchObject({ splits: 1, dims: { ok: 10, failed: 0 } });
-    expect(h.state().shards.map((shard) => shard.dimsThrough)).toEqual([HOUR, HOUR]);
+    expect(h.state().shards.map((shard) => shard.dimsDone)).toEqual([HOUR, HOUR]);
+  });
+
+  it('after 2 hours of failed calls, reads show the last committed data, gaps and stale', async () => {
+    const owner = await createTestUser(env.db, `owner-${crypto.randomUUID()}`);
+    const project = await createTestProject(env.db, owner.id);
+    const fake = fakeAnalytics();
+    fake.events.push({ project: project.id, at: HOUR - 3 * MINUTE_MS });
+    const h = harness();
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(h.state().shards[0]).toMatchObject({ coreDone: HOUR, dimsDone: HOUR });
+
+    // Analytics Engine answers 500 to every call for 2 hours.
+    vi.mocked(globalThis.fetch).mockImplementation(
+      async () => new Response('down', { status: 500 }),
+    );
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let now = HOUR + 2 * MINUTE_MS;
+    while (now < HOUR + 2 * HOUR_MS + 2 * MINUTE_MS) {
+      now += TICK_MS;
+      await h.tick(now);
+    }
+    // The scheduler planned on and queued the missed spans for catch-up.
+    expect(h.state().shards[0]).toMatchObject({
+      coreThrough: HOUR + 105 * MINUTE_MS,
+      coreDone: HOUR,
+      dimsDone: HOUR,
+    });
+
+    const freshness = await (
+      await h.scheduler.fetch(
+        new Request(`https://insights-scheduler/freshness?project=${project.id}`),
+      )
+    ).json<InsightsFreshness>();
+    expect(freshness).toMatchObject({
+      updatedAt: HOUR + 2 * MINUTE_MS,
+      coreThrough: HOUR,
+      dimsThrough: HOUR,
+      heldBack: { reason: 'failing', until: now + 5 * MINUTE_MS },
+      gaps: [
+        { family: 'core', from: HOUR, to: HOUR + 105 * MINUTE_MS, pending: true },
+        { family: 'settle', from: HOUR, to: HOUR + HOUR_MS, pending: true },
+        { family: 'dims', from: HOUR, to: HOUR + HOUR_MS, pending: true },
+      ],
+    });
+
+    clearInsightsFreshnessCache();
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/analytics?range=24h`, {
+        headers: { Authorization: `Bearer ${owner.jwt}` },
+      }),
+      h.bound(),
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      generatedAt: '2026-12-14T10:02:00Z',
+      dataThrough: '2026-12-14T10:00:00Z',
+      gaps: [
+        { from: '2026-12-14T10:00:00Z', to: '2026-12-14T11:45:00Z' },
+        { from: '2026-12-14T10:00:00Z', to: '2026-12-14T11:00:00Z' },
+      ],
+      stale: { cachedAt: '2026-12-14T10:02:00Z', reason: 'rate_limited', retryAfterSeconds: 300 },
+    });
   });
 });

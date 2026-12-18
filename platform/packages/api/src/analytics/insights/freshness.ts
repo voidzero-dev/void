@@ -13,24 +13,36 @@ import { isProjectId } from '../../id.ts';
 import { boundedSchedulerCall } from '../custom-reports/scheduler-client.ts';
 import { INSIGHT_TIER_MINUTES, tiersOf } from './capacity.ts';
 import type { InsightTier, InsightsCapacity } from './capacity.ts';
-import { HOUR_MS, TICK_MS, bundleSlot, floorTo, nextRunAt, tickBoundary, tierMs } from './plan.ts';
-import type { ShardState } from './plan.ts';
+import {
+  HOUR_MS,
+  TICK_MS,
+  addSpan,
+  bundleSlot,
+  floorTo,
+  nextRunAt,
+  tickBoundary,
+  tierMs,
+} from './plan.ts';
+import type { ShardState, Span } from './plan.ts';
 import type { InsightsGap, InsightsState } from './scheduler.ts';
 
 type InsightsHeldBack = Readonly<{
-  /** A token 429, an administrator pause, or the degrade ladder. */
-  reason: 'rate_limited' | 'paused' | 'degraded';
+  /**
+   * A token 429, an administrator pause, CORE calls that keep failing (the newest
+   * window is queued for catch-up), or the degrade ladder.
+   */
+  reason: 'rate_limited' | 'paused' | 'failing' | 'degraded';
   /** Epoch ms of the next run that can bring fresh numbers. */
   until: number;
 }>;
 
 /** What the scheduler knows about one project's rollups (or all, for the project list). */
 export type InsightsFreshness = Readonly<{
-  /** Epoch ms of the last tick, or `null` before the first. */
-  lastTickAt: number | null;
-  /** CORE has written every 5m bucket before this (epoch ms). */
+  /** Epoch ms of the last tick that committed CORE data, or `null` before the first. */
+  updatedAt: number | null;
+  /** The newest CORE data committed to Postgres ends here (epoch ms). */
   coreThrough: number | null;
-  /** The hourly lists cover every hour before this. */
+  /** The newest hour of committed lists ends here. */
   dimsThrough: number | null;
   /** The daily pass covers every UTC day before this. */
   dailyThrough: number | null;
@@ -39,6 +51,7 @@ export type InsightsFreshness = Readonly<{
   nextCoreAt: number;
   nextDimsAt: number;
   heldBack: InsightsHeldBack | null;
+  /** Recorded gaps, then the spans queued for catch-up (`pending`). */
   gaps: ReadonlyArray<InsightsGap>;
 }>;
 
@@ -59,6 +72,33 @@ function oldest(values: ReadonlyArray<number | null>): number | null {
   return result;
 }
 
+/** Whether the newest CORE window failed past its overlap: its span is queued for catch-up. */
+function coreFailing(shard: ShardState): boolean {
+  const last = shard.missingCore.at(-1);
+  return last !== undefined && shard.coreThrough !== null && last[1] >= shard.coreThrough;
+}
+
+/** The spans queued for catch-up, merged across `shards`, as pending gaps. */
+function pendingGaps(shards: ReadonlyArray<ShardState>): Array<InsightsGap> {
+  const gaps: Array<InsightsGap> = [];
+  for (const [family, key] of [
+    ['core', 'missingCore'],
+    ['settle', 'missingSettle'],
+    ['dims', 'missingDims'],
+  ] as const) {
+    let spans: Array<Span> = [];
+    for (const shard of shards) {
+      for (const span of shard[key]) {
+        spans = addSpan(spans, span);
+      }
+    }
+    for (const [from, to] of spans) {
+      gaps.push({ family, from, to, pending: true });
+    }
+  }
+  return gaps;
+}
+
 /**
  * The scheduler's view for `projectId` (its shard), or for every shard when `projectId`
  * is null (the oldest watermark wins). Runs inside the Durable Object.
@@ -74,12 +114,14 @@ export function computeInsightsFreshness(
     projectId === null ? -1 : state.shards.findIndex((shard) => shardHolds(shard, projectId));
   const shards = index >= 0 ? [state.shards[index]] : state.shards;
   const tiers = state.lastTick?.tiers ?? tiersOf(capacity);
-  const coreThrough = oldest(shards.map((shard) => shard.coreThrough));
-  const dimsThrough = oldest(shards.map((shard) => shard.dimsThrough));
+  // Reads show what is committed; the scheduled watermarks only plan the next runs.
+  const coreThrough = oldest(shards.map((shard) => shard.coreDone));
+  const dimsThrough = oldest(shards.map((shard) => shard.dimsDone));
+  const dimsPlanned = oldest(shards.map((shard) => shard.dimsThrough));
   let nextCoreAt = nextRunAt(now, tierMs(tiers.core), lagMs);
   // The hourly bundle for the hour ending at `dimsThrough + 1h` runs in the shard's slot.
   const slot = bundleSlot(Math.max(0, index), state.shards.length, tiers.bundleSlots);
-  let nextDimsAt = (dimsThrough ?? floorTo(now, HOUR_MS)) + HOUR_MS + slot * TICK_MS + lagMs;
+  let nextDimsAt = (dimsPlanned ?? floorTo(now, HOUR_MS)) + HOUR_MS + slot * TICK_MS + lagMs;
   while (nextDimsAt <= now) {
     nextDimsAt += HOUR_MS;
   }
@@ -91,6 +133,8 @@ export function computeInsightsFreshness(
     heldBack = { reason: 'rate_limited', until: state.pausedUntil };
   } else if (capacity.paused) {
     heldBack = { reason: 'paused', until: nextCoreAt };
+  } else if (shards.some(coreFailing)) {
+    heldBack = { reason: 'failing', until: nextCoreAt };
   } else if (
     state.degradeStep > 0 &&
     INSIGHT_TIER_MINUTES[tiers.core] > INSIGHT_TIER_MINUTES[capacity.coreTier]
@@ -104,7 +148,7 @@ export function computeInsightsFreshness(
     nextDimsAt = Math.max(nextDimsAt, heldBack.until);
   }
   return {
-    lastTickAt: state.lastTick?.at ?? null,
+    updatedAt: oldest(shards.map((shard) => shard.coreDoneAt)),
     coreThrough,
     dimsThrough,
     dailyThrough: oldest(shards.map((shard) => shard.dailyThrough)),
@@ -112,7 +156,7 @@ export function computeInsightsFreshness(
     nextCoreAt,
     nextDimsAt,
     heldBack,
-    gaps: state.gaps,
+    gaps: [...state.gaps, ...pendingGaps(shards)],
   };
 }
 
@@ -145,7 +189,7 @@ function parseInsightsFreshness(value: unknown): InsightsFreshness | null {
   const body = value as Record<string, unknown>;
   const tiers = (body.tiers ?? {}) as Record<string, unknown>;
   if (
-    !isNumberOrNull(body.lastTickAt) ||
+    !isNumberOrNull(body.updatedAt) ||
     !isNumberOrNull(body.coreThrough) ||
     !isNumberOrNull(body.dimsThrough) ||
     !isNumberOrNull(body.dailyThrough) ||
@@ -161,7 +205,10 @@ function parseInsightsFreshness(value: unknown): InsightsFreshness | null {
   const reason = held?.reason;
   const heldBack: InsightsHeldBack | null =
     held &&
-    (reason === 'rate_limited' || reason === 'paused' || reason === 'degraded') &&
+    (reason === 'rate_limited' ||
+      reason === 'paused' ||
+      reason === 'failing' ||
+      reason === 'degraded') &&
     typeof held.until === 'number'
       ? { reason, until: held.until }
       : null;
@@ -173,12 +220,19 @@ function parseInsightsFreshness(value: unknown): InsightsFreshness | null {
           (family === 'core' || family === 'settle' || family === 'dims') &&
           typeof entry.from === 'number' &&
           typeof entry.to === 'number'
-          ? [{ family, from: entry.from, to: entry.to }]
+          ? [
+              {
+                family,
+                from: entry.from,
+                to: entry.to,
+                ...(entry.pending === true ? { pending: true } : {}),
+              },
+            ]
           : [];
       })
     : [];
   return {
-    lastTickAt: body.lastTickAt,
+    updatedAt: body.updatedAt,
     coreThrough: body.coreThrough,
     dimsThrough: body.dimsThrough,
     dailyThrough: body.dailyThrough,
