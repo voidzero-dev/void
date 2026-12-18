@@ -10,6 +10,7 @@ import type { WorkerUploadModule } from './deploy/shared.ts';
 import type { DeploymentInput, DeploymentOperation } from './deployment-operation-types.ts';
 import type { ApiEnv } from './env.ts';
 import { InvocationBudget } from './invocation-budget.ts';
+import type { DeploymentRunBudget } from './invocation-budget.ts';
 import {
   deploymentOperations,
   projectDeployCredentials,
@@ -43,16 +44,6 @@ export const DEPLOYMENT_COMPENSATION_RESERVE_MS = 5 * 60 * 1000;
 // failure there leaves compensation that long to restore routing, queues and
 // cron and then move the hosts back. The last 90 seconds are slack.
 export const DEPLOYMENT_CUTOVER_MS = 210 * 1000;
-
-/**
- * What a queued deployment run has left: `uploads` ends at the run's
- * `deadline`, and `cutover`, for custom Durable Object host moves,
- * `DEPLOYMENT_CUTOVER_MS` later.
- */
-export type DeploymentRunBudget = Readonly<{
-  uploads: InvocationBudget;
-  cutover: InvocationBudget;
-}>;
 
 /** The budget of a queued run whose invocation starts now. */
 export function deploymentRunBudget(): DeploymentRunBudget {

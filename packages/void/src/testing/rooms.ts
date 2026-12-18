@@ -4,6 +4,7 @@
  * the public API, so another runtime could back `room()` the same way.
  */
 import { setTimeout as sleep } from 'node:timers/promises';
+import { deadline } from '@void/deploy-core/async';
 import type { Miniflare } from 'miniflare';
 import type { AuthState, AuthUser } from '../runtime/auth/index.ts';
 import { interpolateRouteParams } from '../runtime/routing/route-url.ts';
@@ -86,13 +87,13 @@ type RoomWorker = {
 
 /** Ask until the room reports it has settled. */
 async function poll(ask: () => Promise<{ value: SettleReport | null }>): Promise<SettleReport> {
-  const deadline = Date.now() + SETTLE_TIMEOUT_MS;
+  const settling = deadline(SETTLE_TIMEOUT_MS);
   for (;;) {
     const { value } = await ask();
     if (value) {
       return value;
     }
-    if (Date.now() > deadline) {
+    if (settling.aborted) {
       throw new Error(
         `testing: The room did not finish handling the test's messages within ${SETTLE_TIMEOUT_MS / 1000} seconds.`,
       );

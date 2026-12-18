@@ -1,3 +1,4 @@
+import { retry } from '@void/deploy-core/async';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import { and, eq, sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -158,21 +159,17 @@ export async function runDeploymentPipeline(input: {
         terminalEvent = event;
         return;
       }
-      persistedEvents = persistedEvents.then(async () => {
-        // Intermediate progress is best effort. Retry a transient database
-        // failure once, but never let it poison later events or prevent the
-        // authoritative terminal result from being committed after execution.
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            await appendDeploymentEvent(context.get('db'), preDeployment.id, cutoverOwnerId, event);
-            return;
-          } catch (error) {
-            if (attempt === 1) {
-              logger.warn('progress', 'persist_failed', { event: event.event, err: String(error) });
-            }
-          }
-        }
-      });
+      // Intermediate progress is best effort. Retry a transient database
+      // failure once, but never let it poison later events or prevent the
+      // authoritative terminal result from being committed after execution.
+      persistedEvents = persistedEvents.then(() =>
+        retry(
+          () => appendDeploymentEvent(context.get('db'), preDeployment.id, cutoverOwnerId, event),
+          { delays: [0], retryOn: () => true },
+        ).catch((error: unknown) => {
+          logger.warn('progress', 'persist_failed', { event: event.event, err: String(error) });
+        }),
+      );
       return;
     }
     logger.info('emit', 'ndjson_event', event);

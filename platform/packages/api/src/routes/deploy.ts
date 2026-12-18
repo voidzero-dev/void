@@ -55,8 +55,9 @@ import {
   deploymentInputPrefix,
   getDeploymentOperation,
 } from '../deployment-execution.ts';
-import type { DeploymentOperation, DeploymentRunBudget } from '../deployment-execution.ts';
+import type { DeploymentOperation } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
+import type { DeploymentRunBudget } from '../invocation-budget.ts';
 import {
   checkCliVersionOrRespond,
   checkPerAssetUploadOrRespond,

@@ -4899,20 +4899,23 @@ describe('managed native Durable Objects', () => {
       const now = Date.now.bind(Date);
       let elapsed = 0;
       vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
-      // Once the next release lands on its hosts, which move in one batch,
+      // Once the next release lands on both hosts, which move in one batch,
       // another deployment takes over the cutover with 90 seconds of the
-      // invocation left.
+      // invocation left. Waiting for both keeps the second host's upload from
+      // depending on whether it started before the first one answered.
       let superseded: string | undefined;
+      const landed = new Set<string>();
       const stubbed = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         const response = await stubbed(input, init);
-        const release = workers
-          .filter((worker) => urlOf(input).endsWith(`/scripts/${worker}`))
-          .map(currentRelease)[0];
-        if (init?.method === 'PUT' && !superseded && release === queued.id) {
-          superseded = release;
+        const worker = workers.find((name) => urlOf(input).endsWith(`/scripts/${name}`));
+        if (init?.method === 'PUT' && worker && currentRelease(worker) === queued.id) {
+          landed.add(worker);
+        }
+        if (!superseded && landed.size === workers.length) {
+          superseded = queued.id;
           await env.ROUTING.put(
-            cutoverIntentKey(release),
+            cutoverIntentKey(queued.id),
             JSON.stringify({ projectId: project.id, ownerId: 'another-deploy', buildId: null }),
           );
           elapsed = startedAt + DEPLOYMENT_INVOCATION_MS - 90_000 - now();

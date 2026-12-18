@@ -41,16 +41,13 @@ export function deadline(
   return timed.signal;
 }
 
-/** Lets Node exit while `timer` is pending. Other runtimes have no such handle. */
-function unref(timer: ReturnType<typeof setTimeout>): void {
-  const handle: unknown = timer;
-  if (
-    typeof handle === 'object' &&
-    handle !== null &&
-    'unref' in handle &&
-    typeof handle.unref === 'function'
-  ) {
-    handle.unref();
+/**
+ * Lets Node exit while `timer` is pending. Node returns a `Timeout` with
+ * `unref`; Workers and browsers return a number, which has none.
+ */
+function unref(timer: number | { unref?(): void }): void {
+  if (typeof timer !== 'number') {
+    timer.unref?.();
   }
 }
 

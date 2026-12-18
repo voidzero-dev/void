@@ -4,14 +4,13 @@
 // for the report once the scan's caps fall to its share (`x-void-scan-budget-left`,
 // `SessionSpec.wrapUpAt`) or the proxy says one is near (`x-void-scan-wrap-up`).
 
-import { sleep } from '@void/deploy-core/async';
 import { jsonFromText, validateFindingsLenient, validateFindingsTextLenient } from '../coerce.ts';
 import { classifyProxyStop, PROXY_STOP_HEADER, readProxyStopReason } from '../status.ts';
 import type { OutcomeBody } from '../status.ts';
 import { scanToolDefinitions } from '../tools/definitions.ts';
 import { readToolsByName } from '../tools/fs.ts';
 import type { FsTools, ToolResult } from '../tools/fs.ts';
-import { count } from '../util.ts';
+import { count, delay } from '../util.ts';
 import { describeValidationError } from '../validate-findings.ts';
 import { emptyStats } from './types.ts';
 import type { Engine, SessionOutcome, SessionSpec, WrapUpReason } from './types.ts';
@@ -128,8 +127,7 @@ export function createVoidLoopEngine(options: VoidLoopOptions): Engine {
         // A stop that lands while a call or its body is in flight is a timeout, not a failure.
         return spec.signal?.aborted ? ABORTED : result;
       }
-      // A stop ends the wait early; the next attempt sees it.
-      await sleep(retryDelayMs, spec.signal).catch(() => {});
+      await delay(retryDelayMs, spec.signal);
     }
   }
 

@@ -247,7 +247,7 @@ export type ApiEnv = Env & {
       operation: import('./deployment-operation-types.ts').DeploymentOperation;
       workerFiles: Array<import('./worker-upload.ts').WorkerModule>;
       /** What this run has left, keeping time to compensate. */
-      budget: import('./deployment-execution.ts').DeploymentRunBudget;
+      budget: import('./invocation-budget.ts').DeploymentRunBudget;
     };
   };
 };

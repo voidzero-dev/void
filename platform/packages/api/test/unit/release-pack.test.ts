@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
-import { transformWithOxc } from 'vite';
+import { build } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { releasePackEntries } from '../../src/provisioning/durable-objects.ts';
 import {
@@ -560,35 +561,43 @@ describe('release pack writes in workerd', () => {
   /** Runs `body` as a Worker's fetch handler beside the real writer and an R2 bucket. */
   async function inWorkerd(body: string) {
     const root = resolve(import.meta.dirname, '../../src');
-    // The writer's module has a parameter property, which type stripping alone cannot remove.
-    const sources = await Promise.all(
-      ['worker-upload.ts', 'provisioning/release-pack.ts'].map(async (name) => ({
-        type: 'ESModule' as const,
-        path: resolve(root, name),
-        contents: (await transformWithOxc(readFileSync(resolve(root, name), 'utf8'), name)).code,
-      })),
-    );
-    const runtime = new Miniflare(
-      convertV4MiniflareOptions({
-        compatibilityDate: '2026-02-12',
-        compatibilityFlags: ['nodejs_compat'],
-        r2Buckets: ['PACKS'],
-        modulesRoot: root,
-        modules: [
-          {
-            type: 'ESModule',
-            path: resolve(root, 'test.mjs'),
-            contents: `import { writeReleasePack } from './provisioning/release-pack.ts';
-export default { async fetch(request, env) { ${body} } };`,
-          },
-          ...sources,
-        ],
-      }),
-    );
+    const temporary = mkdtempSync(join(tmpdir(), 'void-release-pack-'));
+    let runtime: Miniflare | undefined;
     try {
+      writeFileSync(
+        join(temporary, 'worker.ts'),
+        `import { writeReleasePack } from ${JSON.stringify(join(root, 'provisioning/release-pack.ts'))};
+export default { async fetch(request, env) { ${body} } };`,
+      );
+      await build({
+        configFile: false,
+        logLevel: 'silent',
+        ssr: { noExternal: true },
+        build: {
+          ssr: join(temporary, 'worker.ts'),
+          outDir: temporary,
+          emptyOutDir: false,
+          target: 'esnext',
+          rollupOptions: {
+            external: [/^cloudflare:/, /^node:/],
+            output: { entryFileNames: 'worker.mjs', codeSplitting: false },
+          },
+        },
+      });
+      runtime = new Miniflare(
+        convertV4MiniflareOptions({
+          modules: true,
+          compatibilityDate: '2026-02-12',
+          compatibilityFlags: ['nodejs_compat'],
+          r2Buckets: ['PACKS'],
+          modulesRoot: temporary,
+          scriptPath: join(temporary, 'worker.mjs'),
+        }),
+      );
       return await (await runtime.dispatchFetch('http://localhost/')).json();
     } finally {
-      await runtime.dispose();
+      await runtime?.dispose();
+      rmSync(temporary, { recursive: true, force: true });
     }
   }
 

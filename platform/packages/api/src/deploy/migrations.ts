@@ -162,7 +162,7 @@ export function migrationSignal(
   if (budget !== undefined && budget.remainingMs() < Math.min(minimumMs, capMs)) {
     throw new Error(MIGRATION_OUT_OF_TIME);
   }
-  return deadline(capMs, { parent: budget?.signal });
+  return deadline(Math.min(capMs, budget?.remainingMs() ?? capMs), { parent: budget?.signal });
 }
 
 export async function dispatchStableAppMigration(

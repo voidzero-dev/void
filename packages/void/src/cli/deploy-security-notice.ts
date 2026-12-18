@@ -1,3 +1,4 @@
+import { deadline, within } from '@void/deploy-core/async';
 import { SECURITY_PROVIDER_NAMES } from '@void/platform/security-models';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { PlatformApiError } from './client.ts';
@@ -292,16 +293,11 @@ export async function readSecurityStatusQuietly(
   options: { timeoutMs?: number; cliLog?: CliLogger } = {},
 ): Promise<ProjectSecurityStatus | null> {
   const timeoutMs = options.timeoutMs ?? NOTICE_TIMEOUT_MS;
-  const abort = new AbortController();
-  const timer = setTimeout(() => abort.abort(), timeoutMs);
-  let hardStop: ReturnType<typeof setTimeout> | undefined;
   try {
-    const status = await Promise.race([
-      client.getProjectSecurity(projectId, { signal: abort.signal }),
-      new Promise<never>((_, reject) => {
-        hardStop = setTimeout(() => reject(new Error('timed out')), timeoutMs + 250);
-      }),
-    ]);
+    // Settles at the timeout even if the client does not honour the signal.
+    const status = await within(deadline(timeoutMs), (signal) =>
+      client.getProjectSecurity(projectId, { signal }),
+    );
     if (!usable(status)) {
       options.cliLog?.debug('security_notice_skipped', { reason: 'unexpected_reply' });
       return null;
@@ -312,9 +308,6 @@ export async function readSecurityStatusQuietly(
       reason: error instanceof PlatformApiError ? `http_${error.status}` : 'error',
     });
     return null;
-  } finally {
-    clearTimeout(timer);
-    clearTimeout(hardStop);
   }
 }
 

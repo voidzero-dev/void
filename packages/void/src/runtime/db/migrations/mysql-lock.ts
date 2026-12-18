@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { isRecord } from '@void/deploy-core';
+import { deadline, sleep } from '@void/deploy-core/async';
 
 /**
  * Migration runs on one MySQL database exclude each other with two kinds of lock, and each run
@@ -104,7 +105,7 @@ export async function acquireMySqlMigrationLease(
     },
   };
 
-  const deadline = Date.now() + DEPLOY_WAIT_MS;
+  const waiting = deadline(DEPLOY_WAIT_MS);
   try {
     for (;;) {
       if (await take(query, owner)) {
@@ -114,12 +115,10 @@ export async function acquireMySqlMigrationLease(
         }
         await lease.release();
       }
-      if (Date.now() >= deadline) {
+      if (waiting.aborted) {
         break;
       }
-      await new Promise((resolve) => {
-        setTimeout(resolve, POLL_MS);
-      });
+      await sleep(POLL_MS);
     }
   } catch (error) {
     // A lease write can succeed even when its result cannot be read.

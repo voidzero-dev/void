@@ -8,7 +8,6 @@
   },
   "devDependencies": {
     "@types/node": "catalog:",
-    "@void/deploy-core": "workspace:*",
     "typescript": "catalog:",
     "vite-plus": "catalog:"
   }

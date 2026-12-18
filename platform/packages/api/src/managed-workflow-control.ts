@@ -1,4 +1,3 @@
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { and, asc, eq, inArray, lt, or, sql } from 'drizzle-orm';
 import { DEFAULT_DISPATCH_NAMESPACE } from './constants.ts';
@@ -7,6 +6,7 @@ import type { Db } from './db.ts';
 import { CUTOVER_RECOVERY_STALE_MS } from './deploy/recovery.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
+import { platformDisabled } from './platform-gate.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './provisioning/cloudflare-api.ts';
 import { managedWorkflowName } from './provisioning/workflows.ts';
 import { computeDispatchLimits } from './routing-limits.ts';
@@ -167,7 +167,7 @@ export class ManagedWorkflowControl extends WorkerEntrypoint<ApiEnv['Bindings'],
     if (
       this.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
       this.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-      (await this.env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE
+      (await platformDisabled(this.env))
     ) {
       return null;
     }

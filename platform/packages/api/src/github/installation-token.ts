@@ -1,4 +1,4 @@
-import { isolateCache } from '@void/deploy-core/async';
+import { isolateCache, retry } from '@void/deploy-core/async';
 import type { ApiEnv } from '../env.ts';
 import { createAppJwt } from './app-jwt.ts';
 import type { GithubAppEnv } from './app-jwt.ts';
@@ -175,51 +175,52 @@ export async function compareCommits(
   signal?: AbortSignal,
 ): Promise<CommitComparison | null> {
   const url = `${GITHUB_API_BASE}/repos/${repoFullName}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}?per_page=1&page=1`;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let res: Response;
-    try {
-      res = await fetch(url, {
-        headers: {
-          Accept: 'application/vnd.github+json',
-          Authorization: `Bearer ${token}`,
-          'User-Agent': 'void-api',
-          'X-GitHub-Api-Version': GITHUB_API_VERSION,
-        },
-        ...(signal ? { signal } : {}),
-      });
-    } catch {
-      if (signal?.aborted) {
-        return null;
-      }
-      continue;
-    }
-    if (res.status >= 500) {
-      await res.body?.cancel();
-      continue;
-    }
-    if (!res.ok) {
-      await res.body?.cancel();
-      return null;
-    }
-    let data: CommitComparisonResponse;
-    try {
-      data = await res.json<CommitComparisonResponse>();
-    } catch {
-      return null;
-    }
-    if (typeof data.status !== 'string') {
-      return null;
-    }
-    const files = readComparisonFiles(data.files);
-    return {
-      status: data.status,
-      aheadBy: typeof data.ahead_by === 'number' ? data.ahead_by : 0,
-      behindBy: typeof data.behind_by === 'number' ? data.behind_by : 0,
-      files: files ?? [],
-      truncated: files === null || files.length >= GITHUB_COMPARE_MAX_FILES,
-    };
+  let res: Response;
+  try {
+    // A network error or a 5xx is tried once more, at once.
+    res = await retry(
+      async (_attempt, signal) => {
+        const response = await fetch(url, {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            Authorization: `Bearer ${token}`,
+            'User-Agent': 'void-api',
+            'X-GitHub-Api-Version': GITHUB_API_VERSION,
+          },
+          signal,
+        });
+        if (response.status >= 500) {
+          await response.body?.cancel();
+          throw new Error(`GitHub compare answered ${response.status}`);
+        }
+        return response;
+      },
+      { delays: [0], retryOn: () => true, signal },
+    );
+  } catch {
+    return null;
   }
-  return null;
+  if (!res.ok) {
+    await res.body?.cancel();
+    return null;
+  }
+  let data: CommitComparisonResponse;
+  try {
+    data = await res.json<CommitComparisonResponse>();
+  } catch {
+    return null;
+  }
+  if (typeof data.status !== 'string') {
+    return null;
+  }
+  const files = readComparisonFiles(data.files);
+  return {
+    status: data.status,
+    aheadBy: typeof data.ahead_by === 'number' ? data.ahead_by : 0,
+    behindBy: typeof data.behind_by === 'number' ? data.behind_by : 0,
+    files: files ?? [],
+    truncated: files === null || files.length >= GITHUB_COMPARE_MAX_FILES,
+  };
 }
 
 type CompareResponse = Readonly<{ status?: string }>;

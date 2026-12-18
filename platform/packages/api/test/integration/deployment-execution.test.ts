@@ -38,6 +38,7 @@ import * as execution from '../../src/deployment-execution.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as recovery from '../../src/deployment-recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
+import { armFastMaintenance } from '../../src/fast-maintenance.ts';
 import app, { FAST_CRON } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as cleanup from '../../src/provisioning/cleanup.ts';
@@ -1033,7 +1034,7 @@ describe('durable execution claim and revocation', () => {
     };
     const now = Date.now.bind(Date);
     let offset = 0;
-    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    const timers = vi.spyOn(globalThis, 'setTimeout');
     let appTimeoutMs: number | undefined;
     queuedEnv.DISPATCH = {
       get: () => ({
@@ -1055,8 +1056,8 @@ describe('durable execution claim and revocation', () => {
             });
           }
           if (pathname === '/__void/migrate/app') {
-            // The app request's signal was the last one created.
-            appTimeoutMs = timeouts.mock.calls.at(-1)?.[0];
+            // The app request's deadline was the last timer created.
+            appTimeoutMs = timers.mock.calls.at(-1)?.[1];
             return Response.json({
               ok: true,
               migrations: [{ name: '001_create_table.sql', applied: true, durationMs: 1 }],
@@ -1627,6 +1628,8 @@ describe('durable execution of directly uploaded Worker modules', () => {
     (
       env.STATIC_ASSETS_R2 as unknown as { setUploadedAt(key: string, uploaded: Date): void }
     ).setUploadedAt(stale, new Date(Date.now() - 25 * 60 * 60 * 1000));
+    // An idle fast tick does nothing; a mutating request would have armed it.
+    await armFastMaintenance(env);
     await app.scheduled(
       { cron: FAST_CRON, scheduledTime: Date.now(), noRetry() {} },
       env as unknown as ApiEnv['Bindings'],

@@ -24,8 +24,8 @@ import {
   getProjectResources,
 } from '../db.ts';
 import type { Db } from '../db.ts';
-import type { DeploymentRunBudget } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
+import type { DeploymentRunBudget } from '../invocation-budget.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';

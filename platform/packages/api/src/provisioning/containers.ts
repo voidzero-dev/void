@@ -1,3 +1,4 @@
+import { deadline, sleep } from '@void/deploy-core/async';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
 
 /** Custom images need a prepared snapshot before a native container can start. */
@@ -9,19 +10,18 @@ export async function prepareContainerImage(
   if (image === 'cloudflare/debian-trixie') {
     return;
   }
-  const deadline = Date.now() + 15 * 60_000;
+  const signal = deadline(15 * 60_000, {
+    reason: () =>
+      new Error('Cloudflare Container image preparation timed out. Retry the deployment.'),
+  });
   for (;;) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw new Error('Cloudflare Container image preparation timed out. Retry the deployment.');
-    }
     const result = await cfFetch<{ image: string; status: string }>(
       `${CF_API_BASE}/${accountId}/containers/image-preparations`,
       apiToken,
       {
         method: 'POST',
         body: JSON.stringify({ image }),
-        signal: AbortSignal.timeout(remaining),
+        signal,
       },
     );
     if (result.image !== image) {
@@ -33,9 +33,7 @@ export async function prepareContainerImage(
     if (result.status !== 'pending') {
       throw new Error('Cloudflare Container image preparation failed. Retry the deployment.');
     }
-    await new Promise((resolve) => {
-      setTimeout(resolve, Math.min(2000, remaining));
-    });
+    await sleep(2000, signal);
   }
 }
 

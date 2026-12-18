@@ -4,7 +4,6 @@
 // get one tool, `copy_request`; every call is recorded so a confirmation that names a
 // request can be checked against what really happened.
 
-import { sleep } from '@void/deploy-core/async';
 import {
   COPY_CONTROL_PREFIX,
   COPY_HEADER,
@@ -14,6 +13,7 @@ import {
 import type { SessionTool } from '../engines/types.ts';
 import { RUNTIME_PROOF_METHODS } from '../report.ts';
 import type { FindingRecord } from '../report.ts';
+import { delay } from '../util.ts';
 
 const COPY_BASE_URL = `http://${COPY_HOST}`;
 
@@ -117,8 +117,7 @@ export class CopyClient {
       if (Date.now() + COPY_LIMITS.readyPollMs > until) {
         return false;
       }
-      // A stop ends the wait early; the loop condition sees it.
-      await sleep(COPY_LIMITS.readyPollMs, this.#signal).catch(() => {});
+      await delay(COPY_LIMITS.readyPollMs, this.#signal);
     }
     return false;
   }

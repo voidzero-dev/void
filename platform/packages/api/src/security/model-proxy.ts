@@ -1,4 +1,4 @@
-import { BodyTooLarge, readText } from '@void/deploy-core/async';
+import { BodyTooLarge, readText, sleep } from '@void/deploy-core/async';
 /**
  * The model proxy (spec §15.1, §16): the only way a scanner container reaches a model.
  * The scan id and attempt come from the controller's outbound props, never the container.
@@ -199,10 +199,7 @@ export function securityModelProxyDeps(env: ApiEnv['Bindings']): SecurityModelPr
   const scheduler = () => securityScheduler(env);
   return {
     now: () => Date.now(),
-    sleep: (ms) =>
-      new Promise((resolve) => {
-        setTimeout(resolve, ms);
-      }),
+    sleep,
     loadScan: (scanId) => loadSecurityModelScan(db, scanId),
     readPolicy: () => readSecurityPolicyLenient(db),
     admit: (input) => scheduler().admitModelCall(input),

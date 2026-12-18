@@ -1,4 +1,3 @@
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import type { PlanLimits } from '@void/platform/plans';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { and, eq, sql } from 'drizzle-orm';
@@ -7,6 +6,7 @@ import { getPlatformCapabilities } from './capabilities.ts';
 import { createDb } from './db.ts';
 import type { ApiEnv } from './env.ts';
 import { resolvePlanLimits } from './plans.ts';
+import { platformDisabled } from './platform-gate.ts';
 import type { SandboxControllerIdentity } from './provisioning/sandbox-controller.ts';
 import { sandboxBlockKey } from './routing.ts';
 import type { SandboxControlResult } from './sandbox-concurrency-counter.ts';
@@ -72,7 +72,7 @@ export class SandboxControl extends WorkerEntrypoint<
       !getPlatformCapabilities(this.env).sandbox ||
       this.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
       this.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-      (await this.env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE
+      (await platformDisabled(this.env))
     ) {
       return { ok: false, reason: 'unavailable' };
     }

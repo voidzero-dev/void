@@ -1,4 +1,4 @@
-import { mapPool } from '@void/deploy-core/async';
+import { mapPool, sleep } from '@void/deploy-core/async';
 import {
   sql as drizzleSql,
   and,
@@ -395,9 +395,7 @@ async function cleanupCriticalResources(
   if (inFlightDeploymentIds.length === 0) {
     return;
   }
-  await new Promise((resolve) => {
-    setTimeout(resolve, 2000);
-  });
+  await sleep(2000);
   await sweepSandboxDeployments(context, projectId, alreadyDeletedCfIds, {
     inFlightDeploymentIds,
     onlyInFlight: true,

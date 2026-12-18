@@ -23,18 +23,6 @@ type ReceiptVerifier = {
 };
 
 /**
- * Settle `run()` within `ms`, or reject with `onTimeout()`. `run` is not
- * called when `ms` has already elapsed.
- */
-export function withTimeout<T>(
-  ms: number,
-  run: () => Promise<T>,
-  onTimeout: () => Error,
-): Promise<T> {
-  return within(deadline(ms, { reason: onTimeout }), run);
-}
-
-/**
  * Read a JSON body of at most `maxBytes` before `signal` aborts. A declared
  * length must be exact.
  */

@@ -1405,9 +1405,6 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 26.6.12
-      '@void/deploy-core':
-        specifier: workspace:*
-        version: link:../../../packages/deploy-core
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
