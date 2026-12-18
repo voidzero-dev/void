@@ -50,6 +50,7 @@ import {
   isCloudflareWorkerOperation,
   runCloudflareWorkerOperation,
 } from '../../src/cli/cloudflare-worker-operations.ts';
+import { createActiveSecretPinner } from '../../src/cli/cloudflare-worker-upload.ts';
 import {
   resolveGeneratedDeployConfigPathDefault,
   verifyGeneratedDeployConfig,
@@ -413,6 +414,134 @@ it('stops a publish that failed with a 502 while another deploy went live', asyn
   expect(
     requests.filter(({ path }) => /\/(routes|schedules|domains|subdomain)\b/.test(path)),
   ).toEqual([]);
+});
+
+// The placeholder that `void secret put` creates for a Worker without code, as the Workers API
+// returns it to Void's client: `source` is `cf_cli`, and the scripts API adds `resources`.
+const secretDraftModule = {
+  name: 'index.js',
+  content_type: 'application/javascript+module',
+  content_base64: btoa('export default { fetch() { return new Response(""); } };\n'),
+};
+
+it.each([
+  [
+    'after later secret changes',
+    { 'workers/triggered_by': 'secret' },
+    [
+      { name: 'API_URL', type: 'secret_text' },
+      { name: 'SECRET_KEY', type: 'secret_text' },
+    ],
+  ],
+  [
+    'created with its secrets in one request',
+    { 'workers/message': 'void:secret-draft', 'workers/triggered_by': 'create_version_api' },
+    [{ name: 'API_URL', type: 'secret_text' }],
+  ],
+])('publishes over the secret placeholder %s', async (_name, annotations, bindings) => {
+  const root = await makeProject({ 'wrangler.json': JSON.stringify({ name: 'site' }) });
+  const draft = '44444444-4444-4444-8444-444444444444';
+  const built = join(root, 'dist');
+  await mkdir(built);
+  await writeFile(join(built, 'index.js'), 'export default { fetch: () => new Response("ok") };');
+  await writeFile(
+    join(built, 'wrangler.json'),
+    JSON.stringify({ name: 'site', main: 'index.js', compatibility_date: '2026-09-29' }),
+  );
+  const buildOutput = await prepareCfBuildOutput(built, 'account-id');
+  assert(buildOutput);
+  onTestFinished(() => buildOutput.dispose());
+  const version = {
+    id: draft,
+    number: 1,
+    startup_time_ms: 0,
+    compatibility_date: '2026-03-24',
+    main_module: 'index.js',
+    annotations,
+    usage_model: 'standard',
+    urls: [],
+    source: 'cf_cli',
+    created_on: '2026-12-18T10:13:50.303475Z',
+    bindings,
+    env: Object.fromEntries(bindings.map(({ name }) => [name, { type: 'secret_text' }])),
+    author_id: 'synthetic-author',
+  };
+  const { api, requests } = fakeCloudflareApi(({ method, path, query }) => {
+    if (method === 'GET' && path.endsWith('/workers/scripts/site/deployments')) {
+      return {
+        deployments: [
+          { id: 'draft-deployment', versions: [{ version_id: draft, percentage: 100 }] },
+        ],
+      };
+    }
+    if (method === 'GET' && path.endsWith('/workers/workers/site/versions')) {
+      return query.get('page') === '1' ? [version] : [];
+    }
+    if (method === 'GET' && path.endsWith(`/workers/workers/site/versions/${draft}`)) {
+      return query.get('include') === 'modules'
+        ? { ...version, modules: [secretDraftModule] }
+        : version;
+    }
+    if (method === 'GET' && path.endsWith(`/workers/scripts/site/versions/${draft}`)) {
+      return {
+        resources: {
+          script: { etag: 'synthetic-etag', handlers: ['fetch'], last_deployed_from: 'cf_cli' },
+          script_runtime: { compatibility_date: '2026-03-24', usage_model: 'standard' },
+          bindings,
+        },
+      };
+    }
+    if (method === 'GET' && path.endsWith('/workers/scripts/site/settings')) {
+      return { bindings };
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers')) {
+      return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers/site/versions')) {
+      return { id: '55555555-5555-4555-8555-555555555555', urls: [] };
+    }
+    return undefined;
+  });
+  const runWrangler: CloudflareDeployRun = (operation) =>
+    isCloudflareWorkerOperation(operation)
+      ? runCloudflareWorkerOperation({ api, accountId: 'account-id', root, buildOutput }, operation)
+      : cleanExit;
+
+  const result = await activateCloudflareVersionPrimitive({
+    runWrangler,
+    configPath: join(root, 'wrangler.json'),
+    workerName: 'site',
+    workersDevSubdomain: 'example',
+    atomic: true,
+    // As the deploy does, so the placeholder's secrets carry over to the first version.
+    pinActiveSecrets: createActiveSecretPinner({
+      output: buildOutput,
+      handoffPending: false,
+      requiredNames: bindings.map(({ name }) => name),
+    }),
+    // A root config without routes, workers_dev or preview_urls keeps the Worker's current ones.
+    message: encodeCloudflareVersionMessage([], {
+      workers_dev: true,
+      preview_urls: true,
+      routes: [],
+      crons: [],
+      queueConsumers: [],
+      workflows: [],
+      preserveRoutes: true,
+      preserveWorkersDev: true,
+      preservePreviewUrls: true,
+    }),
+    verifyUploader: () => true,
+    fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
+  });
+
+  expect(result).not.toMatchObject({ reason: 'traffic-preservation-unavailable' });
+  expect(
+    requests.filter(
+      ({ method, path }) => method === 'POST' && path.endsWith('/workers/workers/site/versions'),
+    ),
+  ).toHaveLength(1);
 });
 
 it('reports successful staging cleanup when deployment status catches up after the activation check', async () => {
