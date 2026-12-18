@@ -283,6 +283,81 @@ describe('deadline', () => {
     }
   });
 
+  /**
+   * A Cloudflare API whose every answer takes 50 seconds on the test's timers, under any
+   * request's own limit, so only the operation's deadline can stop the work.
+   */
+  function slowCloudflare(answer: (body: Record<string, unknown>) => unknown) {
+    const sent: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      'fetch',
+      (_input: string | URL | Request, init?: RequestInit) =>
+        new Promise<Response>((resolveResponse, rejectResponse) => {
+          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+          sent.push(body);
+          const timer = setTimeout(() => {
+            resolveResponse(
+              Response.json({ success: true, errors: [], messages: [], result: answer(body) }),
+            );
+          }, 50_000);
+          init?.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            rejectResponse(init.signal?.reason);
+          });
+        }),
+    );
+    return sent;
+  }
+
+  it.each([
+    {
+      name: 'a D1 import that is still ingesting',
+      operation: { type: 'd1.import', database: 'DB', file: 'seed.sql' },
+      // D1 already has the file, so init starts the import and every poll says it is running.
+      answer: () => ({ success: true, at_bookmark: 'import-bookmark', status: 'active' }),
+    },
+    {
+      name: 'D1 migrations',
+      operation: { type: 'd1.migrations.apply', database: 'DB' },
+      answer: () => [{ results: [], success: true }],
+    },
+  ] as const)('sends no write after the deadline stops $name', async ({ operation, answer }) => {
+    const { root, configPath } = await project({
+      d1_databases: [{ binding: 'DB', database_id: 'test-database' }],
+    });
+    await writeFile(join(root, 'seed.sql'), 'SELECT 1;\n');
+    await mkdir(join(root, 'migrations'));
+    for (let index = 1; index <= 60; index++) {
+      const name = `${String(index).padStart(4, '0')}_step.sql`;
+      await writeFile(join(root, 'migrations', name), `CREATE TABLE t${index} (id);`);
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const sent = slowCloudflare(answer);
+      const pending = execute(
+        { ...operation, configPath },
+        { base: 'https://api.test/client/v4' },
+        {
+          root,
+        },
+      );
+      await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+      await vi.advanceTimersByTimeAsync(30 * 60 * 1000);
+      const atDeadline = sent.length;
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+
+      expect(atDeadline).toBeGreaterThan(10);
+      expect(sent).toHaveLength(atDeadline);
+      await expect(pending).resolves.toMatchObject({
+        status: 1,
+        error: expect.stringContaining(`${operation.type} after 30 minutes`),
+      });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('marks a request cut off by its own deadline', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {

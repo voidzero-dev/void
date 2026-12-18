@@ -174,7 +174,8 @@ it('bounds each D1 request and the upload instead of the whole import', async ()
   }
   vi.stubGlobal('fetch', fetch);
   const timeout = vi.spyOn(AbortSignal, 'timeout');
-  // The client bounds each API request with its own deadline timer.
+  // The client bounds each API request with its own deadline timer, and the poll waits its
+  // interval (0 in the fixture) before asking again.
   const deadline = vi.spyOn(globalThis, 'setTimeout');
   await importD1SqlFile(await fixture());
   const signals = fetch.mock.calls.map(([, init]) => init?.signal);
@@ -182,7 +183,7 @@ it('bounds each D1 request and the upload instead of the whole import', async ()
     expect(signal).toBeInstanceOf(AbortSignal);
   }
   expect(new Set(signals).size).toBe(4);
-  expect(deadline.mock.calls.map(([, ms]) => ms)).toEqual([120_000, 120_000, 120_000]);
+  expect(deadline.mock.calls.map(([, ms]) => ms)).toEqual([120_000, 120_000, 0, 120_000]);
   expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([
     d1ImportUploadTimeoutMs(Buffer.byteLength(sql)),
   ]);

@@ -161,6 +161,25 @@ function retryable(error: unknown, idempotent: boolean): boolean {
   return idempotent && error instanceof TypeError;
 }
 
+/**
+ * The same client with `signal` on every request, alongside any signal the request has, so work
+ * that takes the client (uploads, migrations, polls) stops with an operation's deadline.
+ */
+export function cloudflareApiWithSignal(api: CloudflareApi, signal: AbortSignal): CloudflareApi {
+  const combined = (own: AbortSignal | undefined) =>
+    own && own !== signal ? AbortSignal.any([own, signal]) : signal;
+  return {
+    baseUrl: api.baseUrl,
+    request: (method, path, init) =>
+      api.request(method, path, { ...init, signal: combined(init?.signal) }),
+    requestEnvelope: (method, path, init) =>
+      api.requestEnvelope(method, path, { ...init, signal: combined(init?.signal) }),
+    requestResponse: (method, path, init) =>
+      api.requestResponse(method, path, { ...init, signal: combined(init?.signal) }),
+    paginate: (path, init) => api.paginate(path, { ...init, signal: combined(init?.signal) }),
+  };
+}
+
 export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
   const baseUrl = (init.baseUrl ?? CLOUDFLARE_API_BASE_URL).replace(/\/+$/, '');
   const policy = init.retry ?? DEFAULT_CLOUDFLARE_RETRY_POLICY;

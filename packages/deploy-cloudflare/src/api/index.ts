@@ -11,6 +11,7 @@ export {
   apiPath,
   cloudflareApiKeyAuth,
   cloudflareBearerAuth,
+  cloudflareApiWithSignal,
   createCloudflareApi,
   readRetryAfterMs,
   type CloudflareApi,

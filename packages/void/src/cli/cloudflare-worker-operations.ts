@@ -15,6 +15,7 @@ import type {
 import {
   CloudflareApiError,
   apiPath,
+  cloudflareApiWithSignal,
   cloudflareModuleContentType,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, CloudflareApiRequestInit } from '@void/deploy-cloudflare/api';
@@ -178,25 +179,6 @@ export function cloudflareContainerRegistry(
   return `${pinned?.[2] ? 'staging.' : ''}registry${pinned?.[1] ?? ''}.cloudflare.com`;
 }
 
-/** The client with `signal` on every request, alongside any signal the request has. */
-function withSignal(api: CloudflareApi, signal: AbortSignal | undefined): CloudflareApi {
-  if (!signal) {
-    return api;
-  }
-  const combined = (own: AbortSignal | undefined) =>
-    own ? AbortSignal.any([own, signal]) : signal;
-  return {
-    baseUrl: api.baseUrl,
-    request: (method, path, init) =>
-      api.request(method, path, { ...init, signal: combined(init?.signal) }),
-    requestEnvelope: (method, path, init) =>
-      api.requestEnvelope(method, path, { ...init, signal: combined(init?.signal) }),
-    requestResponse: (method, path, init) =>
-      api.requestResponse(method, path, { ...init, signal: combined(init?.signal) }),
-    paginate: (path, init) => api.paginate(path, { ...init, signal: combined(init?.signal) }),
-  };
-}
-
 /** One operation's target: its config, Worker and client. */
 class WorkerOperationScope {
   readonly api: CloudflareApi;
@@ -207,7 +189,7 @@ class WorkerOperationScope {
   readonly signal: AbortSignal | undefined;
 
   constructor(context: CloudflareWorkerOperationContext, operation: CloudflareWorkerOperation) {
-    this.api = withSignal(context.api, context.signal);
+    this.api = context.signal ? cloudflareApiWithSignal(context.api, context.signal) : context.api;
     this.signal = context.signal;
     this.accountId = context.accountId;
     this.configPath = operation.configPath && resolve(context.root, operation.configPath);
