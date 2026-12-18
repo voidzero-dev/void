@@ -335,6 +335,11 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - Boost: `requestInsightsDeployBoost` runs after each production go-live (static, worker and
   recovered cutovers). Every plan gets one unless an admin turned `boost` off for it. The
   scheduler admits 2 boosts per owner per hour and spends at most `boostCap` calls per window.
+  It admits only as many boosts as that cap runs every 15 minutes, 3 × `boostCap` / 2 (15 at
+  the default 10), and refuses the rest with `full` (logged by the deploy), so it never accepts
+  a boost it cannot run (PR #1270 review: past ~20 boosts the later ones never ran). A
+  `boostCap` of 0 answers `off`. Boosts run least recently run first, so a lowered cap slows
+  every boost instead of starving the newest.
   The call is bounded at 2 s, like the Tier 2 poke, so a slow DO never holds up a deploy.
   An admitted boost waits under its own DO storage key (`insights:boost-queue`) until the
   next tick takes it, so a tick in flight, which writes the state when it ends, cannot drop it.

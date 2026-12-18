@@ -49,6 +49,10 @@ export async function requestInsightsDeployBoost(
     });
     if (decision === null) {
       console.warn('[insights] deploy boost request timed out', { projectId });
+    } else if (!decision.ok && decision.reason === 'full') {
+      console.warn('[insights] deploy boost refused: the boost cap runs no more boosts', {
+        projectId,
+      });
     }
     return decision;
   } catch (error) {

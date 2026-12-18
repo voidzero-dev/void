@@ -29,11 +29,17 @@ import {
   plannedPeak,
   provisionalCheckpoint,
 } from '../../src/analytics/insights/plan.ts';
-import { admitBoost, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
+import {
+  admitBoost,
+  boostSlots,
+  emptyInsightsState,
+} from '../../src/analytics/insights/scheduler.ts';
 
 const HOUR = Date.UTC(2026, 11, 14, 10);
 const P1 = 'proj_aaaaaaaaaaaa';
 const P2 = 'proj_bbbbbbbbbbbb';
+const P3 = 'proj_cccccccccccc';
+const P4 = 'proj_dddddddddddd';
 
 function dims(family: 'd1' | 'd2', rows: Array<DimsRow>) {
   return buildDims(family, rows, { scale: 'hourly', minimal: false });
@@ -518,7 +524,7 @@ describe('deploy boost admission', () => {
   it('needs the switch on and lets an owner start 2 boosts per hour', () => {
     const state = emptyInsightsState();
     const admit = (projectId: string, ownerId: string, at: number, deployBoost = true) =>
-      admitBoost(state, { deployBoost }, { projectId, ownerId }, at);
+      admitBoost(state, { deployBoost, boostCap: 10 }, { projectId, ownerId }, at);
     expect(admit(P1, 'u1', HOUR, false)).toEqual({ ok: false, reason: 'off' });
     expect(admit('bad', 'u1', HOUR)).toEqual({ ok: false, reason: 'invalid' });
     expect(admit(P1, 'u1', HOUR)).toEqual({ ok: true });
@@ -527,5 +533,22 @@ describe('deploy boost admission', () => {
     expect(admit(P2, 'u2', HOUR + 3)).toEqual({ ok: true });
     expect(state.boosts.map((boost) => boost.projectId)).toEqual([P1, P2]);
     expect(admit(P2, 'u1', HOUR + HOUR_MS + 1)).toEqual({ ok: true });
+  });
+
+  it('admits only the boosts the boost cap can run every 15 minutes', () => {
+    expect([0, 1, 2, 10, 75].map(boostSlots)).toEqual([0, 1, 3, 15, 100]);
+    const state = emptyInsightsState();
+    const admit = (projectId: string, ownerId: string, at: number, boostCap = 2) =>
+      admitBoost(state, { deployBoost: true, boostCap }, { projectId, ownerId }, at);
+    expect(admit(P1, 'u1', HOUR, 0)).toEqual({ ok: false, reason: 'off' });
+    expect(admit(P1, 'u1', HOUR)).toEqual({ ok: true });
+    expect(admit(P2, 'u2', HOUR)).toEqual({ ok: true });
+    expect(admit(P3, 'u3', HOUR)).toEqual({ ok: true });
+    expect(admit(P4, 'u4', HOUR)).toEqual({ ok: false, reason: 'full' });
+    // A boosted project may restart its boost; a refused boost is not counted for its owner.
+    expect(admit(P1, 'u5', HOUR + 1)).toEqual({ ok: true });
+    expect(state.boostLog.map(([owner]) => owner)).toEqual(['u1', 'u2', 'u3', 'u5']);
+    // 2 hours later the slots are free again.
+    expect(admit(P4, 'u4', HOUR + 2 * HOUR_MS)).toEqual({ ok: true });
   });
 });

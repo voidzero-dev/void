@@ -615,6 +615,70 @@ describe('new projects and deploy boosts', () => {
     await h.tick(HOUR + 27 * MINUTE_MS);
     expect(queriesFor(fake, paid.id)).toHaveLength(1);
   });
+
+  it('refuses a deploy boost the boost cap cannot run, and runs every boost it accepted', async () => {
+    // A boost cap of 2 calls per window runs 3 boosts every 15 minutes.
+    const h = harness({ capacity: { boostCap: 2 } });
+    const fake = fakeAnalytics();
+    const ids: Array<string> = [];
+    for (let index = 0; index < 5; index++) {
+      const { id } = await project();
+      ids.push(id);
+      // Older history, so the new-project pass stays out of this test.
+      await writeCoreRows(env.db, '1d', [coreRow(id, TODAY - 3 * DAY_MS, 1)]);
+    }
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(HOUR + 11 * MINUTE_MS);
+    const decisions = [];
+    for (const id of ids) {
+      decisions.push(await requestInsightsDeployBoost(h.bound(), env.db, id));
+    }
+    expect(decisions).toEqual([
+      { ok: true },
+      { ok: true },
+      { ok: true },
+      { ok: false, reason: 'full' },
+      { ok: false, reason: 'full' },
+    ]);
+    // A new deploy of a boosted project restarts its boost.
+    expect(await requestInsightsDeployBoost(h.bound(), env.db, ids[0])).toEqual({ ok: true });
+
+    // Over the 2 hours, each accepted boost runs about every 15 minutes.
+    for (
+      let at = HOUR + 12 * MINUTE_MS;
+      at < HOUR + 2 * HOUR_MS + 11 * MINUTE_MS;
+      at += 5 * MINUTE_MS
+    ) {
+      await h.tick(at);
+    }
+    const runs = ids.map(
+      (id) => queriesFor(fake, id).filter((query) => familyOf(query) === 'd5').length,
+    );
+    expect(runs.slice(0, 3).every((count) => count >= 7)).toBe(true);
+    expect(runs.slice(3)).toEqual([0, 0]);
+  });
+
+  it('runs the boost run longest ago first when the boost cap was lowered', async () => {
+    const ids: Array<string> = [];
+    const state = backfilledState();
+    for (let index = 0; index < 3; index++) {
+      const { id, owner } = await project();
+      ids.push(id);
+      await writeCoreRows(env.db, '1d', [coreRow(id, TODAY - 3 * DAY_MS, 1)]);
+      state.boosts.push({ projectId: id, ownerId: owner, startedAt: HOUR, lastRunAt: null });
+    }
+    // Admitted under a higher cap; 1 call per window now runs one boost every other tick.
+    const h = harness({ state, capacity: { boostCap: 1 } });
+    const fake = fakeAnalytics();
+    for (let at = HOUR + 12 * MINUTE_MS; at <= HOUR + 32 * MINUTE_MS; at += 5 * MINUTE_MS) {
+      await h.tick(at);
+    }
+    const runs = ids.map(
+      (id) => queriesFor(fake, id).filter((query) => familyOf(query) === 'd5').length,
+    );
+    expect(runs).toEqual([1, 1, 1]);
+  });
 });
 
 describe('launch day, boosts during a tick, sampling splits', () => {

@@ -104,6 +104,7 @@ import {
   shardKey,
   slotOf,
   splitShard,
+  TICK_MS,
   tickBoundary,
   tierMs,
   trimSpans,
@@ -1213,10 +1214,16 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       }
     }
 
-    // Deploy boost: D5 for one project every 15 min for 2 h, inside the boost cap.
+    // Deploy boost: D5 for one project every 15 min for 2 h, inside the boost cap. The
+    // boost run longest ago (or never) goes first, so no admitted boost waits for ever.
     const boostBefore = recentCalls(state.boostCalls, now);
     let boostUsed = 0;
-    for (const boost of state.boosts) {
+    const boostOrder = [...state.boosts].sort(
+      (left, right) =>
+        (left.lastRunAt ?? -Infinity) - (right.lastRunAt ?? -Infinity) ||
+        left.startedAt - right.startedAt,
+    );
+    for (const boost of boostOrder) {
       if (stopped()) {
         break;
       }
@@ -1429,30 +1436,46 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
 /** An admitted boost waiting for the next tick. */
 type QueuedBoost = Readonly<{ projectId: string; ownerId: string; at: number }>;
 export type BoostDecision = Readonly<
-  { ok: true } | { ok: false; reason: 'off' | 'owner_limit' | 'invalid' }
+  { ok: true } | { ok: false; reason: 'off' | 'owner_limit' | 'full' | 'invalid' }
 >;
 
 /**
- * Admits a deploy boost: the platform switch must be on, and an owner may
- * start at most 2 per hour (counted across all of their projects). A new
- * boost for the same project restarts its 2 hours.
+ * Boosts that can run at once. Each needs one call per 15 minutes (3 ticks), and the boost
+ * cap holds for every 310 s window (2 ticks), so 3 ticks run at most 3 × boostCap / 2 calls.
+ */
+export function boostSlots(boostCap: number): number {
+  return Math.min(MAX_BOOSTS, Math.floor(((FAST_PASS_MS / TICK_MS) * boostCap) / 2));
+}
+
+/**
+ * Admits a deploy boost: the platform switch must be on, an owner may start at
+ * most 2 per hour (counted across all of their projects), and the boost cap must
+ * have room to run it every 15 minutes ('full' otherwise: a boost is refused
+ * rather than accepted and never run). A new boost for the same project restarts
+ * its 2 hours.
  */
 export function admitBoost(
   state: InsightsState,
-  capacity: Pick<InsightsCapacity, 'deployBoost'>,
+  capacity: Pick<InsightsCapacity, 'deployBoost' | 'boostCap'>,
   request: Omit<QueuedBoost, 'at'>,
   now: number,
 ): BoostDecision {
   if (!isProjectId(request.projectId) || !request.ownerId || request.ownerId.length > 128) {
     return { ok: false, reason: 'invalid' };
   }
-  if (!capacity.deployBoost) {
+  if (!capacity.deployBoost || capacity.boostCap === 0) {
     return { ok: false, reason: 'off' };
   }
   state.boostLog = state.boostLog.filter(([, at]) => at > now - HOUR_MS);
   const started = state.boostLog.filter(([owner]) => owner === request.ownerId).length;
   if (started >= BOOSTS_PER_OWNER_PER_HOUR) {
     return { ok: false, reason: 'owner_limit' };
+  }
+  const running = state.boosts.filter(
+    (boost) => boost.projectId !== request.projectId && boost.startedAt + BOOST_WINDOW_MS > now,
+  ).length;
+  if (running >= boostSlots(capacity.boostCap)) {
+    return { ok: false, reason: 'full' };
   }
   startBoost(state, { ...request, at: now });
   return { ok: true };
