@@ -99,6 +99,17 @@ export default defineAuth(({ defaults, env }) => ({
     'routes/api/items/secret.ts': report,
     'routes/api/files/[...path].ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/files/admin.ts': report,
+    // Answers only GET, so the router sends POST on to items/[id].
+    'routes/api/items/drafts.ts': `import { defineHandler } from 'void';
+export const GET = defineHandler((c) => c.json({ drafts: true }));
+`,
+    // Takes calls on POST only; a GET here would go to a page, which never takes calls.
+    'routes/api/submit.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const POST = defineHandler((c) => c.json({ submitted: true }));
+`,
+    // Better Auth answers /api/auth/* ahead of every route file, so this allowApps opens nothing.
+    'routes/api/auth/[...rest].ts': `export const allowApps = ['dashboard'];\n${report}`,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
 `,
@@ -278,6 +289,24 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       { path: '/api/items/secret', status: 403, body: '{"error":"refused"}' },
       { path: '/api/files/admin', status: 403, body: '{"error":"refused"}' },
     ]);
+  });
+
+  it('checks the route file that answers the method, not the first that matches the path', async () => {
+    const post = await app.fetch('/api/items/drafts', {
+      method: 'POST',
+      body: '{}',
+      caller: dashboard(KNOWN),
+    });
+    expect((await reportFrom(post, app)).caller).toEqual({ app: 'dashboard' });
+    await expectRefused(await app.fetch('/api/items/drafts', { caller: dashboard(KNOWN) }));
+    const submit = await app.fetch('/api/submit', { method: 'POST', caller: dashboard(KNOWN) });
+    expect(await submit.json()).toEqual({ submitted: true });
+    await expectRefused(await app.fetch('/api/submit', { caller: dashboard(KNOWN) }));
+  });
+
+  it('refuses the Better Auth routes, even under a route file whose allowApps names the caller', async () => {
+    await expectRefused(await app.fetch('/api/auth/get-session', { caller: dashboard(KNOWN) }));
+    await expectRefused(await app.fetch('/api/auth', { caller: dashboard(KNOWN) }));
   });
 
   it('skips routing rules on an app call, as dispatch does on a platform', async () => {
