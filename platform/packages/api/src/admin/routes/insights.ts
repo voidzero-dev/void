@@ -230,8 +230,8 @@ for (const action of ['pause', 'resume'] as const) {
           report,
           asAdmin: true,
           now: Date.now(),
-          admission: async () =>
-            admitReport(context.env, db, {
+          admission: async (tx) =>
+            admitReport(context.env, tx, {
               reportId: report.id,
               ownerId,
               tier: report.tier as InsightTier,

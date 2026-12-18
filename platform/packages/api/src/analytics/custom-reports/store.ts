@@ -712,12 +712,24 @@ export async function pauseReport(
   return current;
 }
 
+/**
+ * Serializes admission across reports: approval, auto-approval and resume each
+ * take it after their own report's row lock and hold it until they commit, so
+ * the next admission's read of the running reports counts the report this one
+ * started. A row lock alone guards only its own report: two admissions would
+ * read the same room and both fit.
+ */
+export async function lockTier2Admission(tx: DbOrTx): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended('void:tier2-admission', 0))`);
+}
+
 export async function resumeReport(
   db: DbOrTx,
   input: Readonly<{
     report: CustomReportRow;
     asAdmin: boolean;
-    admission: () => Promise<Admission>;
+    /** Runs inside the admission lock; it must query through `tx`, never the outer handle. */
+    admission: (tx: DbOrTx) => Promise<Admission>;
     now: number;
   }>,
 ): Promise<CustomReportRow> {
@@ -732,30 +744,39 @@ export async function resumeReport(
       'A platform administrator paused this report. Ask them to resume it.',
     );
   }
-  const admission = await input.admission();
-  if (!admission.ok) {
-    throw new CustomReportError(422, admission.code, admission.message);
-  }
   const tier = report.tier as InsightTier;
-  const [updated] = await db
-    .update(customReports)
-    .set({
-      paused_reason: null,
-      consecutive_failures: 0,
-      state: sql`CASE WHEN ${customReports.state} = 'paused' THEN 'active' ELSE ${customReports.state} END`,
-      next_run_at: new Date(nextRunAt(report.id, tier, input.now)).toISOString(),
-      updated_at: sql`now()`,
-    })
-    // Only the pause that was checked above is lifted: an administrator's pause
-    // made during admission stays.
-    .where(
-      and(eq(customReports.id, report.id), eq(customReports.paused_reason, report.paused_reason)),
-    )
-    .returning();
-  if (!updated) {
-    throw new CustomReportError(409, 'report_changed', 'The report changed meanwhile. Try again.');
-  }
-  return updated;
+  const pausedReason = report.paused_reason;
+  return db.transaction(async (tx) => {
+    // The report's row first, like approval, so a resume and an approval of the same
+    // report never wait on each other's lock.
+    await lockReport(tx, report.id);
+    await lockTier2Admission(tx);
+    const admission = await input.admission(tx);
+    if (!admission.ok) {
+      throw new CustomReportError(422, admission.code, admission.message);
+    }
+    const [updated] = await tx
+      .update(customReports)
+      .set({
+        paused_reason: null,
+        consecutive_failures: 0,
+        state: sql`CASE WHEN ${customReports.state} = 'paused' THEN 'active' ELSE ${customReports.state} END`,
+        next_run_at: new Date(nextRunAt(report.id, tier, input.now)).toISOString(),
+        updated_at: sql`now()`,
+      })
+      // Only the pause that was checked above is lifted: an administrator's pause
+      // made after the caller read the report stays.
+      .where(and(eq(customReports.id, report.id), eq(customReports.paused_reason, pausedReason)))
+      .returning();
+    if (!updated) {
+      throw new CustomReportError(
+        409,
+        'report_changed',
+        'The report changed meanwhile. Try again.',
+      );
+    }
+    return updated;
+  });
 }
 
 /** Fields approval copies onto the report. */
@@ -865,6 +886,7 @@ export async function approveRevision(
   checkTierWindow(input.settings.tier, input.settings.windowSeconds);
   return db.transaction(async (tx) => {
     const report = requirePendingRevision(await lockReport(tx, input.reportId), input.revisionId);
+    await lockTier2Admission(tx);
     const admission = await input.admission(tx, report);
     if (!admission.ok) {
       throw new CustomReportError(422, admission.code, admission.message);
@@ -952,7 +974,10 @@ export async function finishEstimate(
       .returning();
     if (input.unusable) {
       await setState(tx, report.id, 'draft');
-    } else if (await input.decide(tx)) {
+      return;
+    }
+    await lockTier2Admission(tx);
+    if (await input.decide(tx)) {
       const settings = {
         tier: revision.tier as InsightTier,
         windowSeconds: revision.window_seconds,

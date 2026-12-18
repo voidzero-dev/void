@@ -607,8 +607,8 @@ app.post(
       report,
       asAdmin: false,
       now: Date.now(),
-      admission: async () =>
-        admitReport(context.env, db, {
+      admission: async (tx) =>
+        admitReport(context.env, tx, {
           reportId: report.id,
           ownerId: granted.owner.id,
           tier: report.tier as InsightTier,

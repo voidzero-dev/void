@@ -19,7 +19,11 @@ import {
 } from '../../src/analytics/custom-reports/caps.ts';
 import { nextRunAt, onSchedule } from '../../src/analytics/custom-reports/result.ts';
 import { pruneCustomReports } from '../../src/analytics/custom-reports/runner.ts';
-import { pauseReport, resumeReport } from '../../src/analytics/custom-reports/store.ts';
+import {
+  lockTier2Admission,
+  pauseReport,
+  resumeReport,
+} from '../../src/analytics/custom-reports/store.ts';
 import {
   INSIGHTS_CAPACITY_SETTING,
   defaultInsightsCapacity,
@@ -59,6 +63,7 @@ import {
   seedRun,
 } from './custom-reports-harness.ts';
 import {
+  captureQueries,
   clearTables,
   createTestProject,
   createTestUser,
@@ -667,16 +672,15 @@ describe('per-owner caps', () => {
     const ownerPaused = await pauseReport(env.db, active, 'owner');
     expect(ownerPaused.paused_reason).toBe('owner');
 
-    // The administrator pauses while the owner's resume waits on admission.
+    // The administrator pauses after the owner's resume read the report. A pause during
+    // admission waits for the resume's row lock and lands after it.
+    await pauseReport(env.db, await reportRow(id), 'admin');
     await expect(
       resumeReport(env.db, {
         report: ownerPaused,
         asAdmin: false,
         now: NOW,
-        admission: async () => {
-          await pauseReport(env.db, await reportRow(id), 'admin');
-          return { ok: true };
-        },
+        admission: async () => ({ ok: true }),
       }),
     ).rejects.toMatchObject({ status: 409 });
     expect(await reportRow(id)).toMatchObject({ paused_reason: 'admin', state: 'paused' });
@@ -877,6 +881,221 @@ describe('admin queue', () => {
     await h.tick(HOUR + 2 * MINUTE_MS);
     expect((await reportRow(report.id)).state).toBe('active');
   });
+});
+
+describe('admission: one at a time', () => {
+  /** Room for one 1d report a day on the whole platform. */
+  async function oneRunADay() {
+    await setPlatformSetting(env.db, INSIGHTS_CAPACITY_SETTING, {
+      ...defaultInsightsCapacity(false),
+      tier2PerDay: 1,
+    });
+  }
+
+  /** Where the admission lock, the read of the running reports and the start of the report fall. */
+  function admissionOrder(queries: ReadonlyArray<string>) {
+    const lower = queries.map((query) => query.trim().toLowerCase());
+    const lock = lower.findIndex((query) =>
+      query.includes("pg_advisory_xact_lock(hashtextextended('void:tier2-admission', 0))"),
+    );
+    const read = lower.findIndex((query) => query.includes('r.id <> $'));
+    return {
+      // The report's own row is locked first, the order every admission takes them in.
+      rowLockFirst: lower
+        .slice(0, Math.max(lock, 0))
+        .some(
+          (query) =>
+            query.startsWith('select') &&
+            query.includes('from "custom_reports"') &&
+            query.endsWith('for update'),
+        ),
+      lockBeforeRead: lock >= 0 && read > lock,
+      startsAfterRead: lower.some(
+        (query, index) => index > read && query.startsWith('update "custom_reports"'),
+      ),
+    };
+  }
+
+  it('two owners resuming at once never run more than the platform day holds', async () => {
+    fakeAnalytics();
+    const h = harness();
+    await oneRunADay();
+    const paused: Array<{ jwt: string; report: ReportRef }> = [];
+    for (let index = 0; index < 2; index++) {
+      const { user, project } = await owner('pro');
+      const report = await seedReport(env.db, project.id, { tier: '1d' });
+      expect((await act(h, user.jwt, report, 'pause')).status).toBe(200);
+      paused.push({ jwt: user.jwt, report });
+    }
+    // Admission asks the scheduler for its shard count, then reads the running reports.
+    // Hold the first there until the second gets there too, or for 200 ms when it cannot.
+    const forward = (h.bindings.INSIGHTS_SCHEDULER as ReturnType<typeof schedulerNamespace>).get();
+    let arrived = 0;
+    let bothArrived!: () => void;
+    const both = new Promise<void>((resolve) => {
+      bothArrived = resolve;
+    });
+    const racing = {
+      bindings: {
+        ...h.bindings,
+        INSIGHTS_SCHEDULER: schedulerNamespace(async (url, init) => {
+          if (url.endsWith('/status')) {
+            if (++arrived === 2) {
+              bothArrived();
+            }
+            await Promise.race([
+              both,
+              new Promise((resolve) => {
+                setTimeout(resolve, 200);
+              }),
+            ]);
+          }
+          return forward.fetch(url, init);
+        }),
+      },
+    };
+
+    const responses = await Promise.all(
+      paused.map(({ jwt, report }) => act(racing, jwt, report, 'resume')),
+    );
+
+    expect(arrived).toBe(2);
+    const answers = await Promise.all(
+      responses.map(async (response) => ({
+        status: response.status,
+        error: response.ok ? null : (await response.json<{ error: string }>()).error,
+      })),
+    );
+    expect(answers.sort((a, b) => a.status - b.status)).toEqual([
+      { status: 200, error: null },
+      { status: 422, error: 'platform_day' },
+    ]);
+    const rows = await Promise.all(paused.map(({ report }) => reportRow(report.id)));
+    expect(rows.filter((row) => row.paused_reason === null)).toHaveLength(1);
+  });
+
+  it('approval, auto-approval and resume take the admission lock before they read the running reports', async () => {
+    fakeAnalytics();
+    const h = harness();
+    const { user, project } = await owner('pro');
+
+    // Owner resume.
+    const resumed = await seedReport(env.db, project.id);
+    expect((await act(h, user.jwt, resumed, 'pause')).status).toBe(200);
+    const resume = await captureQueries(env.db, () => act(h, user.jwt, resumed, 'resume'));
+    expect(resume.result.status).toBe(200);
+
+    // Administrator approval.
+    const admin = await createTestUser(
+      env.db,
+      'insights-admin',
+      'github',
+      undefined,
+      'free',
+      'admin',
+    );
+    const pending = await seedReport(env.db, project.id, { state: 'pending' });
+    const approve = await captureQueries(env.db, () =>
+      adminFetch(
+        h.bindings,
+        admin.adminJwt,
+        `/admin/insights/reports/${pending.id}/revisions/${pending.revisionId}/approve`,
+        { tier: '1h', window: '24h', rowCap: '500' },
+      ),
+    );
+    expect(approve.result.status).toBe(302);
+
+    // Auto-approval at the end of the estimate.
+    const submitted = await createReport(h, user.jwt, project.id);
+    expect((await act(h, user.jwt, submitted, 'submit')).status).toBe(200);
+    const estimate = await captureQueries(env.db, () => h.tick(HOUR + 2 * MINUTE_MS));
+
+    for (const [path, queries] of [
+      ['resume', resume.queries],
+      ['approve', approve.queries],
+      ['auto', estimate.queries],
+    ] as const) {
+      expect([path, admissionOrder(queries)]).toEqual([
+        path,
+        { rowLockFirst: true, lockBeforeRead: true, startsAfterRead: true },
+      ]);
+    }
+    const rows = await Promise.all([resumed, pending, submitted].map(({ id }) => reportRow(id)));
+    expect(rows.map((row) => row.state)).toEqual(['active', 'active', 'active']);
+  });
+
+  // Needs real PostgreSQL: PGlite runs one connection, so nothing ever waits on a lock.
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'an approval waits for an admission in flight, then counts its report',
+    async () => {
+      fakeAnalytics();
+      const h = harness();
+      await oneRunADay();
+      const first = await owner('pro');
+      const starting = await seedReport(env.db, first.project.id, { tier: '1d' });
+      await env.db
+        .update(customReports)
+        .set({ paused_reason: 'owner', state: 'paused' })
+        .where(eq(customReports.id, starting.id));
+      const second = await owner('pro');
+      const pending = await seedReport(env.db, second.project.id, { state: 'pending', tier: '1d' });
+      const admin = await createTestUser(
+        env.db,
+        'insights-admin',
+        'github',
+        undefined,
+        'free',
+        'admin',
+      );
+      let release!: () => void;
+      const mayCommit = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let locked!: () => void;
+      const holding = new Promise<void>((resolve) => {
+        locked = resolve;
+      });
+      // A: an admission that holds the lock while it starts its report.
+      const admitting = env.db.transaction(async (tx) => {
+        await lockTier2Admission(tx);
+        await tx
+          .update(customReports)
+          .set({ paused_reason: null, state: 'active' })
+          .where(eq(customReports.id, starting.id));
+        locked();
+        await mayCommit;
+      });
+      // Racing A shows its own error at once if it fails before it signals.
+      await Promise.race([holding, admitting]);
+      // B: an approval of another report has to wait for A's lock.
+      let done = false;
+      const approval = adminFetch(
+        h.bindings,
+        admin.adminJwt,
+        `/admin/insights/reports/${pending.id}/revisions/${pending.revisionId}/approve`,
+        { tier: '1d', window: '30d', rowCap: '500' },
+      ).then((response) => {
+        done = true;
+        return response;
+      });
+      try {
+        await new Promise((resolve) => {
+          setTimeout(resolve, 50);
+        });
+        expect(done).toBe(false);
+      } finally {
+        // Never leave the lock held for the tests that follow.
+        release();
+        await admitting;
+      }
+      // B read the running reports after A committed: the platform day is full.
+      expect((await approval).status).toBe(422);
+      expect(await reportRow(pending.id)).toMatchObject({
+        state: 'pending',
+        approved_revision_id: null,
+      });
+    },
+  );
 });
 
 describe('Tier 2 lane in the scheduler', () => {
