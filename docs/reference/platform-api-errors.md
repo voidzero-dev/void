@@ -4,7 +4,7 @@ description: 'The error body every Void platform API response uses, and the code
 
 # Platform API Errors
 
-When a Void platform API request fails, the response body names the failure with a stable code and explains it in a sentence:
+When a Void platform API route refuses a request, the response body names the failure with a stable code and explains it in a sentence:
 
 ```json
 {
@@ -18,6 +18,11 @@ When a Void platform API request fails, the response body names the failure with
 
 Some errors add fields of their own, such as `deployment` on `deployment_in_progress`. The tables below list them.
 
+Two kinds of failure don't use this shape:
+
+- A path or method the platform has no route for, such as `POST /capabilities`, answers a plain-text `404 Not Found`. A 404 with no JSON body means the route doesn't exist on this platform, for example because it is older than the feature you called. A 404 with a JSON body is a real miss, such as `project_not_found`.
+- `GET /health` reports a failed check as `503` with `{ "status": "unhealthy" }`, the same shape as its `{ "status": "ok" }` success.
+
 The `void` CLI reads these codes itself, so you only need them when you call the API directly, for example from a CI script, or when you read `--json` output. The [CLI reference](./cli.md) covers what each command prints.
 
 ```ts
@@ -27,11 +32,15 @@ const response = await fetch(`${platformUrl}/projects`, {
   body: JSON.stringify({ slug: 'my-app' }),
 });
 if (!response.ok) {
-  const { error, message } = (await response.json()) as { error: string; message: string };
-  if (error === 'project_slug_taken') {
+  // A route the platform doesn't have answers plain text, not JSON.
+  const body = (await response.json().catch(() => null)) as {
+    error: string;
+    message: string;
+  } | null;
+  if (body?.error === 'project_slug_taken') {
     // Pick another slug and try again.
   }
-  throw new Error(message);
+  throw new Error(body?.message ?? `HTTP ${response.status}`);
 }
 ```
 
