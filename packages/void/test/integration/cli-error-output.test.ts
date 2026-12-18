@@ -1,25 +1,27 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 const PACKAGE_ROOT = join(import.meta.dirname, '..', '..');
 const CLI_ENTRY = join(PACKAGE_ROOT, 'dist', 'cli', 'cli.mjs');
 
 const roots: Array<string> = [];
 
-afterEach(() => {
-  for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0, roots.length).map((root) => rm(root, { recursive: true, force: true })),
+  );
 });
 
 /** Runs the built CLI in an empty, signed-out project. */
-function runVoid(args: Array<string>): { stdout: string; stderr: string; status: number } {
-  const root = mkdtempSync(join(tmpdir(), 'void-cli-errors-'));
+async function runVoid(
+  args: Array<string>,
+): Promise<{ stdout: string; stderr: string; status: number }> {
+  const root = await mkdtemp(join(tmpdir(), 'void-cli-errors-'));
   roots.push(root);
-  const res = spawnSync(process.execPath, [CLI_ENTRY, ...args], {
+  const res = await spawnAsync(process.execPath, [CLI_ENTRY, ...args], {
     cwd: root,
     encoding: 'utf8',
     env: {
@@ -33,8 +35,8 @@ function runVoid(args: Array<string>): { stdout: string; stderr: string; status:
 }
 
 describe('command failures (subprocess)', () => {
-  it('prints a deploy failure on stderr', () => {
-    const { stdout, stderr, status } = runVoid([
+  it('prints a deploy failure on stderr', async () => {
+    const { stdout, stderr, status } = await runVoid([
       'deploy',
       '--dir',
       'dist',
@@ -46,16 +48,16 @@ describe('command failures (subprocess)', () => {
     expect(stdout).toBe('');
   });
 
-  it('prints a signed-out build logs error on stderr', () => {
-    const { stdout, stderr, status } = runVoid(['build', 'logs']);
+  it('prints a signed-out build logs error on stderr', async () => {
+    const { stdout, stderr, status } = await runVoid(['build', 'logs']);
     expect(status).toBe(1);
     expect(stderr).toContain('Not logged in. Run `void account login` first.');
     // The command starts with a blank line.
     expect(stdout.trim()).toBe('');
   });
 
-  it('reports a --json child failure as one JSON object on stderr', () => {
-    const { stdout, stderr, status } = runVoid(['db', 'execute', 'select 1', '--json']);
+  it('reports a --json child failure as one JSON object on stderr', async () => {
+    const { stdout, stderr, status } = await runVoid(['db', 'execute', 'select 1', '--json']);
     expect(status).toBe(1);
     expect(stdout).toBe('');
     expect(JSON.parse(stderr)).toEqual({
@@ -64,8 +66,8 @@ describe('command failures (subprocess)', () => {
     });
   });
 
-  it('reports a signed-out --json project command as JSON', () => {
-    const { stdout, stderr, status } = runVoid(['project', 'requests', '--json']);
+  it('reports a signed-out --json project command as JSON', async () => {
+    const { stdout, stderr, status } = await runVoid(['project', 'requests', '--json']);
     expect(status).toBe(1);
     expect(stdout).toBe('');
     expect(JSON.parse(stderr)).toEqual({

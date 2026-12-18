@@ -1,25 +1,18 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build, createBuilder, resolveConfig } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { envClientFoldPlugin } from '../../src/plugin-env-client-fold.ts';
 import { envSchemaPlugin } from '../../src/plugin-env-schema.ts';
 
 const roots: Array<string> = [];
 
-function createTempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-plugin-env-'));
+async function createTempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-plugin-env-'));
   roots.push(root);
   return root;
 }
@@ -71,11 +64,8 @@ async function buildEntry(
   };
   // The app builder resolves the config again for each environment, in the
   // same process, as `vite build` does with the Cloudflare plugin.
-  const output = app
-    ? await createBuilder({ ...inline, builder: {} }).then((builder) =>
-        builder.build(builder.environments.client),
-      )
-    : await build(inline);
+  const builder = app ? await createBuilder({ ...inline, builder: {} }) : undefined;
+  const output = builder ? await builder.build(builder.environments.client) : await build(inline);
   return [output]
     .flat()
     .flatMap((result) => ('output' in result ? result.output : []))
@@ -83,11 +73,13 @@ async function buildEntry(
     .join('\n');
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('envSchemaPlugin auto-discovery', () => {
@@ -96,9 +88,9 @@ describe('envSchemaPlugin auto-discovery', () => {
     async (shellValue) => {
       const { defineEnv } = await import('../../src/runtime/env/public.ts');
       const { string } = await import('../../src/runtime/env/helpers.ts');
-      const root = createTempRoot();
-      writeFileSync(join(root, 'env.ts'), 'export default {};\n');
-      writeFileSync(join(root, '.env'), 'VITE_TITLE=Local only\n');
+      const root = await createTempRoot();
+      await writeFile(join(root, 'env.ts'), 'export default {};\n');
+      await writeFile(join(root, '.env'), 'VITE_TITLE=Local only\n');
       vi.stubEnv('VITE_TITLE', shellValue);
       defineEnv({ VITE_TITLE: string().default('Production default') });
 
@@ -128,8 +120,8 @@ describe('envSchemaPlugin auto-discovery', () => {
   );
 
   it('writes .void/env.d.ts when env.ts exists at the project root', async () => {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'env.ts'),
       'import { defineEnv, string } from "void/env";\n' +
         'export default defineEnv({ STRIPE_KEY: string(), PUBLIC_URL: string() });\n',
@@ -139,9 +131,9 @@ describe('envSchemaPlugin auto-discovery', () => {
     await runConfig(plugin);
 
     const dtsPath = join(root, '.void', 'env.d.ts');
-    expect(existsSync(dtsPath)).toBe(true);
+    expect(await pathExists(dtsPath)).toBe(true);
 
-    const dts = readFileSync(dtsPath, 'utf8');
+    const dts = await readFile(dtsPath, 'utf8');
     // `export {}` makes the file an augmentation instead of an ambient module.
     expect(dts).toContain('export {}');
     expect(dts).toContain('declare module "void/env"');
@@ -152,9 +144,9 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('discovers env.ts nested under src/ and resolves the import path correctly', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'src'), { recursive: true });
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(
       join(root, 'src', 'env.ts'),
       'import { defineEnv, string } from "void/env";\n' +
         'export default defineEnv({ API_KEY: string() });\n',
@@ -163,32 +155,32 @@ describe('envSchemaPlugin auto-discovery', () => {
     const plugin = envSchemaPlugin(root);
     await runConfig(plugin);
 
-    const dts = readFileSync(join(root, '.void', 'env.d.ts'), 'utf8');
+    const dts = await readFile(join(root, '.void', 'env.d.ts'), 'utf8');
     // Relative path from .void/ to src/env.ts.
     expect(dts).toContain('typeof import("../src/env.ts")');
   });
 
   it('is a no-op when no env.ts exists (no .void/env.d.ts is written)', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
 
     const plugin = envSchemaPlugin(root);
     await runConfig(plugin);
 
-    expect(existsSync(join(root, '.void', 'env.d.ts'))).toBe(false);
+    expect(await pathExists(join(root, '.void', 'env.d.ts'))).toBe(false);
   });
 
   it('rejects legacy dotenv variants when env.ts exists', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
-    writeFileSync(join(root, '.env.production'), 'API_URL=https://example.com\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeFile(join(root, '.env.production'), 'API_URL=https://example.com\n');
 
     await expect(runConfig(envSchemaPlugin(root))).rejects.toThrow('supports one local file: .env');
     await expect(runConfig(envSchemaPlugin(root))).rejects.not.toThrow('env.ts lists the keys');
   });
 
   it('points .env.example users at env.ts', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env.example'), 'API_URL=\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env.example'), 'API_URL=\n');
 
     await expect(runConfig(envSchemaPlugin(root))).rejects.toThrow(
       'Remove .env.example and follow the env migration guide. env.ts lists the keys',
@@ -198,9 +190,9 @@ describe('envSchemaPlugin auto-discovery', () => {
   it('removes local .env client values from production builds', async () => {
     const { defineEnv } = await import('../../src/runtime/env/public.ts');
     const { string } = await import('../../src/runtime/env/helpers.ts');
-    const root = createTempRoot();
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
-    writeFileSync(join(root, '.env'), 'VITE_TITLE=Local only\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
+    await writeFile(join(root, '.env'), 'VITE_TITLE=Local only\n');
 
     const plugin = envSchemaPlugin(root);
     await runConfig(plugin);
@@ -219,8 +211,8 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('keeps every local .env client value out of a production client build', async () => {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, '.env'),
       [
         'export VITE_B=local-export',
@@ -233,7 +225,7 @@ describe('envSchemaPlugin auto-discovery', () => {
         '',
       ].join('\n'),
     );
-    writeFileSync(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
+    await writeFile(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
     for (const key of ['VITE_B', 'VITE_C', 'VITE_D', 'VITE_E.F', 'MODE']) {
       vi.stubEnv(key, undefined);
     }
@@ -245,9 +237,9 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('keeps a shell value for a key that is also in .env', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env'), 'VITE_API=local-api\n');
-    writeFileSync(join(root, 'entry.js'), 'export const api = import.meta.env.VITE_API;\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env'), 'VITE_API=local-api\n');
+    await writeFile(join(root, 'entry.js'), 'export const api = import.meta.env.VITE_API;\n');
     vi.stubEnv('VITE_API', 'shell-api');
 
     const code = await buildEntry(root);
@@ -257,13 +249,13 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('strips local client values when Vite canonicalizes the root casing', async (context) => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const aliasedRoot = join(dirname(root), basename(root).toUpperCase());
-    if (!existsSync(aliasedRoot)) {
+    if (!(await pathExists(aliasedRoot))) {
       context.skip();
     }
-    writeFileSync(join(root, '.env'), 'VITE_API=local-api\n');
-    writeFileSync(join(root, 'entry.js'), 'export const api = import.meta.env.VITE_API;\n');
+    await writeFile(join(root, '.env'), 'VITE_API=local-api\n');
+    await writeFile(join(root, 'entry.js'), 'export const api = import.meta.env.VITE_API;\n');
     vi.stubEnv('VITE_API', undefined);
 
     const code = await buildEntry(aliasedRoot);
@@ -272,9 +264,9 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('keeps a .env NODE_ENV out of a production client build', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env'), 'NODE_ENV=local-node-env\n');
-    writeFileSync(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env'), 'NODE_ENV=local-node-env\n');
+    await writeFile(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
     vi.stubEnv('VITE_USER_NODE_ENV', undefined);
 
     const code = await buildEntry(root);
@@ -284,9 +276,9 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('keeps .env BROWSER values out when envPrefix matches them', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env'), 'BROWSER=local-browser\nBROWSER_ARGS=local-args\n');
-    writeFileSync(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env'), 'BROWSER=local-browser\nBROWSER_ARGS=local-args\n');
+    await writeFile(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
     vi.stubEnv('BROWSER', undefined);
     vi.stubEnv('BROWSER_ARGS', undefined);
 
@@ -297,9 +289,9 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('keeps a shell BROWSER value when envPrefix matches it', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env'), 'BROWSER=local-browser\n');
-    writeFileSync(join(root, 'entry.js'), 'export const browser = import.meta.env.BROWSER;\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env'), 'BROWSER=local-browser\n');
+    await writeFile(join(root, 'entry.js'), 'export const browser = import.meta.env.BROWSER;\n');
     vi.stubEnv('BROWSER', 'shell-browser');
 
     const code = await buildEntry(root, { envPrefix: ['VITE_', 'BROWSER'] });
@@ -309,9 +301,9 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('keeps .env values Vite copies to process.env out of every app build environment', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env'), 'NODE_ENV=local-node-env\nBROWSER=local-browser\n');
-    writeFileSync(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env'), 'NODE_ENV=local-node-env\nBROWSER=local-browser\n');
+    await writeFile(join(root, 'entry.js'), 'export const env = import.meta.env;\n');
     vi.stubEnv('VITE_USER_NODE_ENV', undefined);
     vi.stubEnv('BROWSER', undefined);
 
@@ -322,11 +314,11 @@ describe('envSchemaPlugin auto-discovery', () => {
   });
 
   it('keeps values Vite loads from another envDir', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'envs'));
-    writeFileSync(join(root, '.env'), 'VITE_API=local-api\n');
-    writeFileSync(join(root, 'envs', '.env.production'), 'VITE_API=prod-api\n');
-    writeFileSync(join(root, 'entry.js'), 'export const api = import.meta.env.VITE_API;\n');
+    const root = await createTempRoot();
+    await mkdir(join(root, 'envs'));
+    await writeFile(join(root, '.env'), 'VITE_API=local-api\n');
+    await writeFile(join(root, 'envs', '.env.production'), 'VITE_API=prod-api\n');
+    await writeFile(join(root, 'entry.js'), 'export const api = import.meta.env.VITE_API;\n');
     vi.stubEnv('VITE_API', undefined);
 
     const code = await buildEntry(root, { envDir: 'envs' });
@@ -342,8 +334,8 @@ describe('envSchemaPlugin auto-discovery', () => {
       OPTIONAL_REGION: string().optional(),
       VITE_TITLE: string(),
     });
-    const root = createTempRoot();
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
     const facts: Array<unknown> = [];
 
     const plugin = envSchemaPlugin(root, { onSchema: (value) => facts.push(value) });
@@ -364,8 +356,8 @@ describe('envSchemaPlugin auto-discovery', () => {
     const { string } = await import('../../src/runtime/env/helpers.ts');
     defineEnv({ STRIPE_KEY: string(), VITE_TITLE: string() });
 
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'env.ts'),
       'import { defineEnv, string } from "void/env";\n' +
         'export default defineEnv({ STRIPE_KEY: string(), VITE_TITLE: string() });\n',
@@ -402,8 +394,8 @@ describe('envSchemaPlugin auto-discovery', () => {
     const { string } = await import('../../src/runtime/env/helpers.ts');
     defineEnv({ STRIPE_KEY: string() });
 
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'env.ts'),
       'import { defineEnv, string } from "void/env";\n' +
         'export default defineEnv({ STRIPE_KEY: string() });\n',
@@ -432,8 +424,8 @@ describe('envSchemaPlugin auto-discovery', () => {
   it('adds client-exposed schema defaults to Vite env', async () => {
     const { defineEnv } = await import('../../src/runtime/env/public.ts');
     const { number, string } = await import('../../src/runtime/env/helpers.ts');
-    const root = createTempRoot();
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
 
     const plugin = envSchemaPlugin(root);
     await runConfig(plugin);
@@ -455,8 +447,8 @@ describe('envSchemaPlugin auto-discovery', () => {
   it('does not overwrite a Vite env value with a schema default', async () => {
     const { defineEnv } = await import('../../src/runtime/env/public.ts');
     const { string } = await import('../../src/runtime/env/helpers.ts');
-    const root = createTempRoot();
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
 
     const plugin = envSchemaPlugin(root);
     await runConfig(plugin);
@@ -477,8 +469,8 @@ describe('envSchemaPlugin auto-discovery', () => {
   it('uses VITE_ even when Vite has a custom envPrefix', async () => {
     const { defineEnv } = await import('../../src/runtime/env/public.ts');
     const { string } = await import('../../src/runtime/env/helpers.ts');
-    const root = createTempRoot();
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
 
     const plugin = envSchemaPlugin(root);
     await runConfig(plugin);
@@ -520,11 +512,11 @@ describe('envSchemaPlugin reserved __VOID_ names', () => {
     it.each(['__VOID_PROXY_TOKEN', '__VOID_EMAIL_FROM'])(
       `rejects %s in .env (env.ts: ${withEnvTs})`,
       async (key) => {
-        const root = createTempRoot();
+        const root = await createTempRoot();
         if (withEnvTs) {
-          writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+          await writeFile(join(root, 'env.ts'), 'export default {};\n');
         }
-        writeFileSync(join(root, '.env'), `API_URL=http://localhost\n${key}=local\n`);
+        await writeFile(join(root, '.env'), `API_URL=http://localhost\n${key}=local\n`);
 
         await expect(runConfigFor(root, 'serve')).rejects.toThrow(
           `.env defines names reserved for Void: ${key}. Void sets these itself; remove them. ` +
@@ -539,8 +531,8 @@ describe('envSchemaPlugin reserved __VOID_ names', () => {
     ['export __VOID_PROXY_TOKEN=x', '__VOID_PROXY_TOKEN'],
     ['__VOID_EMAIL_FROM: a@b.c', '__VOID_EMAIL_FROM'],
   ])('rejects the Wrangler-only line %s in .env', async (line, key) => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env'), `API_URL=http://localhost\n${line}\n`);
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env'), `API_URL=http://localhost\n${line}\n`);
 
     await expect(runConfigFor(root, 'serve')).rejects.toThrow(
       `.env defines names reserved for Void: ${key}.`,
@@ -548,8 +540,8 @@ describe('envSchemaPlugin reserved __VOID_ names', () => {
   });
 
   it('ignores __VOID_ in a comment or a value', async () => {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, '.env'),
       '# __VOID_X=1\nAPI_URL=http://localhost/__VOID_X\nNOTE: __VOID_Y=2\n',
     );
@@ -558,8 +550,8 @@ describe('envSchemaPlugin reserved __VOID_ names', () => {
   });
 
   it('accepts a normal .env and a reserved name set only in the shell', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.env'), 'API_URL=http://localhost\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, '.env'), 'API_URL=http://localhost\n');
     vi.stubEnv('__VOID_PROXY_TOKEN', 'from-shell');
 
     await expect(runConfigFor(root, 'serve')).resolves.toBeUndefined();
@@ -570,8 +562,8 @@ describe('envSchemaPlugin reserved __VOID_ names', () => {
     async (command) => {
       const { defineEnv } = await import('../../src/runtime/env/public.ts');
       const { string } = await import('../../src/runtime/env/helpers.ts');
-      const root = createTempRoot();
-      writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+      const root = await createTempRoot();
+      await writeFile(join(root, 'env.ts'), 'export default {};\n');
       defineEnv({ API_URL: string(), __VOID_X: string().optional() });
 
       await expect(runConfigFor(root, command)).rejects.toThrow(
@@ -591,21 +583,21 @@ describe('envSchemaPlugin with "sideEffects": false', () => {
     consumer: 'server' | 'client',
     options: { symlinkTo?: string } = {},
   ): Promise<string> {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', sideEffects: false }),
     );
     const schemaFile = join(root, options.symlinkTo ?? 'env.ts');
-    writeFileSync(
+    await writeFile(
       schemaFile,
       `import { defineEnv, number } from ${JSON.stringify(publicEnvUrl)};\n` +
         'export default defineEnv({ SCHEMA_DEFAULT: number().default(48213) });\n',
     );
     if (options.symlinkTo) {
-      symlinkSync(schemaFile, join(root, 'env.ts'));
+      await symlink(schemaFile, join(root, 'env.ts'));
     }
-    writeFileSync(join(root, 'entry.js'), 'import "./env.ts";\nexport const ready = true;\n');
+    await writeFile(join(root, 'entry.js'), 'import "./env.ts";\nexport const ready = true;\n');
     const entry = join(root, 'entry.js');
     const output = await build({
       root,

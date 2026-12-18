@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -8,7 +8,7 @@ import type { RouteMatcher } from '../../src/pages/match.ts';
 import { clientRoutingRules } from '../../src/pages/plugin.ts';
 import { scanPages } from '../../src/pages/scan.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_match__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_match__');
 
 const PAGES = [
   'index.tsx',
@@ -24,12 +24,14 @@ const PAGES = [
 let matcher: RouteMatcher;
 
 beforeAll(async () => {
-  rmSync(TMP, { recursive: true, force: true });
-  for (const file of PAGES) {
-    const path = join(TMP, 'pages', file);
-    mkdirSync(join(path, '..'), { recursive: true });
-    writeFileSync(path, 'export default function Page() { return null; }');
-  }
+  await rm(TMP, { recursive: true, force: true });
+  await Promise.all(
+    PAGES.map(async (file) => {
+      const path = join(TMP, 'pages', file);
+      await mkdir(join(path, '..'), { recursive: true });
+      await writeFile(path, 'export default function Page() { return null; }');
+    }),
+  );
   const scan = await scanPages(TMP);
   // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated manifest.
   matcher = new Function(
@@ -37,8 +39,8 @@ beforeAll(async () => {
   )() as RouteMatcher;
 });
 
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true });
+afterAll(async () => {
+  await rm(TMP, { recursive: true, force: true });
 });
 
 afterEach(() => {

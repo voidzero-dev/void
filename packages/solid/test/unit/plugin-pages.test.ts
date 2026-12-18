@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { UserConfig } from 'vite';
 import { expect, it } from 'vite-plus/test';
@@ -8,13 +8,13 @@ import { pagesPlugin } from '../../src/plugin-pages.ts';
 
 definePagesPluginTests(
   pagesPlugin,
-  packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__'),
+  await packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__'),
 );
 
 it('names the Solid entries for the client and the Worker in dev', async () => {
-  const pagesDir = packageFixturePath(import.meta.dirname, '__tmp_pages_dev_config__');
-  mkdirSync(pagesDir, { recursive: true });
-  writeFileSync(join(pagesDir, 'index.tsx'), 'export default () => <h1>Home</h1>;');
+  const pagesDir = await packageFixturePath(import.meta.dirname, '__tmp_pages_dev_config__');
+  await mkdir(pagesDir, { recursive: true });
+  await writeFile(join(pagesDir, 'index.tsx'), 'export default () => <h1>Home</h1>;');
   try {
     type ConfigHook = (config: UserConfig, env: { command: 'serve' }) => Promise<UserConfig | void>;
     const hook = (pagesPlugin(pagesDir) as { config?: unknown }).config as
@@ -31,6 +31,6 @@ it('names the Solid entries for the client and the Worker in dev', async () => {
       environments: { void_worker: { optimizeDeps: { include: entries } } },
     });
   } finally {
-    rmSync(pagesDir, { recursive: true, force: true });
+    await rm(pagesDir, { recursive: true, force: true });
   }
 });

@@ -17,7 +17,7 @@ describe('named-layouts integration', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/named-layouts');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/named-layouts');
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture.root, 'dev', port);
       return child;
@@ -29,7 +29,7 @@ describe('named-layouts integration', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('/ — default layout chain (root only)', async () => {

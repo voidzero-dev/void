@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse } from 'jsonc-parser';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -10,12 +10,13 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
-function removeWranglerConfig(root: string) {
-  rmSync(join(root, 'wrangler.jsonc'), { force: true });
-  rmSync(join(root, 'wrangler.json'), { force: true });
+async function removeWranglerConfig(root: string) {
+  await rm(join(root, 'wrangler.jsonc'), { force: true });
+  await rm(join(root, 'wrangler.json'), { force: true });
 }
 
 describe('playground/analog dev', () => {
@@ -24,8 +25,8 @@ describe('playground/analog dev', () => {
   let DEV_BASE: string;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/analog');
-    writeFileSync(
+    fixture = await createIsolatedPlayground(ROOT, 'playground/analog');
+    await writeFile(
       join(fixture.root, 'src/server/routes/api/flags.ts'),
       "import { defineFlags } from 'void/flags';\n" +
         "import { defineEventHandler } from 'h3';\n" +
@@ -33,8 +34,8 @@ describe('playground/analog dev', () => {
         "export default defineEventHandler(async () => ({ value: await flags.getBoolean('checkout') }));\n",
     );
     // Dev must generate the inferred binding config itself in a fresh fixture.
-    rmSync(join(fixture.root, '.void-wrangler.jsonc'), { force: true });
-    removeWranglerConfig(fixture.root);
+    await rm(join(fixture.root, '.void-wrangler.jsonc'), { force: true });
+    await removeWranglerConfig(fixture.root);
 
     // Analog skips its Nitro dev server when VITEST or NODE_ENV=test is set, so start
     // the child the way `vp dev` runs for users. Node leaves undefined variables unset.
@@ -57,13 +58,13 @@ describe('playground/analog dev', () => {
         await killChild(child);
       }
     } finally {
-      fixture?.cleanup();
+      await fixture?.cleanup();
     }
   });
 
-  it('syncs the generated Cloudflare config with bindings from void.config.ts', () => {
+  it('syncs the generated Cloudflare config with bindings from void.config.ts', async () => {
     const wranglerConfig = parse(
-      readFileSync(join(fixture.root, '.void-wrangler.jsonc'), 'utf8'),
+      await readFile(join(fixture.root, '.void-wrangler.jsonc'), 'utf8'),
     ) as {
       d1_databases?: Array<{ binding: string }>;
       kv_namespaces?: Array<{ binding: string }>;
@@ -71,7 +72,7 @@ describe('playground/analog dev', () => {
 
     expect(wranglerConfig.d1_databases?.some((b) => b.binding === 'DB')).toBe(true);
     expect(wranglerConfig.kv_namespaces?.some((b) => b.binding === 'KV')).toBe(true);
-    expect(existsSync(join(fixture.root, 'wrangler.jsonc'))).toBe(false);
+    expect(await pathExists(join(fixture.root, 'wrangler.jsonc'))).toBe(false);
   });
 
   it("serves void/db with the app's schema to server routes", async () => {
@@ -81,9 +82,9 @@ describe('playground/analog dev', () => {
   });
 
   it('does not serve the dev-trigger token', async () => {
-    const token = readFileSync(join(fixture.root, '.void/dev-trigger-token'), 'utf8').trim();
+    const token = (await readFile(join(fixture.root, '.void/dev-trigger-token'), 'utf8')).trim();
     // Nitro's dev bundle inlines the trigger dispatch module. Analog builds it before listening.
-    expect(existsSync(join(fixture.root, 'dist/.nitro/dev/index.mjs'))).toBe(true);
+    expect(await pathExists(join(fixture.root, 'dist/.nitro/dev/index.mjs'))).toBe(true);
 
     for (const path of [
       '/.void/dev-trigger-token',

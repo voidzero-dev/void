@@ -1,10 +1,11 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { parseUserAgent } from '@void/edge/visit-analytics';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   buildZoneBreakdownQuery,
   buildZoneQuery,
@@ -877,16 +878,18 @@ describe('readCloudflareAnalytics', () => {
 
 describe('readWranglerZoneRouteHosts', () => {
   const roots: Array<string> = [];
-  afterEach(() => {
-    for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
+  afterEach(async () => {
+    await Promise.all(
+      roots.splice(0).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
-  it('reads whole-host route hosts and sets path-limited, wildcard and custom-domain routes apart', () => {
-    const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
+  it('reads whole-host route hosts and sets path-limited, wildcard and custom-domain routes apart', async () => {
+    const root = await createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         name: 'shop',
@@ -917,10 +920,10 @@ describe('readWranglerZoneRouteHosts', () => {
     });
   });
 
-  it('reads a custom domain set as the singular route, and a route with no path as root-only', () => {
-    const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
+  it('reads a custom domain set as the singular route, and a route with no path as root-only', async () => {
+    const root = await createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         name: 'shop',
@@ -938,10 +941,10 @@ describe('readWranglerZoneRouteHosts', () => {
 
   // Cloudflare matches a route with no path at the root only, and a route with a scheme only on
   // that scheme: developers.cloudflare.com/workers/configuration/routing/routes/
-  it('counts only <host>/* routes as the whole host, with or without https://', () => {
-    const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
+  it('counts only <host>/* routes as the whole host, with or without https://', async () => {
+    const root = await createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         name: 'shop',
@@ -980,9 +983,9 @@ describe('readWranglerZoneRouteHosts', () => {
   });
 
   it('skips root-only and http:// routes in analytics with a reason', async () => {
-    const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
+    const root = await createPackageFixtureDir(PACKAGE_DIR, 'analytics-routes-');
     roots.push(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         name: 'shop',
@@ -1022,19 +1025,21 @@ describe('readWranglerZoneRouteHosts', () => {
 
 describe('void project analytics on a direct Cloudflare deploy', () => {
   const roots: Array<string> = [];
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
-  function project(cloudflareConfig: Record<string, unknown>): string {
-    const root = createPackageFixtureDir(PACKAGE_DIR, 'analytics-native-');
+  async function project(cloudflareConfig: Record<string, unknown>): Promise<string> {
+    const root = await createPackageFixtureDir(PACKAGE_DIR, 'analytics-native-');
     roots.push(root);
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(join(root, '.void/project.json'), JSON.stringify({ platform: 'cloudflare' }));
-    writeFileSync(
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(join(root, '.void/project.json'), JSON.stringify({ platform: 'cloudflare' }));
+    await writeFile(
       join(root, 'void.config.ts'),
       `export default { cloudflare: ${JSON.stringify(cloudflareConfig)} };\n`,
     );
@@ -1055,7 +1060,7 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
   };
 
   it('reads --by from the zone and prints the JSON body', async () => {
-    const root = project({
+    const root = await project({
       name: 'shop',
       account_id: ACCOUNT,
       routes: [{ pattern: 'www.example.com', custom_domain: true }],
@@ -1086,7 +1091,7 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
   });
 
   it('prints the --by table from the zone', async () => {
-    const root = project({
+    const root = await project({
       name: 'shop',
       account_id: ACCOUNT,
       routes: [{ pattern: 'www.example.com', custom_domain: true }],
@@ -1122,7 +1127,7 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
   });
 
   it('has no switch, refuses --project and 90d before reading anything', async () => {
-    const root = project({ name: 'shop', account_id: ACCOUNT });
+    const root = await project({ name: 'shop', account_id: ACCOUNT });
     const session = runner({ authType: 'OAuth Token' });
     await expect(
       runAnalyticsCommand(
@@ -1143,15 +1148,15 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
   });
 
   it('only reads: the generated Cloudflare config is unchanged and no probe or binding is added', async () => {
-    const root = project({
+    const root = await project({
       name: 'shop',
       account_id: ACCOUNT,
       routes: [{ pattern: 'www.example.com', custom_domain: true }, 'example.com/*'],
     });
     const configPath = materializeCloudflareConfig(root);
-    const before = readFileSync(configPath, 'utf8');
-    const lockBefore = existsSync(join(root, 'void.lock.json'))
-      ? readFileSync(join(root, 'void.lock.json'), 'utf8')
+    const before = await readFile(configPath, 'utf8');
+    const lockBefore = (await pathExists(join(root, 'void.lock.json')))
+      ? await readFile(join(root, 'void.lock.json'), 'utf8')
       : null;
     vi.stubEnv('CLOUDFLARE_API_BASE_URL', API);
     const session = runner({ authType: 'OAuth Token' });
@@ -1172,7 +1177,7 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
     expect(body.totals.views).toBe(12);
     expect(body.hosts).toEqual(['www.example.com', 'example.com']);
 
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
     expect(before).not.toContain('analytics');
     expect(JSON.parse(before)).toEqual({
       name: 'shop',
@@ -1180,8 +1185,8 @@ describe('void project analytics on a direct Cloudflare deploy', () => {
       routes: [{ pattern: 'www.example.com', custom_domain: true }, 'example.com/*'],
     });
     expect(
-      existsSync(join(root, 'void.lock.json'))
-        ? readFileSync(join(root, 'void.lock.json'), 'utf8')
+      (await pathExists(join(root, 'void.lock.json')))
+        ? await readFile(join(root, 'void.lock.json'), 'utf8')
         : null,
     ).toBe(lockBefore);
     expect(session.calls.map((call) => call.operation.type)).toEqual(['auth.whoami', 'auth.token']);

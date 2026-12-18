@@ -1,4 +1,4 @@
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { commandUsage, optionLabel, visibleOptions } from '../../src/cli/cli-command.ts';
@@ -90,15 +90,15 @@ function normalize(markdown: string): string {
     .trim();
 }
 
-it('matches the command reference in docs/reference/cli.md', () => {
-  const text = readFileSync(page, 'utf8');
+it('matches the command reference in docs/reference/cli.md', async () => {
+  const text = await readFile(page, 'utf8');
   const start = text.indexOf(START);
   const end = text.indexOf(END);
   expect(start).toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
   const rendered = renderReference();
   if (process.env.UPDATE_CLI_REFERENCE) {
-    writeFileSync(
+    await writeFile(
       page,
       `${text.slice(0, start + START.length)}\n\n${rendered}\n\n${text.slice(end)}`,
     );

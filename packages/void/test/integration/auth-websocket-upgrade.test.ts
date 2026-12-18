@@ -1,10 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { rm, mkdtemp, mkdir, writeFile, symlink, realpath } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -16,21 +15,21 @@ const cli = join(packageRoot, 'dist/cli/cli.mjs');
  * An email/password app whose session refreshes on every lookup, so a WebSocket upgrade's
  * lookup sets a new session cookie. The room rejects the upgrade with what it saw.
  */
-function createApp(): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-auth-ws-upgrade-')));
-  const write = (path: string, source: string) => {
+async function createApp(): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-auth-ws-upgrade-')));
+  const write = async (path: string, source: string) => {
     const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  write('package.json', JSON.stringify({ type: 'module', name: 'auth-ws-upgrade-fixture' }));
-  write(
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await write('package.json', JSON.stringify({ type: 'module', name: 'auth-ws-upgrade-fixture' }));
+  await write(
     'vite.config.mjs',
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  write(
+  await write(
     'void.config.ts',
     `export default ${JSON.stringify({
       auth: { providers: ['email'] },
@@ -42,14 +41,14 @@ function createApp(): string {
       },
     })};`,
   );
-  write(
+  await write(
     'auth.ts',
     `import { defineAuth } from 'void/auth';
 export default defineAuth(({ defaults }) => ({ ...defaults, session: { updateAge: 0 } }));
 `,
   );
-  write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
-  write(
+  await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
+  await write(
     'routes/form.ts',
     `import { defineHandler } from 'void';
 import { getUser } from 'void/auth';
@@ -59,7 +58,7 @@ export const POST = defineHandler(async (c) =>
 `,
   );
   // Reports the rewrite as user middleware sees it, after Void's auth middleware.
-  write(
+  await write(
     'middleware/01.rewrite.ts',
     `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
@@ -75,7 +74,7 @@ export default defineMiddleware(async (c, next) => {
   );
   const anything =
     "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
-  write(
+  await write(
     'routes/rooms/[room].ws.ts',
     `import { getUser } from 'void/auth';
 import { defineWebSocket } from 'void/ws';
@@ -99,8 +98,13 @@ export default defineWebSocket({
   return root;
 }
 
-function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.ProcessEnv = {}): void {
-  const result = spawnSync(process.execPath, [entry, ...args], {
+async function run(
+  cwd: string,
+  entry: string,
+  args: Array<string>,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> {
+  const result = await spawnAsync(process.execPath, [entry, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: 90_000,
@@ -152,10 +156,10 @@ function describeApp(mode: 'dev' | 'production') {
     let session: string;
 
     beforeAll(async () => {
-      root = createApp();
+      root = await createApp();
       if (mode === 'production') {
-        run(root, cli, ['db', 'push']);
-        run(root, vp, ['build'], { NODE_ENV: 'production' });
+        await run(root, cli, ['db', 'push']);
+        await run(root, vp, ['build'], { NODE_ENV: 'production' });
       }
       server = await startServer(
         (port) =>

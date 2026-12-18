@@ -1,18 +1,18 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 it.each(['ignore', 'pipe'] as const)(
   'exits 1 when db connect reaches EOF on %s stdin',
-  (stdin) => {
+  async (stdin) => {
     const cli = fileURLToPath(new URL('../../dist/cli/cli.mjs', import.meta.url));
-    const root = mkdtempSync(join(tmpdir(), 'void-closed-stdin-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-closed-stdin-'));
     try {
-      writeFileSync(join(root, 'void.config.ts'), "export default { database: 'pg' };\n");
-      const result = spawnSync(process.execPath, [cli, 'db', 'connect', '--local-only'], {
+      await writeFile(join(root, 'void.config.ts'), "export default { database: 'pg' };\n");
+      const result = await spawnAsync(process.execPath, [cli, 'db', 'connect', '--local-only'], {
         cwd: root,
         env: { ...process.env, HOME: root, USERPROFILE: root, NO_COLOR: '1' },
         encoding: 'utf8',
@@ -22,7 +22,7 @@ it.each(['ignore', 'pipe'] as const)(
       expect(result.status, result.stdout + result.stderr).toBe(1);
       expect(result.stderr).toContain('Standard input closed before the prompt was answered.');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   },
   30_000,

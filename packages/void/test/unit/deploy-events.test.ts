@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it, expect, vi } from 'vite-plus/test';
@@ -524,7 +524,7 @@ describe('streamDeployEvents', () => {
   // Ctrl-C during a managed deploy exits with 130 without awaiting anything, so the records
   // must already be on disk. The log goes to a temp home folder.
   it('has every managed deploy record on disk when Ctrl-C exits', async () => {
-    logHome.dir = mkdtempSync(join(tmpdir(), 'void-deploy-log-'));
+    logHome.dir = await mkdtemp(join(tmpdir(), 'void-deploy-log-'));
     const { spinner } = createMockSpinner();
     const cliLog = openDeployLog();
     expect(cliLog.path).not.toBeNull();
@@ -553,7 +553,7 @@ describe('streamDeployEvents', () => {
       (onSigint as () => void)();
       expect(exit).toHaveBeenCalledWith(130);
 
-      const lines = readFileSync(cliLog.path!, 'utf8').trimEnd().split('\n');
+      const lines = (await readFile(cliLog.path!, 'utf8')).trimEnd().split('\n');
       expect(lines.map((line) => (JSON.parse(line) as { msg: string }).msg)).toEqual([
         'stream_start',
         'stream_deployment_id',
@@ -565,7 +565,7 @@ describe('streamDeployEvents', () => {
     } finally {
       exit.mockRestore();
       await cliLog.close();
-      rmSync(logHome.dir, { recursive: true, force: true });
+      await rm(logHome.dir, { recursive: true, force: true });
       logHome.dir = '';
     }
   });

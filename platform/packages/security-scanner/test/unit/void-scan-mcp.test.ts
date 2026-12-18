@@ -1,8 +1,8 @@
-import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vite-plus/test';
+import { pathExists } from '../../../../../test/path-exists.ts';
 import { createMcpServer } from '../../src/runner/mcp/server.ts';
 import type { McpServer } from '../../src/runner/mcp/server.ts';
 import { createFsTools } from '../../src/runner/tools/fs.ts';
@@ -50,7 +50,7 @@ describe('void-scan MCP server', () => {
       const result = await call('read_file', { path });
       expect(result.result.content[0].text).not.toContain('token');
     }
-    expect(existsSync(`${out}.reads`)).toBe(false);
+    expect(await pathExists(`${out}.reads`)).toBe(false);
     expect((await call('read_file', { path: 'a.ts' })).result.content[0].text).toContain('two');
     expect(JSON.parse(await readFile(`${out}.reads`, 'utf8'))).toEqual({ count: 1 });
   });

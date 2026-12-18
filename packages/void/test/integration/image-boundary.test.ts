@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -10,32 +10,39 @@ const packageRoot = join(import.meta.dirname, '../..');
 const fixtures: Array<string> = [];
 const { NODE_ENV: _nodeEnv, ...buildEnv } = process.env;
 
-afterEach(() => {
-  for (const root of fixtures.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    fixtures.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
-function createApp(files: Record<string, string>, target: 'cloudflare' | 'node' = 'cloudflare') {
-  const root = createPackageFixtureDir(packageRoot, 'image-boundary-');
+async function createApp(
+  files: Record<string, string>,
+  target: 'cloudflare' | 'node' = 'cloudflare',
+) {
+  const root = await createPackageFixtureDir(packageRoot, 'image-boundary-');
   fixtures.push(root);
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(
+  await mkdir(join(root, 'node_modules'));
+  await symlink(
     packageRoot,
     join(root, 'node_modules/void'),
     process.platform === 'win32' ? 'junction' : 'dir',
   );
-  for (const [file, source] of Object.entries({
-    'package.json': '{"private":true,"type":"module"}',
-    'vite.config.ts':
-      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
-    'void.config.ts': `export default { target: '${target}', cloudflare: { name: 'image-boundary', compatibility_date: '2026-07-01' } };`,
-    ...files,
-  })) {
-    const path = join(root, file);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, source);
-  }
+  await Promise.all(
+    Object.entries({
+      'package.json': '{"private":true,"type":"module"}',
+      'vite.config.ts':
+        "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+      'void.config.ts': `export default { target: '${target}', cloudflare: { name: 'image-boundary', compatibility_date: '2026-07-01' } };`,
+      ...files,
+    }).map(async ([file, source]) => {
+      const path = join(root, file);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, source);
+    }),
+  );
   return root;
 }
 
@@ -57,13 +64,13 @@ function typecheckApp(root: string) {
   );
 }
 
-function builtFiles(root: string) {
-  return readdirSync(join(root, 'dist/ssr'), { recursive: true, encoding: 'utf8' });
+async function builtFiles(root: string) {
+  return await readdir(join(root, 'dist/ssr'), { recursive: true, encoding: 'utf8' });
 }
 
-function builtRuntime(root: string) {
+async function builtRuntime(root: string) {
   const output = join(root, 'dist/ssr');
-  const config = JSON.parse(readFileSync(join(output, 'wrangler.json'), 'utf8'));
+  const config = JSON.parse(await readFile(join(output, 'wrangler.json'), 'utf8'));
   const runtime = new Miniflare(
     convertV4MiniflareOptions({
       compatibilityDate: config.compatibility_date,
@@ -75,16 +82,16 @@ function builtRuntime(root: string) {
   return { runtime };
 }
 
-it('publishes renderer-independent image declarations without React imports', () => {
-  const declarations = readFileSync(join(packageRoot, 'dist/runtime/image/index.d.mts'), 'utf8');
+it('publishes renderer-independent image declarations without React imports', async () => {
+  const declarations = await readFile(join(packageRoot, 'dist/runtime/image/index.d.mts'), 'utf8');
   expect(declarations).not.toMatch(/from ["'](?:react)(?:\/|["'])/);
   for (const name of ['ImageFont', 'ImageInput']) {
     expect(declarations).toMatch(new RegExp(`\\b${name}\\b`));
   }
 });
 
-it('typechecks a public image consumer without loading renderer or React declarations', () => {
-  const root = createApp({
+it('typechecks a public image consumer without loading renderer or React declarations', async () => {
+  const root = await createApp({
     'input.ts': `import { ImageResponse, OgImageResponse, renderImage, renderOgImage, type BrowserRunFontData, type ImageFont, type ImageInput, type ImageResponseOptions, type OgImageResponseOptions, type RenderImageOptions, type RenderOgImageOptions } from 'void/image';
 import { jsx } from 'void/jsx';
 import { html } from 'void/html';
@@ -142,7 +149,7 @@ describe.each(['cloudflare', 'node'] as const)(
   'a %s app with void/html but without image generation',
   (target) => {
     it('bundles no image renderer for escaped HTML', async () => {
-      const root = createApp(
+      const root = await createApp(
         {
           'routes/api/hello.ts': `import { defineHandler } from 'void';
 import { html, raw } from 'void/html';
@@ -152,17 +159,20 @@ export const GET = defineHandler(async (c) => c.html(await html\`<h1>\${Promise.
         target,
       );
       build(root);
-      const files = builtFiles(root);
+      const files = await builtFiles(root);
       expect(files.filter((file) => file.endsWith('.wasm'))).toEqual([]);
-      const code = files
-        .filter((file) => file.endsWith('.js'))
-        .map((file) => readFileSync(join(root, 'dist/ssr', file), 'utf8'))
-        .join('\n');
+      const code = (
+        await Promise.all(
+          files
+            .filter((file) => file.endsWith('.js'))
+            .map((file) => readFile(join(root, 'dist/ssr', file), 'utf8')),
+        )
+      ).join('\n');
       expect(code).not.toContain('Browser Run screenshot failed');
       if (target === 'node') {
         return;
       }
-      const { runtime } = builtRuntime(root);
+      const { runtime } = await builtRuntime(root);
       try {
         const response = await runtime.dispatchFetch('http://localhost/api/hello');
         expect(response.status).toBe(200);

@@ -13,9 +13,9 @@
  * empty, with the server's exit code or signal.
  */
 import type { ChildProcess } from 'node:child_process';
-import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import crossSpawn from 'cross-spawn';
+import { execFileAsync } from './child-process.ts';
 
 /** Time the server's processes get to exit after SIGTERM before they are killed. */
 const STOP_GRACE_MS = 3000;
@@ -50,7 +50,7 @@ function groupRunning(): boolean {
   }
 }
 
-function signalGroup(signal: 'SIGTERM' | 'SIGKILL'): void {
+async function signalGroup(signal: 'SIGTERM' | 'SIGKILL'): Promise<void> {
   if (server.pid === undefined) {
     return;
   }
@@ -58,7 +58,9 @@ function signalGroup(signal: 'SIGTERM' | 'SIGKILL'): void {
     if (isWindows) {
       // Windows has no process groups or SIGTERM: end the tree while the server still roots it.
       if (!serverExited()) {
-        execFileSync('taskkill', ['/pid', String(server.pid), '/T', '/F'], { stdio: 'ignore' });
+        await execFileAsync('taskkill', ['/pid', String(server.pid), '/T', '/F'], {
+          stdio: 'ignore',
+        });
       }
     } else {
       process.kill(-server.pid, signal);
@@ -82,9 +84,9 @@ let stopping: Promise<void> | undefined;
 /** Stops every process of the server's group, also the ones that ignore SIGTERM. */
 function stopGroup(): Promise<void> {
   stopping ??= (async () => {
-    signalGroup('SIGTERM');
+    await signalGroup('SIGTERM');
     if (!(await groupStopped(STOP_GRACE_MS))) {
-      signalGroup('SIGKILL');
+      await signalGroup('SIGKILL');
       await groupStopped(STOP_GRACE_MS);
     }
   })();

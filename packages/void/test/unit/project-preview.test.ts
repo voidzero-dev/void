@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
@@ -12,15 +12,15 @@ import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 const output = await import('../../src/cli/output.ts');
 
 let root: string;
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-project-preview-'));
-  writeFileSync(
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-project-preview-'));
+  await writeFile(
     join(root, 'wrangler.json'),
     JSON.stringify({ name: 'my-app', account_id: 'acc123' }),
   );
 });
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
 

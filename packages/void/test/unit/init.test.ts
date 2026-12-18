@@ -1,16 +1,15 @@
 import type { SpawnSyncOptions } from 'node:child_process';
+import { mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import {
-  chmodSync,
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-  writeSync,
-} from 'node:fs';
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import Module from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -20,6 +19,7 @@ import { isRecord } from '@void/deploy-core';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { parse as parseYaml } from 'yaml';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { ASTRO_CONFIG } from '../../src/cli/astro-config-patch.ts';
 import { InitReport } from '../../src/cli/init-report.ts';
 import {
@@ -47,7 +47,7 @@ const VITE_PLUS_HINT = expect.stringMatching(
 );
 
 const voidPackageJson = JSON.parse(
-  readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8'),
+  await readFile(join(import.meta.dirname, '../../package.json'), 'utf8'),
 ) as { peerDependencies: { vite: string } };
 
 type Prompts = typeof import('@voidzero-dev/vite-plus-prompts');
@@ -97,51 +97,51 @@ const mockDiscoverPlatform =
   vi.fn<typeof import('../../src/cli/platform-cmd.ts').discoverPlatform>();
 let platformRegistryDirectory: string;
 
-it('pins compatibility date in the lock without rewriting authored TypeScript', () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-init-authored-config-'));
+it('pins compatibility date in the lock without rewriting authored TypeScript', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'void-init-authored-config-'));
   const source =
     "import { defineConfig } from 'void/config';\nexport default defineConfig({ remote: process.env.REMOTE === '1' });\n";
   try {
-    writeFileSync(join(root, 'void.config.ts'), source);
+    await writeFile(join(root, 'void.config.ts'), source);
     ensureVoidWorkerCompatibilityDate(root, new InitReport());
-    expect(readFileSync(join(root, 'void.config.ts'), 'utf8')).toBe(source);
-    const lock = JSON.parse(readFileSync(join(root, 'void.lock.json'), 'utf8'));
+    expect(await readFile(join(root, 'void.config.ts'), 'utf8')).toBe(source);
+    const lock = JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8'));
     expect(lock.resolved.compatibility_date).toBe(LATEST_KNOWN_COMPAT_DATE);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 it('keeps an existing typed Astro adapter with dynamic options during targeted init', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-init-typed-astro-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-init-typed-astro-'));
   const adapter =
     'import cloudflare from "@astrojs/cloudflare"; const options = { configPath: "./.void-wrangler.jsonc" }; export default { adapter: cloudflare(options) };\n';
   try {
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { astro: '*' } }));
-    writeFileSync(
+    await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { astro: '*' } }));
+    await writeFile(
       join(root, 'void.config.ts'),
       'export default { cloudflare: { name: "app" } };\n',
     );
-    writeFileSync(join(root, 'astro.config.ts'), adapter);
+    await writeFile(join(root, 'astro.config.ts'), adapter);
 
     await runInitCommand(root, { tsconfig: true, github: false });
-    expect(readFileSync(join(root, 'astro.config.ts'), 'utf8')).toBe(adapter);
-    expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
+    expect(await readFile(join(root, 'astro.config.ts'), 'utf8')).toBe(adapter);
+    expect(await pathExists(join(root, 'wrangler.jsonc'))).toBe(false);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 describe('init install command', () => {
-  it('ignores a Vite+ that only NODE_PATH reaches', () => {
-    const outside = mkdtempSync(join(tmpdir(), 'void-init-node-path-'));
-    const root = mkdtempSync(join(tmpdir(), 'void-init-node-path-app-'));
+  it('ignores a Vite+ that only NODE_PATH reaches', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'void-init-node-path-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-node-path-app-'));
     const nodePath = process.env.NODE_PATH;
     try {
-      mkdirSync(join(outside, 'vite-plus', 'bin'), { recursive: true });
-      writeFileSync(join(outside, 'vite-plus', 'package.json'), '{"name":"vite-plus"}');
-      writeFileSync(join(outside, 'vite-plus', 'bin', 'vp'), '');
-      writeFileSync(
+      await mkdir(join(outside, 'vite-plus', 'bin'), { recursive: true });
+      await writeFile(join(outside, 'vite-plus', 'package.json'), '{"name":"vite-plus"}');
+      await writeFile(join(outside, 'vite-plus', 'bin', 'vp'), '');
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ devDependencies: { 'vite-plus': '^0.1.0' } }),
       );
@@ -158,8 +158,8 @@ describe('init install command', () => {
         process.env.NODE_PATH = nodePath;
       }
       (Module as unknown as { _initPaths(): void })._initPaths();
-      rmSync(outside, { recursive: true, force: true });
-      rmSync(root, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -181,40 +181,40 @@ describe('init Git arguments', () => {
   });
 
   it.each(['--git', '--no-git'])('keeps the full starter flow with %s', async (flag) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-git-flow-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-git-flow-'));
     try {
       mockSelect
         .mockResolvedValueOnce('react')
         .mockResolvedValueOnce('static')
         .mockResolvedValueOnce('none');
       await runInitCommand(root, parseInitArgs([flag]));
-      expect(existsSync(join(root, 'pages', 'index.tsx'))).toBe(true);
-      expect(existsSync(join(root, '.gitignore'))).toBe(true);
+      expect(await pathExists(join(root, 'pages', 'index.tsx'))).toBe(true);
+      expect(await pathExists(join(root, '.gitignore'))).toBe(true);
       const gitCalls = mockSpawnSync.mock.calls.filter(([command]) => command === 'git');
       expect(gitCalls).toHaveLength(flag === '--git' ? 1 : 0);
       if (flag === '--git') {
         expect(gitCalls[0][1]).toEqual(['init']);
       }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it.each(['--git', '--no-git'])(
     'rejects %s in a workspace member before modifying it',
     async (flag) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-git-workspace-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-git-workspace-'));
       try {
-        writeFileSync(join(root, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+        await writeFile(join(root, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
         const child = join(root, 'apps', 'web');
-        mkdirSync(child, { recursive: true });
+        await mkdir(child, { recursive: true });
         await expect(runInitCommand(child, parseInitArgs(['--tsconfig', flag]))).rejects.toThrow(
           'The --git/--no-git options are not available when adding a package to an existing monorepo',
         );
-        expect(readdirSync(child)).toEqual([]);
+        expect(await readdir(child)).toEqual([]);
         expect(mockSpawnSync).not.toHaveBeenCalled();
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
@@ -248,7 +248,7 @@ describe('init scaffold arguments', () => {
   });
 
   it('scaffolds with --no-install without running the package manager install', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-no-install-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-no-install-'));
     try {
       await runInitCommand(
         root,
@@ -263,7 +263,7 @@ describe('init scaffold arguments', () => {
         ]),
       );
 
-      expect(existsSync(join(root, 'pages', 'index.tsx'))).toBe(true);
+      expect(await pathExists(join(root, 'pages', 'index.tsx'))).toBe(true);
       expect(
         mockSpawnSync.mock.calls.filter(([, args]) => Array.isArray(args) && args[0] === 'install'),
       ).toEqual([]);
@@ -274,13 +274,13 @@ describe('init scaffold arguments', () => {
         ),
       ).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('uses the delegated package manager for a starter', async () => {
     vi.stubEnv('VOID_PACKAGE_MANAGER', 'npm');
-    const root = mkdtempSync(join(tmpdir(), 'void-init-delegated-pm-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-delegated-pm-'));
     try {
       await runInitCommand(
         root,
@@ -295,16 +295,16 @@ describe('init scaffold arguments', () => {
         ]),
       );
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.devEngines.packageManager).toEqual({ name: 'npm', onFail: 'download' });
-      expect(existsSync(join(root, 'pnpm-workspace.yaml'))).toBe(false);
+      expect(await pathExists(join(root, 'pnpm-workspace.yaml'))).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('scaffolds from flags without prompting when stdin is not a terminal', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-flags-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-flags-'));
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
       await runInitCommand(
@@ -312,63 +312,63 @@ describe('init scaffold arguments', () => {
         parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
       );
       expect(mockSelect).not.toHaveBeenCalled();
-      expect(existsSync(join(root, 'pages', 'index.tsx'))).toBe(true);
+      expect(await pathExists(join(root, 'pages', 'index.tsx'))).toBe(true);
       expect(readDeploymentPlatform(root)).toBe('none');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('writes an ESM Vite config for a CommonJS starter', async () => {
     await withTempDirAsync(async (root) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
 
       await runInitCommand(
         root,
         parseInitArgs(['--framework=svelte', '--starter=static', '--deploy=none']),
       );
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBe('commonjs');
-      const viteConfig = readFileSync(join(root, 'vite.config.mts'), 'utf8');
+      const viteConfig = await readFile(join(root, 'vite.config.mts'), 'utf8');
       expect(viteConfig).toContain('from "vite-plus"');
       expect(viteConfig).toContain('from "@void/svelte/plugin"');
-      expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
     });
   });
 
   it('fails with the missing flag instead of prompting when stdin is not a terminal', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-flags-missing-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-flags-missing-'));
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
       await expect(runInitCommand(root, parseInitArgs(['--starter', 'static']))).rejects.toThrow(
         'init: Pass --framework (react, vue, svelte, solid) when running without an interactive terminal.',
       );
       expect(mockSelect).not.toHaveBeenCalled();
-      expect(readdirSync(root)).toEqual([]);
+      expect(await readdir(root)).toEqual([]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('keeps a missing deployment choice retryable without a terminal', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-flags-retry-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-flags-retry-'));
     const flags = ['--framework', 'react', '--starter', 'static'];
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
       await expect(runInitCommand(root, parseInitArgs(flags))).rejects.toThrow(
         'init: Pass --deploy (cloudflare, void, none) when running without an interactive terminal.',
       );
-      expect(readdirSync(root)).toEqual([]);
+      expect(await readdir(root)).toEqual([]);
       expect(mockSpawnSync).not.toHaveBeenCalled();
       expect(mockSelect).not.toHaveBeenCalled();
 
       await runInitCommand(root, parseInitArgs([...flags, '--deploy', 'none']));
       expect(mockSelect).not.toHaveBeenCalled();
-      expect(existsSync(join(root, 'pages', 'index.tsx'))).toBe(true);
+      expect(await pathExists(join(root, 'pages', 'index.tsx'))).toBe(true);
       expect(readDeploymentPlatform(root)).toBe('none');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -383,12 +383,12 @@ describe('init question order', () => {
   };
 
   it('asks where a new starter deploys before writing its files', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-order-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-order-'));
     let entriesAtDeployPrompt: Array<string> | undefined;
     try {
-      mockSelect.mockImplementation((options: { message: string }) => {
+      mockSelect.mockImplementation(async (options: { message: string }) => {
         if (options.message === DEPLOY_PROMPT) {
-          entriesAtDeployPrompt = readdirSync(root);
+          entriesAtDeployPrompt = await readdir(root);
         }
         return answers[options.message];
       });
@@ -396,15 +396,15 @@ describe('init question order', () => {
       await runInitCommand(root);
 
       expect(entriesAtDeployPrompt).toEqual([]);
-      expect(existsSync(join(root, 'pages', 'index.tsx'))).toBe(true);
+      expect(await pathExists(join(root, 'pages', 'index.tsx'))).toBe(true);
       expect(readDeploymentPlatform(root)).toBe('none');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('leaves the folder empty when the deployment question is cancelled', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-order-cancel-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-order-cancel-'));
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
       throw new Error('Cancelled');
     });
@@ -416,10 +416,10 @@ describe('init question order', () => {
       await expect(runInitCommand(root)).rejects.toThrow('Cancelled');
 
       expect(exit).toHaveBeenCalledWith(0);
-      expect(readdirSync(root)).toEqual([]);
+      expect(await readdir(root)).toEqual([]);
     } finally {
       exit.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -427,12 +427,12 @@ describe('init question order', () => {
     ['an empty folder', 'Empty project detected. Creating a Pages starter.', false],
     ['an existing app', 'Existing project detected. Configuring Void.', true],
   ])('says what it does in %s before asking about Git', async (_name, message, existing) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-order-git-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-order-git-'));
     // Outside CI, init asks whether to initialize Git.
     delete process.env.CI;
     try {
       if (existing) {
-        writeExistingViteApp(root, { void: '^0.0.1' });
+        await writeExistingViteApp(root, { void: '^0.0.1' });
       }
       mockSelect.mockImplementation((options: { message: string }) => answers[options.message]);
       mockConfirm.mockResolvedValue(false);
@@ -449,7 +449,7 @@ describe('init question order', () => {
         mockConfirm.mock.invocationCallOrder[gitIndex],
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -458,15 +458,15 @@ describe('init summary', () => {
   const STARTER_FLAGS = ['--framework', 'react', '--starter', 'sqlite', '--deploy', 'none'];
 
   it('describes a new starter in one line instead of listing its files', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-starter-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-starter-'));
     // The user's shell is in the project, so the Git command needs no -C.
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     try {
-      mkdirSync(join(root, '.claude'));
+      await mkdir(join(root, '.claude'));
 
       await runInitCommand(root, parseInitArgs(['--git', ...STARTER_FLAGS]));
 
-      expect(existsSync(join(root, 'pages', 'index.tsx'))).toBe(true);
+      expect(await pathExists(join(root, 'pages', 'index.tsx'))).toBe(true);
       const fileSteps = mockLogStep.mock.calls.filter(([text]) =>
         /^(Created|Updated|Pinned) /.test(String(text)),
       );
@@ -486,12 +486,12 @@ describe('init summary', () => {
       expect(mockLogStep.mock.invocationCallOrder.every((order) => order < lastSummary)).toBe(true);
     } finally {
       cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('keeps the output of the install and of drizzle-kit off the terminal', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-quiet-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-quiet-'));
     const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     try {
       mockSpawnSync.mockImplementation((command, args, options) => {
@@ -518,7 +518,7 @@ describe('init summary', () => {
       ]);
     } finally {
       write.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -536,7 +536,7 @@ describe('init summary', () => {
   ])(
     'prints the output of a failed install and what is left to run for the %s starter',
     async (starter, created, nextStep) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-summary-install-fails-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-summary-install-fails-'));
       // The user's shell is in the project, so the commands need no `cd`.
       const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
       const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
@@ -575,13 +575,13 @@ describe('init summary', () => {
       } finally {
         write.mockRestore();
         cwd.mockRestore();
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
 
   it('names the command that creates the migration when drizzle-kit fails', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-migration-fails-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-migration-fails-'));
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
     try {
@@ -608,12 +608,12 @@ describe('init summary', () => {
     } finally {
       write.mockRestore();
       cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('stops the install and says how to finish it when init exits during it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-install-exit-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-install-exit-'));
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
     const exitListeners = process.listeners('exit');
@@ -686,12 +686,12 @@ describe('init summary', () => {
       process.exitCode = exitCode;
       kill.mockRestore();
       cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('removes what drizzle-kit wrote when init exits during it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-migration-exit-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-migration-exit-'));
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     const kill = vi.spyOn(process, 'kill').mockReturnValue(true);
     const exitListeners = process.listeners('exit');
@@ -711,7 +711,7 @@ describe('init summary', () => {
       });
       run = runInitCommand(root, parseInitArgs(STARTER_FLAGS));
       await vi.waitFor(() => expect(hangingCommands).toHaveLength(1));
-      expect(existsSync(join(migrations, 'meta', '_journal.json'))).toBe(true);
+      expect(await pathExists(join(migrations, 'meta', '_journal.json'))).toBe(true);
 
       for (const listener of process.listeners('exit')) {
         if (!exitListeners.includes(listener)) {
@@ -721,8 +721,8 @@ describe('init summary', () => {
 
       // With the journal entry left behind, `void db generate` would find no
       // schema changes and never write the SQL file.
-      expect(existsSync(join(migrations, 'meta'))).toBe(false);
-      expect(listMigrationSqlFiles(root)).toEqual([]);
+      expect(await pathExists(join(migrations, 'meta'))).toBe(false);
+      expect(await listMigrationSqlFiles(root)).toEqual([]);
       if (process.platform !== 'win32') {
         expect(kill.mock.calls).toEqual([[-HANGING_COMMAND_PID, 'SIGTERM']]);
       }
@@ -749,7 +749,7 @@ describe('init summary', () => {
       process.exitCode = exitCode;
       kill.mockRestore();
       cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -764,7 +764,7 @@ describe('init summary', () => {
   ])(
     'names an install that the user can run with %s when a Vite+ install fails',
     async (_vp, probeStatus, manualCommand) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-summary-vite-plus-install-fails-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-summary-vite-plus-install-fails-'));
       const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
       const write = vi.spyOn(process.stdout, 'write').mockReturnValue(true);
       try {
@@ -793,17 +793,17 @@ describe('init summary', () => {
       } finally {
         write.mockRestore();
         cwd.mockRestore();
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
 
   it('points the Git command at a new subfolder by its path from the shell', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-subfolder-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-subfolder-'));
     // The user's shell stays in the parent directory.
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     try {
-      mkdirSync(join(root, 'existing-project'));
+      await mkdir(join(root, 'existing-project'));
       mockSelect.mockResolvedValueOnce('subfolder');
       mockText.mockResolvedValueOnce('my-new-app');
 
@@ -817,20 +817,20 @@ describe('init summary', () => {
       );
     } finally {
       cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('lists the files it created and changed in an existing project', async () => {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'void-init-summary-existing-')));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'void-init-summary-existing-')));
     try {
-      writeExistingViteApp(root);
-      writeFileSync(
+      await writeExistingViteApp(root);
+      await writeFile(
         join(root, 'vite.config.ts'),
         'import { defineConfig } from "vite";\n\nexport default defineConfig({\n  plugins: [],\n});\n',
       );
-      writeFileSync(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n');
-      mkdirSync(join(root, '.claude'));
+      await writeFile(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n');
+      await mkdir(join(root, '.claude'));
       mockSelect.mockResolvedValue('none');
       mockConfirm.mockResolvedValue(false);
 
@@ -859,7 +859,7 @@ describe('init summary', () => {
       expect(summaryMessages('✓')).toEqual(['Void is already set up. No files changed.']);
       expect(summaryMessages('→')).toEqual([]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -871,10 +871,10 @@ describe('init summary', () => {
   ])(
     'asks for an install after removing a dependency when void is %s',
     async (_name, voidInstalled, installer) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-summary-lockfile-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-summary-lockfile-'));
       const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
       try {
-        writeFileSync(
+        await writeFile(
           join(root, 'package.json'),
           JSON.stringify({
             name: 'app',
@@ -888,7 +888,7 @@ describe('init summary', () => {
             },
           }) + '\n',
         );
-        writeFileSync(
+        await writeFile(
           join(root, 'tsconfig.json'),
           JSON.stringify({ compilerOptions: { types: ['@cloudflare/workers-types'] } }) + '\n',
         );
@@ -900,7 +900,7 @@ describe('init summary', () => {
 
         await runInitCommand(root);
 
-        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
         expect(pkg.devDependencies['@cloudflare/workers-types']).toBeUndefined();
         expect(summaryMessages('✓')[0]).toEqual(
           expect.arrayContaining([
@@ -914,44 +914,44 @@ describe('init summary', () => {
         );
       } finally {
         cwd.mockRestore();
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
 
   it('lists a root Wrangler config that it creates as a new file', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-wrangler-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-wrangler-'));
     try {
       // Targeted init writes no void.config.ts, so the Cloudflare config goes to the root.
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { astro: '*' } }));
+      await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { astro: '*' } }));
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      expect(existsSync(join(root, 'void.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'void.config.ts'))).toBe(false);
       expect(summaryMessages('✓')).toEqual([
         ['Configured Void', '+ tsconfig.json', '+ .gitignore', '+ wrangler.jsonc'],
       ]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('lists the files that the config migration creates as new files', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-migration-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-migration-'));
     try {
-      writeExistingViteApp(root);
-      writeFileSync(
+      await writeExistingViteApp(root);
+      await writeFile(
         join(root, 'vite.config.ts'),
         'import { defineConfig } from "vite";\n\nexport default defineConfig({\n  plugins: [],\n});\n',
       );
-      writeFileSync(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n');
-      writeFileSync(join(root, 'wrangler.jsonc'), '{ "name": "app" }\n');
+      await writeFile(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n');
+      await writeFile(join(root, 'wrangler.jsonc'), '{ "name": "app" }\n');
       mockSelect.mockResolvedValue('none');
       mockConfirm.mockResolvedValue(false);
 
       await runInitCommand(root);
 
-      expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
+      expect(await pathExists(join(root, 'wrangler.jsonc'))).toBe(false);
       // Later steps change void.config.ts and .gitignore again, and no other
       // step records void.lock.json.
       expect(summaryMessages('✓')).toEqual([
@@ -974,32 +974,32 @@ describe('init summary', () => {
       ]);
       expect(mockLogStep).not.toHaveBeenCalledWith(expect.stringContaining('Migrated'));
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('asks to commit only void.config.ts when the migration wrote no lock file', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-migration-json-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-migration-json-'));
     try {
-      writeExistingViteApp(root);
+      await writeExistingViteApp(root);
       // Only a Cloudflare config gives the migration something to lock.
-      writeFileSync(join(root, 'void.json'), '{ "routing": { "prerender": ["/"] } }\n');
+      await writeFile(join(root, 'void.json'), '{ "routing": { "prerender": ["/"] } }\n');
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      expect(existsSync(join(root, 'void.json'))).toBe(false);
-      expect(existsSync(join(root, 'void.lock.json'))).toBe(false);
+      expect(await pathExists(join(root, 'void.json'))).toBe(false);
+      expect(await pathExists(join(root, 'void.lock.json'))).toBe(false);
       expect(summaryMessages('✓')).toContain('Migrated project configuration to void.config.ts');
       expect(summaryMessages('→')).toContain('Commit void.config.ts');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('lists what two steps added to void.lock.json without repeating it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-lock-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-lock-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({
           name: 'app',
@@ -1010,11 +1010,11 @@ describe('init summary', () => {
       writeInstalledVoid(root);
       // Init does not rewrite authored TypeScript, so it pins the date in the
       // lock. The Astro step then finds the date there and adds only its flag.
-      writeFileSync(
+      await writeFile(
         join(root, 'void.config.ts'),
         "import { defineConfig } from 'void/config';\nexport default defineConfig({ remote: process.env.REMOTE === '1' });\n",
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'void.lock.json'),
         JSON.stringify({ version: 1, source: {}, resolved: {}, text: '{}\n' }) + '\n',
       );
@@ -1031,31 +1031,31 @@ describe('init summary', () => {
         ]),
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('names every agent whose skills it linked', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-agents-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-agents-'));
     try {
-      writeExistingViteApp(root);
+      await writeExistingViteApp(root);
       // Codex and Cursor read the same skills folder.
-      mkdirSync(join(root, '.codex'));
-      mkdirSync(join(root, '.cursor'));
+      await mkdir(join(root, '.codex'));
+      await mkdir(join(root, '.cursor'));
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
       expect(summaryMessages('✓')).toContain('Linked Void skills for Codex and Cursor');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('does not call Void set up after a targeted run that changed no files', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-targeted-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-targeted-'));
     try {
       // --tsconfig adds neither the void dependency nor its Vite plugin.
-      writeExistingViteApp(root);
+      await writeExistingViteApp(root);
 
       await runInitCommand(root, { tsconfig: true, github: false });
       mockLogMessage.mockClear();
@@ -1063,47 +1063,47 @@ describe('init summary', () => {
 
       expect(summaryMessages('✓')).toEqual(['No files changed.']);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   // Root can write to a read-only file.
   it.skipIf(process.getuid?.() === 0)('does not list a file that it failed to write', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-readonly-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-readonly-'));
     const tsconfigPath = join(root, 'tsconfig.json');
     const original = '{ "compilerOptions": { "strict": true } }\n';
     try {
-      writeExistingViteApp(root);
+      await writeExistingViteApp(root);
       // The run stops here, before it changes any other file.
-      writeFileSync(tsconfigPath, original);
-      chmodSync(tsconfigPath, 0o444);
+      await writeFile(tsconfigPath, original);
+      await chmod(tsconfigPath, 0o444);
 
       await expect(runInitCommand(root, { tsconfig: true, github: false })).rejects.toThrow(
         /EACCES|EPERM/,
       );
 
-      expect(readFileSync(tsconfigPath, 'utf8')).toBe(original);
+      expect(await readFile(tsconfigPath, 'utf8')).toBe(original);
       expect(mockLogWarn).not.toHaveBeenCalled();
     } finally {
-      chmodSync(tsconfigPath, 0o644);
-      rmSync(root, { recursive: true, force: true });
+      await chmod(tsconfigPath, 0o644);
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('lists the files it already changed when a later question is cancelled', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-summary-cancel-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-summary-cancel-'));
     // The real process.exit() runs the exit listener that init-report.test.ts covers.
     // This one throws, so init reports the same way as for a failed step.
     const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
       throw new Error('Cancelled');
     });
     try {
-      writeExistingViteApp(root);
-      writeFileSync(
+      await writeExistingViteApp(root);
+      await writeFile(
         join(root, 'vite.config.ts'),
         'import { defineConfig } from "vite";\n\nexport default defineConfig({\n  plugins: [],\n});\n',
       );
-      writeFileSync(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n');
+      await writeFile(join(root, 'tsconfig.json'), '{ "compilerOptions": { "strict": true } }\n');
       // Init configures an existing project before its first question, about the database.
       mockSelect.mockResolvedValue(Symbol.for('cancel'));
 
@@ -1126,7 +1126,7 @@ describe('init summary', () => {
       expect(mockOutro).not.toHaveBeenCalled();
     } finally {
       exit.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -1181,10 +1181,10 @@ describe('GitHub Actions deployment workflows', () => {
 
   it.each(['24.22.1', '24'])(
     'uses .node-version %s for the Bun workflow Node without a stale cached release',
-    (pin) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-bun-node-'));
+    async (pin) => {
+      const root = await mkdtemp(join(tmpdir(), 'void-init-bun-node-'));
       try {
-        writeFileSync(join(root, '.node-version'), `${pin}\n`);
+        await writeFile(join(root, '.node-version'), `${pin}\n`);
         const yaml = getWorkflowYaml(root, 'bun', null, 'cloudflare');
         expect(yaml).toContain(
           '      - uses: actions/setup-node@v6\n' +
@@ -1194,7 +1194,7 @@ describe('GitHub Actions deployment workflows', () => {
             '      - run: bun install --frozen-lockfile\n',
         );
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
@@ -1217,16 +1217,16 @@ describe('GitHub Actions deployment workflows', () => {
       '{\n  "layoutVersion": 5,\n  "packageManager": "pnpm@12.26.0",\n  "pendingBuilds": []\n}\n',
       '12',
     ],
-  ])('gives pnpm/action-setup %s', (_name, modules, version) => {
-    withTempDir((root) => {
+  ])('gives pnpm/action-setup %s', async (_name, modules, version) => {
+    await withTempDir(async (root) => {
       // What init writes for a new Vite+ project: pnpm without a version.
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ devEngines: { packageManager: { name: 'pnpm', onFail: 'download' } } }),
       );
       if (modules) {
-        mkdirSync(join(root, 'node_modules'));
-        writeFileSync(join(root, 'node_modules', '.modules.yaml'), modules);
+        await mkdir(join(root, 'node_modules'));
+        await writeFile(join(root, 'node_modules', '.modules.yaml'), modules);
       }
       expect(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')).toContain(
         `          PNPM_FALLBACK: '${version}'\n`,
@@ -1237,9 +1237,9 @@ describe('GitHub Actions deployment workflows', () => {
   it('uses a fallback only while the checked-out manifest has no pnpm version', async () => {
     const { execFileSync } =
       await vi.importActual<typeof import('node:child_process')>('node:child_process');
-    withTempDir((root) => {
+    await withTempDir(async (root) => {
       const manifest = join(root, 'package.json');
-      writeFileSync(manifest, '{"type":"module"}');
+      await writeFile(manifest, '{"type":"module"}');
       const workflow = parseYaml(getWorkflowYaml(root, 'pnpm', null, 'cloudflare')) as {
         jobs: {
           deploy: {
@@ -1262,7 +1262,7 @@ describe('GitHub Actions deployment workflows', () => {
       );
       const script = join(root, 'runner-script.cjs');
       const output = join(root, 'output');
-      writeFileSync(script, select!.run!);
+      await writeFile(script, select!.run!);
       for (const [pkg, expected] of [
         [{ packageManager: 'pnpm@10.28.0' }, ''],
         [{ packageManager: 'pnpm@12.26.0+sha512.0123abcd' }, ''],
@@ -1277,13 +1277,13 @@ describe('GitHub Actions deployment workflows', () => {
         ],
         [{}, 'version=latest'],
       ] as const) {
-        writeFileSync(manifest, JSON.stringify(pkg));
-        writeFileSync(output, '');
+        await writeFile(manifest, JSON.stringify(pkg));
+        await writeFile(output, '');
         execFileSync(process.execPath, [script], {
           cwd: root,
           env: { ...process.env, ...select!.env, GITHUB_OUTPUT: output },
         });
-        expect(readFileSync(output, 'utf8').trim()).toBe(expected);
+        expect((await readFile(output, 'utf8')).trim()).toBe(expected);
       }
     });
   });
@@ -1307,8 +1307,8 @@ describe('GitHub Actions deployment workflows', () => {
   });
 });
 
-function expectPnpmAllowBuilds(root: string): void {
-  const yaml = readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
+async function expectPnpmAllowBuilds(root: string): Promise<void> {
+  const yaml = await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8');
   expect(yaml.match(/^allowBuilds:\n(?: {2}.*\n)*/m)?.[0]).toBe(
     'allowBuilds:\n  better-sqlite3: false\n  esbuild: true\n  sharp: true\n  workerd: true\n',
   );
@@ -1431,21 +1431,21 @@ vi.mock('node:child_process', async () => {
   };
 });
 
-function withTempDir(run: (root: string) => void): void {
-  const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+async function withTempDir(run: (root: string) => Promise<void> | void): Promise<void> {
+  const root = await mkdtemp(join(tmpdir(), 'void-init-'));
   try {
-    run(root);
+    await run(root);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }
 
 async function withTempDirAsync(run: (root: string) => Promise<void>): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-init-'));
   try {
     await run(root);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }
 
@@ -1490,14 +1490,12 @@ function writeMockGeneratedMigration(root: string): void {
   );
 }
 
-function listMigrationSqlFiles(root: string): Array<string> {
+async function listMigrationSqlFiles(root: string): Promise<Array<string>> {
   const migrationsDir = join(root, 'db', 'migrations');
-  if (!existsSync(migrationsDir)) {
+  if (!(await pathExists(migrationsDir))) {
     return [];
   }
-  return readdirSync(migrationsDir)
-    .filter((entry) => entry.endsWith('.sql'))
-    .sort();
+  return (await readdir(migrationsDir)).filter((entry) => entry.endsWith('.sql')).sort();
 }
 
 /** The cwd of a mocked `drizzle-kit generate` spawn, or undefined for any other spawn. */
@@ -1569,16 +1567,16 @@ function writeInstalledVoid(dir: string): void {
 }
 
 /** An existing Vite app, so init offers the demo instead of the Pages starter. */
-function writeExistingViteApp(
+async function writeExistingViteApp(
   root: string,
   options: { void?: string; packageManager?: string } = {},
-): void {
-  mkdirSync(root, { recursive: true });
+): Promise<void> {
+  await mkdir(root, { recursive: true });
   const devDependencies: Record<string, string> = { vite: '^8.0.0' };
   if (options.void !== undefined) {
     devDependencies.void = options.void;
   }
-  writeFileSync(
+  await writeFile(
     join(root, 'package.json'),
     JSON.stringify(
       {
@@ -1601,8 +1599,8 @@ async function runInitWithDemo(root: string): Promise<void> {
   await runInitCommand(root);
 }
 
-function expectVoidDeclared(root: string): void {
-  const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+async function expectVoidDeclared(root: string): Promise<void> {
+  const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
   const voidSpec =
     pkg.devDependencies?.void ?? pkg.dependencies?.void ?? pkg.peerDependencies?.void;
   expect(typeof voidSpec).toBe('string');
@@ -1626,7 +1624,7 @@ type AstroApp = {
   config?: string;
 };
 
-function writeAstroApp(root: string, app: AstroApp): void {
+async function writeAstroApp(root: string, app: AstroApp): Promise<void> {
   const manifest = {
     name: 'astro-app',
     private: true,
@@ -1634,18 +1632,23 @@ function writeAstroApp(root: string, app: AstroApp): void {
     dependencies: { astro: app.astro ?? `^${SUPPORTED_ASTRO}` },
     devDependencies: app.devDependencies,
   };
-  writeFileSync(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
-  for (const [name, version] of Object.entries(app.installed ?? { astro: SUPPORTED_ASTRO })) {
-    mkdirSync(join(root, 'node_modules', name), { recursive: true });
-    writeFileSync(join(root, 'node_modules', name, 'package.json'), JSON.stringify({ version }));
-  }
+  await writeFile(join(root, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
+  await Promise.all(
+    Object.entries(app.installed ?? { astro: SUPPORTED_ASTRO }).map(async ([name, version]) => {
+      await mkdir(join(root, 'node_modules', name), { recursive: true });
+      await writeFile(
+        join(root, 'node_modules', name, 'package.json'),
+        JSON.stringify({ version }),
+      );
+    }),
+  );
   if (app.config !== '') {
-    writeFileSync(join(root, 'astro.config.mjs'), app.config ?? STANDARD_ASTRO_CONFIG);
+    await writeFile(join(root, 'astro.config.mjs'), app.config ?? STANDARD_ASTRO_CONFIG);
   }
 }
 
-function writeExistingAstroProject(root: string): void {
-  writeFileSync(
+async function writeExistingAstroProject(root: string): Promise<void> {
+  await writeFile(
     join(root, 'package.json'),
     JSON.stringify(
       { name: 'existing-astro-app', private: true, dependencies: { astro: '^5.0.0' } },
@@ -1716,11 +1719,11 @@ function restoreInteractiveTerminal(): void {
   }
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   restoreInteractiveTerminal();
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
-  rmSync(platformRegistryDirectory, { recursive: true, force: true });
+  await rm(platformRegistryDirectory, { recursive: true, force: true });
   mockSpawnSync.mockReset();
   mockSelect.mockReset();
   mockConfirm.mockReset();
@@ -1741,12 +1744,12 @@ afterEach(() => {
   mockDiscoverPlatform.mockReset();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.stubEnv('VOID_PACKAGE_MANAGER', '');
   previousCI = process.env.CI;
   process.env.CI = 'true';
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => true });
-  platformRegistryDirectory = mkdtempSync(join(tmpdir(), 'void-init-platform-registry-'));
+  platformRegistryDirectory = await mkdtemp(join(tmpdir(), 'void-init-platform-registry-'));
   process.env.VOID_PLATFORM_REGISTRY_DIR = platformRegistryDirectory;
   savePlatformConnection({
     accountId: null,
@@ -1792,7 +1795,7 @@ beforeEach(() => {
 
 describe('Void platform deployment setup', () => {
   it('connects a genuinely new user before attempting platform login', async () => {
-    rmSync(platformRegistryDirectory, { force: true, recursive: true });
+    await rm(platformRegistryDirectory, { force: true, recursive: true });
     mockGetApiUrl.mockImplementation(() => {
       throw new Error('No Void platform connected');
     });
@@ -1832,9 +1835,9 @@ describe('Void platform deployment setup', () => {
   });
 
   it('refuses to scaffold unsupported platform GitHub Actions', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-no-github-actions-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-no-github-actions-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'existing-app', private: true }, null, 2) + '\n',
       );
@@ -1864,9 +1867,9 @@ describe('Void platform deployment setup', () => {
       await expect(runInitCommand(root, { github: true, tsconfig: false })).rejects.toThrow(
         'Company Void does not support GitHub Actions deployments',
       );
-      expect(existsSync(join(root, '.github', 'workflows', 'void-deploy.yml'))).toBe(false);
+      expect(await pathExists(join(root, '.github', 'workflows', 'void-deploy.yml'))).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -1945,226 +1948,226 @@ describe('isVoidResolvableFrom', () => {
     }).length;
   }
 
-  it('returns true when a PnP runtime sits at an ancestor directory', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-'));
+  it('returns true when a PnP runtime sits at an ancestor directory', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-'));
     try {
       const subApp = join(root, 'packages', 'app');
-      mkdirSync(subApp, { recursive: true });
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await mkdir(subApp, { recursive: true });
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
       expect(isVoidResolvableFrom(subApp)).toBe(true);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   // Before `yarn install`, a committed `.pnp.cjs` points at archives that are not fetched yet.
-  it('returns false when .pnp.cjs exists but .yarn/install-state.gz is missing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-fresh-'));
+  it('returns false when .pnp.cjs exists but .yarn/install-state.gz is missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-fresh-'));
     try {
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
       expect(isVoidResolvableFrom(root)).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   // Zero-install repos commit `.yarn/cache` and often have no install-state.gz.
-  it('returns true when .pnp.cjs exists with a populated .yarn/cache (zero-install)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-zero-'));
+  it('returns true when .pnp.cjs exists with a populated .yarn/cache (zero-install)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-zero-'));
     try {
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(root, '.yarn', 'cache'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'cache', 'pkg-npm-1.0.0-abcd.zip'), '');
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(root, '.yarn', 'cache'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'cache', 'pkg-npm-1.0.0-abcd.zip'), '');
       expect(isVoidResolvableFrom(root)).toBe(true);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('returns false when .pnp.cjs exists but .yarn/cache is empty and install-state.gz is missing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-empty-cache-'));
+  it('returns false when .pnp.cjs exists but .yarn/cache is empty and install-state.gz is missing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-empty-cache-'));
     try {
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(root, '.yarn', 'cache'), { recursive: true });
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(root, '.yarn', 'cache'), { recursive: true });
       expect(isVoidResolvableFrom(root)).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('returns false when .yarn/install-state.gz is at a DIFFERENT ancestor than .pnp.cjs', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-mismatch-'));
+  it('returns false when .yarn/install-state.gz is at a DIFFERENT ancestor than .pnp.cjs', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-mismatch-'));
     try {
       const subApp = join(root, 'app');
-      mkdirSync(subApp, { recursive: true });
-      writeFileSync(join(subApp, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await mkdir(subApp, { recursive: true });
+      await writeFile(join(subApp, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
       expect(isVoidResolvableFrom(subApp)).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('returns false for a bare directory with no node_modules and no PnP runtime', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-bare-'));
+  it('returns false for a bare directory with no node_modules and no PnP runtime', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-bare-'));
     try {
       expect(isVoidResolvableFrom(root)).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('returns true when `node_modules/void/package.json` exists at `start` (unchanged legacy shape)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-nm-'));
+  it('returns true when `node_modules/void/package.json` exists at `start` (unchanged legacy shape)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-nm-'));
     try {
       writeInstalledVoid(root);
       expect(isVoidResolvableFrom(root)).toBe(true);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('returns true when `node_modules/void/package.json` exists at an ancestor (hoisted monorepo shape)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-hoist-'));
+  it('returns true when `node_modules/void/package.json` exists at an ancestor (hoisted monorepo shape)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-hoist-'));
     try {
       writeInstalledVoid(root);
       const subApp = join(root, 'packages', 'app');
-      mkdirSync(subApp, { recursive: true });
+      await mkdir(subApp, { recursive: true });
       expect(isVoidResolvableFrom(subApp)).toBe(true);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   // Installed PnP data can be stale (for example after `void` was removed on another branch).
-  it('returns false when the PnP probe for `require.resolve("void")` fails (stale .pnp.cjs)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-stale-'));
+  it('returns false when the PnP probe for `require.resolve("void")` fails (stale .pnp.cjs)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-stale-'));
     try {
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
       mockSpawnSync.mockReturnValueOnce({ status: 1, stdout: '', stderr: '' });
 
       expect(isVoidResolvableFrom(root)).toBe(false);
       expect(probeCalls('cjs')).toBe(1);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('returns true when the PnP probe for `require.resolve("void")` succeeds', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-ok-'));
+  it('returns true when the PnP probe for `require.resolve("void")` succeeds', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-ok-'));
     try {
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
       mockSpawnSync.mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
 
       expect(isVoidResolvableFrom(root)).toBe(true);
       expect(probeCalls('cjs')).toBe(1);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   // A loader-only runtime gets no `--require`, so a CJS probe cannot see it.
-  it('uses an ESM probe when only `.pnp.loader.mjs` is present (loader-only PnP)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-loader-only-'));
+  it('uses an ESM probe when only `.pnp.loader.mjs` is present (loader-only PnP)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-loader-only-'));
     try {
-      writeFileSync(join(root, '.pnp.loader.mjs'), '// pnp loader\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(root, '.pnp.loader.mjs'), '// pnp loader\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
       mockSpawnSync.mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
 
       expect(isVoidResolvableFrom(root)).toBe(true);
       expect(probeCalls('esm')).toBe(1);
       expect(probeCalls('cjs')).toBe(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('returns false when the loader-only ESM probe fails (stale `.pnp.loader.mjs`)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-loader-stale-'));
+  it('returns false when the loader-only ESM probe fails (stale `.pnp.loader.mjs`)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-loader-stale-'));
     try {
-      writeFileSync(join(root, '.pnp.loader.mjs'), '// pnp loader\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(root, '.pnp.loader.mjs'), '// pnp loader\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
       mockSpawnSync.mockReturnValueOnce({ status: 1, stdout: '', stderr: '' });
 
       expect(isVoidResolvableFrom(root)).toBe(false);
       expect(probeCalls('esm')).toBe(1);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('still uses the CJS probe when both `.pnp.cjs` and `.pnp.loader.mjs` are present', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-both-'));
+  it('still uses the CJS probe when both `.pnp.cjs` and `.pnp.loader.mjs` are present', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-both-'));
     try {
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      writeFileSync(join(root, '.pnp.loader.mjs'), '// pnp loader\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await writeFile(join(root, '.pnp.loader.mjs'), '// pnp loader\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
       mockSpawnSync.mockReturnValueOnce({ status: 0, stdout: '', stderr: '' });
 
       expect(isVoidResolvableFrom(root)).toBe(true);
       expect(probeCalls('cjs')).toBe(1);
       expect(probeCalls('esm')).toBe(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('does not spawn the PnP probe when node_modules/void exists at start (even with PnP markers)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pnp-nm-'));
+  it('does not spawn the PnP probe when node_modules/void exists at start (even with PnP markers)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pnp-nm-'));
     try {
       writeInstalledVoid(root);
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
 
       const probesBefore = probeCalls('cjs');
       expect(isVoidResolvableFrom(root)).toBe(true);
       expect(probeCalls('cjs')).toBe(probesBefore);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   // A nested project with its own lockfile must not inherit an outer PnP graph.
-  it('does not walk past a leaf-managed lockfile into an ancestor Yarn PnP monorepo', () => {
-    const outer = mkdtempSync(join(tmpdir(), 'void-init-pnp-leaf-lock-'));
+  it('does not walk past a leaf-managed lockfile into an ancestor Yarn PnP monorepo', async () => {
+    const outer = await mkdtemp(join(tmpdir(), 'void-init-pnp-leaf-lock-'));
     try {
-      writeFileSync(join(outer, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(outer, '.yarn'), { recursive: true });
-      writeFileSync(join(outer, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(outer, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(outer, '.yarn'), { recursive: true });
+      await writeFile(join(outer, '.yarn', 'install-state.gz'), '');
       const leaf = join(outer, 'scratch', 'my-app');
-      mkdirSync(leaf, { recursive: true });
-      writeFileSync(join(leaf, 'package.json'), '{"name":"my-app"}\n');
-      writeFileSync(join(leaf, 'package-lock.json'), '{}\n');
+      await mkdir(leaf, { recursive: true });
+      await writeFile(join(leaf, 'package.json'), '{"name":"my-app"}\n');
+      await writeFile(join(leaf, 'package-lock.json'), '{}\n');
 
       const probesBefore = mockSpawnSync.mock.calls.length;
       expect(isVoidResolvableFrom(leaf)).toBe(false);
       expect(mockSpawnSync.mock.calls.length).toBe(probesBefore);
     } finally {
-      rmSync(outer, { recursive: true, force: true });
+      await rm(outer, { recursive: true, force: true });
     }
   });
 
   // Yarn workspace members may carry their own Corepack pin and still use the root `.pnp.cjs`.
-  it('still walks to an ancestor `.pnp.cjs` when a subpackage has only a `packageManager` pin (no lockfile)', () => {
-    const outer = mkdtempSync(join(tmpdir(), 'void-init-pnp-pkgmgr-ws-'));
+  it('still walks to an ancestor `.pnp.cjs` when a subpackage has only a `packageManager` pin (no lockfile)', async () => {
+    const outer = await mkdtemp(join(tmpdir(), 'void-init-pnp-pkgmgr-ws-'));
     try {
-      writeFileSync(join(outer, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(outer, '.yarn'), { recursive: true });
-      writeFileSync(join(outer, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(outer, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(outer, '.yarn'), { recursive: true });
+      await writeFile(join(outer, '.yarn', 'install-state.gz'), '');
       const sub = join(outer, 'packages', 'app');
-      mkdirSync(sub, { recursive: true });
-      writeFileSync(
+      await mkdir(sub, { recursive: true });
+      await writeFile(
         join(sub, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'yarn@4.5.3' }, null, 2) + '\n',
       );
@@ -2173,25 +2176,25 @@ describe('isVoidResolvableFrom', () => {
       expect(isVoidResolvableFrom(sub)).toBe(true);
       expect(probeCalls('cjs')).toBe(1);
     } finally {
-      rmSync(outer, { recursive: true, force: true });
+      await rm(outer, { recursive: true, force: true });
     }
   });
 });
 
 // An outer `.pnp.cjs` in NODE_OPTIONS would resolve a leaf project's deps through the wrong graph.
 describe('buildDrizzleKitSpawnEnv leaf-managed gate', () => {
-  it('does not inject NODE_OPTIONS for a leaf project with a local lockfile inside a Yarn PnP monorepo', () => {
-    const outer = mkdtempSync(join(tmpdir(), 'void-init-env-leaf-lock-'));
+  it('does not inject NODE_OPTIONS for a leaf project with a local lockfile inside a Yarn PnP monorepo', async () => {
+    const outer = await mkdtemp(join(tmpdir(), 'void-init-env-leaf-lock-'));
     const savedNodeOptions = process.env.NODE_OPTIONS;
     delete process.env.NODE_OPTIONS;
     try {
-      writeFileSync(join(outer, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(outer, '.yarn'), { recursive: true });
-      writeFileSync(join(outer, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(outer, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(outer, '.yarn'), { recursive: true });
+      await writeFile(join(outer, '.yarn', 'install-state.gz'), '');
       const leaf = join(outer, 'scratch', 'my-app');
-      mkdirSync(leaf, { recursive: true });
-      writeFileSync(join(leaf, 'package.json'), '{"name":"my-app"}\n');
-      writeFileSync(join(leaf, 'package-lock.json'), '{}\n');
+      await mkdir(leaf, { recursive: true });
+      await writeFile(join(leaf, 'package.json'), '{"name":"my-app"}\n');
+      await writeFile(join(leaf, 'package-lock.json'), '{}\n');
 
       const env = buildDrizzleKitSpawnEnv(leaf);
       expect(env.NODE_OPTIONS).toBeUndefined();
@@ -2201,21 +2204,21 @@ describe('buildDrizzleKitSpawnEnv leaf-managed gate', () => {
       } else {
         process.env.NODE_OPTIONS = savedNodeOptions;
       }
-      rmSync(outer, { recursive: true, force: true });
+      await rm(outer, { recursive: true, force: true });
     }
   });
 
-  it('still injects NODE_OPTIONS for a workspace subpackage that only has a `packageManager` pin', () => {
-    const outer = mkdtempSync(join(tmpdir(), 'void-init-env-pkgmgr-ws-'));
+  it('still injects NODE_OPTIONS for a workspace subpackage that only has a `packageManager` pin', async () => {
+    const outer = await mkdtemp(join(tmpdir(), 'void-init-env-pkgmgr-ws-'));
     const savedNodeOptions = process.env.NODE_OPTIONS;
     delete process.env.NODE_OPTIONS;
     try {
-      writeFileSync(join(outer, '.pnp.cjs'), '// pnp stub\n');
-      mkdirSync(join(outer, '.yarn'), { recursive: true });
-      writeFileSync(join(outer, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(outer, '.pnp.cjs'), '// pnp stub\n');
+      await mkdir(join(outer, '.yarn'), { recursive: true });
+      await writeFile(join(outer, '.yarn', 'install-state.gz'), '');
       const sub = join(outer, 'packages', 'app');
-      mkdirSync(sub, { recursive: true });
-      writeFileSync(
+      await mkdir(sub, { recursive: true });
+      await writeFile(
         join(sub, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'yarn@4.5.3' }, null, 2) + '\n',
       );
@@ -2229,19 +2232,19 @@ describe('buildDrizzleKitSpawnEnv leaf-managed gate', () => {
       } else {
         process.env.NODE_OPTIONS = savedNodeOptions;
       }
-      rmSync(outer, { recursive: true, force: true });
+      await rm(outer, { recursive: true, force: true });
     }
   });
 
-  it('still injects NODE_OPTIONS when local PnP files exist alongside a lockfile (local PnP precedence)', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-env-local-pnp-'));
+  it('still injects NODE_OPTIONS when local PnP files exist alongside a lockfile (local PnP precedence)', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-env-local-pnp-'));
     const savedNodeOptions = process.env.NODE_OPTIONS;
     delete process.env.NODE_OPTIONS;
     try {
-      writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-      writeFileSync(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
-      mkdirSync(join(root, '.yarn'), { recursive: true });
-      writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+      await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+      await writeFile(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
+      await mkdir(join(root, '.yarn'), { recursive: true });
+      await writeFile(join(root, '.yarn', 'install-state.gz'), '');
 
       const env = buildDrizzleKitSpawnEnv(root);
       expect(env.NODE_OPTIONS).toBeDefined();
@@ -2253,21 +2256,21 @@ describe('buildDrizzleKitSpawnEnv leaf-managed gate', () => {
       } else {
         process.env.NODE_OPTIONS = savedNodeOptions;
       }
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
 
 describe('isScaffoldableEmptyProject', () => {
-  it('returns true for an empty directory', () => {
-    withTempDir((root) => {
+  it('returns true for an empty directory', async () => {
+    await withTempDir((root) => {
       expect(isScaffoldableEmptyProject(root)).toBe(true);
     });
   });
 
-  it('returns true for npm install -D void shape', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('returns true for npm install -D void shape', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2280,15 +2283,15 @@ describe('isScaffoldableEmptyProject', () => {
           2,
         ) + '\n',
       );
-      writeFileSync(join(root, 'package-lock.json'), '{}\n');
+      await writeFile(join(root, 'package-lock.json'), '{}\n');
 
       expect(isScaffoldableEmptyProject(root)).toBe(true);
     });
   });
 
-  it('returns true for pnpm add -D void shape with generated pnpm-workspace.yaml', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('returns true for pnpm add -D void shape with generated pnpm-workspace.yaml', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2300,8 +2303,8 @@ describe('isScaffoldableEmptyProject', () => {
           2,
         ) + '\n',
       );
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-      writeFileSync(
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(
         join(root, 'pnpm-workspace.yaml'),
         [
           'allowBuilds:',
@@ -2314,16 +2317,16 @@ describe('isScaffoldableEmptyProject', () => {
           '',
         ].join('\n'),
       );
-      mkdirSync(join(root, 'node_modules', 'void'), { recursive: true });
-      writeFileSync(join(root, 'node_modules', 'void', 'package.json'), '{"name":"void"}\n');
+      await mkdir(join(root, 'node_modules', 'void'), { recursive: true });
+      await writeFile(join(root, 'node_modules', 'void', 'package.json'), '{"name":"void"}\n');
 
       expect(isScaffoldableEmptyProject(root)).toBe(true);
     });
   });
 
-  it('returns true when only void and a single Pages adapter are installed', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('returns true when only void and a single Pages adapter are installed', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2337,15 +2340,15 @@ describe('isScaffoldableEmptyProject', () => {
           2,
         ) + '\n',
       );
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
 
       expect(isScaffoldableEmptyProject(root)).toBe(true);
     });
   });
 
-  it('returns false when pnpm-workspace.yaml declares workspace packages', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('returns false when pnpm-workspace.yaml declares workspace packages', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2357,19 +2360,19 @@ describe('isScaffoldableEmptyProject', () => {
           2,
         ) + '\n',
       );
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-      writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
 
       expect(isScaffoldableEmptyProject(root)).toBe(false);
     });
   });
 
-  it('returns true for a deleted starter that only has manifest and generated state left', () => {
-    withTempDir((root) => {
-      mkdirSync(join(root, '.void'), { recursive: true });
-      mkdirSync(join(root, '.wrangler'), { recursive: true });
-      writeFileSync(join(root, 'tsconfig.json'), JSON.stringify({}) + '\n');
-      writeFileSync(
+  it('returns true for a deleted starter that only has manifest and generated state left', async () => {
+    await withTempDir(async (root) => {
+      await mkdir(join(root, '.void'), { recursive: true });
+      await mkdir(join(root, '.wrangler'), { recursive: true });
+      await writeFile(join(root, 'tsconfig.json'), JSON.stringify({}) + '\n');
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2408,9 +2411,9 @@ describe('isScaffoldableEmptyProject', () => {
   });
 
   it('replaces plain Vite starter scripts with Vite+ commands', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2430,7 +2433,7 @@ describe('isScaffoldableEmptyProject', () => {
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.scripts).toMatchObject({
         dev: 'vp dev',
         build: 'vp build',
@@ -2443,21 +2446,24 @@ describe('isScaffoldableEmptyProject', () => {
         SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
       );
       expect(pkg.devDependencies['@cloudflare/oxlint-config']).toBe('^0.3.0');
-      expect(readFileSync(join(root, 'svelte.config.mjs'), 'utf8')).toBe('export default {};\n');
-      const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+      expect(await readFile(join(root, 'svelte.config.mjs'), 'utf8')).toBe('export default {};\n');
+      const viteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(viteConfig).toContain('from "vite-plus"');
       expect(viteConfig).toContain('from "@cloudflare/oxlint-config/vite-plus"');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('re-scaffolds a Svelte workspace starter when its generated config remains', async () => {
     await withTempDirAsync(async (workspace) => {
-      writeFileSync(join(workspace, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
+      await writeFile(join(workspace, 'pnpm-workspace.yaml'), "packages:\n  - 'apps/*'\n");
       const root = join(workspace, 'apps', 'site');
-      mkdirSync(root, { recursive: true });
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'site', type: 'commonjs' }));
+      await mkdir(root, { recursive: true });
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ name: 'site', type: 'commonjs' }),
+      );
       const args = parseInitArgs([
         '--framework',
         'svelte',
@@ -2468,26 +2474,26 @@ describe('isScaffoldableEmptyProject', () => {
       ]);
       await runInitCommand(root, args);
 
-      for (const entry of [
-        'pages',
-        'public',
-        'vite.config.mts',
-        'void.config.ts',
-        '.void-wrangler.jsonc',
-      ]) {
-        rmSync(join(root, entry), { recursive: true, force: true });
-      }
+      await Promise.all(
+        ['pages', 'public', 'vite.config.mts', 'void.config.ts', '.void-wrangler.jsonc'].map(
+          async (entry) => {
+            await rm(join(root, entry), { recursive: true, force: true });
+          },
+        ),
+      );
       expect(isScaffoldableEmptyProject(root)).toBe(true);
       await runInitCommand(root, args);
 
-      expect(existsSync(join(root, 'pages', 'index.svelte'))).toBe(true);
-      expect(readFileSync(join(root, 'vite.config.mts'), 'utf8')).toContain('@void/svelte/plugin');
+      expect(await pathExists(join(root, 'pages', 'index.svelte'))).toBe(true);
+      expect(await readFile(join(root, 'vite.config.mts'), 'utf8')).toContain(
+        '@void/svelte/plugin',
+      );
     });
   });
 
-  it('returns false when the Svelte config has user content', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('returns false when the Svelte config has user content', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'svelte.config.mjs'),
         'export default { compilerOptions: { dev: true } };\n',
       );
@@ -2496,17 +2502,17 @@ describe('isScaffoldableEmptyProject', () => {
     });
   });
 
-  it('returns false when app files already exist', () => {
-    withTempDir((root) => {
-      mkdirSync(join(root, 'src'), { recursive: true });
-      writeFileSync(join(root, 'src', 'main.ts'), "console.log('x');\n");
+  it('returns false when app files already exist', async () => {
+    await withTempDir(async (root) => {
+      await mkdir(join(root, 'src'), { recursive: true });
+      await writeFile(join(root, 'src', 'main.ts'), "console.log('x');\n");
       expect(isScaffoldableEmptyProject(root)).toBe(false);
     });
   });
 
-  it('returns false when package has non-starter dependencies', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('returns false when package has non-starter dependencies', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2526,14 +2532,14 @@ describe('isScaffoldableEmptyProject', () => {
   });
 
   it('scaffolds a React Pages starter with D1 in an empty directory', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.dependencies.react).toBeDefined();
       expect(pkg.dependencies['react-dom']).toBeDefined();
       expect(pkg.dependencies.hono).toBeDefined();
@@ -2556,7 +2562,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(pkg.scripts.format).toBe('vp fmt');
       expect(pkg.scripts.postinstall).toBe('void prepare');
 
-      const reactViteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+      const reactViteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(reactViteConfig).toContain('from "vite-plus"');
       expect(reactViteConfig).toContain('from "@cloudflare/oxlint-config/vite-plus"');
       expect(reactViteConfig).toContain('extends: [cloudflare]');
@@ -2565,7 +2571,7 @@ describe('isScaffoldableEmptyProject', () => {
       expect(reactViteConfig).toContain('"**/.void/**"');
       expect(reactViteConfig).toContain('from "@void/react/plugin"');
       expect(reactViteConfig).toContain('voidReact({ react: { compiler: true } })');
-      const page = readFileSync(join(root, 'pages', 'index.tsx'), 'utf8');
+      const page = await readFile(join(root, 'pages', 'index.tsx'), 'utf8');
       expect(page).toContain('Welcome to Void');
       expect(page).toContain('The list below is loaded from your database in');
       expect(page).toContain('href="/api/hello"');
@@ -2578,53 +2584,53 @@ describe('isScaffoldableEmptyProject', () => {
       expect(page).toContain('useForm');
       expect(page).toContain('<Form form={form}');
       expect(page).toContain('No messages yet.');
-      expect(readFileSync(join(root, 'pages', 'style.css'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'pages', 'style.css'), 'utf8')).toContain(
         'prefers-color-scheme: dark',
       );
-      expect(readFileSync(join(root, 'pages', 'vite-env.d.ts'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'pages', 'vite-env.d.ts'), 'utf8')).toContain(
         'reference types="vite/client"',
       );
-      expect(readFileSync(join(root, 'public', 'void.svg'), 'utf8')).toContain('<svg');
-      expect(readFileSync(join(root, 'public', 'react.svg'), 'utf8')).toContain('<svg');
-      expect(readFileSync(join(root, 'public', 'stack.svg'), 'utf8')).toContain('<svg');
+      expect(await readFile(join(root, 'public', 'void.svg'), 'utf8')).toContain('<svg');
+      expect(await readFile(join(root, 'public', 'react.svg'), 'utf8')).toContain('<svg');
+      expect(await readFile(join(root, 'public', 'stack.svg'), 'utf8')).toContain('<svg');
       expect(page).toContain('src="/stack.svg"');
-      expect(readFileSync(join(root, 'public', 'icons.svg'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'public', 'icons.svg'), 'utf8')).toContain(
         'id="documentation-icon"',
       );
-      expect(readFileSync(join(root, 'pages', 'index.server.ts'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'pages', 'index.server.ts'), 'utf8')).toContain(
         'import { messages } from "@schema";',
       );
-      expect(readFileSync(join(root, 'routes', 'api', 'hello.ts'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'routes', 'api', 'hello.ts'), 'utf8')).toContain(
         'export const GET = defineHandler',
       );
-      expect(readFileSync(join(root, 'db', 'schema.ts'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'db', 'schema.ts'), 'utf8')).toContain(
         'from "void/schema-d1"',
       );
-      expect(readFileSync(join(root, 'db', 'seed.ts'), 'utf8')).toContain('defineSeed');
-      expect(listMigrationSqlFiles(root)).toEqual(['0000_generated.sql']);
-      expect(readFileSync(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8')).toContain(
-        'CREATE TABLE',
-      );
+      expect(await readFile(join(root, 'db', 'seed.ts'), 'utf8')).toContain('defineSeed');
+      expect(await listMigrationSqlFiles(root)).toEqual(['0000_generated.sql']);
       expect(
-        readFileSync(join(root, 'db', 'migrations', 'meta', '_journal.json'), 'utf8'),
+        await readFile(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8'),
+      ).toContain('CREATE TABLE');
+      expect(
+        await readFile(join(root, 'db', 'migrations', 'meta', '_journal.json'), 'utf8'),
       ).toContain('"entries"');
 
-      expect(() => readFileSync(join(root, 'routes', 'api', 'hello.get.ts'), 'utf8')).toThrow(
+      await expect(readFile(join(root, 'routes', 'api', 'hello.get.ts'), 'utf8')).rejects.toThrow(
         /ENOENT/,
       );
-      expect(() => readFileSync(join(root, 'index.html'), 'utf8')).toThrow(/ENOENT/);
-      expect(() => readFileSync(join(root, 'src', 'main.ts'), 'utf8')).toThrow(/ENOENT/);
+      await expect(readFile(join(root, 'index.html'), 'utf8')).rejects.toThrow(/ENOENT/);
+      await expect(readFile(join(root, 'src', 'main.ts'), 'utf8')).rejects.toThrow(/ENOENT/);
       expect(readConfig(root)).toEqual({
         routing: { typedRoutes: true },
         worker: {
           compatibility_date: LATEST_KNOWN_COMPAT_DATE,
         },
       });
-      expect(() =>
-        readFileSync(join(root, 'db', 'migrations', '0000_initial.sql'), 'utf8'),
-      ).toThrow(/ENOENT/);
+      await expect(
+        readFile(join(root, 'db', 'migrations', '0000_initial.sql'), 'utf8'),
+      ).rejects.toThrow(/ENOENT/);
 
-      const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.compilerOptions.jsx).toBe('react-jsx');
       expect(tsconfig.include).toContain('pages');
       expect(tsconfig.include).toContain('workflows');
@@ -2634,19 +2640,19 @@ describe('isScaffoldableEmptyProject', () => {
       // The starter has its own pages.
       expect(mockLogInfo).not.toHaveBeenCalledWith(expect.stringContaining('skipping demo'));
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('scaffolds a Vue Pages starter with PostgreSQL config', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('postgresql');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.dependencies.vue).toBeDefined();
       expect(pkg.devDependencies['@void/vue']).toBeDefined();
       expect(pkg.devDependencies.typescript).toBe('^6.0.3');
@@ -2660,23 +2666,23 @@ describe('isScaffoldableEmptyProject', () => {
         },
       });
 
-      const vueViteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+      const vueViteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(vueViteConfig).toContain('from "@void/vue/plugin"');
       expect(vueViteConfig).toContain('voidVue()');
-      const page = readFileSync(join(root, 'pages', 'index.vue'), 'utf8');
+      const page = await readFile(join(root, 'pages', 'index.vue'), 'utf8');
       expect(page).toContain('Welcome to Void');
       expect(page).not.toContain('Void +');
       expect(page).toContain('src="/vue.svg"');
       expect(page).toContain('v-for="message in messages"');
       expect(page).toContain('<Form :form="form"');
-      expect(readFileSync(join(root, 'db', 'schema.ts'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'db', 'schema.ts'), 'utf8')).toContain(
         'from "void/schema-pg"',
       );
-      expect(readFileSync(join(root, 'db', 'seed.ts'), 'utf8')).toContain('defineSeed');
-      expect(listMigrationSqlFiles(root)).toEqual(['0000_generated.sql']);
-      expect(readFileSync(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8')).toContain(
-        'CREATE TABLE "messages"',
-      );
+      expect(await readFile(join(root, 'db', 'seed.ts'), 'utf8')).toContain('defineSeed');
+      expect(await listMigrationSqlFiles(root)).toEqual(['0000_generated.sql']);
+      expect(
+        await readFile(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8'),
+      ).toContain('CREATE TABLE "messages"');
       expect(summaryMessages('✓')).toEqual([
         'Created a Vue Pages starter with PostgreSQL',
         INSTALLED,
@@ -2736,7 +2742,7 @@ describe('isScaffoldableEmptyProject', () => {
         },
       ]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -2762,14 +2768,14 @@ describe('isScaffoldableEmptyProject', () => {
   });
 
   it('scaffolds a static Pages starter without database files', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.dependencies.react).toBeDefined();
       expect(pkg.dependencies['react-dom']).toBeDefined();
       expect(pkg.dependencies.hono).toBeDefined();
@@ -2781,12 +2787,12 @@ describe('isScaffoldableEmptyProject', () => {
       expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
       expect(pkg.packageManager).toBeUndefined();
       expect(pkg.devEngines.packageManager).toEqual({ name: 'pnpm', onFail: 'download' });
-      expectPnpmAllowBuilds(root);
+      await expectPnpmAllowBuilds(root);
       expect(detectProjectState(root).packageManager).toBe('pnpm');
       expect(installCalls()[0][0]).toBe('vp');
       expect(pkg.scripts.dev).toBe('vp dev');
 
-      const page = readFileSync(join(root, 'pages', 'index.tsx'), 'utf8');
+      const page = await readFile(join(root, 'pages', 'index.tsx'), 'utf8');
       expect(page).toContain('Welcome to Void');
       expect(page).toContain(
         'This starter is running in Pages mode with no database or server code yet.',
@@ -2796,13 +2802,13 @@ describe('isScaffoldableEmptyProject', () => {
       expect(page).not.toContain('useForm');
       expect(page).not.toContain('<Form');
 
-      expect(() => readFileSync(join(root, 'pages', 'index.server.ts'), 'utf8')).toThrow();
-      expect(() => readFileSync(join(root, 'routes', 'api', 'hello.ts'), 'utf8')).toThrow();
-      expect(() => readFileSync(join(root, 'db', 'schema.ts'), 'utf8')).toThrow();
-      expect(() => readFileSync(join(root, 'db', 'seed.ts'), 'utf8')).toThrow();
-      expect(() =>
-        readFileSync(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8'),
-      ).toThrow();
+      await expect(readFile(join(root, 'pages', 'index.server.ts'), 'utf8')).rejects.toThrow();
+      await expect(readFile(join(root, 'routes', 'api', 'hello.ts'), 'utf8')).rejects.toThrow();
+      await expect(readFile(join(root, 'db', 'schema.ts'), 'utf8')).rejects.toThrow();
+      await expect(readFile(join(root, 'db', 'seed.ts'), 'utf8')).rejects.toThrow();
+      await expect(
+        readFile(join(root, 'db', 'migrations', '0000_generated.sql'), 'utf8'),
+      ).rejects.toThrow();
       expect(readConfig(root)).toEqual({
         routing: { typedRoutes: true },
         worker: {
@@ -2810,7 +2816,7 @@ describe('isScaffoldableEmptyProject', () => {
         },
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -2825,9 +2831,9 @@ describe('isScaffoldableEmptyProject', () => {
       ],
     ],
   ] as const)('preserves the existing devEngines package manager $0', async (_, packageManager) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-pinned-npm-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-pinned-npm-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ private: true, devEngines: { packageManager } }),
       );
@@ -2836,20 +2842,20 @@ describe('isScaffoldableEmptyProject', () => {
         parseInitArgs(['--framework', 'react', '--starter', 'static', '--deploy', 'none']),
       );
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.devEngines.packageManager).toEqual(packageManager);
       expect(installCalls()[0][0]).toBe('vp');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it.each(['npm@11.20.0', 'pnpm@10.34.4', 'yarn@4.5.3', 'bun@1.1.42'])(
     'preserves %s when scaffolding with Vite+',
     async (packageManager) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
-        writeFileSync(
+        await writeFile(
           join(root, 'package.json'),
           JSON.stringify({ private: true, packageManager }),
         );
@@ -2858,15 +2864,15 @@ describe('isScaffoldableEmptyProject', () => {
 
         await runInitCommand(root);
 
-        expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).packageManager).toBe(
+        expect(JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).packageManager).toBe(
           packageManager,
         );
         expect(detectProjectState(root).packageManager).toBe(packageManager.split('@')[0]);
-        expect(existsSync(join(root, 'pnpm-workspace.yaml'))).toBe(
+        expect(await pathExists(join(root, 'pnpm-workspace.yaml'))).toBe(
           packageManager.startsWith('pnpm@'),
         );
         expect(installCalls()[0][0]).toBe('vp');
-        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
         expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
         expect(pkg.devEngines.packageManager).toEqual({
           name: packageManager.split('@')[0],
@@ -2880,7 +2886,7 @@ describe('isScaffoldableEmptyProject', () => {
           expect(pkg.resolutions.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
         }
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
@@ -2888,11 +2894,11 @@ describe('isScaffoldableEmptyProject', () => {
   it.each(['npm', 'pnpm', 'yarn', 'bun'])(
     'preserves an existing Vite+ pairing and overrides with %s',
     async (manager) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-existing-vp-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-existing-vp-'));
       const core = 'npm:@voidzero-dev/vite-plus-core@8.4.1000';
       const policy = { vite: core, vitest: '5.2.0', unrelated: '^2.0.0' };
       try {
-        writeFileSync(
+        await writeFile(
           join(root, 'package.json'),
           JSON.stringify({
             packageManager: manager + '@1.0.0',
@@ -2901,7 +2907,7 @@ describe('isScaffoldableEmptyProject', () => {
           }),
         );
         if (manager === 'pnpm') {
-          writeFileSync(
+          await writeFile(
             join(root, 'pnpm-workspace.yaml'),
             '# User toolchain\noverrides: { "vite@*": "' + core + '", "vitest@*": "5.2.0" }\n',
           );
@@ -2909,25 +2915,25 @@ describe('isScaffoldableEmptyProject', () => {
         mockSelect.mockResolvedValueOnce('static');
         mockConfirm.mockResolvedValueOnce(false);
         await runInitCommand(root);
-        expect(existsSync(join(root, 'pages/index.tsx'))).toBe(true);
-        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        expect(await pathExists(join(root, 'pages/index.tsx'))).toBe(true);
+        const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
         expect(pkg.devDependencies).toMatchObject({ 'vite-plus': '1.8.0', vite: core });
         expect(manager === 'yarn' ? pkg.resolutions : pkg.overrides).toEqual(policy);
         if (manager === 'pnpm') {
-          expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
+          expect(await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
             '"vite@*": "' + core + '"',
           );
         }
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
 
   it('preserves catalog references when scaffolding with an existing Vite+ toolchain', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-catalog-vp-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-catalog-vp-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({
           packageManager: 'pnpm@12.4.1',
@@ -2938,7 +2944,7 @@ describe('isScaffoldableEmptyProject', () => {
           },
         }),
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'pnpm-workspace.yaml'),
         '# Selected toolchain\ncatalog: { vite: "npm:@voidzero-dev/vite-plus-core@1.6.0" }\n' +
           'catalogs: { tools: { vite-plus: "1.6.0" } }\noverrides: { "vite@*": "catalog:" }\n',
@@ -2946,46 +2952,46 @@ describe('isScaffoldableEmptyProject', () => {
       mockSelect.mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false);
       await runInitCommand(root);
-      expect(existsSync(join(root, 'pages/index.tsx'))).toBe(true);
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      expect(await pathExists(join(root, 'pages/index.tsx'))).toBe(true);
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.devDependencies).toMatchObject({ 'vite-plus': 'catalog:tools', vite: 'catalog:' });
-      expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
         '"vite@*": "catalog:"',
       );
-      expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
         'vite-plus: "1.6.0"',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it.each(['package-lock.json', 'yarn.lock', 'bun.lock'])(
     'preserves %s without switching a Vite+ starter to pnpm',
     async (lockfile) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
-        writeFileSync(join(root, lockfile), '');
+        await writeFile(join(root, lockfile), '');
         mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
         mockConfirm.mockResolvedValueOnce(false);
 
         await runInitCommand(root);
 
         expect(
-          JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).packageManager,
+          JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).packageManager,
         ).toBeUndefined();
-        expect(existsSync(join(root, 'pnpm-workspace.yaml'))).toBe(false);
+        expect(await pathExists(join(root, 'pnpm-workspace.yaml'))).toBe(false);
         expect(installCalls()[0][0]).toBe('vp');
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
 
   it('scaffolds with Vite+ after pnpm add -D void creates pnpm-workspace.yaml', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -2997,8 +3003,8 @@ describe('isScaffoldableEmptyProject', () => {
           2,
         ) + '\n',
       );
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-      writeFileSync(
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(
         join(root, 'pnpm-workspace.yaml'),
         [
           'allowBuilds:',
@@ -3011,38 +3017,38 @@ describe('isScaffoldableEmptyProject', () => {
           '',
         ].join('\n'),
       );
-      mkdirSync(join(root, 'node_modules', 'void'), { recursive: true });
-      writeFileSync(join(root, 'node_modules', 'void', 'package.json'), '{"name":"void"}\n');
+      await mkdir(join(root, 'node_modules', 'void'), { recursive: true });
+      await writeFile(join(root, 'node_modules', 'void', 'package.json'), '{"name":"void"}\n');
 
       mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.scripts.dev).toBe('vp dev');
       expect(pkg.devDependencies['vite-plus']).toBe(
         SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
       );
       expect(pkg.devDependencies.void).toBe('^0.8.9');
-      expect(readFileSync(join(root, 'vite.config.ts'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'vite.config.ts'), 'utf8')).toContain(
         'voidReact({ react: { compiler: true } })',
       );
-      expectPnpmAllowBuilds(root);
+      await expectPnpmAllowBuilds(root);
 
       expect(mockSelect.mock.calls[0]?.[0].message).toBe('Choose a Pages framework to scaffold:');
       expect(mockSelect.mock.calls[1]?.[0].message).toBe('Choose a Pages starter:');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('offers to scaffold in a subfolder from a non-project parent directory', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     // The user's shell stays in the parent directory.
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     try {
-      mkdirSync(join(root, 'existing-project'));
+      await mkdir(join(root, 'existing-project'));
       mockSelect
         .mockResolvedValueOnce('subfolder')
         .mockResolvedValueOnce('react')
@@ -3052,8 +3058,8 @@ describe('isScaffoldableEmptyProject', () => {
 
       await runInitCommand(root);
 
-      expect(existsSync(join(root, 'package.json'))).toBe(false);
-      expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'package.json'))).toBe(false);
+      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
       // Init created the folder, so it does not report detecting an empty project.
       expect(mockLogInfo).toHaveBeenCalledWith('Creating a Pages starter in ./my-new-app.');
       expect(mockLogInfo).not.toHaveBeenCalledWith(expect.stringContaining('detected'));
@@ -3063,12 +3069,12 @@ describe('isScaffoldableEmptyProject', () => {
       ]);
 
       const appRoot = join(root, 'my-new-app');
-      const pkg = JSON.parse(readFileSync(join(appRoot, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(appRoot, 'package.json'), 'utf8'));
       expect(pkg.devDependencies['vite-plus']).toBe(
         SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
       );
       expect(pkg.scripts.dev).toBe('vp dev');
-      expect(readFileSync(join(appRoot, 'pages', 'index.tsx'), 'utf8')).toContain(
+      expect(await readFile(join(appRoot, 'pages', 'index.tsx'), 'utf8')).toContain(
         'Welcome to Void',
       );
 
@@ -3092,7 +3098,7 @@ describe('isScaffoldableEmptyProject', () => {
       }
       expect(validate('')).toBeUndefined();
       expect(validate(' ')).toBe('Enter a folder name.');
-      mkdirSync(join(root, 'my-void-app'));
+      await mkdir(join(root, 'my-void-app'));
       expect(validate('')).toBe('That folder already exists.');
       expect(validate('another-app')).toBeUndefined();
       expect(mockSpawnSync).toHaveBeenCalledWith(
@@ -3109,35 +3115,35 @@ describe('isScaffoldableEmptyProject', () => {
       );
     } finally {
       cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('can continue configuring a non-project parent directory when requested', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      mkdirSync(join(root, 'existing-project'));
+      await mkdir(join(root, 'existing-project'));
       mockSelect.mockResolvedValueOnce('current').mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBe('module');
       expect(pkg.devDependencies.void).toBeDefined();
       expect(pkg.scripts.dev).toBe('vite');
-      expect(existsSync(join(root, 'vite.config.ts'))).toBe(true);
+      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(true);
       expect(mockText).not.toHaveBeenCalled();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('configures an existing package without forcing it to ESM', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      mkdirSync(join(root, 'src'));
-      writeFileSync(
+      await mkdir(join(root, 'src'));
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'existing-app', private: true }, null, 2) + '\n',
       );
@@ -3146,15 +3152,15 @@ describe('isScaffoldableEmptyProject', () => {
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBeUndefined();
       expect(pkg.scripts.dev).toBe('vite');
       expect(pkg.scripts.build).toBe('vite build');
       expect(pkg.devDependencies.void).toBeDefined();
       expect(pkg.devDependencies.vite).toBe(voidPackageJson.peerDependencies.vite);
 
-      expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
-      const viteConfig = readFileSync(join(root, 'vite.config.mts'), 'utf8');
+      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
+      const viteConfig = await readFile(join(root, 'vite.config.mts'), 'utf8');
       expect(viteConfig).toContain('import { voidPlugin } from "void";');
       expect(viteConfig).toContain('plugins: [voidPlugin()]');
       expect(mockConfirm).toHaveBeenCalledWith({
@@ -3170,21 +3176,21 @@ describe('isScaffoldableEmptyProject', () => {
         }),
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('scaffolds an OIDC deploy workflow with a VOID_PROJECT placeholder when no project is linked', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'existing-app', private: true }, null, 2) + '\n',
       );
 
       await runInitCommand(root, { github: true, tsconfig: false });
 
-      const yaml = readFileSync(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
+      const yaml = await readFile(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
       expect(yaml).not.toContain('secrets.VOID_TOKEN');
       expect(yaml).toContain('id-token: write');
       expect(yaml).toContain('contents: read');
@@ -3200,26 +3206,26 @@ describe('isScaffoldableEmptyProject', () => {
         'GitHub Actions OIDC deploy',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('bakes the linked project slug into the OIDC deploy workflow', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'existing-app', private: true }, null, 2) + '\n',
       );
-      mkdirSync(join(root, '.void'), { recursive: true });
-      writeFileSync(
+      await mkdir(join(root, '.void'), { recursive: true });
+      await writeFile(
         join(root, '.void', 'project.json'),
         JSON.stringify({ projectId: 'prj_123', slug: 'my-app' }, null, 2) + '\n',
       );
 
       await runInitCommand(root, { github: true, tsconfig: false });
 
-      const yaml = readFileSync(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
+      const yaml = await readFile(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
       expect(yaml).toContain('VOID_PROJECT: my-app');
       expect(yaml).not.toContain('vars.VOID_PROJECT');
       expect(yaml).toContain('concurrency:');
@@ -3230,15 +3236,15 @@ describe('isScaffoldableEmptyProject', () => {
         'GitHub Actions OIDC deploy',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('bakes the slug into void-deploy.yml when a project is linked during the same interactive init', async () => {
     // The workflow is written before the project link, so the slug is patched in afterwards.
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3273,7 +3279,7 @@ describe('isScaffoldableEmptyProject', () => {
 
       await runInitCommand(root);
 
-      expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
         applicationDomain: 'void.app',
         platform: 'void',
         platformUrl: 'https://api.void.cloud',
@@ -3281,23 +3287,23 @@ describe('isScaffoldableEmptyProject', () => {
         projectId: 'proj_789',
         slug: 'linked-app',
       });
-      const yaml = readFileSync(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
+      const yaml = await readFile(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
       expect(yaml).toContain('VOID_PROJECT: linked-app');
       expect(yaml).not.toContain('vars.VOID_PROJECT');
       expect(yaml).not.toContain('Set a VOID_PROJECT repository variable');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('writes void-deploy.yml and never touches an existing deploy.yml (no migration)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'existing-app', private: true }, null, 2) + '\n',
       );
-      mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+      await mkdir(join(root, '.github', 'workflows'), { recursive: true });
       const existingPath = join(root, '.github', 'workflows', 'deploy.yml');
       const existing = `name: CI
 on:
@@ -3310,26 +3316,26 @@ jobs:
       - uses: actions/checkout@v4
       - run: npm ci && npm test
 `;
-      writeFileSync(existingPath, existing);
+      await writeFile(existingPath, existing);
 
       await runInitCommand(root, { github: true, tsconfig: false });
 
-      expect(existsSync(existingPath)).toBe(true);
-      expect(readFileSync(existingPath, 'utf8')).toBe(existing);
-      const workflows = readdirSync(join(root, '.github', 'workflows')).sort();
+      expect(await pathExists(existingPath)).toBe(true);
+      expect(await readFile(existingPath, 'utf8')).toBe(existing);
+      const workflows = (await readdir(join(root, '.github', 'workflows'))).sort();
       expect(workflows).toEqual(['deploy.yml', 'void-deploy.yml']);
-      const oidc = readFileSync(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
+      const oidc = await readFile(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8');
       expect(oidc).toContain('name: Deploy to Void');
       expect(oidc).toContain('npx void deploy --platform void --project "$VOID_PROJECT"');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('configures an existing class-C framework without plain Vite package setup', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3348,11 +3354,11 @@ jobs:
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.scripts).toBeUndefined();
       expect(pkg.devDependencies.void).toBeDefined();
       expect(pkg.devDependencies.vite).toBeUndefined();
-      expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
       expect(mockNote).toHaveBeenCalledWith(
         expect.stringContaining('add the adapter and `voidPlugin()`'),
         'Manual Astro config step',
@@ -3362,7 +3368,7 @@ jobs:
         'Manual Astro config step',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -3370,25 +3376,27 @@ jobs:
     ['sets up the config of an Astro app', STANDARD_ASTRO_CONFIG],
     ['adds the adapter that a complete Astro config needs', ASTRO_CONFIG],
   ])('%s, with the packages of the Cloudflare adapter', async (_, config) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeAstroApp(root, { config });
+      await writeAstroApp(root, { config });
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const written = readFileSync(join(root, 'astro.config.mjs'), 'utf8');
+      const written = await readFile(join(root, 'astro.config.mjs'), 'utf8');
       expect(written).toContain("adapter: cloudflare({ configPath: './.void-wrangler.jsonc' })");
       expect(written).toContain('vite: { plugins: [voidPlugin()] }');
-      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual({
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual({
         void: expect.any(String),
         [ASTRO_ADAPTER]: `^${astroCloudflare.version}`,
         wrangler: astroCloudflare.peerDependencies.wrangler,
       });
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Astro config step');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -3447,18 +3455,24 @@ jobs:
       },
     ],
   ])('prints the manual Astro step and leaves the config of an app when %s', async (_, app) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     const configPath = join(root, 'astro.config.mjs');
     try {
-      writeAstroApp(root, app);
-      const config = existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined;
+      await writeAstroApp(root, app);
+      const config = (await pathExists(configPath))
+        ? await readFile(configPath, 'utf8')
+        : undefined;
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      expect(existsSync(configPath) ? readFileSync(configPath, 'utf8') : undefined).toBe(config);
-      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual({
+      expect((await pathExists(configPath)) ? await readFile(configPath, 'utf8') : undefined).toBe(
+        config,
+      );
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual({
         ...app.devDependencies,
         void: expect.any(String),
       });
@@ -3467,12 +3481,12 @@ jobs:
         'Manual Astro config step',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('installs the adapter of an Astro app that has the setup, and adds nothing', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       // An earlier run added the adapter and Wrangler without an install: init goes by their
       // ranges, which start at releases that fit.
@@ -3481,34 +3495,34 @@ jobs:
         wrangler: astroCloudflare.peerDependencies.wrangler,
         void: '*',
       };
-      writeAstroApp(root, {
+      await writeAstroApp(root, {
         installed: { astro: SUPPORTED_ASTRO, void: '1.0.0' },
         devDependencies,
         config: '',
       });
-      writeFileSync(join(root, 'astro.config.ts'), ASTRO_CONFIG);
+      await writeFile(join(root, 'astro.config.ts'), ASTRO_CONFIG);
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      expect(readFileSync(join(root, 'astro.config.ts'), 'utf8')).toBe(ASTRO_CONFIG);
-      expect(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).devDependencies).toEqual(
-        devDependencies,
-      );
+      expect(await readFile(join(root, 'astro.config.ts'), 'utf8')).toBe(ASTRO_CONFIG);
+      expect(
+        JSON.parse(await readFile(join(root, 'package.json'), 'utf8')).devDependencies,
+      ).toEqual(devDependencies);
       expect(mockSpawnSync).toHaveBeenCalledWith('npm', ['install'], expect.anything());
       expect(mockNote).not.toHaveBeenCalledWith(expect.anything(), 'Manual Astro config step');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it.each(['peerDependencies', 'optionalDependencies'] as const)(
     'prints a Nuxt-specific manual config step and keeps void declared in %s',
     async (field) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
-        writeFileSync(
+        await writeFile(
           join(root, 'package.json'),
           JSON.stringify(
             {
@@ -3526,10 +3540,10 @@ jobs:
 
         await runInitCommand(root);
 
-        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
         expect(pkg[field].void).toBe('^0.6.0');
         expect(pkg.devDependencies?.void).toBeUndefined();
-        expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+        expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
         expect(mockNote).toHaveBeenCalledWith(
           expect.stringContaining('Add `voidPlugin()` to the Nuxt Vite plugins option'),
           'Manual Nuxt config step',
@@ -3553,15 +3567,15 @@ jobs:
           expect(nuxtNote?.[0]).toContain(line);
         }
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
 
   it('prints an Analog-specific manual config step with the Nitro module', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3578,7 +3592,7 @@ jobs:
 
       await runInitCommand(root);
 
-      expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
       const analogNote = mockNote.mock.calls.find(
         ([, title]) => title === 'Manual Analog config step',
       );
@@ -3591,14 +3605,14 @@ jobs:
         expect(analogNote?.[0]).toContain(line);
       }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('adds voidPlugin to an existing Vite plugins array without replacing scripts', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3616,7 +3630,7 @@ jobs:
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'vite.config.ts'),
         `import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -3633,13 +3647,13 @@ export default defineConfig({
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.type).toBeUndefined();
       expect(pkg.scripts.dev).toBe('custom-dev');
       expect(pkg.scripts.build).toBe('vite build');
       expect(pkg.scripts.test).toBe('vitest');
 
-      const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+      const viteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(viteConfig).toContain('import { voidPlugin } from "void";');
       expect(viteConfig).toContain(`plugins: [
     voidPlugin(),
@@ -3654,14 +3668,14 @@ export default defineConfig({
         }),
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('patches only the top-level Vite plugins array', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3675,7 +3689,7 @@ export default defineConfig({
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'vite.config.ts'),
         `import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
@@ -3698,7 +3712,7 @@ export default defineConfig({
 
       await runInitCommand(root);
 
-      const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+      const viteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(viteConfig).toContain(`rollupOptions: {
       plugins: [legacy()],
     },`);
@@ -3706,14 +3720,14 @@ export default defineConfig({
     voidPlugin(),
     react(),`);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('adds a top-level Vite plugins property instead of patching nested plugin options', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3727,7 +3741,7 @@ export default defineConfig({
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'vite.config.ts'),
         `import { defineConfig } from "vite";
 import legacy from "@vitejs/plugin-legacy";
@@ -3746,7 +3760,7 @@ export default defineConfig({
 
       await runInitCommand(root);
 
-      const viteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+      const viteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(viteConfig).toContain(`export default defineConfig({
   plugins: [voidPlugin()],
   build: {`);
@@ -3754,14 +3768,14 @@ export default defineConfig({
       plugins: [legacy()],
     },`);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('prints a manual Vite config step when an existing config is too dynamic to patch', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3775,7 +3789,7 @@ export default defineConfig({
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'vite.config.ts'),
         `const config = buildConfig();
 
@@ -3787,7 +3801,8 @@ export default config;
 
       await runInitCommand(root);
 
-      expect(readFileSync(join(root, 'vite.config.ts'), 'utf8')).toBe(`const config = buildConfig();
+      expect(await readFile(join(root, 'vite.config.ts'), 'utf8'))
+        .toBe(`const config = buildConfig();
 
 export default config;
 `);
@@ -3796,14 +3811,14 @@ export default config;
         'Manual Vite config step',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('does not patch nested plugin arrays when the top-level Vite config object is dynamic', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -3817,7 +3832,7 @@ export default config;
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'vite.config.ts'),
         `const config = {
   build: {
@@ -3835,7 +3850,7 @@ export default config;
 
       await runInitCommand(root);
 
-      expect(readFileSync(join(root, 'vite.config.ts'), 'utf8')).toBe(`const config = {
+      expect(await readFile(join(root, 'vite.config.ts'), 'utf8')).toBe(`const config = {
   build: {
     rollupOptions: {
       plugins: [legacy()],
@@ -3850,27 +3865,27 @@ export default config;
         'Manual Vite config step',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('does not run existing-project setup for targeted init flags', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      mkdirSync(join(root, 'src'));
-      writeFileSync(
+      await mkdir(join(root, 'src'));
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'targeted-app' }, null, 2) + '\n',
       );
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.scripts).toBeUndefined();
       expect(pkg.devDependencies).toBeUndefined();
-      expect(existsSync(join(root, 'vite.config.ts'))).toBe(false);
+      expect(await pathExists(join(root, 'vite.config.ts'))).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -3898,22 +3913,22 @@ export default config;
     });
 
     it('creates minimal AGENTS.md for a new project without prompting or agent detection', async () => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
         await runInitCommand(root, { tsconfig: true, github: false });
 
-        const instructions = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+        const instructions = await readFile(join(root, 'AGENTS.md'), 'utf8');
         expect(instructions).toContain('## Void');
         expect(instructions).toContain('node_modules/void/docs/');
         expect(instructions.match(/^- /gm)).toHaveLength(2);
-        expect(existsSync(join(root, 'CLAUDE.md'))).toBe(false);
+        expect(await pathExists(join(root, 'CLAUDE.md'))).toBe(false);
         expect(mockSelect).not.toHaveBeenCalled();
         expect(mockConfirm).not.toHaveBeenCalled();
 
         await runInitCommand(root, { tsconfig: true, github: false });
-        expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toBe(instructions);
+        expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(instructions);
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     });
 
@@ -3921,27 +3936,27 @@ export default config;
       'writes AGENTS.md and preserves CLAUDE.md when Claude is detected (existing AGENTS.md: %s)',
       async (hasAgentsFile) => {
         // Resolve macOS's /var alias so relative skill symlinks use the fixture's real path.
-        const root = realpathSync(mkdtempSync(join(tmpdir(), 'void-init-')));
+        const root = await realpath(await mkdtemp(join(tmpdir(), 'void-init-')));
         try {
           const claudeInstructions = '# Claude instructions\n\nKeep these instructions.\n';
           const projectInstructions = '# Project instructions\n\nKeep this guidance.\n';
-          writeFileSync(join(root, 'CLAUDE.md'), claudeInstructions);
-          mkdirSync(join(root, '.claude'));
-          mkdirSync(join(root, 'src'));
+          await writeFile(join(root, 'CLAUDE.md'), claudeInstructions);
+          await mkdir(join(root, '.claude'));
+          await mkdir(join(root, 'src'));
           if (hasAgentsFile) {
-            writeFileSync(join(root, 'AGENTS.md'), projectInstructions);
+            await writeFile(join(root, 'AGENTS.md'), projectInstructions);
           }
           mockConfirm.mockResolvedValueOnce(true);
 
           await runInitCommand(root, { tsconfig: true, github: false });
 
-          const instructions = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+          const instructions = await readFile(join(root, 'AGENTS.md'), 'utf8');
           expect(instructions).toContain('## Void');
           if (hasAgentsFile) {
             expect(instructions.startsWith(projectInstructions)).toBe(true);
           }
-          expect(readFileSync(join(root, 'CLAUDE.md'), 'utf8')).toBe(claudeInstructions);
-          expect(existsSync(join(root, '.claude/skills/void/SKILL.md'))).toBe(true);
+          expect(await readFile(join(root, 'CLAUDE.md'), 'utf8')).toBe(claudeInstructions);
+          expect(await pathExists(join(root, '.claude/skills/void/SKILL.md'))).toBe(true);
           expect(mockSelect).not.toHaveBeenCalled();
           expect(mockConfirm).toHaveBeenCalledExactlyOnceWith({
             message: hasAgentsFile
@@ -3950,7 +3965,7 @@ export default config;
             initialValue: true,
           });
         } finally {
-          rmSync(root, { recursive: true, force: true });
+          await rm(root, { recursive: true, force: true });
         }
       },
     );
@@ -3958,15 +3973,15 @@ export default config;
     it.each(['prerelease', 'current'])(
       'updates %s agent instructions only after approval',
       async (versionKind) => {
-        const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+        const root = await mkdtemp(join(tmpdir(), 'void-init-'));
         try {
           const currentVersion = JSON.parse(
-            readFileSync(join(process.cwd(), 'packages/void/package.json'), 'utf8'),
+            await readFile(join(process.cwd(), 'packages/void/package.json'), 'utf8'),
           ).version;
           const before = '# Project guidance\n\nKeep this user-authored introduction.\n\n';
           const after = '\n\nKeep this user-authored footer.\n';
           const oldVersion = versionKind === 'current' ? currentVersion : '1.2.3-beta.2+build.7';
-          writeFileSync(
+          await writeFile(
             join(root, 'AGENTS.md'),
             `${before}<!--injected-by-void-v${oldVersion}-->\nStale managed instructions.\n<!--/injected-by-void-->${after}`,
           );
@@ -3974,7 +3989,7 @@ export default config;
 
           await runInitCommand(root, { tsconfig: true, github: false });
 
-          const updated = readFileSync(join(root, 'AGENTS.md'), 'utf8');
+          const updated = await readFile(join(root, 'AGENTS.md'), 'utf8');
           expect(updated.startsWith(before)).toBe(true);
           expect(updated.endsWith(after)).toBe(true);
           expect(updated).toContain(`<!--injected-by-void-v${currentVersion}-->`);
@@ -3988,10 +4003,10 @@ export default config;
             initialValue: true,
           });
           await runInitCommand(root, { tsconfig: true, github: false });
-          expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toBe(updated);
+          expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(updated);
           expect(mockConfirm).toHaveBeenCalledTimes(1);
         } finally {
-          rmSync(root, { recursive: true, force: true });
+          await rm(root, { recursive: true, force: true });
         }
       },
     );
@@ -3999,72 +4014,72 @@ export default config;
     it.each([false, true])(
       'preserves existing project instructions when declined (AGENTS.md: %s)',
       async (hasInstructions) => {
-        const root = mkdtempSync(join(tmpdir(), 'void-init-agents-decline-'));
+        const root = await mkdtemp(join(tmpdir(), 'void-init-agents-decline-'));
         const original = '# My project\n\nKeep this unchanged.\n';
         try {
-          mkdirSync(join(root, 'src'));
+          await mkdir(join(root, 'src'));
           if (hasInstructions) {
-            writeFileSync(join(root, 'AGENTS.md'), original);
+            await writeFile(join(root, 'AGENTS.md'), original);
           }
           mockConfirm.mockResolvedValueOnce(false);
           await runInitCommand(root, { tsconfig: true, github: false });
           expect(mockConfirm).toHaveBeenCalledTimes(1);
           if (hasInstructions) {
-            expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toBe(original);
+            expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(original);
           } else {
-            expect(existsSync(join(root, 'AGENTS.md'))).toBe(false);
+            expect(await pathExists(join(root, 'AGENTS.md'))).toBe(false);
           }
         } finally {
-          rmSync(root, { recursive: true, force: true });
+          await rm(root, { recursive: true, force: true });
         }
       },
     );
 
     it.each(['CI', 'non-TTY'])('does not change existing AGENTS.md in %s', async (mode) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-agents-headless-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-agents-headless-'));
       const original = '# Keep my instructions\n';
       try {
-        writeFileSync(join(root, 'AGENTS.md'), original);
+        await writeFile(join(root, 'AGENTS.md'), original);
         if (mode === 'CI') {
           process.env.CI = 'true';
         } else {
           Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => false });
         }
         await runInitCommand(root, { tsconfig: true, github: false });
-        expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toBe(original);
+        expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(original);
         expect(mockConfirm).not.toHaveBeenCalled();
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     });
 
     it('cancels before appending instructions', async () => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-agents-cancel-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-agents-cancel-'));
       const original = '# Keep my instructions\n';
       const exit = vi.spyOn(process, 'exit').mockImplementation(() => {
         throw new Error('Cancelled');
       });
       try {
-        writeFileSync(join(root, 'AGENTS.md'), original);
+        await writeFile(join(root, 'AGENTS.md'), original);
         mockConfirm.mockResolvedValueOnce(Symbol.for('cancel'));
         await expect(runInitCommand(root, { tsconfig: true, github: false })).rejects.toThrow(
           'Cancelled',
         );
         expect(exit).toHaveBeenCalledWith(0);
-        expect(readFileSync(join(root, 'AGENTS.md'), 'utf8')).toBe(original);
+        expect(await readFile(join(root, 'AGENTS.md'), 'utf8')).toBe(original);
       } finally {
         exit.mockRestore();
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     });
   });
 
   it('creates .gitignore with Void defaults during targeted setup', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const gitignore = readFileSync(join(root, '.gitignore'), 'utf8');
+      const gitignore = await readFile(join(root, '.gitignore'), 'utf8');
       expect(gitignore).toContain('node_modules');
       expect(gitignore).toContain('.void');
       expect(gitignore).toContain('.wrangler');
@@ -4072,32 +4087,32 @@ export default config;
       expect(gitignore.split('\n')).toContain('.env.*');
       expect(gitignore.split('\n')).not.toContain('!.env.example');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('appends missing Void defaults to an existing .gitignore', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(root, '.gitignore'), 'node_modules\ncustom-cache\n');
+      await writeFile(join(root, '.gitignore'), 'node_modules\ncustom-cache\n');
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const gitignore = readFileSync(join(root, '.gitignore'), 'utf8');
+      const gitignore = await readFile(join(root, '.gitignore'), 'utf8');
       expect(gitignore).toContain('custom-cache');
       expect(gitignore).toContain('.void');
       expect(gitignore).toContain('.wrangler');
       expect(gitignore).toContain('.env');
       expect(gitignore.match(/^node_modules$/gm)).toHaveLength(1);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('parses tsconfig.json with JSONC comments', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'tsconfig.json'),
         `{
   // This is a comment
@@ -4112,21 +4127,21 @@ export default config;
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.extends).toBeDefined();
       expect(tsconfig.compilerOptions.types).toContain('void/env');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('merges Void type files and path aliases into root-level tsconfig fields', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      mkdirSync(join(root, 'routes'), { recursive: true });
-      mkdirSync(join(root, 'src'), { recursive: true });
-      writeFileSync(join(root, 'src', 'main.ts'), 'export {};\n');
-      writeFileSync(
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await mkdir(join(root, 'src'), { recursive: true });
+      await writeFile(join(root, 'src', 'main.ts'), 'export {};\n');
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify(
           {
@@ -4146,7 +4161,7 @@ export default config;
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.extends).toEqual(['./tsconfig.base.json', './.void/tsconfig.json']);
       expect(tsconfig.files).toEqual(['./src/main.ts', './.void/routes.d.ts']);
       expect(tsconfig.compilerOptions.paths).toEqual({
@@ -4155,16 +4170,16 @@ export default config;
       });
       expect(tsconfig.compilerOptions.types).toContain('void/env');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('preserves directly extended tsconfig files and paths when adding Void config', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      mkdirSync(join(root, 'routes'), { recursive: true });
-      writeFileSync(join(root, 'base.d.ts'), 'declare const baseValue: string;\n');
-      writeFileSync(
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await writeFile(join(root, 'base.d.ts'), 'declare const baseValue: string;\n');
+      await writeFile(
         join(root, 'tsconfig.base.json'),
         JSON.stringify(
           {
@@ -4179,7 +4194,7 @@ export default config;
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify(
           {
@@ -4193,7 +4208,7 @@ export default config;
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.extends).toEqual(['./tsconfig.base.json', './.void/tsconfig.json']);
       expect(tsconfig.files).toEqual(['./base.d.ts', './.void/routes.d.ts']);
       expect(tsconfig.compilerOptions.paths).toEqual({
@@ -4201,16 +4216,16 @@ export default config;
         'void/routes': ['./.void/routes.d.ts'],
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('writes Void path aliases relative to an inherited baseUrl', async () => {
-    const workspaceRoot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       const root = join(workspaceRoot, 'packages', 'app');
-      mkdirSync(join(root, 'routes'), { recursive: true });
-      writeFileSync(
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await writeFile(
         join(workspaceRoot, 'tsconfig.base.json'),
         JSON.stringify(
           {
@@ -4225,7 +4240,7 @@ export default config;
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify(
           {
@@ -4239,23 +4254,23 @@ export default config;
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.extends).toEqual(['../../tsconfig.base.json', './.void/tsconfig.json']);
       expect(tsconfig.compilerOptions.paths).toEqual({
         '@shared/*': ['./shared/*'],
         'void/routes': ['./packages/app/.void/routes.d.ts'],
       });
     } finally {
-      rmSync(workspaceRoot, { recursive: true, force: true });
+      await rm(workspaceRoot, { recursive: true, force: true });
     }
   });
 
   it('merges Void type files and paths into explicit empty tsconfig override fields', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      mkdirSync(join(root, 'routes'), { recursive: true });
-      writeFileSync(join(root, 'base.d.ts'), 'declare const baseValue: string;\n');
-      writeFileSync(
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await writeFile(join(root, 'base.d.ts'), 'declare const baseValue: string;\n');
+      await writeFile(
         join(root, 'tsconfig.base.json'),
         JSON.stringify(
           {
@@ -4270,7 +4285,7 @@ export default config;
           2,
         ) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'tsconfig.json'),
         JSON.stringify(
           {
@@ -4288,21 +4303,21 @@ export default config;
 
       await runInitCommand(root, { tsconfig: true, github: false });
 
-      const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
+      const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
       expect(tsconfig.extends).toEqual(['./tsconfig.base.json', './.void/tsconfig.json']);
       expect(tsconfig.files).toEqual(['./.void/routes.d.ts']);
       expect(tsconfig.compilerOptions.paths).toEqual({
         'void/routes': ['./.void/routes.d.ts'],
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('uses the preinstalled adapter to scaffold an empty project', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -4319,14 +4334,14 @@ export default config;
           2,
         ) + '\n',
       );
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
 
       mockSelect.mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.scripts.dev).toBe('vp dev');
       expect(pkg.devDependencies['vite-plus']).toBe(
         SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES['vite-plus'],
@@ -4335,9 +4350,9 @@ export default config;
       expect(pkg.devDependencies.void).toBe('^0.2.3');
       expect(pkg.devDependencies['@void/react']).toBe('^0.2.3');
       expect(pkg.devDependencies['oxc-transform-react']).toBe('>=0.152.0 <0.157.0');
-      expectPnpmAllowBuilds(root);
+      await expectPnpmAllowBuilds(root);
 
-      const reactViteConfig = readFileSync(join(root, 'vite.config.ts'), 'utf8');
+      const reactViteConfig = await readFile(join(root, 'vite.config.ts'), 'utf8');
       expect(reactViteConfig).toContain('from "@void/react/plugin"');
       expect(reactViteConfig).toContain('voidReact({ react: { compiler: true } })');
 
@@ -4355,14 +4370,14 @@ export default config;
         }),
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('preserves other void.json fields when switching from pg to sqlite', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify(
           {
@@ -4392,13 +4407,13 @@ export default config;
         },
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
   it('keeps database.casing when switching from pg to sqlite', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }, null, 2) + '\n',
       );
@@ -4417,14 +4432,14 @@ export default config;
         },
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('keeps a pg database object with casing when choosing pg', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }, null, 2) + '\n',
       );
@@ -4439,14 +4454,14 @@ export default config;
       expect(JSON.stringify(summaryMessages('✓'))).not.toContain('database:');
       expect(readConfig(root).database).toEqual({ dialect: 'pg', casing: 'snake_case' });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('removes the pg config when choosing no database yet', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }, null, 2) + '\n');
+      await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }, null, 2) + '\n');
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false);
 
@@ -4458,14 +4473,14 @@ export default config;
         },
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('removes a casing-only database config when choosing no database yet', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database: { casing: 'snake_case' } }, null, 2) + '\n',
       );
@@ -4480,12 +4495,12 @@ export default config;
         },
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('can log in and create a project during init', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       mockSelect
         .mockResolvedValueOnce('react')
@@ -4509,7 +4524,7 @@ export default config;
       expect(mockSaveToken).toHaveBeenCalledWith('token_123', 'https://api.void.cloud');
       expect(mockListProjects).toHaveBeenCalledOnce();
       expect(mockCreateProject).toHaveBeenCalledWith('my-live-app');
-      expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
         applicationDomain: 'void.app',
         platform: 'void',
         platformUrl: 'https://api.void.cloud',
@@ -4518,12 +4533,12 @@ export default config;
         slug: 'my-live-app',
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('installs starter dependencies before optional project creation', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       mockSelect
         .mockResolvedValueOnce('react')
@@ -4546,12 +4561,12 @@ export default config;
       );
       expect(drizzleCalls.length).toBeGreaterThan(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('finishes init without linking when the keychain is locked', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       const { KeychainUnavailableError } = await import('../../src/cli/keyring.ts');
       mockGetToken.mockImplementation(() => {
@@ -4569,17 +4584,17 @@ export default config;
 
       expect(mockConfirm).toHaveBeenCalledTimes(1);
       expect(mockListProjects).not.toHaveBeenCalled();
-      expect(existsSync(join(root, 'void.config.ts'))).toBe(true);
+      expect(await pathExists(join(root, 'void.config.ts'))).toBe(true);
       expect(
-        JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8')),
+        JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8')),
       ).not.toHaveProperty('projectId');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('can link an existing project during init without re-authenticating', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       mockGetToken.mockReturnValue('existing_token');
       mockListProjects.mockResolvedValueOnce([
@@ -4614,7 +4629,7 @@ export default config;
       expect(mockRunLogin).not.toHaveBeenCalled();
       expect(mockSaveToken).not.toHaveBeenCalled();
       expect(mockCreateProject).not.toHaveBeenCalled();
-      expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
         applicationDomain: 'void.app',
         platform: 'void',
         platformUrl: 'https://api.void.cloud',
@@ -4623,14 +4638,14 @@ export default config;
         slug: 'existing-app',
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('defaults deployment setup to Cloudflare, opens login, and offers its GitHub workflow', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingAstroProject(root);
+      await writeExistingAstroProject(root);
       selectCloudflareDuringInit();
       mockSpawnSync.mockImplementation((_command, args) =>
         cloudflareOperationType(args) === 'auth.whoami'
@@ -4653,10 +4668,10 @@ export default config;
         ([options]) => options.message === 'Where should this project deploy?',
       )?.[0];
       expect(platformPrompt).toMatchObject({ initialValue: 'cloudflare' });
-      expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
         platform: 'cloudflare',
       });
-      expect(JSON.parse(readFileSync(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
         compatibility_date: LATEST_KNOWN_COMPAT_DATE,
         compatibility_flags: ['nodejs_als'],
       });
@@ -4681,16 +4696,16 @@ export default config;
       );
       expect(mockGetToken).not.toHaveBeenCalled();
       expect(mockListProjects).not.toHaveBeenCalled();
-      expect(readFileSync(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8')).toContain(
-        'void deploy --platform cloudflare',
-      );
+      expect(
+        await readFile(join(root, '.github', 'workflows', 'void-deploy.yml'), 'utf8'),
+      ).toContain('void deploy --platform cloudflare');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('sets the pnpm version in the workflow after the install that follows it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     const workflowPath = join(root, '.github', 'workflows', 'void-deploy.yml');
     let workflowAtInstall: string | undefined;
     try {
@@ -4731,24 +4746,24 @@ export default config;
 
       expect(installCalls()[0][0]).toBe('vp');
       expect(workflowAtInstall).toContain("PNPM_FALLBACK: 'latest'");
-      expect(readFileSync(workflowPath, 'utf8')).toBe(
+      expect(await readFile(workflowPath, 'utf8')).toBe(
         workflowAtInstall?.replace("PNPM_FALLBACK: 'latest'", "PNPM_FALLBACK: '10'"),
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('keeps the pnpm version of a workflow that existed before the install', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     const workflowPath = join(root, '.github', 'workflows', 'void-deploy.yml');
     const existing =
       '      - uses: pnpm/action-setup@v6\n        with:\n          version: latest\n';
     try {
-      writeExistingAstroProject(root);
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-      mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
-      writeFileSync(workflowPath, existing);
+      await writeExistingAstroProject(root);
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await mkdir(join(root, '.github', 'workflows'), { recursive: true });
+      await writeFile(workflowPath, existing);
       selectCloudflareDuringInit();
       mockConfirm.mockImplementation((options: { message?: string }) =>
         options.message === 'Create .github/workflows/void-deploy.yml to deploy on pushes to main?'
@@ -4772,17 +4787,17 @@ export default config;
       await runInitCommand(root);
 
       expect(installCalls()[0][0]).toBe('pnpm');
-      expect(readFileSync(workflowPath, 'utf8')).toBe(existing);
+      expect(await readFile(workflowPath, 'utf8')).toBe(existing);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('stores the only authenticated Cloudflare account and preserves Wrangler JSONC', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingAstroProject(root);
-      writeFileSync(
+      await writeExistingAstroProject(root);
+      await writeFile(
         join(root, 'wrangler.jsonc'),
         '{\n  // Keep this comment.\n  "name": "existing-worker",\n  "vars": { "EXAMPLE": "yes" }\n}\n',
       );
@@ -4795,8 +4810,8 @@ export default config;
 
       await runInitCommand(root);
 
-      const wrangler = readFileSync(join(root, '.void-wrangler.jsonc'), 'utf8');
-      expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
+      const wrangler = await readFile(join(root, '.void-wrangler.jsonc'), 'utf8');
+      expect(await pathExists(join(root, 'wrangler.jsonc'))).toBe(false);
       expect(readConfig(root).cloudflare?.name).toBe('existing-worker');
       expect(wrangler).toContain('// Keep this comment.');
       expect(wrangler).toContain('"name": "existing-worker"');
@@ -4812,14 +4827,14 @@ export default config;
         expect.objectContaining({ message: 'Choose a Cloudflare account:' }),
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('opens Cloudflare browser login, rereads accounts, and stores the selected account', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingAstroProject(root);
+      await writeExistingAstroProject(root);
       selectCloudflareDuringInit('account-2');
       let whoamiCalls = 0;
       mockSpawnSync.mockImplementation((_command, args) => {
@@ -4851,19 +4866,19 @@ export default config;
         { value: 'account-1', label: 'First account', hint: 'account-1' },
         { value: 'account-2', label: 'Second account', hint: 'account-2' },
       ]);
-      expect(readFileSync(join(root, '.void-wrangler.jsonc'), 'utf8')).toContain(
+      expect(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8')).toContain(
         '"account_id": "account-2"',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('keeps an existing valid Cloudflare account without asking again', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingAstroProject(root);
-      writeFileSync(
+      await writeExistingAstroProject(root);
+      await writeFile(
         join(root, 'wrangler.jsonc'),
         JSON.stringify(
           { compatibility_date: '2026-01-02', account_id: 'account-2', name: 'my-worker' },
@@ -4886,21 +4901,21 @@ export default config;
       expect(mockSelect).not.toHaveBeenCalledWith(
         expect.objectContaining({ message: 'Choose a Cloudflare account:' }),
       );
-      expect(JSON.parse(readFileSync(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
         compatibility_date: '2026-01-02',
         account_id: 'account-2',
         name: 'my-worker',
         compatibility_flags: ['nodejs_als'],
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('continues without an account when Cloudflare sign-in fails', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingAstroProject(root);
+      await writeExistingAstroProject(root);
       selectCloudflareDuringInit();
       mockSpawnSync.mockImplementation((_command, args) =>
         cloudflareOperationType(args) === 'auth.login'
@@ -4912,7 +4927,7 @@ export default config;
 
       await runInitCommand(root);
 
-      expect(JSON.parse(readFileSync(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void-wrangler.jsonc'), 'utf8'))).toEqual({
         compatibility_date: LATEST_KNOWN_COMPAT_DATE,
         compatibility_flags: ['nodejs_als'],
       });
@@ -4925,14 +4940,14 @@ export default config;
         'Cloudflare browser sign-in did not complete. Run `void cloudflare login` to try again.',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('persists skipped deployment setup without prompting for Void setup', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           { name: 'existing-astro-app', private: true, dependencies: { astro: '^5.0.0' } },
@@ -4944,26 +4959,26 @@ export default config;
 
       await runInitCommand(root);
 
-      expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+      expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
         platform: 'none',
       });
       expect(mockGetToken).not.toHaveBeenCalled();
       expect(mockListProjects).not.toHaveBeenCalled();
-      expect(existsSync(join(root, '.github', 'workflows', 'void-deploy.yml'))).toBe(false);
+      expect(await pathExists(join(root, '.github', 'workflows', 'void-deploy.yml'))).toBe(false);
       expect(
         mockSpawnSync.mock.calls.some(([, args]) =>
           ['auth.whoami', 'auth.login'].includes(cloudflareOperationType(args) ?? ''),
         ),
       ).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('defaults the database prompt to D1 when no database is configured', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -5008,29 +5023,29 @@ export default config;
         },
       ]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('skips install after demo scaffold when node_modules/void is already populated (workspace subpackage)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       // Without a lockfile init falls back to npm, which rejects `workspace:` specs.
-      writeExistingViteApp(root, { void: 'workspace:../packages/void' });
+      await writeExistingViteApp(root, { void: 'workspace:../packages/void' });
       writeInstalledVoid(root);
 
       await runInitWithDemo(root);
 
       expect(installCalls()).toHaveLength(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('reports the migration after scaffolding a demo with --no-install and existing dependencies', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingViteApp(root, { void: '^0.0.1' });
+      await writeExistingViteApp(root, { void: '^0.0.1' });
       writeInstalledVoid(root);
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
@@ -5043,59 +5058,59 @@ export default config;
         'Follow the next steps to finish setup.',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('skips install after demo scaffold when void is hoisted at the workspace root (ancestor node_modules)', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       writeInstalledVoid(wsroot);
       const subpkgRoot = join(wsroot, 'subpkg');
-      writeExistingViteApp(subpkgRoot, { void: 'workspace:../packages/void' });
+      await writeExistingViteApp(subpkgRoot, { void: 'workspace:../packages/void' });
 
       await runInitWithDemo(subpkgRoot);
 
       expect(installCalls()).toHaveLength(0);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it('runs install after demo scaffold when void resolves from an ancestor but the child package.json was mutated', async () => {
     // The parent is not a workspace root, so the child's own lockfile must
     // pick up the `void` dependency that init adds.
-    const parentRoot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const parentRoot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       writeInstalledVoid(parentRoot);
       const childRoot = join(parentRoot, 'subpkg');
-      writeExistingViteApp(childRoot);
-      writeFileSync(join(childRoot, 'package-lock.json'), '{}\n');
+      await writeExistingViteApp(childRoot);
+      await writeFile(join(childRoot, 'package-lock.json'), '{}\n');
 
       await runInitWithDemo(childRoot);
 
-      expectVoidDeclared(childRoot);
+      await expectVoidDeclared(childRoot);
       expect(installCalls().length).toBeGreaterThan(0);
       expect(workspaceNotes()).toHaveLength(0);
     } finally {
-      rmSync(parentRoot, { recursive: true, force: true });
+      await rm(parentRoot, { recursive: true, force: true });
     }
   });
 
   it('skips install and starter migration in a fresh workspace subpackage', async () => {
     // Before the first workspace install, a leaf install rejects `workspace:`
     // specs and drizzle-kit cannot resolve `void/schema-d1`.
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
       const subpkgRoot = join(wsroot, 'packages', 'app');
-      writeExistingViteApp(subpkgRoot, { void: 'workspace:*' });
+      await writeExistingViteApp(subpkgRoot, { void: 'workspace:*' });
 
       await runInitWithDemo(subpkgRoot);
 
       expect(installCalls()).toHaveLength(0);
       expect(drizzleGenerateCalls()).toHaveLength(0);
-      expectVoidDeclared(subpkgRoot);
+      await expectVoidDeclared(subpkgRoot);
       const notes = workspaceNotes();
       expect(notes.length).toBeGreaterThan(0);
       const body = String(
@@ -5104,7 +5119,7 @@ export default config;
       expect(body).toMatch(/Scaffolded the starter demo/);
       expect(body).toMatch(/void db generate/);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
@@ -5122,21 +5137,21 @@ export default config;
   ] as const)(
     'defers install and starter migration only for members ($marker `$pattern`, $subPath)',
     async ({ marker, pattern, subPath, member }) => {
-      const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
         if (marker === 'pnpm') {
-          writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), `packages:\n  - '${pattern}'\n`);
+          await writeFile(join(wsroot, 'pnpm-workspace.yaml'), `packages:\n  - '${pattern}'\n`);
         } else {
-          writeFileSync(
+          await writeFile(
             join(wsroot, 'package.json'),
             JSON.stringify({ name: 'ws-root', private: true, workspaces: [pattern] }, null, 2) +
               '\n',
           );
         }
         const appRoot = join(wsroot, ...subPath.split('/'));
-        writeExistingViteApp(appRoot, { void: member ? 'workspace:*' : '^0.0.1' });
+        await writeExistingViteApp(appRoot, { void: member ? 'workspace:*' : '^0.0.1' });
         if (!member) {
-          writeFileSync(join(appRoot, 'package-lock.json'), '{}\n');
+          await writeFile(join(appRoot, 'package-lock.json'), '{}\n');
         }
 
         await runInitWithDemo(appRoot);
@@ -5145,23 +5160,23 @@ export default config;
         expect(drizzleGenerateCalls().length > 0).toBe(!member);
         expect(workspaceNotes().length > 0).toBe(member);
       } finally {
-        rmSync(wsroot, { recursive: true, force: true });
+        await rm(wsroot, { recursive: true, force: true });
       }
     },
   );
 
   it('emits a lockfile-sync note when init adds void to a workspace subpackage with void hoisted', async () => {
     // The workspace lockfile must pick up the new `void` entry before the next frozen install.
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
       writeInstalledVoid(wsroot);
       const subpkgRoot = join(wsroot, 'packages', 'my-app');
-      writeExistingViteApp(subpkgRoot);
+      await writeExistingViteApp(subpkgRoot);
 
       await runInitWithDemo(subpkgRoot);
 
-      expectVoidDeclared(subpkgRoot);
+      await expectVoidDeclared(subpkgRoot);
       expect(installCalls()).toHaveLength(0);
       expect(drizzleGenerateCalls()).toHaveLength(0);
       const notes = workspaceNotes();
@@ -5170,15 +5185,15 @@ export default config;
       expect(body).toMatch(/lockfile/);
       expect(body).toMatch(/void db generate/);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it('runs install after demo scaffold when node_modules/void is missing (fresh clone)', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingViteApp(root, { void: '^0.0.1' });
-      writeFileSync(join(root, 'package-lock.json'), '{}\n');
+      await writeExistingViteApp(root, { void: '^0.0.1' });
+      await writeFile(join(root, 'package-lock.json'), '{}\n');
 
       await runInitWithDemo(root);
 
@@ -5186,7 +5201,7 @@ export default config;
       expect(installs.length).toBeGreaterThan(0);
       expect(installs[0][0]).toBe('npm');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -5196,25 +5211,25 @@ export default config;
   ] as const)(
     'scaffolds the demo for the chosen %s database',
     async (dialect, configValue, schemaModule) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
-        writeExistingViteApp(root, { void: '^0.0.1' });
+        await writeExistingViteApp(root, { void: '^0.0.1' });
         mockSelect.mockResolvedValueOnce(dialect);
         mockConfirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
 
         await runInitCommand(root);
 
         expect(readConfig(root).database).toBe(configValue);
-        const schema = readFileSync(join(root, 'db', 'schema.ts'), 'utf8');
+        const schema = await readFile(join(root, 'db', 'schema.ts'), 'utf8');
         expect(schema).toContain(`from "${schemaModule}"`);
         expect(schema).not.toContain('void/schema-d1');
         expect(drizzleGenerateCalls()).toHaveLength(1);
         const drizzleConfig = JSON.parse(
-          readFileSync(join(root, '.void', 'drizzle.config.json'), 'utf8'),
+          await readFile(join(root, '.void', 'drizzle.config.json'), 'utf8'),
         );
         expect(drizzleConfig.dialect).toBe(dialect);
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
@@ -5223,53 +5238,57 @@ export default config;
     ['db/schema.ts', 'Project already has a database schema, skipping demo'],
     ['src/demo.ts', 'Project already has src/demo.ts, skipping demo'],
   ])('keeps an existing %s and skips the whole demo', async (existingFile, message) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingViteApp(root, { void: '^0.0.1' });
+      await writeExistingViteApp(root, { void: '^0.0.1' });
       const authored = 'export const authored = "keep me";\n';
-      mkdirSync(join(root, existingFile, '..'), { recursive: true });
-      writeFileSync(join(root, existingFile), authored);
+      await mkdir(join(root, existingFile, '..'), { recursive: true });
+      await writeFile(join(root, existingFile), authored);
       mockConfirm.mockImplementation((options: { message?: string }) =>
         String(options.message).startsWith('Scaffold demo code?'),
       );
 
       await runInitCommand(root);
 
-      expect(readFileSync(join(root, existingFile), 'utf8')).toBe(authored);
+      expect(await readFile(join(root, existingFile), 'utf8')).toBe(authored);
       expect(mockLogInfo).toHaveBeenCalledWith(message);
       const prompts = mockConfirm.mock.calls.map(([options]) => String(options?.message));
       expect(prompts.some((prompt) => prompt.startsWith('Scaffold demo code?'))).toBe(false);
-      for (const demoFile of ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts']) {
-        if (demoFile !== existingFile) {
-          expect(existsSync(join(root, demoFile))).toBe(false);
-        }
-      }
+      await Promise.all(
+        ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts'].map(async (demoFile) => {
+          if (demoFile !== existingFile) {
+            expect(await pathExists(join(root, demoFile))).toBe(false);
+          }
+        }),
+      );
       expect(drizzleGenerateCalls()).toHaveLength(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('scaffolds every demo file in a project without a schema', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingViteApp(root, { void: '^0.0.1' });
+      await writeExistingViteApp(root, { void: '^0.0.1' });
 
       await runInitWithDemo(root);
 
-      for (const demoFile of ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts']) {
-        expect(existsSync(join(root, demoFile))).toBe(true);
-      }
+      await Promise.all(
+        ['db/schema.ts', 'routes/api/posts.ts', 'src/demo.ts'].map(async (demoFile) => {
+          expect(await pathExists(join(root, demoFile))).toBe(true);
+        }),
+      );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('runs starter migration with injected PnP NODE_OPTIONS in a Yarn Berry PnP project', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingViteApp(root, { void: '^0.0.1', packageManager: 'yarn@4.5.3' });
-      writeFileSync(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
+      await writeExistingViteApp(root, { void: '^0.0.1', packageManager: 'yarn@4.5.3' });
+      await writeFile(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
 
       const savedNodeOptions = process.env.NODE_OPTIONS;
       delete process.env.NODE_OPTIONS;
@@ -5290,11 +5309,11 @@ export default config;
         }
       }
 
-      expect(existsSync(join(root, 'db', 'schema.ts'))).toBe(true);
+      expect(await pathExists(join(root, 'db', 'schema.ts'))).toBe(true);
       const installs = installCalls();
       expect(installs.length).toBeGreaterThan(0);
       expect(installs[0][0]).toBe('yarn');
-      expect(existsSync(join(root, '.pnp.cjs'))).toBe(true);
+      expect(await pathExists(join(root, '.pnp.cjs'))).toBe(true);
 
       const drizzleCalls = drizzleGenerateCalls();
       expect(drizzleCalls.length).toBeGreaterThan(0);
@@ -5305,19 +5324,19 @@ export default config;
       expect(spawnOptions.env!.NODE_OPTIONS).toContain(
         JSON.stringify(toSlash(join(root, '.pnp.cjs'))),
       );
-      expect(existsSync(join(root, 'db', 'migrations', '0000_generated.sql'))).toBe(true);
+      expect(await pathExists(join(root, 'db', 'migrations', '0000_generated.sql'))).toBe(true);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('runs starter migration in a Yarn 4 project with `.yarnrc.yml` but `nodeLinker: node-modules`', async () => {
     // `.yarnrc.yml` is not a PnP marker; only `.pnp.cjs` and `.pnp.loader.mjs` are.
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeExistingViteApp(root, { void: '^0.0.1', packageManager: 'yarn@4.5.3' });
-      writeFileSync(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
-      writeFileSync(join(root, '.yarnrc.yml'), 'nodeLinker: node-modules\n');
+      await writeExistingViteApp(root, { void: '^0.0.1', packageManager: 'yarn@4.5.3' });
+      await writeFile(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
+      await writeFile(join(root, '.yarnrc.yml'), 'nodeLinker: node-modules\n');
       mockSpawnSuccess((cwd) => writeInstalledVoid(cwd));
 
       await runInitWithDemo(root);
@@ -5325,71 +5344,73 @@ export default config;
       const installs = installCalls();
       expect(installs.length).toBeGreaterThan(0);
       expect(installs[0][0]).toBe('yarn');
-      expect(existsSync(join(root, '.pnp.cjs'))).toBe(false);
+      expect(await pathExists(join(root, '.pnp.cjs'))).toBe(false);
       expect(drizzleGenerateCalls().length).toBeGreaterThan(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it.each([false, true])(
     'keeps the workspace Vite+ toolchain for a new member (catalog: %s)',
     async (catalog) => {
-      const wsroot = mkdtempSync(join(tmpdir(), 'void-init-vp-workspace-'));
+      const wsroot = await mkdtemp(join(tmpdir(), 'void-init-vp-workspace-'));
       try {
         const pair = {
           'vite-plus': catalog ? 'catalog:tools' : '1.6.0',
           vite: catalog ? 'catalog:' : 'npm:@voidzero-dev/vite-plus-core@1.6.0',
         };
-        writeFileSync(
+        await writeFile(
           join(wsroot, 'package.json'),
           JSON.stringify({ private: true, devDependencies: pair }),
         );
-        writeFileSync(
+        await writeFile(
           join(wsroot, 'pnpm-workspace.yaml'),
           'packages: [packages/*]\ncatalog: { vite: "npm:@voidzero-dev/vite-plus-core@1.6.0" }\n' +
             'catalogs: { tools: { vite-plus: "1.6.0" } }\noverrides: { "vite@*": "npm:@voidzero-dev/vite-plus-core@1.6.0" }\n',
         );
         const member = join(wsroot, 'packages/app');
-        mkdirSync(member, { recursive: true });
+        await mkdir(member, { recursive: true });
         mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
         mockConfirm.mockResolvedValueOnce(false);
         await runInitCommand(member);
-        expect(existsSync(join(member, 'pages/index.tsx'))).toBe(true);
+        expect(await pathExists(join(member, 'pages/index.tsx'))).toBe(true);
         expect(
-          JSON.parse(readFileSync(join(member, 'package.json'), 'utf8')).devDependencies,
+          JSON.parse(await readFile(join(member, 'package.json'), 'utf8')).devDependencies,
         ).toMatchObject(pair);
-        expect(readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8')).toContain(
+        expect(await readFile(join(wsroot, 'pnpm-workspace.yaml'), 'utf8')).toContain(
           '"vite@*": "npm:@voidzero-dev/vite-plus-core@1.6.0"',
         );
         expect(
-          JSON.parse(readFileSync(join(member, 'package.json'), 'utf8')).devEngines,
+          JSON.parse(await readFile(join(member, 'package.json'), 'utf8')).devEngines,
         ).toBeUndefined();
         expect(installCalls()).toHaveLength(0);
       } finally {
-        rmSync(wsroot, { recursive: true, force: true });
+        await rm(wsroot, { recursive: true, force: true });
       }
     },
   );
 
   it('void init in an empty pnpm workspace subpackage skips leaf install and starter migration', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
       const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
-      mkdirSync(subpkgRoot, { recursive: true });
+      await mkdir(subpkgRoot, { recursive: true });
 
       mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(subpkgRoot);
 
-      const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(subpkgRoot, 'package.json'), 'utf8'));
       expect(pkg.devDependencies.void).toBeDefined();
       expect(pkg.devDependencies['@void/vue']).toBeDefined();
       expect(pkg.devDependencies.vite).toBe(SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite);
       expect(pkg.overrides).toBeUndefined();
-      const workspaceConfig = parseYaml(readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'));
+      const workspaceConfig = parseYaml(
+        await readFile(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'),
+      );
       expect(workspaceConfig).not.toHaveProperty('overrides');
       expect(workspaceConfig).not.toHaveProperty('peerDependencyRules');
       expect(installCalls()).toHaveLength(0);
@@ -5406,7 +5427,7 @@ export default config;
         '~ ../../pnpm-workspace.yaml  approved builds',
       ]);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
@@ -5415,36 +5436,36 @@ export default config;
       (['starter', 'existing'] as const).map((mode) => [manager, mode] as const),
     ),
   )('leaves the %s workspace root unchanged for a new %s member', async (manager, mode) => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       const rootPackage: Record<string, unknown> = { name: 'root', private: true };
       if (manager === 'pnpm') {
-        writeFileSync(
+        await writeFile(
           join(wsroot, 'pnpm-workspace.yaml'),
           'packages: [packages/*]\noverrides: { vite: "7.3.0" }\n',
         );
-        writeFileSync(join(wsroot, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+        await writeFile(join(wsroot, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
       } else {
         rootPackage.workspaces = ['packages/*'];
         rootPackage[manager === 'yarn' ? 'resolutions' : 'overrides'] = { vite: '7.3.0' };
         const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[manager];
-        writeFileSync(join(wsroot, lockfile), '');
+        await writeFile(join(wsroot, lockfile), '');
       }
       if (manager === 'yarn') {
-        writeFileSync(join(wsroot, '.yarnrc.yml'), 'nodeLinker: pnp\n');
+        await writeFile(join(wsroot, '.yarnrc.yml'), 'nodeLinker: pnp\n');
       }
       const rootPackageJson = JSON.stringify(rootPackage, null, 2) + '\n';
-      writeFileSync(join(wsroot, 'package.json'), rootPackageJson);
-      mkdirSync(join(wsroot, 'packages', 'web'), { recursive: true });
-      writeFileSync(
+      await writeFile(join(wsroot, 'package.json'), rootPackageJson);
+      await mkdir(join(wsroot, 'packages', 'web'), { recursive: true });
+      await writeFile(
         join(wsroot, 'packages', 'web', 'package.json'),
         JSON.stringify({ name: 'web', devDependencies: { vitest: '^4.0.0' } }),
       );
       const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
-      mkdirSync(subpkgRoot, { recursive: true });
+      await mkdir(subpkgRoot, { recursive: true });
       if (mode === 'existing') {
-        mkdirSync(join(subpkgRoot, 'src'));
-        writeFileSync(join(subpkgRoot, 'package.json'), JSON.stringify({ name: 'my-new-app' }));
+        await mkdir(join(subpkgRoot, 'src'));
+        await writeFile(join(subpkgRoot, 'package.json'), JSON.stringify({ name: 'my-new-app' }));
         mockSelect.mockResolvedValueOnce('none');
         mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
       } else {
@@ -5454,7 +5475,7 @@ export default config;
 
       await runInitCommand(subpkgRoot);
 
-      const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(subpkgRoot, 'package.json'), 'utf8'));
       expect(pkg.devDependencies).toMatchObject(
         mode === 'starter'
           ? {
@@ -5466,28 +5487,28 @@ export default config;
       expect(pkg).not.toHaveProperty('overrides');
       expect(pkg).not.toHaveProperty('resolutions');
       expect(pkg).not.toHaveProperty('devEngines');
-      expect(readFileSync(join(wsroot, 'package.json'), 'utf8')).toBe(rootPackageJson);
+      expect(await readFile(join(wsroot, 'package.json'), 'utf8')).toBe(rootPackageJson);
       if (manager === 'pnpm') {
         const workspaceConfig = parseYaml(
-          readFileSync(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'),
+          await readFile(join(wsroot, 'pnpm-workspace.yaml'), 'utf8'),
         );
         expect(workspaceConfig.overrides).toEqual({ vite: '7.3.0' });
         expect(workspaceConfig).not.toHaveProperty('peerDependencyRules');
       }
       if (manager === 'yarn') {
-        expect(readFileSync(join(wsroot, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
+        expect(await readFile(join(wsroot, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
       }
-      expect(existsSync(join(subpkgRoot, '.yarnrc.yml'))).toBe(false);
-      expect(existsSync(join(subpkgRoot, 'pnpm-workspace.yaml'))).toBe(false);
+      expect(await pathExists(join(subpkgRoot, '.yarnrc.yml'))).toBe(false);
+      expect(await pathExists(join(subpkgRoot, 'pnpm-workspace.yaml'))).toBe(false);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it('keeps plain Vite for a new npm workspace package when the root pins a supported Vite', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(
+      await writeFile(
         join(wsroot, 'package.json'),
         JSON.stringify({
           private: true,
@@ -5495,27 +5516,27 @@ export default config;
           overrides: { vite: '^8.0.10' },
         }),
       );
-      writeFileSync(join(wsroot, 'package-lock.json'), '{}');
+      await writeFile(join(wsroot, 'package-lock.json'), '{}');
       const member = join(wsroot, 'packages', 'api');
-      mkdirSync(join(member, 'src'), { recursive: true });
-      writeFileSync(join(member, 'package.json'), JSON.stringify({ name: 'api' }));
+      await mkdir(join(member, 'src'), { recursive: true });
+      await writeFile(join(member, 'package.json'), JSON.stringify({ name: 'api' }));
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(member);
 
-      const pkg = JSON.parse(readFileSync(join(member, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(member, 'package.json'), 'utf8'));
       expect(pkg.devDependencies).toEqual({ void: expect.any(String), vite: '^8.0.10' });
       expect(pkg.scripts).toEqual({ dev: 'vite', build: 'vite build' });
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it.each(['npm', 'bun', 'yarn', 'pnpm'] as const)(
     'keeps plain Vite when the %s project pins a supported Vite for every package',
     async (manager) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
         const rootPackage: Record<string, unknown> = {
           name: 'existing-app',
@@ -5523,23 +5544,23 @@ export default config;
           devDependencies: { vitest: '^4.0.0' },
         };
         if (manager === 'pnpm') {
-          writeFileSync(join(root, 'pnpm-workspace.yaml'), 'overrides: { vite: "^8.0.10" }\n');
-          writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+          await writeFile(join(root, 'pnpm-workspace.yaml'), 'overrides: { vite: "^8.0.10" }\n');
+          await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
         } else {
           rootPackage[manager === 'yarn' ? 'resolutions' : 'overrides'] = { vite: '^8.0.10' };
           const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[
             manager
           ];
-          writeFileSync(join(root, lockfile), '');
+          await writeFile(join(root, lockfile), '');
         }
-        writeFileSync(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
-        mkdirSync(join(root, 'src'));
+        await writeFile(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
+        await mkdir(join(root, 'src'));
         mockSelect.mockResolvedValueOnce('none');
         mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
         await runInitCommand(root);
 
-        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
         expect(pkg.devDependencies).toEqual({
           vitest: '^4.0.0',
           void: expect.any(String),
@@ -5552,12 +5573,12 @@ export default config;
           });
         }
         expect(pkg).not.toHaveProperty('devEngines');
-        expect(readFileSync(join(root, 'vite.config.mts'), 'utf8')).toContain(
+        expect(await readFile(join(root, 'vite.config.mts'), 'utf8')).toContain(
           'import { defineConfig } from "vite";',
         );
         expect(summaryMessages('→').join('\n')).not.toContain('Vite+ needs');
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
@@ -5569,7 +5590,7 @@ export default config;
   )(
     'adds plain Vite without changing %s Vite settings in an existing %s',
     async (manager, kind) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
         const rootPackage: Record<string, unknown> = {
           name: 'root',
@@ -5577,12 +5598,12 @@ export default config;
           devDependencies: { vitest: '^4.0.0' },
         };
         if (manager === 'pnpm') {
-          writeFileSync(
+          await writeFile(
             join(root, 'pnpm-workspace.yaml'),
             (kind === 'workspace root' ? 'packages: [packages/*]\n' : '') +
               'overrides: { vite: "7.3.0" }\n',
           );
-          writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+          await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
         } else {
           if (kind === 'workspace root') {
             rootPackage.workspaces = ['packages/*'];
@@ -5591,21 +5612,21 @@ export default config;
           const lockfile = { npm: 'package-lock.json', bun: 'bun.lock', yarn: 'yarn.lock' }[
             manager
           ];
-          writeFileSync(join(root, lockfile), '');
+          await writeFile(join(root, lockfile), '');
         }
         if (manager === 'yarn') {
-          writeFileSync(join(root, '.yarnrc.yml'), 'nodeLinker: pnp\n');
+          await writeFile(join(root, '.yarnrc.yml'), 'nodeLinker: pnp\n');
         }
         const workspaceConfig =
-          manager === 'pnpm' ? readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8') : '';
-        writeFileSync(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
-        mkdirSync(join(root, 'src'));
+          manager === 'pnpm' ? await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8') : '';
+        await writeFile(join(root, 'package.json'), JSON.stringify(rootPackage, null, 2) + '\n');
+        await mkdir(join(root, 'src'));
         mockSelect.mockResolvedValueOnce('none');
         mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
         await runInitCommand(root);
 
-        const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+        const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
         expect(pkg.devDependencies).toEqual({
           vitest: '^4.0.0',
           void: expect.any(String),
@@ -5614,7 +5635,7 @@ export default config;
         expect(pkg.scripts).toEqual({ dev: 'vite', build: 'vite build' });
         expect(pkg).not.toHaveProperty('devEngines');
         if (manager === 'pnpm') {
-          expect(readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
+          expect(await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8')).toContain(
             workspaceConfig,
           );
           expect(pkg).not.toHaveProperty('overrides');
@@ -5622,11 +5643,11 @@ export default config;
           expect(pkg[manager === 'yarn' ? 'resolutions' : 'overrides']).toEqual({ vite: '7.3.0' });
         }
         if (manager === 'yarn') {
-          expect(readFileSync(join(root, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
+          expect(await readFile(join(root, '.yarnrc.yml'), 'utf8')).toBe('nodeLinker: pnp\n');
         }
         expect(summaryMessages('→')).toContainEqual(VITE_PLUS_HINT);
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );
@@ -5648,22 +5669,22 @@ export default config;
   ] as const)(
     'keeps the workspace %s for an existing member without its own Vite',
     async (_, rootDevDependencies, memberViteDependencies, bin) => {
-      const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
-        writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
-        writeFileSync(
+        await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+        await writeFile(
           join(wsroot, 'package.json'),
           JSON.stringify({ private: true, devDependencies: rootDevDependencies }),
         );
         const member = join(wsroot, 'packages', 'api');
-        mkdirSync(join(member, 'src'), { recursive: true });
-        writeFileSync(join(member, 'package.json'), JSON.stringify({ name: 'api' }));
+        await mkdir(join(member, 'src'), { recursive: true });
+        await writeFile(join(member, 'package.json'), JSON.stringify({ name: 'api' }));
         mockSelect.mockResolvedValueOnce('none');
         mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
         await runInitCommand(member);
 
-        const pkg = JSON.parse(readFileSync(join(member, 'package.json'), 'utf8'));
+        const pkg = JSON.parse(await readFile(join(member, 'package.json'), 'utf8'));
         expect(pkg.devDependencies).toEqual({
           void: expect.any(String),
           ...memberViteDependencies,
@@ -5672,20 +5693,20 @@ export default config;
           dev: bin === 'vp' ? 'vp dev' : 'vite',
           build: `${bin} build`,
         });
-        expect(readFileSync(join(member, 'vite.config.mts'), 'utf8')).toContain(
+        expect(await readFile(join(member, 'vite.config.mts'), 'utf8')).toContain(
           `import { defineConfig } from "${bin === 'vp' ? 'vite-plus' : 'vite'}";`,
         );
       } finally {
-        rmSync(wsroot, { recursive: true, force: true });
+        await rm(wsroot, { recursive: true, force: true });
       }
     },
   );
 
   it('keeps plain Vite in an existing project that already uses it', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      mkdirSync(join(root, 'src'));
-      writeFileSync(
+      await mkdir(join(root, 'src'));
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'existing-app', devDependencies: { vite: '^8.0.0' } }),
       );
@@ -5694,26 +5715,26 @@ export default config;
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
       expect(pkg.scripts).toEqual({ dev: 'vite', build: 'vite build' });
       expect(pkg.devDependencies.vite).toBe('^8.0.0');
       expect(pkg.devDependencies).not.toHaveProperty('vite-plus');
       expect(pkg).not.toHaveProperty('overrides');
-      expect(readFileSync(join(root, 'vite.config.mts'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'vite.config.mts'), 'utf8')).toContain(
         'import { defineConfig } from "vite";',
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('omits the `void db generate` follow-up in the workspace skip note AND outro for static starter mode', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
 
       const subpkgRoot = join(wsroot, 'packages', 'static-starter');
-      mkdirSync(subpkgRoot, { recursive: true });
+      await mkdir(subpkgRoot, { recursive: true });
 
       mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('static');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
@@ -5734,7 +5755,7 @@ export default config;
 
       expect(drizzleGenerateCalls()).toHaveLength(0);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
@@ -5743,12 +5764,12 @@ export default config;
   it.each(['member', 'local-lockfile', 'local-corepack-pin'] as const)(
     'skips GitHub Actions setup for `void init --github` in a workspace subpackage (%s)',
     async (shape) => {
-      const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
       try {
-        writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+        await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
 
         const subpkgRoot = join(wsroot, 'packages', `leaf-${shape}`);
-        mkdirSync(subpkgRoot, { recursive: true });
+        await mkdir(subpkgRoot, { recursive: true });
         const pkgBody: Record<string, unknown> = {
           name: `leaf-${shape}-sub`,
           private: true,
@@ -5757,29 +5778,29 @@ export default config;
         if (shape === 'local-corepack-pin') {
           pkgBody.packageManager = 'bun@1.1.42';
         }
-        writeFileSync(join(subpkgRoot, 'package.json'), JSON.stringify(pkgBody, null, 2) + '\n');
+        await writeFile(join(subpkgRoot, 'package.json'), JSON.stringify(pkgBody, null, 2) + '\n');
         if (shape === 'local-lockfile') {
-          writeFileSync(join(subpkgRoot, 'bun.lock'), '');
+          await writeFile(join(subpkgRoot, 'bun.lock'), '');
         }
 
         await runInitCommand(subpkgRoot, { github: true, tsconfig: false });
 
         const deployYmlPath = join(subpkgRoot, '.github', 'workflows', 'void-deploy.yml');
-        expect(existsSync(deployYmlPath)).toBe(false);
+        expect(await pathExists(deployYmlPath)).toBe(false);
       } finally {
-        rmSync(wsroot, { recursive: true, force: true });
+        await rm(wsroot, { recursive: true, force: true });
       }
     },
   );
 
   it('runs install (does NOT take the workspace skip path) for a starter init when the subpackage has a local `packageManager: bun@…` Corepack pin', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
 
       const subpkgRoot = join(wsroot, 'packages', 'leaf-bun');
-      mkdirSync(subpkgRoot, { recursive: true });
-      writeFileSync(
+      await mkdir(subpkgRoot, { recursive: true });
+      await writeFile(
         join(subpkgRoot, 'package.json'),
         JSON.stringify(
           {
@@ -5802,22 +5823,22 @@ export default config;
       expect(installs.length).toBeGreaterThan(0);
       expect(installs[0][0]).toBe('vp');
       expect(
-        JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8')).packageManager,
+        JSON.parse(await readFile(join(subpkgRoot, 'package.json'), 'utf8')).packageManager,
       ).toBe('bun@1.1.42');
       expect(workspaceNotes()).toHaveLength(0);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it('honors a local `package-lock.json` veto for a yarn-leaf nested under a pnpm workspace', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
 
       const subpkgRoot = join(wsroot, 'packages', 'leaf-managed');
-      mkdirSync(subpkgRoot, { recursive: true });
-      writeFileSync(join(subpkgRoot, 'package-lock.json'), '{}\n');
+      await mkdir(subpkgRoot, { recursive: true });
+      await writeFile(join(subpkgRoot, 'package-lock.json'), '{}\n');
 
       mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
@@ -5827,17 +5848,17 @@ export default config;
       expect(installCalls().length).toBeGreaterThan(0);
       expect(workspaceNotes()).toHaveLength(0);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it('skips GitHub Actions setup when the workspace-subpackage skip path fires', async () => {
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
 
       const subpkgRoot = join(wsroot, 'packages', 'gha-skip');
-      mkdirSync(subpkgRoot, { recursive: true });
+      await mkdir(subpkgRoot, { recursive: true });
 
       mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
@@ -5845,18 +5866,18 @@ export default config;
       await runInitCommand(subpkgRoot);
 
       const deployYmlPath = join(subpkgRoot, '.github', 'workflows', 'void-deploy.yml');
-      expect(existsSync(deployYmlPath)).toBe(false);
+      expect(await pathExists(deployYmlPath)).toBe(false);
       expect(workspaceNotes().length).toBeGreaterThan(0);
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it('void init in an empty STANDALONE app (not a workspace subpackage) still runs install and starter migration', async () => {
-    const parent = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const parent = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
       const appRoot = join(parent, 'my-app');
-      mkdirSync(appRoot, { recursive: true });
+      await mkdir(appRoot, { recursive: true });
 
       mockSelect.mockResolvedValueOnce('react').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
@@ -5866,19 +5887,19 @@ export default config;
       expect(installCalls().length).toBeGreaterThan(0);
       expect(drizzleGenerateCalls().length).toBeGreaterThan(0);
       expect(workspaceNotes()).toHaveLength(0);
-      expect(listMigrationSqlFiles(appRoot)).toEqual(['0000_generated.sql']);
+      expect(await listMigrationSqlFiles(appRoot)).toEqual(['0000_generated.sql']);
     } finally {
-      rmSync(parent, { recursive: true, force: true });
+      await rm(parent, { recursive: true, force: true });
     }
   });
 
   it('keeps the pnpm build policy and Corepack pin at the root of a pnpm workspace', async () => {
     // The member has no lockfile or pin, so `detectProjectState` reports npm;
     // pnpm still installs it from the workspace root.
-    const wsroot = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const wsroot = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
-      writeFileSync(
+      await writeFile(join(wsroot, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(
         join(wsroot, 'package.json'),
         JSON.stringify(
           { name: 'workspace-root', private: true, packageManager: 'pnpm@^12.4.1' },
@@ -5888,52 +5909,52 @@ export default config;
       );
 
       const subpkgRoot = join(wsroot, 'packages', 'my-new-app');
-      mkdirSync(subpkgRoot, { recursive: true });
+      await mkdir(subpkgRoot, { recursive: true });
 
       mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(subpkgRoot);
 
-      const pkg = JSON.parse(readFileSync(join(subpkgRoot, 'package.json'), 'utf8'));
-      expectPnpmAllowBuilds(wsroot);
+      const pkg = JSON.parse(await readFile(join(subpkgRoot, 'package.json'), 'utf8'));
+      await expectPnpmAllowBuilds(wsroot);
       expect(pkg.pnpm).toBeUndefined();
       expect(pkg.packageManager).toBeUndefined();
     } finally {
-      rmSync(wsroot, { recursive: true, force: true });
+      await rm(wsroot, { recursive: true, force: true });
     }
   });
 
   it('writes pnpm allowBuilds without adding a packageManager pin in a standalone pnpm project', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-init-'));
     try {
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
 
       mockSelect.mockResolvedValueOnce('vue').mockResolvedValueOnce('sqlite');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
 
       await runInitCommand(root);
 
-      const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-      expectPnpmAllowBuilds(root);
+      const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+      await expectPnpmAllowBuilds(root);
       expect(pkg.packageManager).toBeUndefined();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
   it('keeps the existing pnpm build approvals when adding the Void defaults', async () => {
     const roots: Array<string> = [];
     const initWithWorkspaceYaml = async (yaml: string): Promise<string> => {
-      const root = mkdtempSync(join(tmpdir(), 'void-init-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-init-'));
       roots.push(root);
-      writeExistingViteApp(root);
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
-      writeFileSync(join(root, 'pnpm-workspace.yaml'), yaml);
+      await writeExistingViteApp(root);
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(join(root, 'pnpm-workspace.yaml'), yaml);
       mockSelect.mockResolvedValueOnce('none');
       mockConfirm.mockResolvedValueOnce(false).mockResolvedValueOnce(false);
       await runInitCommand(root);
-      return readFileSync(join(root, 'pnpm-workspace.yaml'), 'utf8');
+      return await readFile(join(root, 'pnpm-workspace.yaml'), 'utf8');
     };
     try {
       expect(
@@ -5951,9 +5972,11 @@ export default config;
       expect(await initWithWorkspaceYaml(flow)).toBe(flow);
       expect(mockLogWarn).toHaveBeenCalledWith(expect.stringContaining('esbuild: true'));
     } finally {
-      for (const root of roots) {
-        rmSync(root, { recursive: true, force: true });
-      }
+      await Promise.all(
+        roots.map(async (root) => {
+          await rm(root, { recursive: true, force: true });
+        }),
+      );
     }
   });
 });
@@ -5962,9 +5985,9 @@ describe('detectProjectState', () => {
   // Without a lockfile, an npm fallback would reject `workspace:` specs or write the wrong lockfile.
   it.each(['npm', 'pnpm', 'yarn', 'bun'] as const)(
     'detects %s from devEngines.packageManager when no lockfile is present',
-    (packageManager) => {
-      withTempDir((root) => {
-        writeFileSync(
+    async (packageManager) => {
+      await withTempDir(async (root) => {
+        await writeFile(
           join(root, 'package.json'),
           JSON.stringify({ devEngines: { packageManager: { name: packageManager } } }, null, 2) +
             '\n',
@@ -5974,9 +5997,9 @@ describe('detectProjectState', () => {
     },
   );
 
-  it('prefers package.json#packageManager over devEngines.packageManager', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('prefers package.json#packageManager over devEngines.packageManager', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify(
           {
@@ -5991,9 +6014,9 @@ describe('detectProjectState', () => {
     });
   });
 
-  it('prefers package.json#packageManager when no lockfile is present (pnpm)', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('prefers package.json#packageManager when no lockfile is present (pnpm)', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'pnpm@10.2.3' }, null, 2) + '\n',
       );
@@ -6001,9 +6024,9 @@ describe('detectProjectState', () => {
     });
   });
 
-  it('prefers package.json#packageManager when no lockfile is present (yarn berry pin)', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('prefers package.json#packageManager when no lockfile is present (yarn berry pin)', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'yarn@4.0.0' }, null, 2) + '\n',
       );
@@ -6011,9 +6034,9 @@ describe('detectProjectState', () => {
     });
   });
 
-  it('prefers package.json#packageManager when no lockfile is present (yarn classic pin)', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('prefers package.json#packageManager when no lockfile is present (yarn classic pin)', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'yarn@1.22.22' }, null, 2) + '\n',
       );
@@ -6021,20 +6044,20 @@ describe('detectProjectState', () => {
     });
   });
 
-  it('prefers a committed yarn.lock over a Corepack yarn field', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('prefers a committed yarn.lock over a Corepack yarn field', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'yarn@4.0.0' }, null, 2) + '\n',
       );
-      writeFileSync(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
+      await writeFile(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
       expect(detectProjectState(root).packageManager).toBe('yarn');
     });
   });
 
-  it('prefers package.json#packageManager when no lockfile is present (bun)', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('prefers package.json#packageManager when no lockfile is present (bun)', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'bun@1.1.0' }, null, 2) + '\n',
       );
@@ -6042,9 +6065,9 @@ describe('detectProjectState', () => {
     });
   });
 
-  it('honors the Corepack integrity suffix on the packageManager field', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('honors the Corepack integrity suffix on the packageManager field', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'pnpm@10.2.3+sha512.abcdef' }, null, 2) +
           '\n',
@@ -6053,27 +6076,27 @@ describe('detectProjectState', () => {
     });
   });
 
-  it('prefers a committed lockfile over the packageManager field', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('prefers a committed lockfile over the packageManager field', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'yarn@4.0.0' }, null, 2) + '\n',
       );
-      writeFileSync(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
+      await writeFile(join(root, 'pnpm-lock.yaml'), "lockfileVersion: '9.0'\n");
       expect(detectProjectState(root).packageManager).toBe('pnpm');
     });
   });
 
-  it('falls back to npm when neither lockfile nor packageManager field is present', () => {
-    withTempDir((root) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app' }, null, 2) + '\n');
+  it('falls back to npm when neither lockfile nor packageManager field is present', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'app' }, null, 2) + '\n');
       expect(detectProjectState(root).packageManager).toBe('npm');
     });
   });
 
-  it('ignores unrecognized packageManager names', () => {
-    withTempDir((root) => {
-      writeFileSync(
+  it('ignores unrecognized packageManager names', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ name: 'app', packageManager: 'cnpm@1.0.0' }, null, 2) + '\n',
       );
@@ -6081,19 +6104,19 @@ describe('detectProjectState', () => {
     });
   });
 
-  it('treats pnpm-workspace.yaml as a pnpm signal when no lockfile is present', () => {
-    withTempDir((root) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app' }, null, 2) + '\n');
-      writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+  it('treats pnpm-workspace.yaml as a pnpm signal when no lockfile is present', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'app' }, null, 2) + '\n');
+      await writeFile(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
       expect(detectProjectState(root).packageManager).toBe('pnpm');
     });
   });
 
-  it('prefers a committed yarn.lock over pnpm-workspace.yaml', () => {
-    withTempDir((root) => {
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'app' }, null, 2) + '\n');
-      writeFileSync(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
-      writeFileSync(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
+  it('prefers a committed yarn.lock over pnpm-workspace.yaml', async () => {
+    await withTempDir(async (root) => {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'app' }, null, 2) + '\n');
+      await writeFile(join(root, 'pnpm-workspace.yaml'), "packages:\n  - 'packages/*'\n");
+      await writeFile(join(root, 'yarn.lock'), '# yarn lockfile v1\n');
       expect(detectProjectState(root).packageManager).toBe('yarn');
     });
   });
@@ -6101,9 +6124,9 @@ describe('detectProjectState', () => {
 
 describe('generateStarterMigration', () => {
   // Partial drizzle-kit output would make the next journal coherence check refuse.
-  function seedStarterSchema(root: string): void {
-    mkdirSync(join(root, 'db'), { recursive: true });
-    writeFileSync(
+  async function seedStarterSchema(root: string): Promise<void> {
+    await mkdir(join(root, 'db'), { recursive: true });
+    await writeFile(
       join(root, 'db', 'schema.ts'),
       'import { sqliteTable } from "void/schema-d1";\nexport const messages = sqliteTable("messages", {});\n',
     );
@@ -6111,7 +6134,7 @@ describe('generateStarterMigration', () => {
 
   it('rolls back partial artifacts when drizzle-kit fails and migrations/ did not exist before', async () => {
     await withTempDirAsync(async (root) => {
-      seedStarterSchema(root);
+      await seedStarterSchema(root);
       mockSpawnSync.mockImplementationOnce((command, args, options) => {
         const cwd = drizzleGenerateCwd(command, args, options);
         if (cwd) {
@@ -6136,13 +6159,15 @@ describe('generateStarterMigration', () => {
         /Failed to generate the initial database migration/,
       );
 
-      expect(existsSync(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(false);
-      expect(existsSync(join(root, 'db', 'migrations', 'meta', '0000_snapshot.json'))).toBe(false);
-      if (existsSync(join(root, 'db', 'migrations', 'meta'))) {
-        expect(readdirSync(join(root, 'db', 'migrations', 'meta'))).toEqual([]);
+      expect(await pathExists(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(false);
+      expect(await pathExists(join(root, 'db', 'migrations', 'meta', '0000_snapshot.json'))).toBe(
+        false,
+      );
+      if (await pathExists(join(root, 'db', 'migrations', 'meta'))) {
+        expect(await readdir(join(root, 'db', 'migrations', 'meta'))).toEqual([]);
       }
-      const sqlFiles = existsSync(join(root, 'db', 'migrations'))
-        ? readdirSync(join(root, 'db', 'migrations')).filter((f) => f.endsWith('.sql'))
+      const sqlFiles = (await pathExists(join(root, 'db', 'migrations')))
+        ? (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'))
         : [];
       expect(sqlFiles).toEqual([]);
     });
@@ -6150,10 +6175,10 @@ describe('generateStarterMigration', () => {
 
   it('restores the journal and keeps prior entries when drizzle-kit fails and a journal existed before', async () => {
     await withTempDirAsync(async (root) => {
-      seedStarterSchema(root);
+      await seedStarterSchema(root);
       const migrationsDir = join(root, 'db', 'migrations');
       const metaDir = join(migrationsDir, 'meta');
-      mkdirSync(metaDir, { recursive: true });
+      await mkdir(metaDir, { recursive: true });
 
       const originalJournal =
         JSON.stringify(
@@ -6165,12 +6190,12 @@ describe('generateStarterMigration', () => {
           null,
           2,
         ) + '\n';
-      writeFileSync(join(metaDir, '_journal.json'), originalJournal);
-      writeFileSync(
+      await writeFile(join(metaDir, '_journal.json'), originalJournal);
+      await writeFile(
         join(metaDir, '0000_snapshot.json'),
         JSON.stringify({ version: '6', dialect: 'sqlite' }, null, 2) + '\n',
       );
-      writeFileSync(
+      await writeFile(
         join(migrationsDir, '0000_prev.sql'),
         'CREATE TABLE existing (id INTEGER PRIMARY KEY);\n',
       );
@@ -6195,11 +6220,11 @@ describe('generateStarterMigration', () => {
         /Failed to generate the initial database migration/,
       );
 
-      expect(readFileSync(join(metaDir, '_journal.json'), 'utf8')).toBe(originalJournal);
-      expect(existsSync(join(metaDir, '0000_snapshot.json'))).toBe(true);
-      expect(existsSync(join(migrationsDir, '0000_prev.sql'))).toBe(true);
-      expect(existsSync(join(metaDir, '0001_snapshot.json'))).toBe(false);
-      expect(existsSync(join(migrationsDir, '0001_new.sql'))).toBe(false);
+      expect(await readFile(join(metaDir, '_journal.json'), 'utf8')).toBe(originalJournal);
+      expect(await pathExists(join(metaDir, '0000_snapshot.json'))).toBe(true);
+      expect(await pathExists(join(migrationsDir, '0000_prev.sql'))).toBe(true);
+      expect(await pathExists(join(metaDir, '0001_snapshot.json'))).toBe(false);
+      expect(await pathExists(join(migrationsDir, '0001_new.sql'))).toBe(false);
     });
   });
 
@@ -6209,10 +6234,10 @@ describe('generateStarterMigration', () => {
     Object.defineProperty(process, 'platform', { configurable: true, value: 'win32' });
     try {
       await withTempDirAsync(async (root) => {
-        seedStarterSchema(root);
-        writeFileSync(join(root, '.pnp.cjs'), '// pnp stub\n');
-        mkdirSync(join(root, '.yarn'), { recursive: true });
-        writeFileSync(join(root, '.yarn', 'install-state.gz'), '');
+        await seedStarterSchema(root);
+        await writeFile(join(root, '.pnp.cjs'), '// pnp stub\n');
+        await mkdir(join(root, '.yarn'), { recursive: true });
+        await writeFile(join(root, '.yarn', 'install-state.gz'), '');
         mockSpawnSync.mockReturnValue({ status: 0, stdout: '', stderr: '' });
 
         await generateStarterMigration(root, 'sqlite');

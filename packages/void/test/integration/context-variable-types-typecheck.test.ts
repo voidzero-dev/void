@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 
@@ -9,26 +9,28 @@ const workspaceRoot = join(import.meta.dirname, '..', '..', '..', '..');
 const roots: Array<string> = [];
 let playground: IsolatedPlayground;
 
-beforeAll(() => {
-  playground = createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
+beforeAll(async () => {
+  playground = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
 });
 
-afterAll(() => {
-  playground?.cleanup();
+afterAll(async () => {
+  await playground?.cleanup();
 });
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 // A module augmentation applies to the whole program, so each case gets its own project.
-function typecheck(source: string) {
-  const root = mkdtempSync(join(playground.root, '.tmp-context-variable-types-'));
+async function typecheck(source: string) {
+  const root = await mkdtemp(join(playground.root, '.tmp-context-variable-types-'));
   roots.push(root);
-  writeFileSync(join(root, 'handler.ts'), source);
-  writeFileSync(
+  await writeFile(join(root, 'handler.ts'), source);
+  await writeFile(
     join(root, 'tsconfig.json'),
     JSON.stringify({
       compilerOptions: {
@@ -42,7 +44,7 @@ function typecheck(source: string) {
       files: ['handler.ts'],
     }),
   );
-  return spawnSync(
+  return await spawnAsync(
     process.execPath,
     [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root],
     { encoding: 'utf8' },
@@ -80,13 +82,13 @@ export const GET = defineHandler(passThrough, (c) => {
 `;
 
 describe('Hono context variables in a consumer project', () => {
-  it('keeps defineHandler types and leaves c.get unchanged without an augmentation', () => {
-    const result = typecheck(handlers);
+  it('keeps defineHandler types and leaves c.get unchanged without an augmentation', async () => {
+    const result = await typecheck(handlers);
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
-  it('keeps defineHandler types and types c.get with hono/secure-headers', () => {
-    const result = typecheck(`
+  it('keeps defineHandler types and types c.get with hono/secure-headers', async () => {
+    const result = await typecheck(`
 import { secureHeaders } from 'hono/secure-headers';
 ${handlers}
 export const middleware = secureHeaders();
@@ -102,8 +104,8 @@ export const POST = defineHandler(passThrough, (c) => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
-  it("keeps the app's type for a variable that Hono also declares", () => {
-    const result = typecheck(`
+  it("keeps the app's type for a variable that Hono also declares", async () => {
+    const result = await typecheck(`
 import { requestId } from 'hono/request-id';
 ${helpers}
 declare module 'void' {

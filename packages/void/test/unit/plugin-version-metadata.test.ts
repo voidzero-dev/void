@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConfigEnv, UserConfig } from 'vite';
@@ -18,24 +18,26 @@ vi.mock('../../src/cli/auth.ts', async (original) => ({
 }));
 
 const roots: Array<string> = [];
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 async function generate(resolved: Record<string, unknown>, command: 'build' | 'serve' = 'build') {
-  const root = mkdtempSync(join(tmpdir(), 'void-version-binding-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-version-binding-'));
   roots.push(root);
-  mkdirSync(join(root, 'routes'), { recursive: true });
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
+  await mkdir(join(root, 'routes'), { recursive: true });
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-09-11' } }),
   );
-  writeFileSync(join(root, 'routes/index.ts'), 'export const GET = () => ({ ok: true });');
+  await writeFile(join(root, 'routes/index.ts'), 'export const GET = () => ({ ok: true });');
   vi.spyOn(process, 'cwd').mockReturnValue(root);
   const { voidPlugin } = await import('../../src/index.ts');
   const plugins = voidPlugin();
@@ -63,7 +65,7 @@ async function generate(resolved: Record<string, unknown>, command: 'build' | 's
     { meta: { watchMode: false } } as ThisParameterType<typeof buildStart>,
     {} as Parameters<typeof buildStart>[0],
   );
-  return { patch, entry: readFileSync(join(root, '.void/entry.ts'), 'utf8') };
+  return { patch, entry: await readFile(join(root, '.void/entry.ts'), 'utf8') };
 }
 
 async function readiness(entry: string, env: Record<string, unknown>): Promise<Response> {

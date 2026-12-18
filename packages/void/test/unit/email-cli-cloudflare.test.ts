@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
@@ -6,8 +6,13 @@ import { log } from '@voidzero-dev/vite-plus-prompts';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { MockInstance } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { SENDING_FREE_PLAN_HINT } from '../../src/cli/email-cloudflare.ts';
-import type { EmailDns, EmailWranglerRunResult } from '../../src/cli/email-cloudflare.ts';
+import type {
+  EmailDns,
+  EmailWranglerRun,
+  EmailWranglerRunResult,
+} from '../../src/cli/email-cloudflare.ts';
 import { runEmailCloudflareCommand, runEmailCommand } from '../../src/cli/email.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as terminalOutput from '../../src/cli/output.ts';
@@ -209,16 +214,16 @@ const INITIAL_WRANGLER = `{
 }
 `;
 
-function makeProject(overrides: { from?: string; wrangler?: string } = {}): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-email-cli-'));
-  writeFileSync(
+async function makeProject(overrides: { from?: string; wrangler?: string } = {}): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-email-cli-'));
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ email: { from: overrides.from ?? 'noreply@mail.acme.com' } }),
   );
-  writeFileSync(join(root, 'wrangler.jsonc'), overrides.wrangler ?? INITIAL_WRANGLER);
-  mkdirSync(join(root, 'email'));
-  writeFileSync(join(root, 'email', 'support+[ticket].ts'), 'export default () => {};\n');
-  writeFileSync(join(root, 'email', '_default.ts'), 'export default () => {};\n');
+  await writeFile(join(root, 'wrangler.jsonc'), overrides.wrangler ?? INITIAL_WRANGLER);
+  await mkdir(join(root, 'email'));
+  await writeFile(join(root, 'email', 'support+[ticket].ts'), 'export default () => {};\n');
+  await writeFile(join(root, 'email', '_default.ts'), 'export default () => {};\n');
   return root;
 }
 
@@ -263,9 +268,9 @@ function transcriptDeps(
   return { deps, calls, fetchCalls, printed };
 }
 
-function readJsonc(path: string): Record<string, unknown> {
+async function readJsonc(path: string): Promise<Record<string, unknown>> {
   // The writer preserves the comment; strip it for the structural assertion.
-  const text = readFileSync(path, 'utf8')
+  const text = (await readFile(path, 'utf8'))
     .split('\n')
     .filter((line) => !line.trim().startsWith('//'))
     .join('\n')
@@ -274,10 +279,12 @@ function readJsonc(path: string): Record<string, unknown> {
 }
 
 const roots: Array<string> = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /**
@@ -288,8 +295,10 @@ afterEach(() => {
  * so every row reads ready; the onboarding is the one retry `setup` offers on its own
  * prompt, and the state `status` must call set up.
  */
-function freeAfterSetup(extra: { runnerTable?: Record<string, EmailWranglerRunResult> } = {}) {
-  const root = makeProject({
+async function freeAfterSetup(
+  extra: { runnerTable?: Record<string, EmailWranglerRunResult> } = {},
+) {
+  const root = await makeProject({
     wrangler: `{
   "account_id": "${ACCOUNT}",
   "name": "acme-support",
@@ -360,7 +369,7 @@ describe('sending-only email setup and status', () => {
   it.each(['setup', 'status'] as const)(
     '%s succeeds without inbound configuration or prompts',
     async (command) => {
-      const root = makeProject({
+      const root = await makeProject({
         wrangler: JSON.stringify({
           account_id: ACCOUNT,
           name: 'acme-support',
@@ -369,7 +378,7 @@ describe('sending-only email setup and status', () => {
         }),
       });
       roots.push(root);
-      rmSync(join(root, 'email'), { recursive: true });
+      await rm(join(root, 'email'), { recursive: true });
       const { deps, calls, fetchCalls, printed } = transcriptDeps({
         fetchTable: {
           'GET /zones?name=mail.acme.com': () => jsonResponse(200, { success: true, result: [] }),
@@ -390,15 +399,15 @@ describe('sending-only email setup and status', () => {
       expect(
         fetchCalls.every(({ method, url }) => method === 'GET' && !url.includes('/email/routing')),
       ).toBe(true);
-      const config = readJsonc(join(root, 'wrangler.jsonc'));
+      const config = await readJsonc(join(root, 'wrangler.jsonc'));
       expect(config.addresses).toBeUndefined();
       expect(config.send_email).toEqual([{ name: 'SEND_EMAIL' }]);
     },
   );
 
   /** A sending-only app set up earlier (binding saved) whose domain is not onboarded. */
-  function savedSendingOnly(extra: { fetchTable?: Record<string, () => Response> } = {}) {
-    const root = makeProject({
+  async function savedSendingOnly(extra: { fetchTable?: Record<string, () => Response> } = {}) {
+    const root = await makeProject({
       wrangler: JSON.stringify({
         account_id: ACCOUNT,
         name: 'acme-support',
@@ -407,7 +416,7 @@ describe('sending-only email setup and status', () => {
       }),
     });
     roots.push(root);
-    rmSync(join(root, 'email'), { recursive: true });
+    await rm(join(root, 'email'), { recursive: true });
     const fakes = transcriptDeps({
       fetchTable: {
         'GET /zones?name=mail.acme.com': () => jsonResponse(200, { success: true, result: [] }),
@@ -419,7 +428,7 @@ describe('sending-only email setup and status', () => {
   }
 
   it('status names Workers Paid, its link and the token permissions, and exits 1', async () => {
-    const { root, deps, calls, fetchCalls, printed } = savedSendingOnly();
+    const { root, deps, calls, fetchCalls, printed } = await savedSendingOnly();
     const logged = captureLog();
     let code: number;
     try {
@@ -445,10 +454,10 @@ describe('sending-only email setup and status', () => {
   });
 
   it('setup asks to onboard Email Sending; a refusal prints the Workers Paid steps and exits 1', async () => {
-    const { root, configPath, deps, calls, fetchCalls, printed } = savedSendingOnly({
+    const { root, configPath, deps, calls, fetchCalls, printed } = await savedSendingOnly({
       fetchTable: { [`POST ${SENDING_SUBDOMAINS}`]: sendingRefusedByApi },
     });
-    const before = readFileSync(configPath, 'utf8');
+    const before = await readFile(configPath, 'utf8');
     const confirms: Array<string> = [];
     const logged = captureLog();
     let code: number;
@@ -483,13 +492,13 @@ describe('sending-only email setup and status', () => {
     expect(output).not.toContain('verified destinations only');
     expect(logged.lines.join('\n')).toContain('Follow the Workers Paid steps above.');
     // The saved binding and sender stay as they were.
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
   });
 });
 
 describe('void email setup --platform cloudflare', () => {
   it('first run: checklist, one confirm, exact provider operations + REST calls, wrangler.jsonc written', async () => {
-    const root = makeProject();
+    const root = await makeProject();
     roots.push(root);
     const configPath = join(root, 'wrangler.jsonc');
     const { deps, calls, fetchCalls, printed } = transcriptDeps({
@@ -538,9 +547,9 @@ describe('void email setup --platform cloudflare', () => {
     }
 
     // The root config: binding + addresses + sender var, comment and siblings intact.
-    const written = readFileSync(configPath, 'utf8');
+    const written = await readFile(configPath, 'utf8');
     expect(written).toContain('// the pinned account');
-    expect(readJsonc(configPath)).toEqual({
+    expect(await readJsonc(configPath)).toEqual({
       account_id: ACCOUNT,
       name: 'acme-support',
       compatibility_date: '2026-01-01',
@@ -569,9 +578,9 @@ describe('void email setup --platform cloudflare', () => {
   });
 
   it('declined: nothing is written or called after the checklist', async () => {
-    const root = makeProject();
+    const root = await makeProject();
     roots.push(root);
-    const before = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const before = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     const { deps, calls, fetchCalls } = transcriptDeps();
 
     const code = await run(root, 'setup', {
@@ -581,16 +590,16 @@ describe('void email setup --platform cloudflare', () => {
     });
 
     expect(code).toBe(0);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
     expect(calls.map((c) => c.args[0])).toEqual(['whoami', 'email', 'email', 'email', 'email']);
     expect(calls.some((c) => c.args.includes('enable'))).toBe(false);
     expect(fetchCalls.every((c) => c.method === 'GET')).toBe(true);
   });
 
   it('non-interactive and not ready: checklist, exit 1, no writes (CI cannot press Enter)', async () => {
-    const root = makeProject();
+    const root = await makeProject();
     roots.push(root);
-    const before = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const before = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     const { deps, calls, fetchCalls, printed } = transcriptDeps();
     const confirm = vi.fn(async () => true);
 
@@ -601,13 +610,13 @@ describe('void email setup --platform cloudflare', () => {
     expect(printed[0]).toContain(
       'This changes YOUR Cloudflare account. acme.com itself is not touched.',
     );
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
     expect(calls.some((c) => c.args.includes('enable'))).toBe(false);
     expect(fetchCalls.every((c) => c.method === 'GET')).toBe(true);
   });
 
   it('an `all` blocker (foreign MX on the apex path) exits 1 without a prompt', async () => {
-    const root = makeProject({ from: 'noreply@acme.com' });
+    const root = await makeProject({ from: 'noreply@acme.com' });
     roots.push(root);
     const { deps, calls, fetchCalls, printed } = transcriptDeps({
       runnerTable: {
@@ -634,7 +643,7 @@ describe('void email setup --platform cloudflare', () => {
     // call may fail, decision 11), so the next deploy creates NO rule, and until the flag
     // is on `support+T-42@` matches no rule for `support@` either. Routing alone is not
     // "set up": the exit and the verdict line must say what is missing and to rerun.
-    const root = makeProject({ from: 'noreply@acme.com' });
+    const root = await makeProject({ from: 'noreply@acme.com' });
     roots.push(root);
     const configPath = join(root, 'wrangler.jsonc');
     const { deps, calls, fetchCalls, printed } = transcriptDeps({
@@ -681,7 +690,7 @@ describe('void email setup --platform cloudflare', () => {
     );
     expect(output).toContain('addresses withheld this run (session-bearer step failed)');
     // Routing DID come up, so the binding + sender var are written; `addresses` is not.
-    const config = readJsonc(configPath);
+    const config = await readJsonc(configPath);
     expect(config.send_email).toEqual([{ name: 'SEND_EMAIL' }]);
     expect(config.vars).toEqual({ __VOID_EMAIL_FROM: 'noreply@acme.com' });
     expect(config.addresses).toBeUndefined();
@@ -696,7 +705,7 @@ describe('void email setup --platform cloudflare', () => {
     // Sending onboarding needs Workers Paid, which Void cannot buy; inbound is complete and
     // `addresses` is committed, which is all `setup` exists to do (CI commits the file).
     // The plan hint and the `(verified destinations only)` marker are the warning.
-    const root = makeProject();
+    const root = await makeProject();
     roots.push(root);
     const configPath = join(root, 'wrangler.jsonc');
     const { deps, printed } = transcriptDeps({
@@ -735,15 +744,15 @@ describe('void email setup --platform cloudflare', () => {
     expect(printed.at(-1)).toContain(
       'outbound  sendEmail() from noreply@mail.acme.com   (verified destinations only)',
     );
-    expect(readJsonc(configPath).addresses).toEqual(['support@mail.acme.com']);
+    expect((await readJsonc(configPath)).addresses).toEqual(['support@mail.acme.com']);
     expect(logged.lines.join('\n')).toContain('Email set up on mail.acme.com.');
   });
 
   it('Workers Free after `setup`: the onboarding is offered as its own prompt; refused again → hint, config unchanged, exit 0', async () => {
-    const { root, configPath, deps, calls, fetchCalls, printed } = freeAfterSetup({
+    const { root, configPath, deps, calls, fetchCalls, printed } = await freeAfterSetup({
       runnerTable: { 'email sending enable mail.acme.com': sendingRefused },
     });
-    const before = readFileSync(configPath, 'utf8');
+    const before = await readFile(configPath, 'utf8');
     const confirms: Array<string> = [];
     const logged = captureLog();
     let code: number;
@@ -782,15 +791,15 @@ describe('void email setup --platform cloudflare', () => {
     expect(printed.at(-1)).toContain(
       'outbound  sendEmail() from noreply@mail.acme.com   (verified destinations only)',
     );
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
     expect(logged.lines.join('\n')).toContain('Email set up on mail.acme.com.');
   });
 
   it('Workers Free after `setup`, upgraded to Workers Paid: the retry onboards the domain', async () => {
-    const { root, configPath, deps, calls, printed } = freeAfterSetup({
+    const { root, configPath, deps, calls, printed } = await freeAfterSetup({
       runnerTable: { 'email sending enable mail.acme.com': sendingEnabled('mail.acme.com') },
     });
-    const before = readFileSync(configPath, 'utf8');
+    const before = await readFile(configPath, 'utf8');
     const logged = captureLog();
     let code: number;
     try {
@@ -808,13 +817,13 @@ describe('void email setup --platform cloudflare', () => {
         '    outbound  sendEmail() from noreply@mail.acme.com',
       ].join('\n'),
     );
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
     expect(logged.lines.join('\n')).toContain('Email set up on mail.acme.com.');
   });
 
   it('Workers Free after `setup`, retry declined: nothing changed, no `enable` call, no write', async () => {
-    const { root, configPath, deps, calls, fetchCalls } = freeAfterSetup();
-    const before = readFileSync(configPath, 'utf8');
+    const { root, configPath, deps, calls, fetchCalls } = await freeAfterSetup();
+    const before = await readFile(configPath, 'utf8');
     const confirms: Array<string> = [];
     const logged = captureLog();
     let code: number;
@@ -836,12 +845,12 @@ describe('void email setup --platform cloudflare', () => {
     expect(logged.lines).toContain('Nothing changed.');
     expect(calls.some((c) => c.args.includes('enable'))).toBe(false);
     expect(fetchCalls.every((c) => c.method === 'GET')).toBe(true);
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
   });
 
   it('Workers Free after `setup`, non-interactive: the retry is never run unasked — exit 1, no `enable` call', async () => {
-    const { root, configPath, deps, calls } = freeAfterSetup();
-    const before = readFileSync(configPath, 'utf8');
+    const { root, configPath, deps, calls } = await freeAfterSetup();
+    const before = await readFile(configPath, 'utf8');
     const confirm = vi.fn(async () => true);
 
     const code = await run(root, 'setup', { ...deps, isInteractive: false, confirm });
@@ -849,14 +858,14 @@ describe('void email setup --platform cloudflare', () => {
     expect(code).toBe(1);
     expect(confirm).not.toHaveBeenCalled();
     expect(calls.some((c) => c.args.includes('enable'))).toBe(false);
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
   });
 
   it('second run, everything ready: no prompt, zero writes, config unchanged, exit 0', async () => {
-    const { root, configPath, deps, calls, fetchCalls, printed } = freeAfterSetup({
+    const { root, configPath, deps, calls, fetchCalls, printed } = await freeAfterSetup({
       runnerTable: { 'email sending settings mail.acme.com': sendingOnboarded },
     });
-    const before = readFileSync(configPath, 'utf8');
+    const before = await readFile(configPath, 'utf8');
     const confirm = vi.fn(async () => true);
 
     const code = await run(root, 'setup', { ...deps, isInteractive: false, confirm });
@@ -865,17 +874,17 @@ describe('void email setup --platform cloudflare', () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(calls.some((c) => c.args.includes('enable'))).toBe(false);
     expect(fetchCalls.every((c) => c.method === 'GET')).toBe(true);
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
     // Every row reads ready; the only remaining line is the `!` for the refused catch-all.
     expect(printed[0]).toContain('    rules     support@mail.acme.com → acme-support   (ready)');
     expect(printed[0]).not.toContain('\n    + ');
   });
 
   it('refuses without email.from before touching wrangler', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-email-cli-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-email-cli-'));
     roots.push(root);
-    writeFileSync(join(root, 'void.json'), '{}');
-    writeFileSync(join(root, 'wrangler.jsonc'), INITIAL_WRANGLER);
+    await writeFile(join(root, 'void.json'), '{}');
+    await writeFile(join(root, 'wrangler.jsonc'), INITIAL_WRANGLER);
     const { deps, calls, fetchCalls } = transcriptDeps();
 
     const code = await run(root, 'setup', { ...deps, isInteractive: true });
@@ -886,7 +895,7 @@ describe('void email setup --platform cloudflare', () => {
   });
 
   it('refuses without a pinned account before touching wrangler', async () => {
-    const root = makeProject({ wrangler: '{ "name": "acme-support" }\n' });
+    const root = await makeProject({ wrangler: '{ "name": "acme-support" }\n' });
     roots.push(root);
     const saved = process.env.CLOUDFLARE_ACCOUNT_ID;
     delete process.env.CLOUDFLARE_ACCOUNT_ID;
@@ -905,18 +914,18 @@ describe('void email setup --platform cloudflare', () => {
 
 describe('void email status --platform cloudflare', () => {
   it('fences off an ancestor config without creating a root config, then removes the temporary config', async () => {
-    const parent = mkdtempSync(join(tmpdir(), 'void-email-cli-parent-'));
+    const parent = await mkdtemp(join(tmpdir(), 'void-email-cli-parent-'));
     roots.push(parent);
     const parentConfigPath = join(parent, 'wrangler.jsonc');
     const parentConfig = '{ "account_id": "wrong-account", "name": "wrong-worker" }\n';
-    writeFileSync(parentConfigPath, parentConfig);
+    await writeFile(parentConfigPath, parentConfig);
     const root = join(parent, 'app');
-    mkdirSync(join(root, 'email'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'email'), { recursive: true });
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ email: { from: 'noreply@mail.acme.com' } }),
     );
-    writeFileSync(join(root, 'email', 'support+[ticket].ts'), 'export default () => {};\n');
+    await writeFile(join(root, 'email', 'support+[ticket].ts'), 'export default () => {};\n');
     const configPath = join(root, 'wrangler.jsonc');
     const { deps, calls, fetchCalls } = transcriptDeps({
       runnerTable: {
@@ -931,27 +940,30 @@ describe('void email status --platform cloudflare', () => {
     const { getSessionBearer: _injectedBearer, ...defaultBearerDeps } = deps;
     const runWrangler = defaultBearerDeps.runWrangler;
     const temporaryConfigPaths: Array<string> = [];
-    defaultBearerDeps.runWrangler = (operation, options) => {
+    const checkedRunWrangler: EmailWranglerRun = async (operation, options) => {
       const temporaryConfigPath = operation.configPath as string;
       temporaryConfigPaths.push(temporaryConfigPath);
       expect(temporaryConfigPath).not.toBe(parentConfigPath);
       expect(temporaryConfigPath).not.toBe(configPath);
-      expect(readFileSync(temporaryConfigPath, 'utf8')).toBe('{}\n');
+      expect(await readFile(temporaryConfigPath, 'utf8')).toBe('{}\n');
       return runWrangler(operation, options);
     };
     const savedAccountId = process.env.CLOUDFLARE_ACCOUNT_ID;
     process.env.CLOUDFLARE_ACCOUNT_ID = ACCOUNT;
 
     try {
-      const code = await run(root, 'status', defaultBearerDeps);
+      const code = await run(root, 'status', {
+        ...defaultBearerDeps,
+        runWrangler: checkedRunWrangler,
+      });
 
       expect(code).toBe(1);
-      expect(existsSync(configPath)).toBe(false);
-      expect(readFileSync(parentConfigPath, 'utf8')).toBe(parentConfig);
+      expect(await pathExists(configPath)).toBe(false);
+      expect(await readFile(parentConfigPath, 'utf8')).toBe(parentConfig);
       expect(fetchCalls.every((call) => call.method === 'GET')).toBe(true);
       expect(temporaryConfigPaths.length).toBeGreaterThan(0);
       expect(new Set(temporaryConfigPaths).size).toBe(1);
-      expect(existsSync(temporaryConfigPaths[0])).toBe(false);
+      expect(await pathExists(temporaryConfigPaths[0])).toBe(false);
       expect(calls.every((call) => call.operation.configPath === temporaryConfigPaths[0])).toBe(
         true,
       );
@@ -969,9 +981,9 @@ describe('void email status --platform cloudflare', () => {
   });
 
   it('not ready: status rows + address map, exit 1, read-only', async () => {
-    const root = makeProject();
+    const root = await makeProject();
     roots.push(root);
-    const before = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const before = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     const { deps, calls, fetchCalls, printed } = transcriptDeps();
     const confirm = vi.fn(async () => true);
 
@@ -981,7 +993,7 @@ describe('void email status --platform cloudflare', () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(calls.some((c) => c.args.includes('enable'))).toBe(false);
     expect(fetchCalls.every((c) => c.method === 'GET')).toBe(true);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(before);
 
     expect(printed).toHaveLength(2);
     expect(printed[0]).toContain('    routing   mail.acme.com  not enabled · subaddressing off');
@@ -995,8 +1007,8 @@ describe('void email status --platform cloudflare', () => {
   });
 
   it('Workers Free after `setup` (binding committed, sending still not onboarded): exit 0, the row says what works and how to retry', async () => {
-    const { root, configPath, deps, calls, fetchCalls, printed } = freeAfterSetup();
-    const before = readFileSync(configPath, 'utf8');
+    const { root, configPath, deps, calls, fetchCalls, printed } = await freeAfterSetup();
+    const before = await readFile(configPath, 'utf8');
     const confirm = vi.fn(async () => true);
     const logged = captureLog();
     let code: number;
@@ -1010,7 +1022,7 @@ describe('void email status --platform cloudflare', () => {
     expect(confirm).not.toHaveBeenCalled();
     expect(calls.some((c) => c.args.includes('enable'))).toBe(false);
     expect(fetchCalls.every((c) => c.method === 'GET')).toBe(true);
-    expect(readFileSync(configPath, 'utf8')).toBe(before);
+    expect(await readFile(configPath, 'utf8')).toBe(before);
     expect(printed[0]).toContain(
       '    sending   mail.acme.com  not onboarded — verified destinations only; after upgrading to Workers Paid run void email setup --platform cloudflare',
     );
@@ -1026,7 +1038,7 @@ describe('void email status --platform cloudflare', () => {
   });
 
   it('not signed in: the checklist reaches the terminal as-is and says `void cloudflare login`, exit 1', async () => {
-    const root = makeProject();
+    const root = await makeProject();
     roots.push(root);
     const { deps, calls } = transcriptDeps({
       runnerTable: {
@@ -1054,7 +1066,7 @@ describe('void email status --platform cloudflare', () => {
   });
 
   it('ready: exit 0 and the routed address map', async () => {
-    const { root, deps, printed } = freeAfterSetup({
+    const { root, deps, printed } = await freeAfterSetup({
       runnerTable: { 'email sending settings mail.acme.com': sendingOnboarded },
     });
 
@@ -1082,7 +1094,7 @@ describe('void email setup|status without --platform cloudflare', () => {
   });
 
   it('explains that both need --platform cloudflare and exits 1 before any platform call', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-email-cli-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-email-cli-'));
     roots.push(root);
     for (const subcommand of ['setup', 'status'] as const) {
       await expect(runEmailCommand(root, { subcommand })).rejects.toBeInstanceOf(ExitSignal);
@@ -1096,7 +1108,7 @@ describe('void email setup|status without --platform cloudflare', () => {
   });
 
   it('says status reads your own Cloudflare account and names the Void platform commands', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-email-cli-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-email-cli-'));
     roots.push(root);
     const logged = captureLog();
     try {

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -14,10 +14,10 @@ vi.mock('../../src/cli/auth', async (importOriginal) => ({
   getToken: () => mockGetToken(),
 }));
 
-function createLinkedProject(root: string): void {
+async function createLinkedProject(root: string): Promise<void> {
   const voidDir = join(root, '.void');
-  mkdirSync(voidDir, { recursive: true });
-  writeFileSync(
+  await mkdir(voidDir, { recursive: true });
+  await writeFile(
     join(voidDir, 'project.json'),
     JSON.stringify({
       projectId: 'proj_123',
@@ -38,7 +38,7 @@ describe('runPurgeCacheCommand', () => {
     mockGetToken.mockReset().mockReturnValue(null);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.VOID_PLATFORM_REGISTRY_DIR;
     delete process.env.VOID_TOKEN;
     delete process.env.VOID_API_URL;
@@ -48,22 +48,22 @@ describe('runPurgeCacheCommand', () => {
 
     while (tempHomes.length > 0) {
       const dir = tempHomes.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
     while (tempRoots.length > 0) {
       const dir = tempRoots.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
   it('purges cache for linked project', async () => {
-    tempHomes.push(setIsolatedHome());
+    tempHomes.push(await setIsolatedHome());
     mockGetToken.mockReturnValue('test-token');
     process.env.VOID_API_URL = 'https://api.example.test';
 
-    const root = mkdtempSync(join(tmpdir(), 'void-root-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
-    createLinkedProject(root);
+    await createLinkedProject(root);
 
     const fetchMock = vi.fn(async () => Response.json({ purged: 5 }));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
@@ -91,11 +91,11 @@ describe('runPurgeCacheCommand', () => {
   });
 
   it('purges cache using --project slug', async () => {
-    tempHomes.push(setIsolatedHome());
+    tempHomes.push(await setIsolatedHome());
     mockGetToken.mockReturnValue('test-token');
     process.env.VOID_API_URL = 'https://api.example.test';
 
-    const root = mkdtempSync(join(tmpdir(), 'void-root-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
 
     let callCount = 0;
@@ -123,11 +123,11 @@ describe('runPurgeCacheCommand', () => {
   });
 
   it('exits with error when --project slug not found', async () => {
-    tempHomes.push(setIsolatedHome());
+    tempHomes.push(await setIsolatedHome());
     mockGetToken.mockReturnValue('test-token');
     process.env.VOID_API_URL = 'https://api.example.test';
 
-    const root = mkdtempSync(join(tmpdir(), 'void-root-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
 
     vi.stubGlobal(
@@ -149,9 +149,9 @@ describe('runPurgeCacheCommand', () => {
   });
 
   it('exits with error when not logged in', async () => {
-    tempHomes.push(setIsolatedHome());
+    tempHomes.push(await setIsolatedHome());
 
-    const root = mkdtempSync(join(tmpdir(), 'void-root-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
 
     const capture = captureOutput();
@@ -168,10 +168,10 @@ describe('runPurgeCacheCommand', () => {
   });
 
   it('exits with error when no linked project', async () => {
-    tempHomes.push(setIsolatedHome());
+    tempHomes.push(await setIsolatedHome());
     mockGetToken.mockReturnValue('test-token');
 
-    const root = mkdtempSync(join(tmpdir(), 'void-root-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
 
     const capture = captureOutput();
@@ -188,13 +188,13 @@ describe('runPurgeCacheCommand', () => {
   });
 
   it('exits with error when API returns an error', async () => {
-    tempHomes.push(setIsolatedHome());
+    tempHomes.push(await setIsolatedHome());
     mockGetToken.mockReturnValue('test-token');
     process.env.VOID_API_URL = 'https://api.example.test';
 
-    const root = mkdtempSync(join(tmpdir(), 'void-root-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
-    createLinkedProject(root);
+    await createLinkedProject(root);
 
     vi.stubGlobal(
       'fetch',

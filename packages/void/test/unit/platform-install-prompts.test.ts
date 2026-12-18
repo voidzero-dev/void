@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -79,9 +79,9 @@ const args = [
   'account',
 ];
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  directory = mkdtempSync(join(tmpdir(), 'void-install-prompts-'));
+  directory = await mkdtemp(join(tmpdir(), 'void-install-prompts-'));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
   mocks.multiselect.mockResolvedValue(['github']);
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
@@ -111,10 +111,10 @@ beforeEach(() => {
     }),
   });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  rmSync(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true });
   if (ttyDescriptor) {
     Object.defineProperty(process.stdin, 'isTTY', ttyDescriptor);
   } else {

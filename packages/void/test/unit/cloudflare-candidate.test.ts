@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
@@ -10,8 +10,8 @@ import {
 } from '../../src/cli/cloudflare-candidate.ts';
 
 describe('ordinary Cloudflare candidate receipt', () => {
-  it('records a candidate for one live Worker and rejects changed local state', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-candidate-'));
+  it('records a candidate for one live Worker and rejects changed local state', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-candidate-'));
     try {
       recordCloudflareCandidateUpload(root, null, 'account', 'worker', 'live', 'draft');
       const receipt = readCloudflareCandidate(root);
@@ -37,24 +37,24 @@ describe('ordinary Cloudflare candidate receipt', () => {
       clearCloudflareCandidate(root);
       expect(readCloudflareCandidate(root)).toBeNull();
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('fails closed on malformed receipt', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-candidate-'));
+  it('fails closed on malformed receipt', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-candidate-'));
     try {
       recordCloudflareCandidateUpload(root, null, 'account', 'worker', 'live', 'draft');
       const path = join(root, '.void', 'cloudflare-candidate.json');
-      writeFileSync(path, readFileSync(path, 'utf8').replace('"draft"', '""'));
+      await writeFile(path, (await readFile(path, 'utf8')).replace('"draft"', '""'));
       expect(() => readCloudflareCandidate(root)).toThrow('invalid');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('starts a new chain only when the verified parent is the last saved candidate', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-candidate-activated-'));
+  it('starts a new chain only when the verified parent is the last saved candidate', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-candidate-activated-'));
     try {
       recordCloudflareCandidateUpload(root, null, 'account', 'worker', 'live', 'draft');
       recordCloudflareCandidateUpload(
@@ -84,7 +84,7 @@ describe('ordinary Cloudflare candidate receipt', () => {
         versionIds: ['next'],
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

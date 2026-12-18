@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
@@ -76,7 +76,7 @@ server.listen(0, '127.0.0.1', () => report({ port: server.address().port }));
 
 async function startFakeD1Api(directory: string) {
   const script = join(directory, 'fake-d1-api.mjs');
-  writeFileSync(script, fakeD1Api);
+  await writeFile(script, fakeD1Api);
   const child = spawn(process.execPath, [script], { stdio: ['ignore', 'pipe', 'inherit'] });
   cleanups.push(() => child.kill());
   const entries: Array<Record<string, unknown>> = [];
@@ -115,11 +115,11 @@ afterEach(() => {
 });
 
 it('imports a 25 MB SQL file into direct Cloudflare D1 in CI without a prompt or a large argv', async () => {
-  const root = temporaryDirectory('void-d1-large-file-');
-  writeFileSync(join(root, 'void.json'), '{}');
-  mkdirSync(join(root, '.void'));
-  writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
-  writeFileSync(
+  const root = await temporaryDirectory('void-d1-large-file-');
+  await writeFile(join(root, 'void.json'), '{}');
+  await mkdir(join(root, '.void'));
+  await writeFile(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+  await writeFile(
     join(root, 'wrangler.json'),
     JSON.stringify({
       name: 'catalog-worker',
@@ -129,7 +129,7 @@ it('imports a 25 MB SQL file into direct Cloudflare D1 in CI without a prompt or
   );
   const row = "INSERT INTO cards (id, name) VALUES (1, 'synthetic card name');\n";
   const sql = row.repeat(Math.ceil((25 * 1024 * 1024) / row.length));
-  writeFileSync(join(root, 'catalog.sql'), sql);
+  await writeFile(join(root, 'catalog.sql'), sql);
   const etag = createHash('md5').update(sql).digest('hex');
 
   const api = await startFakeD1Api(root);

@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import { scanPages } from '../../src/pages/scan.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
@@ -12,10 +12,12 @@ import type { ScanResult } from '../../src/router/scan.ts';
 const voidDist = join(import.meta.dirname, '..', '..', 'dist');
 const roots: Array<string> = [];
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 function page(env: 'dev' | 'prod', methods: Array<string>): PageDefinition {
@@ -54,7 +56,7 @@ async function typecheck(
   pages: Array<PageDefinition> | 'dev' | 'prod' | undefined,
   files: Record<string, string>,
 ) {
-  const root = mkdtempSync(join(tmpdir(), 'void-page-action-types-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-page-action-types-'));
   roots.push(root);
   const all: Record<string, string> = {
     'tsconfig.json': JSON.stringify({
@@ -82,10 +84,12 @@ async function typecheck(
     'routes-base.d.ts': 'export {};',
     ...files,
   };
-  for (const [path, content] of Object.entries(all)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(all).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   const { dts } = generateRouteTypes(
     {
       routes: [],
@@ -100,13 +104,13 @@ async function typecheck(
     join(root, '.void'),
     join(root, 'pages'),
   );
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(join(root, '.void/routes.d.ts'), dts);
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(join(root, '.void/routes.d.ts'), dts);
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
   );
-  return spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+  return await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
     encoding: 'utf8',
   });
 }

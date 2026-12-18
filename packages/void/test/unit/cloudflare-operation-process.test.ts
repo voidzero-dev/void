@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { connect } from 'node:net';
@@ -12,6 +12,7 @@ import {
 } from '@void/deploy-cloudflare';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { expect, it as serialIt } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { isVoidSecretOnlyDraft } from '../../../deploy-cloudflare/src/secret-draft.ts';
 import { voidSecretDraftVersion } from '../../../deploy-cloudflare/test/secret-draft-fixture.ts';
 import {
@@ -38,10 +39,12 @@ import {
 // Running them concurrently overlaps those waits; every test still spawns its own process.
 const it = serialIt.concurrent;
 
-const voidVersion = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'))
-  .version as string;
-const cfVersion = JSON.parse(readFileSync(new URL(import.meta.resolve('cf/package.json')), 'utf8'))
-  .version as string;
+const voidVersion = JSON.parse(
+  await readFile(new URL('../../package.json', import.meta.url), 'utf8'),
+).version as string;
+const cfVersion = JSON.parse(
+  await readFile(new URL(import.meta.resolve('cf/package.json')), 'utf8'),
+).version as string;
 
 function unproxiedEnv(api: string): NodeJS.ProcessEnv {
   return {
@@ -59,17 +62,20 @@ function unproxiedEnv(api: string): NodeJS.ProcessEnv {
 it.each(['apac', undefined] as const)(
   'creates R2 buckets with location hint %s through pinned cf despite a project-local CLI',
   async (locationHint) => {
-    const directory = temporaryDirectory('void-cf-r2-location-');
+    const directory = await temporaryDirectory('void-cf-r2-location-');
     const local = join(directory, 'node_modules', 'cf');
-    mkdirSync(local, { recursive: true });
-    writeFileSync(join(directory, 'package.json'), '{}');
-    writeFileSync(
+    await mkdir(local, { recursive: true });
+    await writeFile(join(directory, 'package.json'), '{}');
+    await writeFile(
       join(local, 'package.json'),
       JSON.stringify({ name: 'cf', version: '0.0.0', bin: { cf: 'fake.cjs' } }),
     );
-    writeFileSync(join(local, 'fake.cjs'), 'console.log("UNPINNED_PROJECT_CF_EXECUTED");');
+    await writeFile(join(local, 'fake.cjs'), 'console.log("UNPINNED_PROJECT_CF_EXECUTED");');
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+    await writeFile(
+      configPath,
+      JSON.stringify({ name: 'test-worker', account_id: 'test-account' }),
+    );
     const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
     const api = await listen(
       createServer(async (request, response) => {
@@ -111,7 +117,7 @@ it.each(['apac', undefined] as const)(
     if (!locationHint) {
       expect(requests[0].body).not.toHaveProperty('locationHint');
     }
-    expect(JSON.parse(readFileSync(configPath, 'utf8')).r2_buckets).toEqual([
+    expect(JSON.parse(await readFile(configPath, 'utf8')).r2_buckets).toEqual([
       { binding: 'STORAGE', bucket_name: 'test-storage' },
     ]);
   },
@@ -127,9 +133,9 @@ it.each([
 ])(
   'publishes explicit Worker settings from the trigger operation: %j',
   async (settings) => {
-    const directory = temporaryDirectory('void-cf-observability-');
+    const directory = await temporaryDirectory('void-cf-observability-');
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         name: 'test-worker',
@@ -187,7 +193,7 @@ it.each([
 it.each([false, true])(
   'requests immutable version source without provisioning (large=%s)',
   async (large) => {
-    const directory = temporaryDirectory('void-cf-secret-source-');
+    const directory = await temporaryDirectory('void-cf-secret-source-');
     const draft = voidSecretDraftVersion();
     if (large) {
       draft.modules[0].content_base64 = Buffer.from(
@@ -213,7 +219,10 @@ it.each([false, true])(
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+    await writeFile(
+      configPath,
+      JSON.stringify({ name: 'test-worker', account_id: 'test-account' }),
+    );
     const output = await runOperation(
       directory,
       {
@@ -245,7 +254,7 @@ it.each([false, true])(
 it.each([undefined, false, true])(
   'sends bypassDeploymentChecks=%s through cf alongside the deployment body',
   async (bypassDeploymentChecks) => {
-    const directory = temporaryDirectory('void-cf-deployment-checks-');
+    const directory = await temporaryDirectory('void-cf-deployment-checks-');
     const requests: Array<{ url: string | undefined; body: unknown }> = [];
     const api = await listen(
       createServer(async (request, response) => {
@@ -260,7 +269,7 @@ it.each([undefined, false, true])(
     );
     const preload = join(directory, 'capture-cf.mjs');
     const callsPath = join(directory, 'calls.json');
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -289,7 +298,7 @@ syncBuiltinESMExports();
     );
     expect(output.status, output.stderr).toBe(0);
     expect(decodeCloudflareOperationResult({ ...output, status: 0 }).status).toBe(0);
-    const args = JSON.parse(readFileSync(callsPath, 'utf8')) as Array<string>;
+    const args = JSON.parse(await readFile(callsPath, 'utf8')) as Array<string>;
     expect(args.includes('--bypass-deployment-checks')).toBe(bypassDeploymentChecks === true);
     expect(args).toContain('--body');
     expect(requests).toEqual([
@@ -308,7 +317,7 @@ syncBuiltinESMExports();
 it.each([200, 503])(
   'reports HTTP %i without loading the build toolchain when domain cleanup returns non-JSON',
   async (status) => {
-    const directory = temporaryDirectory('void-cf-domain-error-');
+    const directory = await temporaryDirectory('void-cf-domain-error-');
     const api = await listen(
       createServer((request, response) => {
         request.resume();
@@ -318,7 +327,7 @@ it.each([200, 503])(
     );
     const configPath = join(directory, 'wrangler.json');
     const preload = join(directory, 'reject-build-imports.mjs');
-    writeFileSync(
+    await writeFile(
       preload,
       `import { registerHooks } from 'node:module';
 registerHooks({
@@ -331,7 +340,10 @@ registerHooks({
 });
 `,
     );
-    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+    await writeFile(
+      configPath,
+      JSON.stringify({ name: 'test-worker', account_id: 'test-account' }),
+    );
     const output = await runOperation(
       directory,
       { type: 'triggers.clear-domains', configPath, workerName: 'test-worker' },
@@ -348,7 +360,7 @@ registerHooks({
 it.each(['scheduled', 'already cleared', 'inspect', 'moved', 'missing', 'denied'] as const)(
   'clears schedules of a removed Workflow by its provider name: %s',
   async (state) => {
-    const directory = temporaryDirectory('void-workflow-schedules-');
+    const directory = await temporaryDirectory('void-workflow-schedules-');
     const requests: Array<{ method: string | undefined; url: string | undefined; body: unknown }> =
       [];
     const api = await listen(
@@ -385,7 +397,10 @@ it.each(['scheduled', 'already cleared', 'inspect', 'moved', 'missing', 'denied'
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+    await writeFile(
+      configPath,
+      JSON.stringify({ name: 'test-worker', account_id: 'test-account' }),
+    );
     const settings = {
       concurrency: { limit: 2 },
       limits: { steps: 10 },
@@ -427,7 +442,7 @@ it.each(['scheduled', 'already cleared', 'inspect', 'moved', 'missing', 'denied'
 it.each(['clear-crons', 'clear-domains'])(
   'clears %s through the pinned account API',
   async (operation) => {
-    const directory = temporaryDirectory('void-cf-clear-crons-');
+    const directory = await temporaryDirectory('void-cf-clear-crons-');
     let requested = false;
     const api = await listen(
       createServer(async (request, response) => {
@@ -457,7 +472,10 @@ it.each(['clear-crons', 'clear-domains'])(
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+    await writeFile(
+      configPath,
+      JSON.stringify({ name: 'test-worker', account_id: 'test-account' }),
+    );
     const output = await runOperation(
       directory,
       {
@@ -479,7 +497,7 @@ it.each([
 ])(
   'uses browser credentials for %s with keyring %s',
   async (operation, keyringSetting) => {
-    const directory = temporaryDirectory('void-cf-clear-crons-oauth-');
+    const directory = await temporaryDirectory('void-cf-clear-crons-oauth-');
     const requests: Array<{
       method: string | undefined;
       url: string | undefined;
@@ -504,8 +522,11 @@ it.each([
     );
     const configPath = join(directory, 'wrangler.json');
     const preload = join(directory, 'mock-cf.mjs');
-    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
-    writeFileSync(
+    await writeFile(
+      configPath,
+      JSON.stringify({ name: 'test-worker', account_id: 'test-account' }),
+    );
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import os from 'node:os';
@@ -564,7 +585,7 @@ syncBuiltinESMExports();
 );
 
 it('reports an absent cf session as authentication failure', async () => {
-  const directory = temporaryDirectory('void-cf-no-auth-');
+  const directory = await temporaryDirectory('void-cf-no-auth-');
   const output = await runOperation(
     directory,
     { type: 'auth.whoami' },
@@ -585,12 +606,12 @@ it('reports an absent cf session as authentication failure', async () => {
 }, 30_000);
 
 /** A cf config home whose directory bindings bind `project` to `profile`, when given. */
-function cfProfileHome(profile: string | undefined) {
-  const home = temporaryDirectory('void-cf-profile-home-');
-  const project = realpathSync(temporaryDirectory('void-cf-profile-project-'));
-  mkdirSync(join(home, 'cloudflare', 'profiles'), { recursive: true });
-  mkdirSync(join(home, 'cloudflare', 'config'), { recursive: true });
-  writeFileSync(
+async function cfProfileHome(profile: string | undefined) {
+  const home = await temporaryDirectory('void-cf-profile-home-');
+  const project = await realpath(await temporaryDirectory('void-cf-profile-project-'));
+  await mkdir(join(home, 'cloudflare', 'profiles'), { recursive: true });
+  await mkdir(join(home, 'cloudflare', 'config'), { recursive: true });
+  await writeFile(
     join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
     JSON.stringify(profile ? { [project]: profile } : {}),
   );
@@ -616,7 +637,7 @@ it.each([
     // `cf auth login` writes only the default profile. A project bound to another one stayed on
     // the old user after `void cloudflare login`. The OAuth host is unreachable, so cf stops
     // right after choosing which profile to sign in, before any browser or network step.
-    const { project, env } = cfProfileHome(profile);
+    const { project, env } = await cfProfileHome(profile);
     const output = await runOperation(
       project,
       { type: 'auth.login' },
@@ -639,7 +660,7 @@ it.each([
   async (_, profile) => {
     // `cf auth logout` clears only the default profile, so a project bound to another one kept
     // deploying as that user after `void cloudflare logout` said it had signed out.
-    const { home, project, env } = cfProfileHome(profile);
+    const { home, project, env } = await cfProfileHome(profile);
     const revoked: Array<string> = [];
     const revoke = await listen(
       createServer((request, response) => {
@@ -653,17 +674,19 @@ it.each([
     );
     const token = (path: string) => join(home, 'cloudflare', 'config', path);
     const expiration = new Date(Date.now() + 3_600_000).toISOString();
-    for (const name of ['default', 'personal']) {
-      writeFileSync(
-        token(`${name}.json`),
-        JSON.stringify({
-          oauth_token: `synthetic-${name}-token`,
-          refresh_token: `synthetic-${name}-refresh`,
-          expiration_time: expiration,
-        }),
-      );
-    }
-    const bindings = readFileSync(
+    await Promise.all(
+      ['default', 'personal'].map((name) =>
+        writeFile(
+          token(`${name}.json`),
+          JSON.stringify({
+            oauth_token: `synthetic-${name}-token`,
+            refresh_token: `synthetic-${name}-refresh`,
+            expiration_time: expiration,
+          }),
+        ),
+      ),
+    );
+    const bindings = await readFile(
       join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
       'utf8',
     );
@@ -677,11 +700,11 @@ it.each([
     const signedOut = profile ?? 'default';
     const kept = signedOut === 'default' ? 'personal' : 'default';
     expect(output.status, output.stderr).toBe(0);
-    expect(existsSync(token(`${signedOut}.json`)), output.stderr).toBe(false);
-    expect(existsSync(token(`${kept}.json`))).toBe(true);
+    expect(await pathExists(token(`${signedOut}.json`)), output.stderr).toBe(false);
+    expect(await pathExists(token(`${kept}.json`))).toBe(true);
     expect(revoked).toEqual([`synthetic-${signedOut}-refresh`]);
     expect(
-      readFileSync(join(home, 'cloudflare', 'profiles', 'directory-bindings.json'), 'utf8'),
+      await readFile(join(home, 'cloudflare', 'profiles', 'directory-bindings.json'), 'utf8'),
     ).toBe(bindings);
   },
   30_000,
@@ -690,9 +713,9 @@ it.each([
 it.each([false, true])(
   'forwards the cf auth whoami failure from auth.token (Global API Key=%s)',
   async (apiKey) => {
-    const directory = temporaryDirectory('void-cf-token-whoami-');
+    const directory = await temporaryDirectory('void-cf-token-whoami-');
     const preload = join(directory, 'mock-cf.mjs');
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -725,7 +748,7 @@ syncBuiltinESMExports();
 );
 
 it('discovers KV namespaces beyond the first cf API page', async () => {
-  const directory = temporaryDirectory('void-cf-kv-pages-');
+  const directory = await temporaryDirectory('void-cf-kv-pages-');
   const requestedPages: Array<number> = [];
   const namespaces = Array.from({ length: 100 }, (_, index) => ({
     id: (index + 1).toString(16).padStart(32, '0'),
@@ -753,7 +776,7 @@ it('discovers KV namespaces beyond the first cf API page', async () => {
     }),
   );
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(configPath, JSON.stringify({ account_id: 'test-account' }));
+  await writeFile(configPath, JSON.stringify({ account_id: 'test-account' }));
   const output = await runOperation(
     directory,
     { type: 'kv.namespace.list', configPath },
@@ -765,7 +788,7 @@ it('discovers KV namespaces beyond the first cf API page', async () => {
 }, 30_000);
 
 it('finds existing Queues beyond the first cf API page', async () => {
-  const directory = temporaryDirectory('void-cf-queue-pages-');
+  const directory = await temporaryDirectory('void-cf-queue-pages-');
   const requestedPages: Array<number> = [];
   const api = await listen(
     createServer((request, response) => {
@@ -788,7 +811,7 @@ it('finds existing Queues beyond the first cf API page', async () => {
     }),
   );
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(configPath, JSON.stringify({ account_id: 'test-account' }));
+  await writeFile(configPath, JSON.stringify({ account_id: 'test-account' }));
   const output = await runOperation(
     directory,
     { type: 'queues.info', name: 'existing-void-queue', configPath },
@@ -844,7 +867,7 @@ it.each([
 ])(
   'reports a queue with $label',
   async ({ queue, consumers }) => {
-    const directory = temporaryDirectory('void-cf-queue-consumers-');
+    const directory = await temporaryDirectory('void-cf-queue-consumers-');
     const api = await listen(
       createServer((_request, response) => {
         response.setHeader('Content-Type', 'application/json');
@@ -858,7 +881,7 @@ it.each([
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ account_id: 'test-account' }));
+    await writeFile(configPath, JSON.stringify({ account_id: 'test-account' }));
     const output = await runOperation(
       directory,
       { type: 'queues.info', name: 'jobs', configPath },
@@ -943,7 +966,7 @@ it.each([
 ])(
   'cleans up Queue consumers using verified identities: $label',
   async ({ consumers, deleted, status }) => {
-    const directory = temporaryDirectory('void-cf-queue-cleanup-');
+    const directory = await temporaryDirectory('void-cf-queue-cleanup-');
     const deletes: Array<string> = [];
     const api = await listen(
       createServer((request, response) => {
@@ -976,7 +999,10 @@ it.each([
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ account_id: 'test-account', name: 'test-worker' }));
+    await writeFile(
+      configPath,
+      JSON.stringify({ account_id: 'test-account', name: 'test-worker' }),
+    );
     const output = await runOperation(
       directory,
       {
@@ -995,7 +1021,7 @@ it.each([
 );
 
 it('preserves D1 query results and accepts the CF token alias', async () => {
-  const directory = temporaryDirectory('void-cf-d1-contract-');
+  const directory = await temporaryDirectory('void-cf-d1-contract-');
   const requests: Array<{ method: string; path: string; authorization: string | undefined }> = [];
   const api = await listen(
     createServer((request, response) => {
@@ -1017,7 +1043,7 @@ it('preserves D1 query results and accepts the CF token alias', async () => {
     }),
   );
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(
+  await writeFile(
     configPath,
     JSON.stringify({
       account_id: 'test-account',
@@ -1043,7 +1069,7 @@ it('preserves D1 query results and accepts the CF token alias', async () => {
 }, 30_000);
 
 it('sends D1 SQL that starts with a comment to the query API', async () => {
-  const directory = temporaryDirectory('void-cf-d1-comment-sql-');
+  const directory = await temporaryDirectory('void-cf-d1-comment-sql-');
   const bodies: Array<unknown> = [];
   const api = await listen(
     createServer(async (request, response) => {
@@ -1064,7 +1090,7 @@ it('sends D1 SQL that starts with a comment to the query API', async () => {
     }),
   );
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(
+  await writeFile(
     configPath,
     JSON.stringify({
       account_id: 'test-account',
@@ -1082,7 +1108,7 @@ it('sends D1 SQL that starts with a comment to the query API', async () => {
 }, 30_000);
 
 it('sends a CRLF D1 SQL file to the query API with LF outside quoted values', async () => {
-  const directory = temporaryDirectory('void-cf-d1-crlf-sql-');
+  const directory = await temporaryDirectory('void-cf-d1-crlf-sql-');
   const bodies: Array<unknown> = [];
   const api = await listen(
     createServer(async (request, response) => {
@@ -1096,7 +1122,7 @@ it('sends a CRLF D1 SQL file to the query API with LF outside quoted values', as
     }),
   );
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(
+  await writeFile(
     configPath,
     JSON.stringify({
       account_id: 'test-account',
@@ -1104,7 +1130,7 @@ it('sends a CRLF D1 SQL file to the query API with LF outside quoted values', as
     }),
   );
   const file = join(directory, 'trigger.sql');
-  writeFileSync(
+  await writeFile(
     file,
     "CREATE TRIGGER trg BEFORE DELETE ON probe_z\r\nBEGIN\r\n  SELECT RAISE(ABORT, 'no\r\nchange');\r\nEND;\r\n",
   );
@@ -1122,7 +1148,7 @@ it('sends a CRLF D1 SQL file to the query API with LF outside quoted values', as
 }, 30_000);
 
 it('preserves rows from large D1 queries without importing or exceeding argv limits', async () => {
-  const directory = temporaryDirectory('void-cf-d1-large-query-');
+  const directory = await temporaryDirectory('void-cf-d1-large-query-');
   const sql = '/*' + 'synthetic comment '.repeat(150_000) + '*/ SELECT 42 AS answer;';
   const requests: Array<{ url: string | undefined; body: unknown }> = [];
   const api = await listen(
@@ -1138,7 +1164,7 @@ it('preserves rows from large D1 queries without importing or exceeding argv lim
       );
     }),
   );
-  writeFileSync(
+  await writeFile(
     join(directory, 'wrangler.json'),
     JSON.stringify({
       name: 'test-worker',
@@ -1156,7 +1182,7 @@ it('preserves rows from large D1 queries without importing or exceeding argv lim
 }, 30_000);
 
 it('treats a missing D1 migration table as no applied migrations', async () => {
-  const directory = temporaryDirectory('void-cf-d1-missing-table-');
+  const directory = await temporaryDirectory('void-cf-d1-missing-table-');
   const api = await listen(
     createServer((request, response) => {
       request.resume();
@@ -1169,7 +1195,7 @@ it('treats a missing D1 migration table as no applied migrations', async () => {
       );
     }),
   );
-  writeFileSync(
+  await writeFile(
     join(directory, 'wrangler.json'),
     JSON.stringify({
       name: 'test-worker',
@@ -1184,9 +1210,9 @@ it('treats a missing D1 migration table as no applied migrations', async () => {
 });
 
 it.each([true, false])('creates Hyperdrive through the API (accepted=%s)', async (accepted) => {
-  const directory = temporaryDirectory('void-cf-hyperdrive-create-');
+  const directory = await temporaryDirectory('void-cf-hyperdrive-create-');
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(configPath, JSON.stringify({ account_id: 'test-account' }));
+  await writeFile(configPath, JSON.stringify({ account_id: 'test-account' }));
   const password = 'synthetic-password';
   const requests: Array<unknown> = [];
   const api = await listen(
@@ -1238,13 +1264,13 @@ it.each([true, false])('creates Hyperdrive through the API (accepted=%s)', async
   ]);
   expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
   expect(result.stdout + result.stderr).not.toContain(password);
-  expect(JSON.parse(readFileSync(configPath, 'utf8')).hyperdrive).toEqual(
+  expect(JSON.parse(await readFile(configPath, 'utf8')).hyperdrive).toEqual(
     accepted ? [{ binding: 'DB', id: 'test-hyperdrive' }] : undefined,
   );
 });
 
 it('imports large D1 SQL without putting its contents in process arguments', async () => {
-  const directory = temporaryDirectory('void-cf-d1-large-sql-');
+  const directory = await temporaryDirectory('void-cf-d1-large-sql-');
   const sql = "INSERT INTO messages (text) VALUES ('" + 'synthetic data '.repeat(40) + "');\n";
   const contents = sql.repeat(4096);
   const etag = createHash('md5').update(contents).digest('hex');
@@ -1282,7 +1308,7 @@ it('imports large D1 SQL without putting its contents in process arguments', asy
     }),
   );
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(
+  await writeFile(
     configPath,
     JSON.stringify({
       name: 'test-worker',
@@ -1304,7 +1330,7 @@ it('imports large D1 SQL without putting its contents in process arguments', asy
 }, 30_000);
 
 it('uses the configured HTTP proxy for D1 query requests', async () => {
-  const directory = temporaryDirectory('void-cf-resource-proxy-');
+  const directory = await temporaryDirectory('void-cf-resource-proxy-');
   let proxied = 0;
   let queried = 0;
   const api = await listen(
@@ -1342,7 +1368,7 @@ it('uses the configured HTTP proxy for D1 query requests', async () => {
   });
   const proxyUrl = await listen(proxy);
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(
+  await writeFile(
     configPath,
     JSON.stringify({
       account_id: 'test-account',
@@ -1370,7 +1396,7 @@ it('uses the configured HTTP proxy for D1 query requests', async () => {
 it.each([401, 403, 404, 503])(
   'stops a prebuilt platform upload before cf can provision an unavailable R2 bucket (HTTP %s)',
   async (status) => {
-    const directory = temporaryDirectory('void-cf-platform-r2-preflight-');
+    const directory = await temporaryDirectory('void-cf-platform-r2-preflight-');
     const requests: Array<string> = [];
     const api = await listen(
       createServer((request, response) => {
@@ -1381,11 +1407,11 @@ it.each([401, 403, 404, 503])(
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(
+    await writeFile(
       join(directory, 'index.js'),
       'export default { fetch() { return new Response("ok") } };',
     );
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         name: 'test-worker',
@@ -1412,7 +1438,7 @@ it.each([401, 403, 404, 503])(
 it.each(['ordinary', 'versions.upload', 'worker.deploy'] as const)(
   'allows a prebuilt %s upload and scopes installation attribution to the cf child',
   async (uploadType) => {
-    const directory = temporaryDirectory('void-cf-platform-resource-preflight-');
+    const directory = await temporaryDirectory('void-cf-platform-resource-preflight-');
     const requests: Array<string> = [];
     const jurisdictions: Array<string | undefined> = [];
     const api = await listen(
@@ -1436,11 +1462,11 @@ it.each(['ordinary', 'versions.upload', 'worker.deploy'] as const)(
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(
+    await writeFile(
       join(directory, 'index.js'),
       'export default { fetch() { return new Response("ok") } };',
     );
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         name: 'test-worker',
@@ -1474,7 +1500,7 @@ it.each(['ordinary', 'versions.upload', 'worker.deploy'] as const)(
     const reference = cloudflareVersionMessageReference(message)!;
     const name = cloudflareVersionMessageModule(reference);
     const preload = join(directory, 'mock-version-upload.mjs');
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
@@ -1509,7 +1535,7 @@ syncBuiltinESMExports();`,
     const output = await runOperation(directory, args, unproxiedEnv(api), preload);
     expect(output.status, output.stderr).toBe(0);
     if (uploadType !== 'ordinary') {
-      expect(readFileSync(join(directory, 'recovery.txt'), 'utf8')).toBe(message);
+      expect(await readFile(join(directory, 'recovery.txt'), 'utf8')).toBe(message);
     }
     expect(JSON.parse(output.stdout).data).toEqual({
       versionId: '11111111-1111-4111-8111-111111111111',
@@ -1521,7 +1547,7 @@ syncBuiltinESMExports();`,
     ]);
     expect(jurisdictions).toEqual(['eu']);
     const uploadEnvironment = JSON.parse(
-      readFileSync(join(directory, 'upload-environment.json'), 'utf8'),
+      await readFile(join(directory, 'upload-environment.json'), 'utf8'),
     );
     expect(uploadEnvironment).toEqual({
       version:
@@ -1547,7 +1573,7 @@ it.each([
 ])(
   'inspects existing Worker versions with $label',
   async ({ lowercase, bypass, authenticated }) => {
-    const directory = temporaryDirectory('void-cf-proxy-contract-');
+    const directory = await temporaryDirectory('void-cf-proxy-contract-');
     const versionId = '11111111-1111-4111-8111-111111111111';
     let proxied = 0;
     let inspected = 0;
@@ -1615,8 +1641,11 @@ it.each([
       : proxyOrigin;
     const configPath = join(directory, 'wrangler.json');
     const preload = join(directory, 'mock-cf.mjs');
-    writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
-    writeFileSync(
+    await writeFile(
+      configPath,
+      JSON.stringify({ name: 'test-worker', account_id: 'test-account' }),
+    );
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -1740,10 +1769,10 @@ it.each([
     ],
   },
 ])('returns structured email data for $operation', async ({ operation, commands, ...example }) => {
-  const directory = temporaryDirectory('void-cf-email-json-');
+  const directory = await temporaryDirectory('void-cf-email-json-');
   const preload = join(directory, 'mock-cf.mjs');
   const callsPath = join(directory, 'calls.json');
-  writeFileSync(
+  await writeFile(
     preload,
     `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -1775,7 +1804,7 @@ syncBuiltinESMExports();
       ? example.expected
       : commands.flatMap<unknown>((command) => command.data ?? []),
   );
-  expect(JSON.parse(readFileSync(callsPath, 'utf8'))).toEqual(
+  expect(JSON.parse(await readFile(callsPath, 'utf8'))).toEqual(
     commands.map((command) => command.command),
   );
 });
@@ -1793,10 +1822,10 @@ it.each([
     extra: ['--json'],
   },
 ])('rejects $label before invoking the provider', async ({ request, extra }) => {
-  const directory = temporaryDirectory('void-operation-protocol-');
+  const directory = await temporaryDirectory('void-operation-protocol-');
   const capture = join(directory, 'provider-ran');
   const preload = join(directory, 'mock-provider.mjs');
-  writeFileSync(
+  await writeFile(
     preload,
     `import child from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -1809,7 +1838,7 @@ syncBuiltinESMExports();`,
   );
   const output = await runOperation(directory, [request, ...extra], tokenEnv(), preload);
   expect(output.status, output.stderr).toBe(1);
-  expect(existsSync(capture)).toBe(false);
+  expect(await pathExists(capture)).toBe(false);
   expect(JSON.parse(output.stdout)).toMatchObject({
     operationResult: 1,
     errors: expect.any(Array),
@@ -1822,9 +1851,9 @@ it.each([
   { label: 'spawn error', code: 10_007, signal: null, spawnError: true },
   { label: 'missing exit status', code: 10_006, signal: null, spawnError: false },
 ])('preserves an inner provider $label without authorizing resource absence', async (example) => {
-  const directory = temporaryDirectory('void-operation-provider-failure-');
+  const directory = await temporaryDirectory('void-operation-provider-failure-');
   const preload = join(directory, 'failed-provider.mjs');
-  writeFileSync(
+  await writeFile(
     preload,
     `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -1867,9 +1896,12 @@ syncBuiltinESMExports();`,
 });
 
 it('rejects a changed tail target before any provider request', async () => {
-  const directory = temporaryDirectory('void-tail-target-');
+  const directory = await temporaryDirectory('void-tail-target-');
   const configPath = join(directory, 'wrangler.jsonc');
-  writeFileSync(configPath, JSON.stringify({ name: 'changed-worker', account_id: 'test-account' }));
+  await writeFile(
+    configPath,
+    JSON.stringify({ name: 'changed-worker', account_id: 'test-account' }),
+  );
   const output = await runOperation(
     directory,
     { type: 'tail', workerName: 'original-worker', configPath },
@@ -1881,7 +1913,7 @@ it('rejects a changed tail target before any provider request', async () => {
 });
 
 it('renders binary and text frames from a real Node WebSocket in order and removes the captured tail', async () => {
-  const directory = temporaryDirectory('void-tail-binary-');
+  const directory = await temporaryDirectory('void-tail-binary-');
   const sockets = new Set<Duplex>();
   const requests: Array<{ method: string | undefined; url: string | undefined; body: string }> = [];
   let initialization: string | undefined;
@@ -1979,7 +2011,7 @@ it('renders binary and text frames from a real Node WebSocket in order and remov
     }
   });
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+  await writeFile(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
   const output = await runOperation(
     directory,
     {
@@ -2015,7 +2047,7 @@ it('renders binary and text frames from a real Node WebSocket in order and remov
 it.each([false, true])(
   'attaches cf to the terminal only for an interactive platform upload (interactive: %s)',
   async (interactive) => {
-    const directory = temporaryDirectory('void-cf-interactive-upload-');
+    const directory = await temporaryDirectory('void-cf-interactive-upload-');
     const requests: Array<string> = [];
     const api = await listen(
       createServer((request, response) => {
@@ -2025,11 +2057,11 @@ it.each([false, true])(
       }),
     );
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(
+    await writeFile(
       join(directory, 'index.js'),
       'export default { fetch() { return new Response("ok") } };',
     );
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         name: 'test-worker',
@@ -2041,7 +2073,7 @@ it.each([false, true])(
     );
     const record = join(directory, 'cf-stdio.json');
     const preload = join(directory, 'mock-interactive-upload.mjs');
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -2068,7 +2100,7 @@ syncBuiltinESMExports();`,
       preload,
     );
     expect(output.status, output.stderr).toBe(0);
-    const called = JSON.parse(readFileSync(record, 'utf8'));
+    const called = JSON.parse(await readFile(record, 'utf8'));
     expect(called.args).toEqual([
       'workers',
       'versions',
@@ -2140,7 +2172,7 @@ it.each(workflowPlans)(
       }),
     );
     const output = await runOperation(
-      temporaryDirectory('void-workflow-plan-'),
+      await temporaryDirectory('void-workflow-plan-'),
       {
         type: 'workflows.entitlement',
         fedramp: false,
@@ -2160,7 +2192,7 @@ it.each(workflowPlans)(
 it.each(['canonical', 'alias', 'bearer'] as const)(
   'reads the account workers.dev subdomain with %s credentials',
   async (credentials) => {
-    const directory = temporaryDirectory('void-cf-subdomain-');
+    const directory = await temporaryDirectory('void-cf-subdomain-');
     const requests: Array<{
       path: string | undefined;
       key: string | undefined;
@@ -2213,7 +2245,7 @@ it.each([
   { name: 'invalid type', status: 200, body: { success: true, result: { subdomain: 42 } } },
   { name: 'redirect', status: 302, body: {} },
 ])('rejects a subdomain lookup with $name', async ({ status, body }) => {
-  const directory = temporaryDirectory('void-cf-subdomain-error-');
+  const directory = await temporaryDirectory('void-cf-subdomain-error-');
   let redirected = false;
   const api = await listen(
     createServer((request, response) => {
@@ -2232,12 +2264,12 @@ it.each([
 });
 
 it('deletes a Preview through the pinned cf and reads its error code', async () => {
-  const directory = temporaryDirectory('void-cf-preview-delete-');
+  const directory = await temporaryDirectory('void-cf-preview-delete-');
   const preload = join(directory, 'mock-cf.mjs');
   const callsPath = join(directory, 'calls.json');
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
-  writeFileSync(
+  await writeFile(configPath, JSON.stringify({ name: 'test-worker', account_id: 'test-account' }));
+  await writeFile(
     preload,
     `import child from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -2257,7 +2289,7 @@ syncBuiltinESMExports();
   );
   expect(output.status).toBe(1);
   expect(JSON.parse(output.stdout)).toMatchObject({ errorCode: 10_025 });
-  expect(JSON.parse(readFileSync(callsPath, 'utf8'))).toEqual([
+  expect(JSON.parse(await readFile(callsPath, 'utf8'))).toEqual([
     'previews',
     'delete',
     'pr-64',

@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { availableParallelism, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,8 +12,10 @@ import { voidCommand } from '../../src/cli/commands.ts';
 // A change to the snapshots is a change users see, so each one needs a reason.
 
 const cli = fileURLToPath(new URL('../../dist/cli/cli.mjs', import.meta.url));
-const home = mkdtempSync(join(tmpdir(), 'void-cli-snapshots-'));
-afterAll(() => rmSync(home, { recursive: true, force: true }));
+const home = await mkdtemp(join(tmpdir(), 'void-cli-snapshots-'));
+afterAll(async () => {
+  await rm(home, { recursive: true, force: true });
+});
 
 type CliRun = { argv: Array<string>; status: number | null; stdout: string; stderr: string };
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -44,15 +44,15 @@ const adapters = [
 describe.each(adapters)('$name Pages plugin contract', (adapter) => {
   let root: string | undefined;
 
-  afterEach(() => {
+  afterEach(async () => {
     if (root) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
     root = undefined;
   });
 
-  function setup(options: Record<string, unknown> = {}) {
-    root = mkdtempSync(join(tmpdir(), `void-${adapter.name}-pages-plugin-`));
+  async function setup(options: Record<string, unknown> = {}) {
+    root = await mkdtemp(join(tmpdir(), `void-${adapter.name}-pages-plugin-`));
     const pagesDir = join(root, '_source', '_views');
     const plugins = adapter.create(pagesDir, {
       root,
@@ -63,10 +63,10 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     const plugin = (Array.isArray(plugins) ? plugins : [plugins]).find(
       (candidate: Plugin) => candidate.name === `void-${adapter.name}:pages`,
     ) as unknown as PagesPluginHooks;
-    function write(file: string, source = ''): string {
+    async function write(file: string, source = ''): Promise<string> {
       const path = join(pagesDir, file);
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, source);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, source);
       return path;
     }
     return { plugin, pagesDir, write };
@@ -82,10 +82,10 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     ['island-like page name', 'feature.island.demo.$ext', true, false],
     ['foreign component', 'other.$foreign', true, false],
   ])('preserves client build selection for %s', async (_, file, scanned, filenames) => {
-    const { plugin, write } = setup();
-    write(`index.island.${adapter.extension}`);
+    const { plugin, write } = await setup();
+    await write(`index.island.${adapter.extension}`);
     if (file) {
-      write(
+      await write(
         file
           .replace('$ext', adapter.extension)
           .replace('$foreign', adapter.name === 'vue' ? 'svelte' : 'vue'),
@@ -120,8 +120,8 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
   });
 
   it('omits the build id when deploy recovery is off', async () => {
-    const { plugin, write } = setup({ deployRecovery: false });
-    write(`about.${adapter.extension}`);
+    const { plugin, write } = await setup({ deployRecovery: false });
+    await write(`about.${adapter.extension}`);
 
     const config = (await handler(plugin.config)({}, { command: 'build' })) as
       | { define?: Record<string, string> }
@@ -131,7 +131,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
   });
 
   it('resolves only the Pages virtual module IDs', async () => {
-    const { plugin } = setup();
+    const { plugin } = await setup();
     const hook = plugin.resolveId as { filter: { id: RegExp } };
     for (const id of ['virtual:void-pages-renderer', 'virtual:void-pages-client']) {
       expect(hook.filter.id.test(id)).toBe(true);
@@ -143,15 +143,15 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
   });
 
   it('handles a missing directory and lazily scans pages created after config', async () => {
-    const { plugin, write } = setup();
+    const { plugin, write } = await setup();
     expect(await handler(plugin.config)({}, { command: 'serve' })).toBeUndefined();
     expect(await handler(plugin.load)('\0virtual:void-pages-renderer')).toBe(
       "export function renderPage() { throw new Error('No pages found'); }",
     );
     expect(await handler(plugin.load)('\0virtual:void-pages-client')).toBe('');
 
-    write(`debug.dev.${adapter.extension}`);
-    write(`home.prod.${adapter.extension}`);
+    await write(`debug.dev.${adapter.extension}`);
+    await write(`home.prod.${adapter.extension}`);
     const renderer = await handler(plugin.load)('\0virtual:void-pages-renderer');
     expect(renderer).toContain(`debug.dev.${adapter.extension}`);
     expect(renderer).not.toContain('home.prod');
@@ -161,12 +161,12 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
   });
 
   it('passes client options and resolved publicDir into generated modules', async () => {
-    const { plugin, write } = setup();
-    write(`index.${adapter.extension}`);
-    writeFileSync(join(root!, 'void.config.ts'), 'export default { output: "static" };');
+    const { plugin, write } = await setup();
+    await write(`index.${adapter.extension}`);
+    await writeFile(join(root!, 'void.config.ts'), 'export default { output: "static" };');
     const publicDir = join(root!, 'custom-public');
-    mkdirSync(publicDir);
-    writeFileSync(join(publicDir, '_redirects'), '/old /new 302');
+    await mkdir(publicDir);
+    await writeFile(join(publicDir, '_redirects'), '/old /new 302');
     await handler(plugin.config)({}, { command: 'build' });
     plugin.configResolved({ publicDir });
     await handler(plugin.buildStart)();
@@ -189,8 +189,8 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     [undefined, 'scrollRestoration: true'],
     [false, 'scrollRestoration: false'],
   ])('passes scrollRestoration: %s to the client router', async (scrollRestoration, expected) => {
-    const { plugin, write } = setup({ scrollRestoration });
-    write(`index.${adapter.extension}`);
+    const { plugin, write } = await setup({ scrollRestoration });
+    await write(`index.${adapter.extension}`);
     await handler(plugin.config)({}, { command: 'build' });
     plugin.configResolved({ publicDir: false });
     await handler(plugin.buildStart)();
@@ -202,8 +202,8 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     options: Record<string, unknown>,
     plugins: Array<{ name: string; api?: unknown }> = [],
   ) {
-    const { plugin, write } = setup(options);
-    write(`index.${adapter.extension}`);
+    const { plugin, write } = await setup(options);
+    await write(`index.${adapter.extension}`);
     await handler(plugin.config)({}, { command: 'build' });
     plugin.configResolved({ publicDir: false, plugins });
     await handler(plugin.buildStart)();
@@ -254,8 +254,8 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
   });
 
   it('rejects a prefetch.context that is not a module path', async () => {
-    const { plugin, write } = setup({ prefetch: { context: '' } });
-    write(`index.${adapter.extension}`);
+    const { plugin, write } = await setup({ prefetch: { context: '' } });
+    await write(`index.${adapter.extension}`);
     await handler(plugin.config)({}, { command: 'build' });
     plugin.configResolved({ publicDir: false });
     await handler(plugin.buildStart)();
@@ -266,8 +266,8 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
   });
 
   it('rescans structural and Markdown changes, invalidating both modules in every environment', async () => {
-    const { plugin, pagesDir, write } = setup();
-    write(`index.${adapter.extension}`);
+    const { plugin, pagesDir, write } = await setup();
+    await write(`index.${adapter.extension}`);
     await handler(plugin.config)({}, { command: 'serve' });
     await handler(plugin.buildStart)();
     const events = new Map<string, (path: string) => Promise<void>>();
@@ -298,7 +298,7 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
       config: { logger: { error: vi.fn() } },
     });
 
-    const added = write(`added.${adapter.extension}`);
+    const added = await write(`added.${adapter.extension}`);
     await events.get('add')!(join(pagesDir + '-other', 'outside.md'));
     await events.get('change')!(added);
     for (const invalidate of invalidations) {
@@ -313,25 +313,25 @@ describe.each(adapters)('$name Pages plugin contract', (adapter) => {
     expect(await handler(plugin.load)(moduleIds[0])).toContain(`added.${adapter.extension}`);
     expect(await handler(plugin.load)(moduleIds[1])).toContain(`added.${adapter.extension}`);
 
-    const markdown = write('about.md', '# About');
+    const markdown = await write('about.md', '# About');
     await events.get('change')!(markdown);
     expect(await handler(plugin.load)(moduleIds[0])).toContain('about.md');
     for (const invalidate of invalidations) {
       expect(invalidate).toHaveBeenCalledTimes(2);
     }
 
-    rmSync(added);
+    await rm(added);
     await events.get('unlink')!(added);
     expect(await handler(plugin.load)(moduleIds[0])).not.toContain(`added.${adapter.extension}`);
     expect(await handler(plugin.load)(moduleIds[1])).not.toContain(`added.${adapter.extension}`);
   });
 
   it('makes only browser page modules record hot updates in the dev client', async () => {
-    const { plugin, pagesDir, write } = setup();
-    const page = write(`users/[id].${adapter.extension}`);
-    const helper = write(`_private/helper.${adapter.extension}`);
-    const island = write(`index.island.${adapter.extension}`);
-    const layout = write(`layout.${adapter.extension}`);
+    const { plugin, pagesDir, write } = await setup();
+    const page = await write(`users/[id].${adapter.extension}`);
+    const helper = await write(`_private/helper.${adapter.extension}`);
+    const island = await write(`index.island.${adapter.extension}`);
+    const layout = await write(`layout.${adapter.extension}`);
     await handler(plugin.config)({}, { command: 'serve' });
     await handler(plugin.buildStart)();
     const transform = (id: string, consumer = 'client') =>

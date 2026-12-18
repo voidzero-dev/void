@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isDestructiveSql } from '@void/deploy-core';
@@ -234,17 +234,17 @@ describe('assertJournalCoherence', () => {
   let root: string;
   let migrationsDir: string;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'void-journal-'));
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'void-journal-'));
     migrationsDir = join(root, 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
   });
 
-  function writeJournal(tags: Array<string>): void {
+  async function writeJournal(tags: Array<string>): Promise<void> {
     const entries = tags.map((tag, idx) => ({
       idx,
       version: '7',
@@ -252,15 +252,15 @@ describe('assertJournalCoherence', () => {
       tag,
       breakpoints: true,
     }));
-    writeFileSync(join(migrationsDir, 'meta', '_journal.json'), journalWith(entries));
+    await writeFile(join(migrationsDir, 'meta', '_journal.json'), journalWith(entries));
   }
 
   function journalWith(entries: unknown): string {
     return JSON.stringify({ version: '7', dialect: 'sqlite', entries });
   }
 
-  it('passes when disk and journal match', () => {
-    writeJournal(['0000_silent_the_anarchist']);
+  it('passes when disk and journal match', async () => {
+    await writeJournal(['0000_silent_the_anarchist']);
     expect(() =>
       assertJournalCoherence(migrationsDir, [
         { name: '0000_silent_the_anarchist.sql', sql: 'CREATE TABLE posts (id TEXT);' },
@@ -268,13 +268,13 @@ describe('assertJournalCoherence', () => {
     ).not.toThrow();
   });
 
-  it('passes on an empty project with no journal and no files', () => {
-    rmSync(migrationsDir, { recursive: true, force: true });
+  it('passes on an empty project with no journal and no files', async () => {
+    await rm(migrationsDir, { recursive: true, force: true });
     expect(() => assertJournalCoherence(migrationsDir, [])).not.toThrow();
   });
 
-  it('throws when a .sql file has no matching journal entry', () => {
-    writeJournal(['0000_silent_the_anarchist']);
+  it('throws when a .sql file has no matching journal entry', async () => {
+    await writeJournal(['0000_silent_the_anarchist']);
     expect(() =>
       assertJournalCoherence(migrationsDir, [
         { name: '0000_silent_the_anarchist.sql', sql: 'CREATE TABLE posts (id TEXT);' },
@@ -283,8 +283,8 @@ describe('assertJournalCoherence', () => {
     ).toThrow(/0000_create_posts\.sql/);
   });
 
-  it('throws when a journal entry has no matching .sql file', () => {
-    writeJournal(['0000_silent_the_anarchist', '0001_add_author']);
+  it('throws when a journal entry has no matching .sql file', async () => {
+    await writeJournal(['0000_silent_the_anarchist', '0001_add_author']);
     expect(() =>
       assertJournalCoherence(migrationsDir, [
         { name: '0000_silent_the_anarchist.sql', sql: 'CREATE TABLE posts (id TEXT);' },
@@ -292,8 +292,8 @@ describe('assertJournalCoherence', () => {
     ).toThrow(/0001_add_author\.sql/);
   });
 
-  it('passes in legacy mode: files on disk but no journal at all', () => {
-    rmSync(join(migrationsDir, 'meta', '_journal.json'), { force: true });
+  it('passes in legacy mode: files on disk but no journal at all', async () => {
+    await rm(join(migrationsDir, 'meta', '_journal.json'), { force: true });
     expect(() =>
       assertJournalCoherence(migrationsDir, [
         { name: '0000_create_posts.sql', sql: 'CREATE TABLE posts (id TEXT);' },
@@ -302,8 +302,8 @@ describe('assertJournalCoherence', () => {
     ).not.toThrow();
   });
 
-  it('passes on a placeholder journal: empty entries, disk files, no snapshots (kitchen-sink shape)', () => {
-    writeJournal([]);
+  it('passes on a placeholder journal: empty entries, disk files, no snapshots (kitchen-sink shape)', async () => {
+    await writeJournal([]);
     expect(() =>
       assertJournalCoherence(migrationsDir, [
         { name: '001_create_notes.sql', sql: 'CREATE TABLE notes (id TEXT);' },
@@ -312,9 +312,12 @@ describe('assertJournalCoherence', () => {
     ).not.toThrow();
   });
 
-  it('throws on an empty-entries journal when a snapshot is also present', () => {
-    writeJournal([]);
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
+  it('throws on an empty-entries journal when a snapshot is also present', async () => {
+    await writeJournal([]);
+    await writeFile(
+      join(migrationsDir, 'meta', '0000_snapshot.json'),
+      JSON.stringify({ id: 'abc' }),
+    );
 
     let message = '';
     try {
@@ -330,9 +333,12 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('void db generate');
   });
 
-  it('throws on an empty-entries journal with a snapshot even when no .sql files remain', () => {
-    writeJournal([]);
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
+  it('throws on an empty-entries journal with a snapshot even when no .sql files remain', async () => {
+    await writeJournal([]);
+    await writeFile(
+      join(migrationsDir, 'meta', '0000_snapshot.json'),
+      JSON.stringify({ id: 'abc' }),
+    );
 
     let message = '';
     try {
@@ -345,9 +351,9 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('partial drizzle-kit state');
   });
 
-  it('throws on an empty-entries journal when the bundled migrations.js is still present', () => {
-    writeJournal([]);
-    writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
+  it('throws on an empty-entries journal when the bundled migrations.js is still present', async () => {
+    await writeJournal([]);
+    await writeFile(join(migrationsDir, 'migrations.js'), 'export default {};\n');
 
     let message = '';
     try {
@@ -360,9 +366,12 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('partial drizzle-kit state');
   });
 
-  it('throws when _journal.json is missing but a meta/*_snapshot.json is present', () => {
-    rmSync(join(migrationsDir, 'meta', '_journal.json'), { force: true });
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
+  it('throws when _journal.json is missing but a meta/*_snapshot.json is present', async () => {
+    await rm(join(migrationsDir, 'meta', '_journal.json'), { force: true });
+    await writeFile(
+      join(migrationsDir, 'meta', '0000_snapshot.json'),
+      JSON.stringify({ id: 'abc' }),
+    );
 
     let message = '';
     try {
@@ -377,9 +386,9 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('partial drizzle-kit state');
   });
 
-  it('throws when _journal.json is missing but migrations.js (bundled mode) is present', () => {
-    rmSync(join(migrationsDir, 'meta', '_journal.json'), { force: true });
-    writeFileSync(join(migrationsDir, 'migrations.js'), 'export default {};\n');
+  it('throws when _journal.json is missing but migrations.js (bundled mode) is present', async () => {
+    await rm(join(migrationsDir, 'meta', '_journal.json'), { force: true });
+    await writeFile(join(migrationsDir, 'migrations.js'), 'export default {};\n');
 
     let message = '';
     try {
@@ -446,15 +455,15 @@ describe('assertJournalCoherence', () => {
       journalWith([{ idx: 0, when: 0, tag: '0000_no_version', breakpoints: true }]),
       'entry at index 0 is missing required fields',
     ],
-  ])('throws an actionable error when %s', (_case, journal, fragment) => {
-    writeFileSync(join(migrationsDir, 'meta', '_journal.json'), journal);
+  ])('throws an actionable error when %s', async (_case, journal, fragment) => {
+    await writeFile(join(migrationsDir, 'meta', '_journal.json'), journal);
     expect(() => assertJournalCoherence(migrationsDir, [])).toThrow(
       new RegExp(`db/migrations/meta/_journal\\.json is malformed: [\\s\\S]*${fragment}`),
     );
   });
 
-  it('mentions both orphans and missing entries together', () => {
-    writeJournal(['0000_first', '0001_second']);
+  it('mentions both orphans and missing entries together', async () => {
+    await writeJournal(['0000_first', '0001_second']);
     let message = '';
     try {
       assertJournalCoherence(migrationsDir, [
@@ -468,8 +477,8 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('0001_second.sql');
   });
 
-  it('throws when _journal.json contains duplicate tag entries', () => {
-    writeFileSync(
+  it('throws when _journal.json contains duplicate tag entries', async () => {
+    await writeFile(
       join(migrationsDir, 'meta', '_journal.json'),
       JSON.stringify({
         version: '7',
@@ -504,10 +513,10 @@ describe('assertJournalCoherence', () => {
     expect(message).toContain('0000_initial');
   });
 
-  it('names files under the source directory', () => {
+  it('names files under the source directory', async () => {
     const sourceRelative = (path: string) => `src/${path}`;
 
-    writeJournal(['0000_initial']);
+    await writeJournal(['0000_initial']);
     expect(() =>
       assertJournalCoherence(
         migrationsDir,
@@ -519,8 +528,11 @@ describe('assertJournalCoherence', () => {
       ),
     ).toThrow('  - src/db/migrations/0001_orphan.sql');
 
-    rmSync(join(migrationsDir, 'meta', '_journal.json'));
-    writeFileSync(join(migrationsDir, 'meta', '0000_snapshot.json'), JSON.stringify({ id: 'abc' }));
+    await rm(join(migrationsDir, 'meta', '_journal.json'));
+    await writeFile(
+      join(migrationsDir, 'meta', '0000_snapshot.json'),
+      JSON.stringify({ id: 'abc' }),
+    );
     expect(() => assertJournalCoherence(migrationsDir, [], sourceRelative)).toThrow(
       'src/db/migrations/meta/0000_snapshot.json',
     );

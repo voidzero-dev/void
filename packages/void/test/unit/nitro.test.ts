@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire, isBuiltin } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { toSlash } from 'pathslash';
 import type { Plugin } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { findInstalledPackage } from '../../src/installed-packages.ts';
 import voidNitroModule from '../../src/nitro.ts';
 import { db } from '../../src/runtime/db/index.ts';
@@ -17,22 +18,27 @@ const envModuleFile = fileURLToPath(import.meta.resolve('#self/_env'));
 // The generated MySQL void/db imports mysql2 through Void's drizzle-orm.
 const drizzleMysqlFile = fileURLToPath(import.meta.resolve('drizzle-orm/mysql2'));
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
   delete (globalThis as { __env__?: unknown }).__env__;
 });
 
-function createApp(database: 'pg' | 'mysql' | 'd1', config: Record<string, unknown> = {}): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-nitro-'));
+async function createApp(
+  database: 'pg' | 'mysql' | 'd1',
+  config: Record<string, unknown> = {},
+): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-nitro-'));
   roots.push(root);
-  writeFileSync(
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ ...config, ...(database !== 'd1' && { database }) }),
   );
-  mkdirSync(join(root, 'db'));
-  writeFileSync(join(root, 'db', 'schema.ts'), 'export const users = {};\n');
+  await mkdir(join(root, 'db'));
+  await writeFile(join(root, 'db', 'schema.ts'), 'export const users = {};\n');
   return root;
 }
 
@@ -113,7 +119,7 @@ function resolve(plugin: Plugin, id: string, importer: string): Promise<ResolveR
 
 describe('void/nitro', () => {
   it('prepares SQL drivers and request scope for Nitro 3 workerd development', async () => {
-    const root = createApp('mysql');
+    const root = await createApp('mysql');
     const existing = { name: 'existing' };
     const options = setUp(root, {
       dev: true,
@@ -131,7 +137,7 @@ describe('void/nitro', () => {
     expect(options.noExternals).toContain('drizzle-orm');
     const driver = await resolve(plugin, 'mysql2', drizzleMysqlFile);
     expect(typeof driver).toBe('string');
-    expect(existsSync(driver as string)).toBe(true);
+    expect(await pathExists(driver as string)).toBe(true);
     expect(await resolve(asyncHooks, 'node:async_hooks', envModuleFile)).toEqual({
       id: 'node:async_hooks',
       external: true,
@@ -139,8 +145,8 @@ describe('void/nitro', () => {
   });
 
   // Without nodejs_compat, workerd's own node:async_hooks needs nodejs_als, as deploys add.
-  it('gives a D1 app AsyncLocalStorage in Nitro 3 workerd development', () => {
-    const options = setUp(createApp('d1'), {
+  it('gives a D1 app AsyncLocalStorage in Nitro 3 workerd development', async () => {
+    const options = setUp(await createApp('d1'), {
       dev: true,
       devServer: { runner: 'miniflare' },
       buildPlugins: [],
@@ -153,7 +159,7 @@ describe('void/nitro', () => {
   });
 
   it("serves the app's void/db and @schema before Nitro's own plugins", async () => {
-    const root = createApp('pg');
+    const root = await createApp('pg');
     const existing = { name: 'existing' };
     const options = setUp(root, { dev: true, plugins: existing });
     const [plugin, ...rest] = options.rollupConfig.plugins as Array<Plugin>;
@@ -171,14 +177,14 @@ describe('void/nitro', () => {
   });
 
   it('serves a workerd build of the driver to a Worker build', async () => {
-    const root = createApp('mysql');
+    const root = await createApp('mysql');
     const [plugin, asyncHooks] = setUp(root, { dev: false }).rollupConfig.plugins as Array<Plugin>;
     const route = join(root, 'server', 'api', 'users.ts');
 
     const driver = await resolve(plugin, 'mysql2', drizzleMysqlFile);
     expect(typeof driver).toBe('string');
-    expect(existsSync(driver as string)).toBe(true);
-    expect(readFileSync(driver as string, 'utf8')).toContain('export {');
+    expect(await pathExists(driver as string)).toBe(true);
+    expect(await readFile(driver as string, 'utf8')).toContain('export {');
     // mysql2's promise API comes from the same build.
     const promiseApi = await resolve(plugin, 'mysql2/promise', drizzleMysqlFile);
     expect(dirname(promiseApi as string)).toBe(dirname(driver as string));
@@ -195,14 +201,14 @@ describe('void/nitro', () => {
   });
 
   it("gives the app's own driver import the app's copy, built for workerd", async () => {
-    const root = createApp('mysql');
+    const root = await createApp('mysql');
     // An app that installs its own mysql2, which need not be the version Void's drizzle loads.
-    mkdirSync(join(root, 'node_modules', 'mysql2'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'node_modules', 'mysql2'), { recursive: true });
+    await writeFile(
       join(root, 'node_modules', 'mysql2', 'package.json'),
       JSON.stringify({ name: 'mysql2', version: '3.13.0', main: 'index.js' }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules', 'mysql2', 'index.js'),
       "exports.createPool = () => ({});\nexports.appCopy = require('node:util').format('app');\n",
     );
@@ -221,8 +227,8 @@ describe('void/nitro', () => {
       expect(driver).toBe(fileURLToPath(pathToFileURL(driver)));
     }
     // Each copy exports its own names.
-    expect(readFileSync(appDriver, 'utf8')).toMatch(/export \{[^}]*\bappCopy\b/);
-    expect(readFileSync(voidDriver, 'utf8')).not.toContain('appCopy');
+    expect(await readFile(appDriver, 'utf8')).toMatch(/export \{[^}]*\bappCopy\b/);
+    expect(await readFile(voidDriver, 'utf8')).not.toContain('appCopy');
     for (const driver of [appDriver, voidDriver]) {
       expect(await resolve(plugin, 'node:util', driver)).toEqual({
         id: 'node:util',
@@ -234,11 +240,11 @@ describe('void/nitro', () => {
   });
 
   it("serves mysql2/promise from the build of the copy's driver", async () => {
-    const root = createApp('mysql');
+    const root = await createApp('mysql');
     // Both entries of mysql2 load the same driver modules.
     const copy = join(root, 'node_modules', 'mysql2');
-    mkdirSync(join(copy, 'lib'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(copy, 'lib'), { recursive: true });
+    await writeFile(
       join(copy, 'package.json'),
       JSON.stringify({
         name: 'mysql2',
@@ -251,9 +257,9 @@ describe('void/nitro', () => {
         },
       }),
     );
-    writeFileSync(join(copy, 'lib', 'state.js'), 'module.exports = { parsers: new Map() };\n');
-    writeFileSync(join(copy, 'index.js'), "exports.state = require('./lib/state.js');\n");
-    writeFileSync(
+    await writeFile(join(copy, 'lib', 'state.js'), 'module.exports = { parsers: new Map() };\n');
+    await writeFile(join(copy, 'index.js'), "exports.state = require('./lib/state.js');\n");
+    await writeFile(
       join(copy, 'promise.js'),
       "exports.state = require('./lib/state.js');\nexports.createPool = () => ({});\n",
     );
@@ -292,15 +298,15 @@ describe('void/nitro', () => {
   ])(
     'names the import of $id from a $name too old for Workers',
     async ({ database, name, id, version, minimum }) => {
-      const root = createApp(database);
-      mkdirSync(join(root, 'node_modules', name), { recursive: true });
-      writeFileSync(
+      const root = await createApp(database);
+      await mkdir(join(root, 'node_modules', name), { recursive: true });
+      await writeFile(
         join(root, 'node_modules', name, 'package.json'),
         JSON.stringify({ name, version, main: 'index.js' }),
       );
-      writeFileSync(join(root, 'node_modules', name, 'index.js'), 'exports.Client = class {};\n');
+      await writeFile(join(root, 'node_modules', name, 'index.js'), 'exports.Client = class {};\n');
       if (id !== name) {
-        writeFileSync(
+        await writeFile(
           join(root, 'node_modules', name, 'promise.js'),
           'exports.Client = class {};\n',
         );
@@ -316,43 +322,43 @@ describe('void/nitro', () => {
 
   // Nitro keeps Node stubs unless it finds nodejs_compat in a Wrangler config, which it reads
   // from wrangler.* files only.
-  it("turns on Nitro's Node compatibility for Workers that deploy with nodejs_compat", () => {
-    const nodeCompat = (
+  it("turns on Nitro's Node compatibility for Workers that deploy with nodejs_compat", async () => {
+    const nodeCompat = async (
       database: 'pg' | 'mysql' | 'd1',
       options: { dev?: boolean; config?: Record<string, unknown>; nodeCompat?: boolean } = {},
     ) =>
-      setUp(createApp(database, options.config), {
+      setUp(await createApp(database, options.config), {
         dev: options.dev ?? false,
         ...(options.nodeCompat !== undefined && {
           cloudflare: { nodeCompat: options.nodeCompat },
         }),
       }).cloudflare?.nodeCompat;
 
-    expect(nodeCompat('pg')).toBe(true);
-    expect(nodeCompat('mysql')).toBe(true);
-    expect(nodeCompat('d1')).toBeUndefined();
+    expect(await nodeCompat('pg')).toBe(true);
+    expect(await nodeCompat('mysql')).toBe(true);
+    expect(await nodeCompat('d1')).toBeUndefined();
     const flags = (worker: Array<string> | undefined, cloudflare: Array<string> | undefined) => ({
       config: {
         ...(worker && { worker: { compatibility_flags: worker } }),
         ...(cloudflare && { cloudflare: { compatibility_flags: cloudflare } }),
       },
     });
-    expect(nodeCompat('d1', flags(undefined, ['nodejs_compat', 'nodejs_als']))).toBe(true);
-    expect(nodeCompat('d1', flags(undefined, ['nodejs_compat_v2']))).toBe(true);
+    expect(await nodeCompat('d1', flags(undefined, ['nodejs_compat', 'nodejs_als']))).toBe(true);
+    expect(await nodeCompat('d1', flags(undefined, ['nodejs_compat_v2']))).toBe(true);
     // A native deploy gives the Worker only the Cloudflare config's flags, and a managed deploy
     // prefers `worker.compatibility_flags`. A Worker built for native modules needs the flag.
-    expect(nodeCompat('d1', flags(['nodejs_compat'], undefined))).toBeUndefined();
-    expect(nodeCompat('d1', flags(['nodejs_als'], ['nodejs_compat']))).toBeUndefined();
-    expect(nodeCompat('pg', { nodeCompat: false })).toBe(false);
-    expect(nodeCompat('pg', { dev: true })).toBeUndefined();
+    expect(await nodeCompat('d1', flags(['nodejs_compat'], undefined))).toBeUndefined();
+    expect(await nodeCompat('d1', flags(['nodejs_als'], ['nodejs_compat']))).toBeUndefined();
+    expect(await nodeCompat('pg', { nodeCompat: false })).toBe(false);
+    expect(await nodeCompat('pg', { dev: true })).toBeUndefined();
   });
 
   it('runs each request in one Void request scope', async () => {
-    const options = setUp(createApp('pg'), { dev: true });
+    const options = setUp(await createApp('pg'), { dev: true });
     expect(options.plugins).toHaveLength(1);
     const source = options.virtual[options.plugins[0]] as string;
     const pluginFile = join(roots[0], 'request-scope.mjs');
-    writeFileSync(
+    await writeFile(
       pluginFile,
       source.replace(
         JSON.stringify(envModuleFile),
@@ -391,10 +397,10 @@ describe('void/nitro', () => {
   });
 
   it('runs Nitro 3 fetch requests in isolated Void scopes and preserves arguments and receiver', async () => {
-    const options = setUp(createApp('pg'), { dev: true });
+    const options = setUp(await createApp('pg'), { dev: true });
     const source = options.virtual[options.plugins[0]] as string;
     const pluginFile = join(roots[0], 'request-scope-v3.mjs');
-    writeFileSync(
+    await writeFile(
       pluginFile,
       source.replace(
         JSON.stringify(envModuleFile),
@@ -454,10 +460,10 @@ describe('void/nitro', () => {
       },
     ],
   ])("%s's waitUntil to waitUntil()", async (_, file, run) => {
-    const options = setUp(createApp('pg'), { dev: true });
+    const options = setUp(await createApp('pg'), { dev: true });
     const source = options.virtual[options.plugins[0]] as string;
     const pluginFile = join(roots[0], file);
-    writeFileSync(
+    await writeFile(
       pluginFile,
       source.replace(
         JSON.stringify(envModuleFile),
@@ -474,8 +480,8 @@ describe('void/nitro', () => {
     expect(host.waitUntil.mock.calls[0][0]).toBeInstanceOf(Promise);
   });
 
-  it("runs D1 requests as one request on workerd's own AsyncLocalStorage", () => {
-    const options = setUp(createApp('d1'), { dev: false });
+  it("runs D1 requests as one request on workerd's own AsyncLocalStorage", async () => {
+    const options = setUp(await createApp('d1'), { dev: false });
     // void/db keeps D1 reads on the primary in these requests (db-session.test.ts).
     expect(options.plugins).toEqual(['#void/nitro-request-scope']);
     expect(options.virtual['#void/nitro-request-scope']).toContain('withFrameworkRequest');
