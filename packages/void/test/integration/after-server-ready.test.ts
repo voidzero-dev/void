@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtemp, rm, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
@@ -14,7 +14,7 @@ describe('dev server with many plugins printing after ready', () => {
   afterEach(async () => {
     await server?.close();
     if (root) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -32,7 +32,7 @@ describe('dev server with many plugins printing after ready', () => {
     }));
 
     try {
-      root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-after-ready-')));
+      root = await realpath(await mkdtemp(join(tmpdir(), 'void-after-ready-')));
       server = await createServer({
         root,
         configFile: false,

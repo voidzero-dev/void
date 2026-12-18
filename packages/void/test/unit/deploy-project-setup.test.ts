@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -47,8 +47,8 @@ function createClient() {
 describe('promptDeployProjectConfig', () => {
   let root: string;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'void-deploy-project-'));
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'void-deploy-project-'));
     process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'registry');
     savePlatformConnection({
       accountId: null,
@@ -59,7 +59,7 @@ describe('promptDeployProjectConfig', () => {
       kind: 'connected',
       proxyUrl: 'https://proxy.void.cloud',
     });
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'test-app' }));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'test-app' }));
     mockSelect.mockReset();
     mockText.mockReset();
     mockConfirm.mockReset();
@@ -68,10 +68,10 @@ describe('promptDeployProjectConfig', () => {
     mockWarn.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.unstubAllEnvs();
     delete process.env.VOID_PLATFORM_REGISTRY_DIR;
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
 
   it.each(['create', 'link'])(
@@ -81,14 +81,14 @@ describe('promptDeployProjectConfig', () => {
       const client = createClient();
       vi.stubEnv('VOID_API_URL', client.apiUrl);
       const projectFile = join(root, '.void/project.json');
-      mkdirSync(join(root, '.void'));
+      await mkdir(join(root, '.void'));
       const original = JSON.stringify({
         platform: 'void',
         platformUrl: 'https://original.example.com',
         projectId: 'original',
         slug: 'original',
       });
-      writeFileSync(projectFile, original);
+      await writeFile(projectFile, original);
       client.listProjectChoices.mockResolvedValue([{ id: 'proj_new', slug: 'new-app' }]);
       client.createProject.mockResolvedValue({ id: 'proj_new', slug: 'new-app' });
       mockSelect.mockResolvedValueOnce(action).mockResolvedValueOnce('proj_new');
@@ -98,7 +98,7 @@ describe('promptDeployProjectConfig', () => {
         projectId: 'proj_new',
         slug: 'new-app',
       });
-      expect(readFileSync(projectFile, 'utf8')).toBe(original);
+      expect(await readFile(projectFile, 'utf8')).toBe(original);
       expect(mockSelect.mock.calls[0]?.[0].options).toContainEqual({
         value: 'link',
         label: 'Use an existing project',
@@ -133,7 +133,7 @@ describe('promptDeployProjectConfig', () => {
     });
     expect(client.createProject).toHaveBeenCalledWith('new-app');
     expect(config).toEqual({ projectId: 'proj_new', slug: 'new-app' });
-    expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
       applicationDomain: 'void.app',
       platform: 'void',
       platformUrl: 'https://api.void.cloud',

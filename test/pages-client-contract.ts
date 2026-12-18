@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page, Request } from 'playwright';
 import type { Manifest } from 'vite';
@@ -10,15 +10,15 @@ import {
   serializePageData,
 } from '../packages/void/src/pages/serialize.ts';
 
-export function assertPagesClientBuild(root: string): void {
-  function readManifest(output: string): Manifest {
+export async function assertPagesClientBuild(root: string): Promise<void> {
+  async function readManifest(output: string): Promise<Manifest> {
     const path = join(root, 'dist', output, '.vite/manifest.json');
-    return JSON.parse(readFileSync(path, 'utf8')) as Manifest;
+    return JSON.parse(await readFile(path, 'utf8')) as Manifest;
   }
 
   const entry = 'virtual:void-pages-client';
-  expect(readManifest('client')[entry]).toMatchObject({ isEntry: true });
-  expect(readManifest('ssr')[entry]).toBeUndefined();
+  expect((await readManifest('client'))[entry]).toMatchObject({ isEntry: true });
+  expect((await readManifest('ssr'))[entry]).toBeUndefined();
 }
 
 async function readJsonText(locator: Locator): Promise<unknown> {
@@ -2152,19 +2152,27 @@ export default function Layout(props: { children: JSX.Element }) {
  * Write the `/head-override` and `/head-prefix` pages that {@link registerSharedClientTests}
  * uses for `useHead` and title templates.
  */
-export function writeHeadOverrideFixture(root: string, framework: PagesFramework): void {
-  const write = (dir: string, files: Record<string, string>) => {
-    mkdirSync(join(root, dir), { recursive: true });
-    for (const [file, source] of Object.entries(files)) {
-      writeFileSync(join(root, dir, file), source);
-    }
+export async function writeHeadOverrideFixture(
+  root: string,
+  framework: PagesFramework,
+): Promise<void> {
+  const write = async (dir: string, files: Record<string, string>) => {
+    await mkdir(join(root, dir), { recursive: true });
+    await Promise.all(
+      Object.entries(files).map(async ([file, source]) => {
+        await writeFile(join(root, dir, file), source);
+      }),
+    );
   };
-  write('pages/head-override', { ...HEAD_OVERRIDE_SERVER, ...HEAD_OVERRIDE_PAGES[framework] });
-  write('pages/head-prefix', {
+  await write('pages/head-override', {
+    ...HEAD_OVERRIDE_SERVER,
+    ...HEAD_OVERRIDE_PAGES[framework],
+  });
+  await write('pages/head-prefix', {
     'index.server.ts': `import { defineHead } from 'void';
 export const head = defineHead(() => ({ title: 'Inbox' }));
 `,
     ...HEAD_PREFIX_PAGES[framework],
   });
-  write('middleware', { '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE });
+  await write('middleware', { '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE });
 }

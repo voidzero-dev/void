@@ -1,13 +1,5 @@
 import { createHash } from 'node:crypto';
-import {
-  copyFileSync,
-  cpSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { copyFile, cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import {
@@ -23,6 +15,7 @@ import {
 } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { resolveDistDir, resolveWorkerDirName } from '../../src/cli/build-output-dir.ts';
 import type { ProjectRole } from '../../src/cli/client.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -123,15 +116,15 @@ type Captured = {
  * Worker. Puts the Void build back once the test finishes, for the tests that deploy it as a Void
  * app.
  */
-function restoreBuiltWorkerAfterTest(): void {
+async function restoreBuiltWorkerAfterTest(): Promise<void> {
   const dist = resolveDistDir(fixture);
   const workerDir = join(dist, resolveWorkerDirName(dist));
   const backup = `${workerDir}.backup`;
-  cpSync(workerDir, backup, { recursive: true });
-  onTestFinished(() => {
-    rmSync(workerDir, { recursive: true, force: true });
-    cpSync(backup, workerDir, { recursive: true });
-    rmSync(backup, { recursive: true, force: true });
+  await cp(workerDir, backup, { recursive: true });
+  onTestFinished(async () => {
+    await rm(workerDir, { recursive: true, force: true });
+    await cp(backup, workerDir, { recursive: true });
+    await rm(backup, { recursive: true, force: true });
   });
 }
 
@@ -268,8 +261,8 @@ function ndjson(events: Array<unknown>): Response {
 }
 
 describe('managed deployment manifests (built Worker)', () => {
-  beforeAll(() => {
-    playground = createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(ROOT, SOURCE_PLAYGROUND);
     fixture = playground.root;
     projectJson = join(fixture, '.void', 'project.json');
 
@@ -281,8 +274,8 @@ describe('managed deployment manifests (built Worker)', () => {
     });
     expect(result.status, `${result.stdout ?? ''}${result.stderr ?? ''}`).toBe(0);
 
-    mkdirSync(join(fixture, '.void'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(fixture, '.void'), { recursive: true });
+    await writeFile(
       projectJson,
       JSON.stringify({
         projectId: 'proj_named_layouts_test',
@@ -292,15 +285,15 @@ describe('managed deployment manifests (built Worker)', () => {
     );
   }, 180_000);
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   it('deploys native Workflows, rejects framework Workers and allows explicit static output', async () => {
     const workflows = join(fixture, 'workflows');
-    mkdirSync(workflows);
-    onTestFinished(() => rmSync(workflows, { recursive: true, force: true }));
-    writeFileSync(
+    await mkdir(workflows);
+    onTestFinished(async () => await rm(workflows, { recursive: true, force: true }));
+    await writeFile(
       join(workflows, 'job.ts'),
       "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
     );
@@ -380,7 +373,7 @@ describe('managed deployment manifests (built Worker)', () => {
     // Discovery doesn't advertise the module store here, as when it fails, but the platform said
     // it keeps original sources, which only the store takes. Per-module URLs would drop them.
     const dist = resolveDistDir(fixture);
-    const originalSources = readFileSync(
+    const originalSources = await readFile(
       workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist))),
     );
     const sha256 = createHash('sha256').update(originalSources).digest('hex');
@@ -411,24 +404,24 @@ describe('managed deployment manifests (built Worker)', () => {
 
   it('declares readiness for a built Worker when Vite manifest generation is disabled', async () => {
     const root = join(fixture, 'readiness-app');
-    mkdirSync(root);
-    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    writeFileSync(
+    await mkdir(root);
+    onTestFinished(async () => await rm(root, { recursive: true, force: true }));
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ name: 'readiness', type: 'module' }),
     );
-    writeFileSync(join(root, 'index.html'), '<!doctype html><title>Health</title>');
-    writeFileSync(
+    await writeFile(join(root, 'index.html'), '<!doctype html><title>Health</title>');
+    await writeFile(
       join(root, 'vite.config.ts'),
       `import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     );
-    mkdirSync(join(root, 'routes'));
-    writeFileSync(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
+    await mkdir(join(root, 'routes'));
+    await writeFile(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
     const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
     expect(build.status, build.stderr + build.stdout).toBe(0);
     const dist = resolveDistDir(root);
-    expect(existsSync(join(dist, resolveWorkerDirName(dist), '.vite', 'manifest.json'))).toBe(
+    expect(await pathExists(join(dist, resolveWorkerDirName(dist), '.vite', 'manifest.json'))).toBe(
       false,
     );
     const { artifact } = await prepareDeployArtifact(root);
@@ -449,9 +442,9 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
       resolveWorkerDirName(dist),
       prepared.artifact.manifest.workerMain ?? 'index.js',
     );
-    const original = readFileSync(entry);
-    onTestFinished(() => writeFileSync(entry, original));
-    writeFileSync(entry, 'export default { fetch() { return new Response("other"); } }');
+    const original = await readFile(entry);
+    onTestFinished(async () => await writeFile(entry, original));
+    await writeFile(entry, 'export default { fetch() { return new Response("other"); } }');
     expect(
       (await prepareDeployArtifact(fixture)).artifact.manifest.workerReadiness,
     ).toBeUndefined();
@@ -464,7 +457,7 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
   it('suppresses manifest.pages in framework mode (Class-A framework forced via detectFramework)', async () => {
     // The vinext-pages preset uses the same dist layout as this Void build.
     mockDetectFramework.mockReturnValue({ name: 'vinext-pages', class: 'a' });
-    restoreBuiltWorkerAfterTest();
+    await restoreBuiltWorkerAfterTest();
     const captured = installPlatformMocks();
 
     await runDeploy(fixture, { skipBuild: true });
@@ -478,8 +471,8 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
 
   it('sends custom inference.bindings names in the manifest bindings', async () => {
     const configPath = join(fixture, 'void.config.ts');
-    const original = readFileSync(configPath, 'utf8');
-    writeFileSync(
+    const original = await readFile(configPath, 'utf8');
+    await writeFile(
       configPath,
       original.replace(
         'export default defineConfig({',
@@ -496,7 +489,7 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
         r2: ['MY_BUCKET'],
       });
     } finally {
-      writeFileSync(configPath, original);
+      await writeFile(configPath, original);
     }
   });
 
@@ -509,25 +502,30 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
     async (_, detected) => {
       mockDetectFramework.mockReturnValue(detected);
       if (detected) {
-        restoreBuiltWorkerAfterTest();
+        await restoreBuiltWorkerAfterTest();
       }
       const configPath = join(fixture, 'void.config.ts');
-      const original = readFileSync(configPath, 'utf8');
+      const original = await readFile(configPath, 'utf8');
       const dotenvPath = join(fixture, '.env');
-      const originalDotenv = existsSync(dotenvPath) ? readFileSync(dotenvPath) : undefined;
+      const originalDotenv = (await pathExists(dotenvPath))
+        ? await readFile(dotenvPath)
+        : undefined;
       const alwaysUseHttps = detected?.class !== 'a';
       const vars = { API_URL: 'https://api.example.test', EMPTY_SETTING: '' };
-      writeFileSync(
+      await writeFile(
         configPath,
         original
           .replace('worker: {', `worker: { vars: ${JSON.stringify(vars)},`)
           .replace('routing: {', `routing: { alwaysUseHttps: ${alwaysUseHttps},`),
       );
-      writeFileSync(dotenvPath, 'API_URL=https://local.example.test\nADMIN_TOKEN=local-secret\n');
+      await writeFile(dotenvPath, 'API_URL=https://local.example.test\nADMIN_TOKEN=local-secret\n');
       if (detected?.name === 'astro') {
         // Reuse the built Worker at the Class C preset's output paths.
-        cpSync(join(fixture, 'dist/ssr'), join(fixture, 'dist/server'), { recursive: true });
-        copyFileSync(join(fixture, 'dist/server/index.js'), join(fixture, 'dist/server/entry.mjs'));
+        await cp(join(fixture, 'dist/ssr'), join(fixture, 'dist/server'), { recursive: true });
+        await copyFile(
+          join(fixture, 'dist/server/index.js'),
+          join(fixture, 'dist/server/entry.mjs'),
+        );
       }
       try {
         const captured = installPlatformMocks();
@@ -535,29 +533,29 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
         expect(captured.finalizeBody?.manifest?.vars).toEqual(vars);
         expect(captured.finalizeBody?.manifest?.alwaysUseHttps).toBe(alwaysUseHttps);
       } finally {
-        writeFileSync(configPath, original);
+        await writeFile(configPath, original);
         if (originalDotenv === undefined) {
-          rmSync(dotenvPath, { force: true });
+          await rm(dotenvPath, { force: true });
         } else {
-          writeFileSync(dotenvPath, originalDotenv);
+          await writeFile(dotenvPath, originalDotenv);
         }
       }
     },
   );
 
   it('uses the alternate project for Worker packaging and prerendering while retaining the saved link', async () => {
-    const original = readFileSync(projectJson, 'utf8');
+    const original = await readFile(projectJson, 'utf8');
     const saved = JSON.stringify({
       projectId: 'project-on-original-platform',
       slug: 'named-layouts-test',
       platformUrl: 'https://original.example.test',
       platform: 'void',
     });
-    writeFileSync(projectJson, saved);
+    await writeFile(projectJson, saved);
     try {
       const captured = installPlatformMocks();
       await runDeploy(fixture, { projectSlug: 'named-layouts-test', skipBuild: true });
-      expect(readFileSync(projectJson, 'utf8')).toBe(saved);
+      expect(await readFile(projectJson, 'utf8')).toBe(saved);
       expect(mockCollectPrerenderPaths).toHaveBeenCalledWith(
         expect.objectContaining({
           projectId: 'proj_named_layouts_test',
@@ -578,7 +576,7 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
         'https://platform.example.test/projects/proj_named_layouts_test/deploy',
       );
     } finally {
-      writeFileSync(projectJson, original);
+      await writeFile(projectJson, original);
     }
   });
 
@@ -595,26 +593,26 @@ export default { plugins: [voidPlugin()], build: { manifest: false } };`,
 
   it('deploys a build with no original sources to a platform that cannot keep them', async () => {
     const root = join(fixture, 'no-sources-app');
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-    writeFileSync(
+    await mkdir(join(root, 'routes'), { recursive: true });
+    onTestFinished(async () => await rm(root, { recursive: true, force: true }));
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ name: 'no-sources', type: 'module' }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'vite.config.ts'),
       `import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()], build: { sourcemap: false } };`,
     );
-    writeFileSync(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
-    mkdirSync(join(root, '.void'));
-    writeFileSync(join(root, '.void', 'project.json'), readFileSync(projectJson));
+    await writeFile(join(root, 'routes', 'hello.ts'), 'export const GET = c => c.text("hello");');
+    await mkdir(join(root, '.void'));
+    await writeFile(join(root, '.void', 'project.json'), await readFile(projectJson));
     const build = spawn.sync('vp', ['build'], { cwd: root, encoding: 'utf8' });
     expect(build.status, build.stderr + build.stdout).toBe(0);
     const dist = resolveDistDir(root);
-    expect(existsSync(workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist))))).toBe(
-      false,
-    );
+    expect(
+      await pathExists(workerOriginalSourcesPath(join(dist, resolveWorkerDirName(dist)))),
+    ).toBe(false);
     const captured = installPlatformMocks('owner', { originalSources: false });
 
     await runDeploy(root, { skipBuild: true });

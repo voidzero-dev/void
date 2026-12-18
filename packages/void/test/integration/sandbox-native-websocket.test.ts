@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -6,14 +6,14 @@ import { build } from 'vite';
 import { expect, it } from 'vite-plus/test';
 
 it('transfers native Sandbox WebSockets through DO fetch and strips the routing header', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-sandbox-websocket-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-sandbox-websocket-'));
   const root = join(import.meta.dirname, '../..');
   const entry = join(directory, 'entry.ts');
   const sdk = join(directory, 'sdk.ts');
   let runtime: Miniflare | undefined;
   try {
-    writeFileSync(sdk, 'export class Files {}');
-    writeFileSync(
+    await writeFile(sdk, 'export class Files {}');
+    await writeFile(
       entry,
       `
 import { SandboxContainer } from ${JSON.stringify(join(root, 'src/runtime/sandbox/container.ts'))};
@@ -85,6 +85,6 @@ export default { fetch(request, env) { return envContext.run(env, async () => {
     socket.close();
   } finally {
     await runtime?.dispose();
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }, 30_000);

@@ -59,14 +59,16 @@ async function unpack(chunks: AsyncIterable<Uint8Array>): Promise<Map<string, st
   await extractTar(chunks, { dest: dir, allowedRoots: ['task.json', 'input', 'memory'] });
   const out = new Map<string, string>();
   const walk = async (folder: string) => {
-    for (const entry of await readdir(folder, { withFileTypes: true })) {
-      const path = join(folder, entry.name);
-      if (entry.isDirectory()) {
-        await walk(path);
-      } else {
-        out.set(relative(dir, path), await readFile(path, 'utf8'));
-      }
-    }
+    await Promise.all(
+      (await readdir(folder, { withFileTypes: true })).map(async (entry) => {
+        const path = join(folder, entry.name);
+        if (entry.isDirectory()) {
+          await walk(path);
+        } else {
+          out.set(relative(dir, path), await readFile(path, 'utf8'));
+        }
+      }),
+    );
   };
   await walk(dir);
   return out;

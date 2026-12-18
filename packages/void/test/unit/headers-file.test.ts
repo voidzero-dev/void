@@ -1,42 +1,42 @@
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, it, expect, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { GENERATED_ASSET_HEADERS_MARKER } from '../../src/asset-worker-bypass.ts';
 import { parseHeadersFile, readGeneratedAssetHeadersFile } from '../../src/cli/headers.ts';
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-headers-file-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-headers-file-test');
 
-function setup(content?: string) {
-  rmSync(tmpDir, { recursive: true, force: true });
-  mkdirSync(tmpDir, { recursive: true });
+async function setup(content?: string) {
+  await rm(tmpDir, { recursive: true, force: true });
+  await mkdir(tmpDir, { recursive: true });
   if (content !== undefined) {
-    writeFileSync(join(tmpDir, '_headers'), content);
+    await writeFile(join(tmpDir, '_headers'), content);
   }
 }
 
-afterEach(() => {
-  rmSync(tmpDir, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(tmpDir, { recursive: true, force: true });
 });
 
 describe('parseHeadersFile', () => {
-  it('returns undefined for missing file', () => {
-    setup(); // no _headers written
+  it('returns undefined for missing file', async () => {
+    await setup(); // no _headers written
     expect(parseHeadersFile(tmpDir)).toBeUndefined();
   });
 
-  it('returns undefined for empty file', () => {
-    setup('');
+  it('returns undefined for empty file', async () => {
+    await setup('');
     expect(parseHeadersFile(tmpDir)).toBeUndefined();
   });
 
-  it('returns undefined for file with only comments and blanks', () => {
-    setup('# This is a comment\n\n# Another comment\n');
+  it('returns undefined for file with only comments and blanks', async () => {
+    await setup('# This is a comment\n\n# Another comment\n');
     expect(parseHeadersFile(tmpDir)).toBeUndefined();
   });
 
-  it('parses SvelteKit format (comments, ! directives, mixed indentation)', () => {
-    setup(
+  it('parses SvelteKit format (comments, ! directives, mixed indentation)', async () => {
+    await setup(
       [
         '# SvelteKit generated headers',
         '/_app/*',
@@ -63,9 +63,9 @@ describe('parseHeadersFile', () => {
     ]);
   });
 
-  it('parses Nuxt format and sorts by pattern length (most-specific last)', () => {
+  it('parses Nuxt format and sorts by pattern length (most-specific last)', async () => {
     // Nuxt _headers lists most-specific first — parser should reorder
-    setup(
+    await setup(
       [
         '/_nuxt/builds/meta/*',
         '  Cache-Control: public, max-age=31536000, immutable',
@@ -92,8 +92,8 @@ describe('parseHeadersFile', () => {
     ]);
   });
 
-  it('skips ! unset directives', () => {
-    setup(['/api/*', '  ! Cache-Control', '  X-Custom: value'].join('\n'));
+  it('skips ! unset directives', async () => {
+    await setup(['/api/*', '  ! Cache-Control', '  X-Custom: value'].join('\n'));
     const result = parseHeadersFile(tmpDir);
     expect(result).toEqual([
       {
@@ -103,8 +103,8 @@ describe('parseHeadersFile', () => {
     ]);
   });
 
-  it('handles colons in header values', () => {
-    setup(['/*', '  Link: <https://example.com>; rel="preconnect"'].join('\n'));
+  it('handles colons in header values', async () => {
+    await setup(['/*', '  Link: <https://example.com>; rel="preconnect"'].join('\n'));
     const result = parseHeadersFile(tmpDir);
     expect(result).toEqual([
       {
@@ -114,8 +114,8 @@ describe('parseHeadersFile', () => {
     ]);
   });
 
-  it('skips blocks with no valid headers', () => {
-    setup(['/empty/*', '  ! Remove-This', '/valid/*', '  X-Custom: yes'].join('\n'));
+  it('skips blocks with no valid headers', async () => {
+    await setup(['/empty/*', '  ! Remove-This', '/valid/*', '  X-Custom: yes'].join('\n'));
     const result = parseHeadersFile(tmpDir);
     expect(result).toEqual([
       {
@@ -125,8 +125,8 @@ describe('parseHeadersFile', () => {
     ]);
   });
 
-  it('sorts by pattern length ascending (shortest first)', () => {
-    setup(['/a/b/c/*', '  X: 1', '/*', '  X: 2', '/a/*', '  X: 3'].join('\n'));
+  it('sorts by pattern length ascending (shortest first)', async () => {
+    await setup(['/a/b/c/*', '  X: 1', '/*', '  X: 2', '/a/*', '  X: 3'].join('\n'));
     const result = parseHeadersFile(tmpDir);
     expect(result).toEqual([
       { pattern: '/*', headers: [['X', '2']] },
@@ -135,8 +135,8 @@ describe('parseHeadersFile', () => {
     ]);
   });
 
-  it('skips lines without colons in header position', () => {
-    setup(['/*', '  no-colon-here', '  Valid-Header: yes'].join('\n'));
+  it('skips lines without colons in header position', async () => {
+    await setup(['/*', '  no-colon-here', '  Valid-Header: yes'].join('\n'));
     const result = parseHeadersFile(tmpDir);
     expect(result).toEqual([
       {
@@ -148,16 +148,16 @@ describe('parseHeadersFile', () => {
 });
 
 describe('readGeneratedAssetHeadersFile', () => {
-  it('returns the text of the _headers file Void generated', () => {
+  it('returns the text of the _headers file Void generated', async () => {
     const content = `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/app.js\n  Cache-Control: immutable\n`;
-    setup(content);
+    await setup(content);
     expect(readGeneratedAssetHeadersFile(tmpDir)).toBe(content);
   });
 
-  it('ignores a user-authored or missing file', () => {
-    setup('/*\n  X-Test: yes\n');
+  it('ignores a user-authored or missing file', async () => {
+    await setup('/*\n  X-Test: yes\n');
     expect(readGeneratedAssetHeadersFile(tmpDir)).toBeUndefined();
-    setup();
+    await setup();
     expect(readGeneratedAssetHeadersFile(tmpDir)).toBeUndefined();
   });
 });

@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { readFile, readdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -103,17 +103,17 @@ function decodePng(bytes: Uint8Array) {
 describe('image generation while prerendering', () => {
   let fixture: IsolatedPlayground | undefined;
 
-  afterAll(() => {
-    fixture?.cleanup();
+  afterAll(async () => {
+    await fixture?.cleanup();
   });
 
-  it('renders an image through the local Browser Run binding during vp build', () => {
-    fixture = createIsolatedPlayground(repository, 'playground/image-gen');
-    writeFileSync(
+  it('renders an image through the local Browser Run binding during vp build', async () => {
+    fixture = await createIsolatedPlayground(repository, 'playground/image-gen');
+    await writeFile(
       join(fixture.root, 'void.config.ts'),
       renderVoidConfig({ ...readConfig(fixture.root), output: 'static' }),
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'pages/prerendered-image.server.ts'),
       `import { defineHandler } from 'void';
 import { html } from 'void/html';
@@ -130,7 +130,7 @@ export const loader = defineHandler(async () => {
 });
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'pages/prerendered-image.tsx'),
       `export default function Page({ src }: { src: string }) {
   return <img id="prerendered" src={src} />;
@@ -146,12 +146,12 @@ export const loader = defineHandler(async () => {
     expect(result.status, `${result.stdout}${result.stderr}`).toBe(0);
 
     const clientDir = join(fixture.root, 'dist/client');
-    const page = readdirSync(clientDir, { recursive: true, encoding: 'utf8' }).find((file) =>
+    const page = (await readdir(clientDir, { recursive: true, encoding: 'utf8' })).find((file) =>
       /(?:^|[\\/])prerendered-image(?:\.html|[\\/]index\.html)$/.test(file),
     );
     expect(page, 'prerendered HTML file').toBeDefined();
     const src = /id="prerendered" src="data:image\/png;base64,([^"]+)"/.exec(
-      readFileSync(join(clientDir, page!), 'utf8'),
+      await readFile(join(clientDir, page!), 'utf8'),
     )?.[1];
     expect(src, 'image data URL in the prerendered page').toBeDefined();
     const image = decodePng(Uint8Array.from(atob(src!), (char) => char.charCodeAt(0)));
@@ -166,10 +166,10 @@ describe('image generation in vp preview', () => {
   let base: string;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(repository, 'playground/image-gen');
-    writeFileSync(join(fixture.root, 'routes/async-red.tsx'), route(false));
-    writeFileSync(join(fixture.root, 'routes/suspense-red.tsx'), route(true));
-    writeFileSync(
+    fixture = await createIsolatedPlayground(repository, 'playground/image-gen');
+    await writeFile(join(fixture.root, 'routes/async-red.tsx'), route(false));
+    await writeFile(join(fixture.root, 'routes/suspense-red.tsx'), route(true));
+    await writeFile(
       join(fixture.root, 'routes/styled-red.tsx'),
       `/** @jsxImportSource void/jsx */
 import { css, Style } from ${JSON.stringify(fileURLToPath(import.meta.resolve('hono/css')))};
@@ -179,7 +179,7 @@ function Box({ color }: { color: typeof red }) { return <div class={color} />; }
 export const GET = (c) => new ImageResponse(<><Style />{c.req.query('prop') ? <Box color={red} /> : <div class={red} />}</>, { width: 64, height: 64 });
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'routes/scaled-red.ts'),
       `import { html } from 'void/html';
 import { ImageResponse } from 'void/image';
@@ -190,7 +190,7 @@ export const GET = () =>
   );
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'routes/scaled-fractional.ts'),
       `import { html } from 'void/html';
 import { ImageResponse } from 'void/image';
@@ -201,7 +201,7 @@ export const GET = () =>
   );
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(fixture.root, 'routes/dpr-media.ts'),
       `import { html } from 'void/html';
 import { ImageResponse } from 'void/image';
@@ -215,7 +215,7 @@ export const GET = () =>
   );
 `,
     );
-    execFileSync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture.root, 'preview', port);
       return child;
@@ -227,7 +227,7 @@ export const GET = () =>
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it.each([

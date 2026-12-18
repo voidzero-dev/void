@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -85,13 +85,15 @@ const fixtureFiles: Record<string, string | Buffer> = {
   '/large.bin': Buffer.alloc(120_000, 0xa5),
 };
 
-beforeEach(() => {
-  workdir = mkdtempSync(join(tmpdir(), 'void-direct-r2-'));
+beforeEach(async () => {
+  workdir = await mkdtemp(join(tmpdir(), 'void-direct-r2-'));
   assetsDir = join(workdir, 'dist');
-  mkdirSync(assetsDir, { recursive: true });
-  for (const [relPath, content] of Object.entries(fixtureFiles)) {
-    writeFileSync(join(assetsDir, relPath.slice(1)), content);
-  }
+  await mkdir(assetsDir, { recursive: true });
+  await Promise.all(
+    Object.entries(fixtureFiles).map(async ([relPath, content]) => {
+      await writeFile(join(assetsDir, relPath.slice(1)), content);
+    }),
+  );
 
   originalFetch = globalThis.fetch;
   globalThis.fetch = withPlatformDiscovery(fetchMock);
@@ -99,8 +101,8 @@ beforeEach(() => {
   readFileSyncMock.mockClear();
 });
 
-afterEach(() => {
-  rmSync(workdir, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(workdir, { recursive: true, force: true });
   if (originalFetch) {
     globalThis.fetch = originalFetch;
   }
@@ -387,7 +389,7 @@ describe('direct-to-R2 deploy flow', () => {
     await deploy({ client, cliLog });
 
     await cliLog.close();
-    const lines = readFileSync(logPath as string, 'utf8')
+    const lines = (await readFile(logPath as string, 'utf8'))
       .trim()
       .split('\n')
       .map((l) => JSON.parse(l) as { msg: string; before?: number; after?: number });
@@ -407,7 +409,7 @@ describe('direct-to-R2 deploy flow', () => {
     await deploy({ client, cliLog });
 
     await cliLog.close();
-    const lines = readFileSync(logPath as string, 'utf8')
+    const lines = (await readFile(logPath as string, 'utf8'))
       .trim()
       .split('\n')
       .map((l) => JSON.parse(l) as { msg: string });
@@ -429,8 +431,8 @@ describe('direct-to-R2 deploy flow', () => {
   it.each(['static', 'spa'] as const)(
     'includes file-based routing without a routing config (%s)',
     async (appType) => {
-      writeFileSync(join(assetsDir, '_headers'), '/about\n  X-Test: file-rule\n');
-      writeFileSync(join(assetsDir, '_redirects'), '/old /about 302\n/rewrite /about 200\n');
+      await writeFile(join(assetsDir, '_headers'), '/about\n  X-Test: file-rule\n');
+      await writeFile(join(assetsDir, '_redirects'), '/old /about 302\n/rewrite /about 200\n');
       const state = installPlatformMocks();
 
       await deploy({ appType });
@@ -451,7 +453,7 @@ describe('direct-to-R2 deploy flow', () => {
   );
 
   it('preserves routing rules already merged by the full-to-static path', async () => {
-    writeFileSync(join(assetsDir, '_headers'), '/about\n  X-Test: file-rule\n');
+    await writeFile(join(assetsDir, '_headers'), '/about\n  X-Test: file-rule\n');
     const headerRules = [
       { pattern: '/about', headers: [['X-Test', 'config-rule']] as Array<[string, string]> },
     ];
@@ -538,7 +540,7 @@ describe('direct-to-R2 deploy flow', () => {
     await deploy({ client, cliLog });
 
     await cliLog.close();
-    const lines = readFileSync(capturedLogPath as string, 'utf8')
+    const lines = (await readFile(capturedLogPath as string, 'utf8'))
       .trim()
       .split('\n')
       .map((l) => JSON.parse(l) as { msg: string });
@@ -555,8 +557,8 @@ describe('direct-to-R2 deploy flow', () => {
     const sharedHtml = '<!doctype html><html><body>shared</body></html>\n';
     const dupeRel = '/about.html';
     const dupeRel2 = '/contact.html';
-    writeFileSync(join(assetsDir, dupeRel.slice(1)), sharedHtml);
-    writeFileSync(join(assetsDir, dupeRel2.slice(1)), sharedHtml);
+    await writeFile(join(assetsDir, dupeRel.slice(1)), sharedHtml);
+    await writeFile(join(assetsDir, dupeRel2.slice(1)), sharedHtml);
 
     const allPaths = [...Object.keys(fixtureFiles), dupeRel, dupeRel2];
     const state = installPlatformMocks({ preflightNeeded: allPaths });

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -10,10 +10,12 @@ import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 
 const registries: Array<string> = [];
 
-afterEach(() => {
-  for (const registry of registries.splice(0)) {
-    rmSync(registry, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    registries.splice(0).map(async (registry) => {
+      await rm(registry, { recursive: true, force: true });
+    }),
+  );
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.useRealTimers();
@@ -32,12 +34,12 @@ function page(partial: Partial<BuildLogsResponse>): BuildLogsResponse {
 }
 
 /** Connect a test platform with one project, so `runBuildCommand` reaches `getBuildLogs`. */
-function connectTestPlatform(): void {
+async function connectTestPlatform(): Promise<void> {
   // Bind this fixture token explicitly so a saved platform cannot select the destination.
   vi.stubEnv('VOID_TOKEN', 'test-build-logs-token');
   vi.stubEnv('VOID_API_URL', 'https://api.example.test');
   vi.stubEnv('VOID_PROJECT', '');
-  const registry = mkdtempSync(join(tmpdir(), 'void-build-logs-'));
+  const registry = await mkdtemp(join(tmpdir(), 'void-build-logs-'));
   registries.push(registry);
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', registry);
   savePlatformConnection({
@@ -63,7 +65,7 @@ function apiError(status: number, body = '{}'): PlatformApiError {
 it.each(['complete', 'failed', 'cancelled'])(
   'uses a success checkmark only for a completed build (%s)',
   async (status) => {
-    connectTestPlatform();
+    await connectTestPlatform();
     vi.spyOn(PlatformClient.prototype, 'getBuildLogs').mockResolvedValue(
       page({ terminal: true, logsComplete: true, status }),
     );
@@ -273,7 +275,7 @@ describe('followBuildLogs', () => {
 
   it('follows an initially terminal build whose producer has not drained', async () => {
     vi.useFakeTimers();
-    connectTestPlatform();
+    await connectTestPlatform();
     const logs = vi
       .spyOn(PlatformClient.prototype, 'getBuildLogs')
       .mockResolvedValueOnce(
@@ -313,7 +315,7 @@ describe('terminal escapes in build log lines', () => {
 
   async function followBuild(output?: string): Promise<void> {
     vi.useFakeTimers();
-    connectTestPlatform();
+    await connectTestPlatform();
     vi.spyOn(PlatformClient.prototype, 'getBuildLogs')
       .mockResolvedValueOnce(
         page({ lastSeq: 1, lines: [{ seq: 1, line: firstLine, stream: 'stdout', ts: 1 }] }),
@@ -350,12 +352,12 @@ describe('terminal escapes in build log lines', () => {
 
   it('writes the raw lines to an --output file', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {});
-    const dir = mkdtempSync(join(tmpdir(), 'void-build-output-'));
+    const dir = await mkdtemp(join(tmpdir(), 'void-build-output-'));
     registries.push(dir);
     const file = join(dir, 'build.log');
 
     await followBuild(file);
 
-    expect(readFileSync(file, 'utf8')).toBe(`${firstLine}\n${followLine}\n`);
+    expect(await readFile(file, 'utf8')).toBe(`${firstLine}\n${followLine}\n`);
   });
 });

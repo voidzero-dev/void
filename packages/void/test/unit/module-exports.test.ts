@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseSync } from 'vite';
@@ -16,20 +16,20 @@ vi.mock('vite', async (importOriginal) => {
 describe('module exports', () => {
   let dir: string;
 
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'void-module-exports-'));
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'void-module-exports-'));
     vi.mocked(parseSync).mockClear();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   });
 
-  function write(file: string, source: string): string {
+  async function write(file: string, source: string): Promise<string> {
     const path = join(dir, file);
-    mkdirSync(join(path, '..'), { recursive: true });
-    writeFileSync(path, source);
+    await mkdir(join(path, '..'), { recursive: true });
+    await writeFile(path, source);
     return path;
   }
 
@@ -44,12 +44,12 @@ describe('module exports', () => {
   }
 
   it('parses each file once across readers and rescans', async () => {
-    const route = write(
+    const route = await write(
       'routes/chat.ts',
       "import { defineWebSocket } from 'void/ws';\nexport const GET = () => {};\nexport default defineWebSocket({ name: 'chat' });\n",
     );
-    write('pages/index.tsx', "export const layout = false;\nexport default () => 'home';\n");
-    write(
+    await write('pages/index.tsx', "export const layout = false;\nexport default () => 'home';\n");
+    await write(
       'pages/index.server.ts',
       'export const loader = () => ({});\nexport const revalidate = 60;\n',
     );
@@ -66,26 +66,26 @@ describe('module exports', () => {
     expect(parsesOf('index.server.ts')).toBe(1);
     expect(parsesOf('index.tsx')).toBe(1);
 
-    writeFileSync(route, 'export const POST = () => {};\n');
+    await writeFile(route, 'export const POST = () => {};\n');
     settle();
     expect(detectHttpExports(route)).toEqual(['POST']);
     expect(detectWebSocketDefinition(route)).toBeNull();
     expect(parsesOf('chat.ts')).toBe(2);
   });
 
-  it('checks worker.exports names from the module record', () => {
-    const typeReexport = write(
+  it('checks worker.exports names from the module record', async () => {
+    const typeReexport = await write(
       'worker.exports.ts',
       "import type { Default } from './types';\nexport { Default as default };\nexport class Counter {}\n",
     );
     expect(() => compileWorkerEntry({ workerExports: typeReexport })).not.toThrow();
 
-    const star = write('star/worker.exports.ts', "export * from './classes';\n");
+    const star = await write('star/worker.exports.ts', "export * from './classes';\n");
     expect(() => compileWorkerEntry({ workerExports: star })).toThrow(
       'worker.exports.ts: list each named export explicitly instead of using export *.',
     );
 
-    const named = write('default/worker.exports.ts', 'export default class {}\n');
+    const named = await write('default/worker.exports.ts', 'export default class {}\n');
     expect(() => compileWorkerEntry({ workerExports: named })).toThrow(
       'worker.exports.ts: Void provides the default Worker export. Use named exports.',
     );

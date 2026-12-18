@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createApplicationRoutes, parsePlatformDeploymentManifest } from '@void/platform';
 import { describe, expect, it } from 'vite-plus/test';
@@ -6,8 +6,8 @@ import { describe, expect, it } from 'vite-plus/test';
 const manifestPath = resolve(import.meta.dirname, '../../../../deployments/void-cloud.json');
 
 describe('Void Cloud deployment manifest', () => {
-  it('captures the public production topology without deployment credentials or resource ids', () => {
-    const raw = readFileSync(manifestPath, 'utf8');
+  it('captures the public production topology without deployment credentials or resource ids', async () => {
+    const raw = await readFile(manifestPath, 'utf8');
     const manifest = parsePlatformDeploymentManifest(JSON.parse(raw));
     expect(manifest.resources.apiWorker).toBe('void-api');
     expect(manifest.resources.dispatchNamespace).toBe('void-users');

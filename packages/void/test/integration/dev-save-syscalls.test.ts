@@ -7,8 +7,8 @@ const repository = join(import.meta.dirname, '..', '..', '..', '..');
 
 // Each save used to walk every convention directory again, about fifty reads per save, though a
 // save that only changes a file's contents can't add or remove a page, route or binding.
-it('reads no directories when a dev save only changes file contents', () => {
-  const fixture = createIsolatedPlayground(repository, 'playground/react-pages');
+it('reads no directories when a dev save only changes file contents', async () => {
+  const fixture = await createIsolatedPlayground(repository, 'playground/react-pages');
   try {
     const result = spawn.sync(
       process.execPath,
@@ -32,6 +32,6 @@ it('reads no directories when a dev save only changes file contents', () => {
       'routes/api/health.ts': [],
     });
   } finally {
-    fixture.cleanup();
+    await fixture.cleanup();
   }
 }, 150_000);

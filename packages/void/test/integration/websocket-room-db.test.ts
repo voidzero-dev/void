@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ afterEach(async () => {
   await runtime?.dispose();
   runtime = undefined;
   if (directory) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -31,14 +31,14 @@ describe('void/db inside a room', () => {
   it.each(['runtime', 'generated'] as const)(
     'reads and writes from onMessage and actions with the %s client',
     async (module) => {
-      directory = mkdtempSync(join(tmpdir(), 'void-room-db-'));
+      directory = await mkdtemp(join(tmpdir(), 'void-room-db-'));
       const routes = join(directory, 'routes');
       const output = join(directory, 'output');
-      mkdirSync(routes);
-      mkdirSync(join(directory, 'middleware'));
+      await mkdir(routes);
+      await mkdir(join(directory, 'middleware'));
 
       // `fresh` shows that no earlier callback's D1 session reached this one.
-      writeFileSync(
+      await writeFile(
         join(routes, 'notes.ws.ts'),
         `import { db, getBookmark, setSession, sql } from 'void/db';
 const schema = { '~standard': { version: 1, vendor: 'test', validate: (value) => ({ value }) } };
@@ -62,7 +62,7 @@ export default {
 };
 `,
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'list.ts'),
         `import { getRoom } from ${JSON.stringify(source('ws/room.ts'))};
 export async function GET(c) {
@@ -104,7 +104,7 @@ export async function GET(c) {
       };
       const runtimeEnvPath = source('env/runtime.ts');
       const routeTable = join(directory, 'generated-routes.ts');
-      writeFileSync(
+      await writeFile(
         routeTable,
         compileRouteTable(scan, routes, join(directory, 'middleware'), directory, directory, null, {
           runtimeEnvPath,
@@ -116,7 +116,7 @@ export async function GET(c) {
         }),
       );
       const entry = join(directory, 'worker.ts');
-      writeFileSync(entry, compileWorkerEntry({ webSocketClasses: ['NotesWs'], runtimeEnvPath }));
+      await writeFile(entry, compileWorkerEntry({ webSocketClasses: ['NotesWs'], runtimeEnvPath }));
 
       await build({
         configFile: false,

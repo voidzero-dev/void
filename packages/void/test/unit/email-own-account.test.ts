@@ -422,10 +422,13 @@ describe('generated handleEmail on a native ForwardableEmailMessage', () => {
       mime: INBOUND_MIME,
     });
 
-    const outcome = await handleEmail(message, {}, {}).then(
-      () => 'resolved',
-      (e: unknown) => e,
-    );
+    let outcome: unknown;
+    try {
+      await handleEmail(message, {}, {});
+      outcome = 'resolved';
+    } catch (e) {
+      outcome = e;
+    }
 
     expect(calls.forwards).toEqual([]);
     expect(calls.replies).toEqual([]);

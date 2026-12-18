@@ -1,7 +1,7 @@
 // The Markdown plugin source needs its ambient module declarations in this package's typecheck.
 // eslint-disable-next-line typescript/triple-slash-reference -- env.d.ts has no exports to import.
 /// <reference path="../../../md/src/env.d.ts" />
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import vue from '@vitejs/plugin-vue';
 import { expect, it } from 'vite-plus/test';
@@ -16,13 +16,13 @@ import { islandsPlugin } from '../../src/plugin-islands.ts';
 const ISLAND_FRONTMATTER_SCRIPT = islandFrontmatterScript({ title: 'Hello from frontmatter' });
 
 it('an island reads the same frontmatter in the browser as on the server', async () => {
-  const root = createPackageFixtureDir(
+  const root = await createPackageFixtureDir(
     join(import.meta.dirname, '../..'),
     '__tmp_md_island_frontmatter_',
   );
-  mkdirSync(join(root, 'pages'));
-  mkdirSync(join(root, 'components'));
-  writeFileSync(
+  await mkdir(join(root, 'pages'));
+  await mkdir(join(root, 'components'));
+  await writeFile(
     join(root, 'pages/layout.island.vue'),
     `<script setup>
 import Title from "../components/Title.vue" with { island: "load" };
@@ -30,7 +30,7 @@ import Title from "../components/Title.vue" with { island: "load" };
 <template><div><Title /><slot /></div></template>
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'components/Title.vue'),
     `<script setup>
 import { useFrontmatter } from "@void/md";
@@ -39,7 +39,7 @@ const frontmatter = useFrontmatter();
 <template><p id="island-fm">{{ String(frontmatter.title) }}</p></template>
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'pages', 'index.md'),
     '---\ntitle: Hello from frontmatter\n---\n\n# Body\n',
   );
@@ -62,15 +62,18 @@ const frontmatter = useFrontmatter();
     expect(visit.diagnostics()).not.toContain('pageerror');
   } finally {
     await visit?.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
 it('an island that only the Markdown page imports hydrates', async () => {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '__tmp_md_page_island_');
-  mkdirSync(join(root, 'pages'));
-  mkdirSync(join(root, 'components'));
-  writeFileSync(
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    '__tmp_md_page_island_',
+  );
+  await mkdir(join(root, 'pages'));
+  await mkdir(join(root, 'components'));
+  await writeFile(
     join(root, 'components/Title.vue'),
     `<script setup>
 import { useFrontmatter } from "@void/md";
@@ -79,7 +82,7 @@ const frontmatter = useFrontmatter();
 <template><p id="island-fm">{{ String(frontmatter.title) }}</p></template>
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'pages', 'index.md'),
     `<script>
 import Title from "../components/Title.vue" with { island: "load" };
@@ -110,6 +113,6 @@ title: Hello from frontmatter
     expect(visit.diagnostics()).not.toContain('pageerror');
   } finally {
     await visit?.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

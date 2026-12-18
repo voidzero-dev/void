@@ -1,6 +1,6 @@
-import { existsSync } from 'node:fs';
 import { Hono } from 'hono';
 import { describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../../test/path-exists.ts';
 import { renderOperationError } from '../../src/admin/operation-error.tsx';
 import type { ApiEnv } from '../../src/env.ts';
 import { OperatorError } from '../../src/operator/common.ts';
@@ -16,7 +16,9 @@ describe('admin favicon', () => {
     const html = await (await adminApp().request('/admin/page')).text();
     expect(html).toContain('<link rel="icon" type="image/svg+xml" href="/admin/favicon.svg">');
     // build-admin-client.mjs publishes src/admin/public under /admin/.
-    expect(existsSync(new URL('../../src/admin/public/favicon.svg', import.meta.url))).toBe(true);
+    expect(await pathExists(new URL('../../src/admin/public/favicon.svg', import.meta.url))).toBe(
+      true,
+    );
   });
 
   it('keeps the favicon in client navigation payloads', async () => {

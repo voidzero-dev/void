@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 import { fileURLToPath } from 'node:url';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -261,7 +261,7 @@ function parseJsonc(source: string): Record<string, unknown> {
 }
 
 const wranglerConfig = parseJsonc(
-  readFileSync(fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url)), 'utf8'),
+  await readFile(fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url)), 'utf8'),
 );
 
 describe('proxy wrangler config', () => {
@@ -294,12 +294,12 @@ describe('proxy wrangler config', () => {
     expect((env.staging.vars as Record<string, string>).EMAIL_SENDER_DOMAIN).toBe(STAGING_DOMAIN);
   });
 
-  it('keeps each API and public gateway environment on the same email routing identity', () => {
+  it('keeps each API and public gateway environment on the same email routing identity', async () => {
     const config = parseJsonc(
-      readFileSync(new URL('../../../api/wrangler.jsonc', import.meta.url), 'utf8'),
+      await readFile(new URL('../../../api/wrangler.jsonc', import.meta.url), 'utf8'),
     );
     const gatewayConfig = parseJsonc(
-      readFileSync(new URL('../../../email-gateway/wrangler.jsonc', import.meta.url), 'utf8'),
+      await readFile(new URL('../../../email-gateway/wrangler.jsonc', import.meta.url), 'utf8'),
     );
     const env = config.env as Record<string, Record<string, unknown>>;
     const proxyEnv = wranglerConfig.env as Record<string, Record<string, unknown>>;

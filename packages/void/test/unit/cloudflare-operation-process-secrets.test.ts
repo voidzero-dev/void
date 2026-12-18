@@ -1,10 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingHttpHeaders } from 'node:http';
 import { join } from 'node:path';
 import { VOID_SECRET_DRAFT_MESSAGE, VOID_SECRET_DRAFT_SOURCE } from '@void/deploy-cloudflare';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { decodeCloudflareOperationResult } from '../../src/cli/cloudflare-process.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
@@ -52,7 +53,7 @@ async function runSecretScenario(options: {
   api?: (method: string, path: string) => ApiReply;
   env?: NodeJS.ProcessEnv;
 }) {
-  const directory = temporaryDirectory('void-cf-secret-test-');
+  const directory = await temporaryDirectory('void-cf-secret-test-');
   const apiCalls: Array<{ method: string; path: string; body: unknown }> = [];
   const apiHeaders: Array<IncomingHttpHeaders> = [];
   const api = await listen(
@@ -74,10 +75,10 @@ async function runSecretScenario(options: {
   const preload = join(directory, 'scripted-cf.mjs');
   const callLog = join(directory, 'cf-calls.json');
   const script = join(directory, 'cf-script.json');
-  writeFileSync(config, JSON.stringify({ name: 'my-worker', account_id: 'test-account' }));
+  await writeFile(config, JSON.stringify({ name: 'my-worker', account_id: 'test-account' }));
   if (options.cf) {
-    writeFileSync(script, JSON.stringify(options.cf));
-    writeFileSync(preload, SCRIPTED_CF);
+    await writeFile(script, JSON.stringify(options.cf));
+    await writeFile(preload, SCRIPTED_CF);
   }
   const child = await runOperation(
     directory,
@@ -91,8 +92,8 @@ async function runSecretScenario(options: {
     options.cf ? preload : undefined,
     options.input,
   );
-  const cfCalls: Array<CfCall> = existsSync(callLog)
-    ? (JSON.parse(readFileSync(callLog, 'utf8')) as Array<CfCall>)
+  const cfCalls: Array<CfCall> = (await pathExists(callLog))
+    ? (JSON.parse(await readFile(callLog, 'utf8')) as Array<CfCall>)
     : [];
   return { result: decodeCloudflareOperationResult(child), cfCalls, apiCalls, apiHeaders };
 }

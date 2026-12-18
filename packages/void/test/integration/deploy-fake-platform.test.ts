@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -26,8 +27,8 @@ let root: string;
 let platform: FakePlatform | undefined;
 let output: ReturnType<typeof captureOutput>;
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-fake-platform-app-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-fake-platform-app-'));
   vi.stubEnv('VOID_TOKEN', 'fake-token');
   output = captureOutput();
 });
@@ -37,7 +38,7 @@ afterEach(async () => {
   await platform?.close();
   platform = undefined;
   vi.unstubAllEnvs();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 /** Start the fake platform, link the app to it and return it with the site folder to deploy. */
@@ -57,8 +58,8 @@ async function linkFakePlatform(
     kind: 'connected',
     proxyUrl: fake.url,
   });
-  mkdirSync(join(root, '.void'));
-  writeFileSync(
+  await mkdir(join(root, '.void'));
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({
       projectId: fake.projectId,
@@ -67,9 +68,9 @@ async function linkFakePlatform(
     }),
   );
   const site = join(root, 'site');
-  mkdirSync(site);
+  await mkdir(site);
   for (let index = 0; index < 6; index++) {
-    writeFileSync(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
+    await writeFile(join(site, `page-${index}.html`), `<h1>Page ${index}</h1>\n`);
   }
   return { fake, site };
 }
@@ -103,9 +104,11 @@ it('uploads more assets than the platform presigns in one request', async () => 
     uploadDelayMs: 0,
   });
   const count = DEPLOY_UPLOAD_URLS_BATCH_LIMIT + 1;
-  for (let index = 0; index < count; index++) {
-    writeFileSync(join(site, `icon-${index}.svg`), `<svg id="${index}"/>\n`);
-  }
+  await Promise.all(
+    Array.from({ length: count }, (_, index) =>
+      writeFile(join(site, `icon-${index}.svg`), `<svg id="${index}"/>\n`),
+    ),
+  );
 
   await runDeploy(root, { dir: site, skipBuild: true });
 
@@ -158,7 +161,7 @@ it('warns when the executor goes quiet and names the step that failed', async ()
   );
   expect(shown).toContain('Deploy failed while running migrations');
   // A failed deploy says nothing about how long the next one takes.
-  expect(existsSync(deployTimingsPath())).toBe(false);
+  expect(await pathExists(deployTimingsPath())).toBe(false);
 });
 
 it('says when the platform saves a release snapshot before the Worker upload', async () => {
@@ -189,9 +192,9 @@ it.each([
   'refuses to publish the project root $name before it creates or builds anything',
   async ({ dir }) => {
     const { fake } = await linkFakePlatform(successScenario());
-    writeFileSync(join(root, 'index.html'), '<h1>Home</h1>\n');
-    mkdirSync(join(root, '.git'));
-    writeFileSync(join(root, '.git', 'config'), '[remote "origin"]\n');
+    await writeFile(join(root, 'index.html'), '<h1>Home</h1>\n');
+    await mkdir(join(root, '.git'));
+    await writeFile(join(root, '.git', 'config'), '[remote "origin"]\n');
 
     await expect(runDeploy(root, { dir, skipBuild: true })).rejects.toThrow(
       /is the project root .*void deploy --dir public/s,
@@ -208,7 +211,7 @@ it.each([
 
 it('refuses to publish the project root before it creates the project a CI deploy names', async () => {
   const { fake } = await linkFakePlatform(successScenario());
-  writeFileSync(join(root, 'index.html'), '<h1>Home</h1>\n');
+  await writeFile(join(root, 'index.html'), '<h1>Home</h1>\n');
 
   await expect(runDeploy(root, { projectSlug: 'new-site', skipBuild: true })).rejects.toThrow(
     /is the project root/,
@@ -219,7 +222,7 @@ it('refuses to publish the project root before it creates the project a CI deplo
 
 it('never publishes repository data or local secrets from a static output folder', async () => {
   const { fake, site } = await linkFakePlatform(successScenario());
-  for (const file of [
+  const secrets = [
     '.git/config',
     'docs/.git/HEAD',
     '.dev.vars',
@@ -230,12 +233,15 @@ it('never publishes repository data or local secrets from a static output folder
     '.npmrc',
     '.yarnrc',
     '.yarnrc.yml',
-  ]) {
-    mkdirSync(join(site, file, '..'), { recursive: true });
-    writeFileSync(join(site, file), 'secret\n');
-  }
+  ];
+  await Promise.all(
+    secrets.map(async (file) => {
+      await mkdir(join(site, file, '..'), { recursive: true });
+      await writeFile(join(site, file), 'secret\n');
+    }),
+  );
   // An .assetsignore can't opt these files back in.
-  writeFileSync(join(site, '.assetsignore'), '!.dev.vars\n!.npmrc\n!.git/config\n');
+  await writeFile(join(site, '.assetsignore'), '!.dev.vars\n!.npmrc\n!.git/config\n');
 
   await runDeploy(root, { dir: site, skipBuild: true });
 

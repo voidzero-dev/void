@@ -18,7 +18,7 @@ describe('playground/vinext-pages dev', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
     const server = await startServer((port) => {
       child = spawnFixtureServer(fixture.root, 'dev', port);
       return child;
@@ -30,7 +30,7 @@ describe('playground/vinext-pages dev', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('applies env.ts to server routes', async () => {

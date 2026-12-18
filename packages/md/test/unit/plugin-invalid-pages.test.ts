@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
@@ -29,14 +29,16 @@ function getHookHandler<T>(hook: T | { handler: T } | undefined): T {
 
 const tempDirs: Array<string> = [];
 
-function createApp(pages: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'void-md-invalid-pages-'));
+async function createApp(pages: Record<string, string>) {
+  const root = await mkdtemp(join(tmpdir(), 'void-md-invalid-pages-'));
   tempDirs.push(root);
   const pagesDir = join(root, 'pages');
-  mkdirSync(pagesDir);
-  for (const [file, content] of Object.entries(pages)) {
-    writeFileSync(join(pagesDir, file), content);
-  }
+  await mkdir(pagesDir);
+  await Promise.all(
+    Object.entries(pages).map(async ([file, content]) => {
+      await writeFile(join(pagesDir, file), content);
+    }),
+  );
   return { root, pagesDir };
 }
 
@@ -93,16 +95,16 @@ async function startPlugin(root: string, command: 'serve' | 'build') {
   };
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.mocked(listSourceFiles).mockReset();
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
 describe('voidMarkdown invalid pages on the dev server', () => {
   it('starts with an invalid page, leaving out only that page', async () => {
-    const { root } = createApp({ 'broken.md': INVALID, 'other.md': VALID });
+    const { root } = await createApp({ 'broken.md': INVALID, 'other.md': VALID });
     const plugin = await startPlugin(root, 'serve');
 
     await plugin.scan();
@@ -114,12 +116,12 @@ describe('voidMarkdown invalid pages on the dev server', () => {
   });
 
   it('survives a page saved with invalid frontmatter and keeps its last good entry', async () => {
-    const { root, pagesDir } = createApp({ 'index.md': VALID });
+    const { root, pagesDir } = await createApp({ 'index.md': VALID });
     const plugin = await startPlugin(root, 'serve');
     await plugin.scan();
     const onChange = plugin.watchPages();
 
-    writeFileSync(join(pagesDir, 'index.md'), INVALID);
+    await writeFile(join(pagesDir, 'index.md'), INVALID);
     // A rejection here is an unhandled rejection in Vite's watcher, which exits the process.
     await expect(onChange(join(pagesDir, 'index.md'))).resolves.toBeUndefined();
 
@@ -128,47 +130,47 @@ describe('voidMarkdown invalid pages on the dev server', () => {
   });
 
   it('picks the page up again once its frontmatter is fixed', async () => {
-    const { root, pagesDir } = createApp({ 'index.md': INVALID });
+    const { root, pagesDir } = await createApp({ 'index.md': INVALID });
     const plugin = await startPlugin(root, 'serve');
     await plugin.scan();
     expect(plugin.listPages()).toEqual([]);
     const onChange = plugin.watchPages();
 
-    writeFileSync(join(pagesDir, 'index.md'), VALID);
+    await writeFile(join(pagesDir, 'index.md'), VALID);
     await onChange(join(pagesDir, 'index.md'));
 
     expect(plugin.listPages()).toMatchObject([{ path: '/', title: 'Good title' }]);
   });
 
   it('logs a page error once per failure across rescans', async () => {
-    const { root, pagesDir } = createApp({ 'index.md': VALID, 'other.md': VALID });
+    const { root, pagesDir } = await createApp({ 'index.md': VALID, 'other.md': VALID });
     const plugin = await startPlugin(root, 'serve');
     await plugin.scan();
     const onChange = plugin.watchPages();
     const index = join(pagesDir, 'index.md');
     const other = join(pagesDir, 'other.md');
 
-    writeFileSync(index, INVALID);
+    await writeFile(index, INVALID);
     await onChange(index);
     // Saving an unrelated page rescans the invalid one too.
     await onChange(other);
     expect(plugin.logError).toHaveBeenCalledTimes(1);
 
     // A different mistake in the same page is news.
-    writeFileSync(index, OTHER_INVALID);
+    await writeFile(index, OTHER_INVALID);
     await onChange(index);
     expect(plugin.logError).toHaveBeenCalledTimes(2);
 
     // So is the same mistake coming back after a fix.
-    writeFileSync(index, VALID);
+    await writeFile(index, VALID);
     await onChange(index);
-    writeFileSync(index, OTHER_INVALID);
+    await writeFile(index, OTHER_INVALID);
     await onChange(index);
     expect(plugin.logError).toHaveBeenCalledTimes(3);
   });
 
   it('skips a page removed during the scan without reporting it', async () => {
-    const { root, pagesDir } = createApp({ 'index.md': VALID });
+    const { root, pagesDir } = await createApp({ 'index.md': VALID });
     const plugin = await startPlugin(root, 'serve');
     await plugin.scan();
     const onChange = plugin.watchPages();
@@ -182,7 +184,7 @@ describe('voidMarkdown invalid pages on the dev server', () => {
   });
 
   it('keeps the last good pages when the scan itself fails', async () => {
-    const { root, pagesDir } = createApp({ 'index.md': VALID });
+    const { root, pagesDir } = await createApp({ 'index.md': VALID });
     const plugin = await startPlugin(root, 'serve');
     await plugin.scan();
     const onChange = plugin.watchPages();
@@ -197,7 +199,7 @@ describe('voidMarkdown invalid pages on the dev server', () => {
   });
 
   it('fails the invalid page itself, even after the scan has read the same source', async () => {
-    const { root, pagesDir } = createApp({ 'index.md': INVALID });
+    const { root, pagesDir } = await createApp({ 'index.md': INVALID });
     const plugin = await startPlugin(root, 'serve');
     await plugin.scan();
 
@@ -211,7 +213,7 @@ describe('voidMarkdown invalid pages on the dev server', () => {
 
 describe('voidMarkdown invalid pages in a build', () => {
   it('fails the build and names the page', async () => {
-    const { root } = createApp({ 'broken.md': INVALID, 'other.md': VALID });
+    const { root } = await createApp({ 'broken.md': INVALID, 'other.md': VALID });
     const plugin = await startPlugin(root, 'build');
 
     await expect(plugin.scan()).rejects.toThrow(/pages\/broken\.md.*Invalid frontmatter/);
@@ -219,7 +221,7 @@ describe('voidMarkdown invalid pages in a build', () => {
   });
 
   it('fails the build when a page cannot be read', async () => {
-    const { root } = createApp({ 'index.md': VALID });
+    const { root } = await createApp({ 'index.md': VALID });
     const plugin = await startPlugin(root, 'build');
 
     vi.mocked(listSourceFiles).mockReturnValueOnce(['removed.md']);
@@ -250,9 +252,9 @@ describe('the page scan and voidMarkdown', () => {
     ['a control character', 'layout: mis\u0001sing'],
   ])('read the same layout from frontmatter with %s', async (_name, frontmatter) => {
     const source = `---\n${frontmatter}\n---\n\n# Hello\n`;
-    const { root, pagesDir } = createApp({ 'page.md': source });
-    mkdirSync(join(pagesDir, '_layouts'));
-    writeFileSync(join(pagesDir, '_layouts', 'post.vue'), '<template><slot /></template>');
+    const { root, pagesDir } = await createApp({ 'page.md': source });
+    await mkdir(join(pagesDir, '_layouts'));
+    await writeFile(join(pagesDir, '_layouts', 'post.vue'), '<template><slot /></template>');
 
     let renderedLayout: unknown;
     try {
