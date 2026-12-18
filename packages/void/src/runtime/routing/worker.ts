@@ -1,6 +1,10 @@
 import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
+import { enterAppCall } from '../app-call/entry.ts';
+import type { AppCallGate } from '../app-call/entry.ts';
+import { recordAppCallScope } from '../app-call/state.ts';
+import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';
 import type { WaitUntilHost } from '../request-scope.ts';
 import { createManifestLoader } from './assets.ts';
@@ -215,6 +219,8 @@ export type WorkerFetchOptions = {
   validateEnv?: (env: RuntimeEnvironment) => Promise<void>;
   /** The dev server's trigger token, which `/__void/scheduled` and `/__void/queue` accept in dev. */
   devAuth?: string;
+  /** The dev server's `callers`, which calls from other apps' dev servers are checked against. */
+  devAppCallGate?: AppCallGate;
   /** Native Cloudflare production builds redirect public HTTP requests to HTTPS. */
   alwaysUseHttps?: boolean;
   /** Authored/generated version metadata binding used to prove the served native version. */
@@ -265,6 +271,7 @@ export function createWorkerFetch(
 ): (request: Request, env: RuntimeEnvironment, ctx: ExecutionContext) => Promise<Response> {
   const handle = async (
     { request, credentials }: VoidRuntimeEntry,
+    appCall: AppCallScope,
     originalEnv: RuntimeEnvironment,
     ctx: ExecutionContext,
     prerender: boolean,
@@ -291,6 +298,7 @@ export function createWorkerFetch(
         env,
         async () => {
           recordRuntimeCredentials(credentials);
+          recordAppCallScope(appCall);
           if (options.emailReceipt && url.pathname === '/__void/email/receipt/v1') {
             return options.emailReceipt(request, env, ctx);
           }
@@ -353,14 +361,19 @@ export function createWorkerFetch(
   // Deployed Workers never carry the runner's binding. Render code reads the
   // scope through `isPrerender()`, because user-facing `c.env` hides it.
   return async (request, env, ctx) => {
+    // Before the boundary deletes the headers that say so (record 0105).
+    const appCall = enterAppCall(request, env, options.devAppCallGate);
+    if (appCall instanceof Response) {
+      return appCall;
+    }
     // Before app middleware sees the request (record 0103).
     const entry = enterVoidRuntime(request, env, {
       devAuth: options.devAuth,
       stripAsserted: true,
     });
     const response = await (env.__VOID_PRERENDER === '1'
-      ? withPrerender(() => handle(entry, env, ctx, true))
-      : handle(entry, env, ctx, false));
+      ? withPrerender(() => handle(entry, appCall, env, ctx, true))
+      : handle(entry, appCall, env, ctx, false));
     return stripUntrustedVoidResponseHeaders(response, env);
   };
 }

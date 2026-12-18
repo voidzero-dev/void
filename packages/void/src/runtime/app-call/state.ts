@@ -1,0 +1,46 @@
+/**
+ * What the runtime knows about app-to-app calls (record 0105) for the current request: the call
+ * this request is, as the hop in front of the app stated it, and the person this app's own calls
+ * carry. The entry records both before app code runs.
+ */
+import type { AppCallPerson, DeliveredAppCall } from '@void/edge/app-call';
+import { currentRequestResources } from '../request-local.ts';
+
+export type AppCallScope = {
+  /** The app call this request is, or `null` for a browser request, cron or queue. */
+  incoming: DeliveredAppCall | null;
+  /**
+   * The person this app's calls carry. On a platform it is dispatch's grant, which `callApp()`
+   * hands back to dispatch. On a native deploy it is the person `cloudflareAccess()` verified,
+   * which the callee trusts as far as it trusts every Worker on the account.
+   */
+  outgoing: { grant: string } | { person: AppCallPerson } | null;
+};
+
+// Every copy of the runtime (Vite's SSR runner beside a bundled one) shares one key. Reads go
+// through the browser-safe request view, because `getAccessIdentity()` loads in pages too.
+const APP_CALL_SCOPE_SYMBOL: unique symbol = Symbol.for('void.appCallScope.v1');
+const shared = globalThis as { [APP_CALL_SCOPE_SYMBOL]?: object };
+shared[APP_CALL_SCOPE_SYMBOL] ??= {};
+const APP_CALL_SCOPE_KEY: object = shared[APP_CALL_SCOPE_SYMBOL];
+
+/** This request's app-call state, or `undefined` outside a request. */
+export function readAppCallScope(): AppCallScope | undefined {
+  return currentRequestResources()?.get(APP_CALL_SCOPE_KEY) as AppCallScope | undefined;
+}
+
+/** Records what the entry found. Call it once the entry opens the request scope. */
+export function recordAppCallScope(scope: AppCallScope): void {
+  currentRequestResources()?.set(APP_CALL_SCOPE_KEY, { ...scope });
+}
+
+/**
+ * Notes the person `cloudflareAccess()` verified itself, outside a platform, so this app's calls
+ * carry them. A platform's grant takes precedence: dispatch verified that person too.
+ */
+export function noteVerifiedAccessPerson(person: AppCallPerson): void {
+  const scope = readAppCallScope();
+  if (scope && scope.outgoing === null && scope.incoming === null) {
+    scope.outgoing = { person };
+  }
+}

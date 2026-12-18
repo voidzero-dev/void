@@ -6,6 +6,7 @@ import { hmacKey } from '@void/deploy-core/async';
 import { VoidHeader } from '@void/edge';
 import {
   APP_CALL_DEPTH_LIMIT,
+  appCallErrorResponse,
   decodePersonGrant,
   encodePersonGrant,
   matchAppCallRoute,
@@ -104,16 +105,6 @@ export async function verifyPersonGrant(
 }
 
 /** Dispatch's own answer to a call it refused or couldn't deliver. The callee never ran. */
-function appCallError(code: AppCallErrorCode): Response {
-  return Response.json(
-    { error: code },
-    {
-      status: code === 'refused' ? 403 : 503,
-      headers: { [VoidHeader.AppError.name]: code, 'Cache-Control': 'no-store' },
-    },
-  );
-}
-
 async function isOwnerSuspended(env: Env, projectId: string): Promise<boolean> {
   return (await env.ROUTING.get(`project-suspended:${projectId}`, { cacheTtl: 60 })) !== null;
 }
@@ -159,7 +150,7 @@ export async function deliverAppCall(
   const startTime = Date.now();
   const refuse = (code: AppCallErrorCode, reason: string, route?: string) => {
     logAppCall(props, null, { result: code, reason, route });
-    return appCallError(code);
+    return appCallErrorResponse(code);
   };
   if (
     env.PLATFORM_TRAFFIC_STATE === 'staging' ||
@@ -228,7 +219,7 @@ export async function deliverAppCall(
     // The callee threw or ran past its limits.
     console.error('[app-call] callee failed', error);
     failed = true;
-    response = appCallError('unavailable');
+    response = appCallErrorResponse('unavailable');
   }
   const responseBytes = Number(response.headers.get('content-length') ?? 0);
   recordRequest(env, {

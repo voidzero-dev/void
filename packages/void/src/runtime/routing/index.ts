@@ -24,6 +24,7 @@ import {
 import { logPageError } from '../../pages/page-error-log.ts';
 import { pagesRedirectResponse } from '../../pages/redirect.ts';
 import { installRequestKindDefaults } from '../../pages/request-kind.ts';
+import { enterAppCall } from '../app-call/entry.ts';
 import {
   SHARED_CACHE_HEADERS,
   authDependentRequests,
@@ -47,6 +48,9 @@ import {
   stripUntrustedVoidResponseHeaders,
 } from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
+export { admitAppCall, deliverInProcessAppCall } from '../app-call/entry.ts';
+import type { AppCallGate } from '../app-call/entry.ts';
+import { recordAppCallScope } from '../app-call/state.ts';
 export { createErrorRenderer } from './errors.ts';
 
 /**
@@ -62,15 +66,21 @@ export function withNodeRequest<T>(fn: () => T): T {
  * @internal A Node target's request, from the built server or the dev server: the runtime's entry
  * (record 0103), then `app` inside a request scope that records the credentials it proved.
  */
-export function serveNodeRequest(
+export async function serveNodeRequest(
   app: { fetch(request: Request, env: Record<string, unknown>): Response | Promise<Response> },
   request: Request,
   env: Record<string, unknown>,
   devAuth: string | undefined,
+  devAppCallGate?: AppCallGate,
 ): Promise<Response> {
+  const appCall = enterAppCall(request, env, devAppCallGate);
+  if (appCall instanceof Response) {
+    return appCall;
+  }
   const entry = enterVoidRuntime(request, env, { devAuth, stripAsserted: true });
   return withNodeRequest(async () => {
     recordRuntimeCredentials(entry.credentials);
+    recordAppCallScope(appCall);
     return stripUntrustedVoidResponseHeaders(await app.fetch(entry.request, env), env);
   });
 }
