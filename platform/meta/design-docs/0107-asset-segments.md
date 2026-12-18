@@ -28,7 +28,7 @@ PostgreSQL, and gives each deployment one immutable index. It replaces asset pac
 | Legacy asset bytes  | R2 `assets/{projectId}/{hash}`                                 | Older CLIs; registered as segments     |
 | Segment rows        | `asset_segments`                                               | Presign (pending), admission (stored)  |
 | Where an asset is   | `asset_locations`                                              | Presign                                |
-| What a deploy reads | `deployment_segments`                                          | Admission, under the project lock      |
+| What a deploy reads | `deployment_segments`                                          | Deploy creation and admission          |
 | Deployment index    | R2 `asset-indexes/{projectId}/{deploymentId}.json`             | The executor, before go-live           |
 | Dispatch index      | KV `manifest:{deploymentId}` and `manifest:{deploymentId}:{n}` | The executor                           |
 
@@ -51,19 +51,17 @@ URL lifetime and inserts its `asset_locations`: (segment, hash) → offset and s
 them `stored`, and binds them to the deployment in `deployment_segments`. A hash can live in more
 than one segment; every reader picks the most recently stored one.
 
-One step, `admitSegments`, is the only way a location becomes part of a deployment. Deploy
-admission, the per-project backfill and the operator asset migration all call it. Under the
-project lock it marks stored the uploads its caller verified, unless GC revoked them meanwhile,
-finds the newest stored location of every hash, and binds the deployment to exactly those
-segments. That replaces whatever the deployment was bound to before: the stored segments it
-reuses, bound when the deployment is created so GC keeps them until admission, and segments a
-repack superseded. GC protection follows from that binding alone. Each caller verifies its own
-way: a HEAD for an upload, a full read-back for the migration, and a protected deployment's
-listing for the backfill. The HEAD runs outside the lock, so a wave of R2 round trips does not
-hold GC or the project's other deploys. That is safe because callers pass the row ids they
-verified, not keys: GC deletes an object in the transaction that deletes its row, so a row that
-survives still has its object, and `admitSegments` never stores a revoked one. A key could by
-then name a new row whose object was never uploaded.
+One step, `admitSegments`, is the only way a deploy's locations become part of a deployment.
+Under the project lock it marks stored the uploads admission verified, unless GC revoked them
+meanwhile, finds the newest stored location of every hash, and binds the deployment to exactly
+those segments. That replaces whatever the deployment was bound to before: the stored segments it
+reuses, bound when the deployment is created, and segments a repack superseded. The binding
+protects a deployment until it publishes its index (see [Garbage collection](#garbage-collection)).
+The HEAD runs outside the lock, so a wave of R2 round trips does not hold GC or the project's other
+deploys. That is safe because admission passes the row ids it verified, not keys: GC deletes an
+object in the transaction that deletes its row, so a row that survives still has its object, and
+`admitSegments` never stores a revoked one. A key could by then name a new row whose object was
+never uploaded.
 
 Each deployment row keeps `asset_count`, `asset_bytes` and `asset_index`, the SHA-256 of its index
 object. History queries read those columns, never `asset_hashes` or `manifest`.
@@ -141,33 +139,70 @@ the index, checks the digest, and reads the bytes through the segment reader.
 
 ## Garbage collection
 
-GC is one statement under the project lock: delete the project's segments that are stored, or
-pending past their expiry, and that no protected deployment reads. Protected deployments are the
-same as before: retained, holding a stored bundle, active, or not yet terminal. It revokes them
-first, removing their locations; then, one R2 delete batch of 1,000 per transaction, it takes the
-lock again, deletes the rows still revoked and their objects. A deploy that registered a key again
-in between keeps it, and a failed batch leaves its rows revoked for the next run. There is no budget, no listing and no JSON. Evicted
-deployments' index objects and KV keys are deleted with their bundle.
+GC deletes an object only when no protected deployment serves it. Protected deployments are the
+same as before: retained, holding a stored bundle, active, or not yet terminal. What a deployment
+serves is read from what it published, not from bookkeeping kept beside it:
 
-An object R2 holds that no row names is never deleted, except by project teardown.
+| Deployment                            | Its references                                                      | Read from                        |
+| ------------------------------------- | ------------------------------------------------------------------- | -------------------------------- |
+| Published index (`asset_index` set)   | Every key in the index's `segments`                                 | The R2 index object              |
+| Legacy (`asset_hashes` set, no index) | `assets/{projectId}/{hash}` for every hash, whatever store or scope | `asset_hashes`, in the statement |
+| Not yet published (no `asset_index`)  | The segments it is bound to in `deployment_segments`                | `deployment_segments`            |
+
+Dispatch reads a deployment's KV shards, which hold the same keys as its index object, since the
+executor derives them from it. GC reads the object: one source per deployment, written before the
+deployment can be routed, and immutable. Its `segments` list comes before `files`, so one 64 KiB
+ranged read of the start usually holds it; a longer list is read whole. A protected deployment
+whose index object is missing stops the run before anything is revoked.
+
+A legacy deployment's KV `manifest:{id}` names a subset of the hashes in its `asset_hashes`: the
+deploy wrote both from one manifest, and the operator migration changes a path's store, never its
+hash. So the column covers every key the deployment could serve from R2, and GC reads it in the
+same statement, under the lock, instead of KV, which another location may not see yet. This is
+the rule the per-asset sweep before segments used. It also covers an operator migration whose
+database transaction rolled back after its KV write: KV then names `assets/{projectId}/{hash}`
+while `asset_hashes` still says `kv`, and the hash is listed either way.
+
+Bindings remain for deployments that have not published an index: an in-flight deploy between
+creation and publication, or one that failed before publishing and keeps a stored bundle. For
+every other deployment they are a prefilter. GC first selects, under the project lock, the
+segments that are stored or pending past their expiry, that no protected deployment is bound to,
+and that no protected legacy deployment lists. If there are none, it stops without reading R2,
+which is the common case right after a deploy. Otherwise it reads the index objects of the
+protected deployments that have one and revokes the candidates none of them names, removing their
+locations, in the same transaction. Then, one R2 delete batch of 1,000 per transaction, it takes
+the lock again and deletes the rows still revoked and their objects. A deploy that registered a
+key again in between keeps it, and a failed batch leaves its rows revoked for the next run.
+
+The delete batches need not read the references again. A deployment can come to name a revoked
+key only through admission, and a revoked row has no locations for admission to find. What a
+deployment has already published never changes. A deployment that was unprotected when GC
+selected and gains protection before a batch runs (an operator repairing the active pointer)
+loses those objects as it would had GC finished first.
+
+GC deletes only objects that have a row. Objects from before segments have none: those an older
+platform wrote for a deployment, including Void 0.22's project-scoped R2 objects recorded with
+`store: 'r2'` and no `scope`, and those the operator migration copies. They get one only when
+an older CLI presigns the same hash again or the backfill registers them, and from then on GC
+deletes them once no protected deployment lists their hash. Evicted deployments' index objects and
+KV keys are deleted with their bundle. An object R2 holds that no row names is never deleted,
+except by project teardown.
 
 ## Migration
 
 The first preflight or admission of a project after the upgrade registers, under the project lock,
-every `assets/{projectId}/{hash}` object its protected deployments list in `asset_hashes` as a
-single-asset segment, without copying, admits it for those deployments, skips hashes with a
-`revoked-assets/` marker from 0099, and records `asset_locations_backfilled_at`. GC stays off for a
-project until then. Objects uploaded before the upgrade that no deployment lists are never
-collected.
+every `assets/{projectId}/{hash}` object its protected deployments list in `asset_hashes` with
+`scope: 'project'` as a stored single-asset segment, without copying, so new deploys reuse it. It
+skips hashes with a `revoked-assets/` marker from 0099 and records `asset_locations_backfilled_at`.
+The listing is what proves the object was admitted. GC keeps these objects because the
+deployments list them, not because of the backfill. Objects uploaded before the upgrade that no
+deployment lists are never collected.
 
 The operator asset migration copies a legacy deployment's KV and shared R2 assets to
 `assets/{projectId}/{hash}`, or reads back an object already there, such as one an older CLI
-uploaded and abandoned. It registers the page's objects in a short locked transaction before
-reading them, which keeps a pending row from expiring meanwhile, and admits exactly those rows in
-the transaction that publishes the page, so GC keeps every object its serving manifest names. A
-row already stored but bound to no deployment stays stored, so GC can still collect it during the
-copy. That fails safe: admission matches rows by id, reports the asset missing, and the operator
-applies the page again.
+uploaded and abandoned, then publishes the page under the project lock. It registers nothing: the
+deployment it migrates is protected and lists every hash it copies, so GC keeps those keys before,
+during and after the copy, including when the publish fails after its KV write.
 
 Projects with more than 256 assets then re-upload them once, as segments, on their first deploy
 with a new CLI. Old deployments keep their single `manifest:{id}` key and `asset_hashes`.
