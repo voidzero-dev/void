@@ -345,47 +345,60 @@ describe('hashed assets of another recent deployment', () => {
     expect(response.headers.get('Cache-Control')).toContain('immutable');
   });
 
-  it('serves a hashed asset of another deployment when the fallback page cannot be read', async () => {
-    const store = createAssetStore();
-    // A shard count that keeps the fallback page apart from every path the
-    // requested lookup probes, so only the fallback needs the failing shard.
-    const probes = [OLD_ASSET, `${OLD_ASSET}.html`, `${OLD_ASSET}/index.html`];
-    let shards = 2;
-    while (
-      probes.some(
-        (path) => assetIndexShardOf(path, shards) === assetIndexShardOf('/index.html', shards),
-      )
-    ) {
-      shards++;
-    }
-    const routedId = deploymentId('fallback-unreadable');
-    const previousId = deploymentId('fallback-previous');
-    writeShardedDeployment(store, PROJECT, routedId, deployment(NEW_ASSET), { shards });
-    writeShardedDeployment(store, PROJECT, previousId, deployment(OLD_ASSET), { shards: 2 });
-    store.r2.set(
-      `recent-deployments/${PROJECT}.json`,
-      JSON.stringify({ deployments: [routedId, previousId] }),
-    );
-    const { env } = createAssetStoreEnv(store, {
-      ...staticRouting(routedId),
-      fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+  describe('a hashed asset of another deployment, when the fallback page is unavailable', () => {
+    afterEach(() => {
+      vi.useRealTimers();
     });
-    const fallbackShard = assetIndexShardKey(routedId, assetIndexShardOf('/index.html', shards));
-    const failing = {
-      ...env,
-      ROUTING: {
-        get: (key: string, options?: KVNamespaceGetOptions<'text'>) =>
-          key === fallbackShard
-            ? Promise.reject(new Error('KV unavailable'))
-            : env.ROUTING.get(key, options),
-      },
-    } as Env;
 
-    // A cookie skips the shared cache, whose hashed path never applies fallbacks.
-    const response = await get(failing, OLD_ASSET, { Cookie: 'session=1' });
+    it.each([
+      ['fails', () => Promise.reject(new Error('KV unavailable'))],
+      ['never answers', () => new Promise<never>(() => {})],
+    ] as const)('is served when the fallback page read %s', async (_kind, unavailable) => {
+      vi.useFakeTimers();
+      const store = createAssetStore();
+      // A shard count that keeps the fallback page apart from every path the
+      // requested lookup probes, so only the fallback needs the unavailable shard.
+      const probes = [OLD_ASSET, `${OLD_ASSET}.html`, `${OLD_ASSET}/index.html`];
+      let shards = 2;
+      while (
+        probes.some(
+          (path) => assetIndexShardOf(path, shards) === assetIndexShardOf('/index.html', shards),
+        )
+      ) {
+        shards++;
+      }
+      const routedId = deploymentId('fallback-unavailable');
+      const previousId = deploymentId('fallback-previous');
+      writeShardedDeployment(store, PROJECT, routedId, deployment(NEW_ASSET), { shards });
+      writeShardedDeployment(store, PROJECT, previousId, deployment(OLD_ASSET), { shards: 2 });
+      store.r2.set(
+        `recent-deployments/${PROJECT}.json`,
+        JSON.stringify({ deployments: [routedId, previousId] }),
+      );
+      const { env } = createAssetStoreEnv(store, {
+        ...staticRouting(routedId),
+        fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+      });
+      const fallbackShard = assetIndexShardKey(routedId, assetIndexShardOf('/index.html', shards));
+      const degraded = {
+        ...env,
+        ROUTING: {
+          get: (key: string, options?: KVNamespaceGetOptions<'text'>) =>
+            key === fallbackShard ? unavailable() : env.ROUTING.get(key, options),
+        },
+      } as Env;
 
-    expect(response.status).toBe(200);
-    expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+      // A cookie skips the shared cache, whose hashed path never applies
+      // fallbacks; a plain request goes through it.
+      for (const headers of [{ Cookie: 'session=1' }, undefined]) {
+        const pending = get(degraded, OLD_ASSET, headers);
+        await vi.advanceTimersByTimeAsync(11_000);
+        const response = await pending;
+
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe(`// ${OLD_ASSET}`);
+      }
+    });
   });
 
   describe('a fallback page in another shard, on the default budget', () => {
