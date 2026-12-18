@@ -258,9 +258,6 @@ function uploadRoute(
     if (method === 'GET' && path === `${WORKERS}/versions/${ACTIVE}`) {
       return { id: ACTIVE, bindings: options.active ?? [] };
     }
-    if (method === 'GET' && path === `${SCRIPTS}/deployments`) {
-      return { deployments: [] };
-    }
     if (method === 'POST' && path === `/accounts/${ACCOUNT}/workers/workers`) {
       return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
     }
@@ -576,8 +573,6 @@ describe('uploads', () => {
       expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
         `POST /accounts/${ACCOUNT}/workers/workers`,
         `GET ${SCRIPTS}/settings`,
-        // The deployment before the publish, to tell whether an ambiguous failure published.
-        `GET ${SCRIPTS}/deployments`,
         `POST ${WORKERS}/versions`,
       ]);
       // A 409 means the Worker exists, perhaps created by a concurrent deploy.
@@ -588,49 +583,6 @@ describe('uploads', () => {
       const { request, body } = uploadBody(requests);
       expect(request.query.get('deploy')).toBe('true');
       expect(body.code_update_strategy).toEqual(deferred);
-    } finally {
-      await prepared.dispose();
-    }
-  });
-
-  it.each([
-    ['publishes once when Cloudflare applied the publish but answered 502', true, 1],
-    ['publishes again when the 502 came before Cloudflare applied it', false, 2],
-  ])('%s', async (_name, applied, publishes) => {
-    const prepared = await output();
-    try {
-      const deployments: Array<unknown> = [{ id: 'older', versions: [{ version_id: ACTIVE }] }];
-      let attempts = 0;
-      const upload = uploadRoute();
-      const { result, requests } = run(
-        (request) => {
-          const { method, path } = request;
-          if (method === 'GET' && path === `${SCRIPTS}/deployments`) {
-            return { deployments };
-          }
-          if (method === 'GET' && path === `${WORKERS}/versions/${UPLOADED}`) {
-            return { id: UPLOADED, urls: [] };
-          }
-          if (method === 'POST' && path === `${WORKERS}/versions`) {
-            attempts += 1;
-            if (attempts === 1) {
-              if (applied) {
-                deployments.unshift({ id: 'published', versions: [{ version_id: UPLOADED }] });
-              }
-              return new Response('<title>502 Bad Gateway</title>', { status: 502 });
-            }
-          }
-          return upload(request);
-        },
-        { type: 'worker.deploy', ...target, message: 'first' },
-        prepared,
-        // The client's own retries, as in production.
-        { retry: { attempts: 4, baseDelayMs: 0, maxDelayMs: 0 } },
-      );
-      expect(await result).toMatchObject({ status: 0, data: { versionId: UPLOADED } });
-      expect(
-        requests.filter(({ method, path }) => method === 'POST' && path === `${WORKERS}/versions`),
-      ).toHaveLength(publishes);
     } finally {
       await prepared.dispose();
     }

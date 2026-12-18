@@ -124,7 +124,7 @@ import { readConfig } from '../../src/config.ts';
 import { detectFramework } from '../../src/plugin-inference.ts';
 import { hasOwnKey } from '../../src/shared/has-own-key.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
-import { fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
+import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 import { listen } from '../helpers/local-fixtures.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
@@ -325,6 +325,89 @@ it('does not change traffic when another Cloudflare deployment has the staged sp
 
   expect(writes).toEqual([stagedTraffic]);
   expect(result).toMatchObject({ ok: false, reason: 'deployment-changed', beforeActivation: true });
+});
+
+it('stops a publish that failed with a 502 while another deploy went live', async () => {
+  const root = await makeProject({
+    'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
+  });
+  const live = '11111111-1111-4111-8111-111111111111';
+  const other = '33333333-3333-4333-8333-333333333333';
+  const built = join(root, 'dist');
+  await mkdir(built);
+  await writeFile(join(built, 'index.js'), 'export default { fetch: () => new Response("ok") };');
+  await writeFile(
+    join(built, 'wrangler.json'),
+    JSON.stringify({
+      name: 'site',
+      main: 'index.js',
+      compatibility_date: '2026-09-29',
+      routes: [{ pattern: 'site.example.com/*', zone_name: 'example.com' }],
+      triggers: { crons: ['0 * * * *'] },
+    }),
+  );
+  const buildOutput = await prepareCfBuildOutput(built, 'account-id');
+  assert(buildOutput);
+  onTestFinished(() => buildOutput.dispose());
+  // Deploy A's publish fails before Cloudflare applies it, and deploy B goes live meanwhile.
+  let deployment = { id: 'live-deployment', versions: [{ version_id: live, percentage: 100 }] };
+  const { api, requests } = fakeCloudflareApi(({ method, path }) => {
+    if (method === 'GET' && path.endsWith('/workers/scripts/site/deployments')) {
+      return { deployments: [deployment] };
+    }
+    if (method === 'GET' && path.endsWith('/workers/scripts/site/settings')) {
+      return { bindings: [] };
+    }
+    if (method === 'GET' && path.endsWith(`/workers/workers/site/versions/${other}`)) {
+      return { id: other, urls: ['https://site.example.workers.dev'] };
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers')) {
+      return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers/site/versions')) {
+      deployment = { id: 'deployment-b', versions: [{ version_id: other, percentage: 100 }] };
+      return new Response('<title>502 Bad Gateway</title>', { status: 502 });
+    }
+    return undefined;
+  });
+  const operations: Array<string> = [];
+  const runWrangler: CloudflareDeployRun = (operation) => {
+    operations.push(operation.type);
+    if (!isCloudflareWorkerOperation(operation)) {
+      return cleanExit;
+    }
+    return runCloudflareWorkerOperation(
+      { api, accountId: 'account-id', root, buildOutput },
+      operation,
+    );
+  };
+
+  const result = await activateCloudflareVersionPrimitive({
+    runWrangler,
+    configPath: join(root, 'wrangler.json'),
+    workerName: 'site',
+    workersDevSubdomain: 'example',
+    atomic: true,
+    message: 'Deploy A',
+    verifyUploader: () => true,
+    fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
+  });
+
+  expect(result).toMatchObject({
+    ok: false,
+    reason: 'atomic-failed',
+    diagnostic: expect.stringContaining('may or may not have gone live'),
+  });
+  expect(
+    requests.filter(
+      ({ method, path }) => method === 'POST' && path.endsWith('/workers/workers/site/versions'),
+    ),
+  ).toHaveLength(1);
+  expect(operations.filter((type) => type.startsWith('triggers.'))).toEqual([]);
+  expect(
+    requests.filter(({ path }) => /\/(routes|schedules|domains|subdomain)\b/.test(path)),
+  ).toEqual([]);
 });
 
 it('reports successful staging cleanup when deployment status catches up after the activation check', async () => {

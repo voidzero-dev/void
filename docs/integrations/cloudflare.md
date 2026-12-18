@@ -360,6 +360,8 @@ void deploy --platform cloudflare --atomic
 
 To use this on every deploy, set `deploy: { cloudflare: { mode: 'atomic' } }`. Atomic deployment sends traffic to the new version before its readiness check. Durable Object class migrations cannot be rolled back across their migration boundary.
 
+Void sends a publish to Cloudflare once. If Cloudflare answers with a server error, times out or drops the connection, the publish may or may not have gone live, so Void stops without retrying it or changing routes and triggers. Check `void project status` to see which version serves traffic, then run the deploy again.
+
 A new Worker may need an active first deployment before readiness can be checked. Keep `.void/cloudflare-candidate.json` if a staged upload fails so you can retry from the same checkout.
 
 Inspect or restore versions with:

@@ -43,7 +43,7 @@ import type {
   CloudflareWorkerPlacement,
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
-import { deadline, retry, sleep } from '@void/deploy-core/async';
+import { deadline, sleep } from '@void/deploy-core/async';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { extname, join, relative, toSlash } from 'pathslash';
@@ -1299,12 +1299,16 @@ export async function uploadCloudflareWorkerVersion(
   let uploaded: CloudflareWorkerVersionReply;
   try {
     // A gateway error may follow an applied upload. Repeating an upload at most adds an identical
-    // version, so the client retries it. Repeating a publish could overwrite a deployment made
-    // since, so a publish is retried only once the live deployment shows it did not land.
-    uploaded = deploy
-      ? await publishVersion(api, accountId, workerName, () => post(false), upload.signal)
-      : await post(true);
+    // version, so the client retries it. A publish is sent once: repeating it, or adopting what
+    // went live meanwhile, could overwrite or claim the version of a deploy that ran alongside.
+    uploaded = await post(!deploy);
   } catch (cause) {
+    if (deploy && isAmbiguousFailure(cause)) {
+      throw new Error(
+        `Cloudflare did not confirm the publish of Worker ${workerName}, so it may or may not have gone live. Void did not retry it or change routes and triggers. Run \`void project status\` to see which version serves traffic, then deploy again.\n${cause instanceof Error ? cause.message : String(cause)}`,
+        { cause },
+      );
+    }
     throw missingSecretsError(cause, worker.secretNames) ?? cause;
   }
   const versionId = uploaded.id;
@@ -1329,34 +1333,6 @@ export async function uploadCloudflareWorkerVersion(
   return { id: versionId, urls: uploaded.urls };
 }
 
-/** The latest deployment of a Worker, or undefined before its first. */
-async function readLatestDeployment(
-  api: CloudflareApi,
-  accountId: string,
-  workerName: string,
-  signal: AbortSignal | undefined,
-): Promise<{ id: string; versionId: string | undefined } | undefined> {
-  type Deployments = {
-    deployments?: Array<{ id?: string; versions?: Array<{ version_id?: string }> }>;
-  };
-  let reply: Deployments;
-  try {
-    reply = await api.request<Deployments>(
-      'GET',
-      apiPath`/accounts/${accountId}/workers/scripts/${workerName}/deployments`,
-      signal ? { signal } : {},
-    );
-  } catch (error) {
-    // A Worker created moments ago may not list deployments yet.
-    if (error instanceof CloudflareApiError && error.status === 404) {
-      return undefined;
-    }
-    throw error;
-  }
-  const latest = reply.deployments?.[0];
-  return latest?.id ? { id: latest.id, versionId: latest.versions?.[0]?.version_id } : undefined;
-}
-
 /** A failure after which Cloudflare may or may not have applied the request. */
 function isAmbiguousFailure(error: unknown): boolean {
   return (
@@ -1364,37 +1340,6 @@ function isAmbiguousFailure(error: unknown): boolean {
     error instanceof CloudflareApiTimeoutError ||
     // fetch rejects with a TypeError when the connection fails.
     error instanceof TypeError
-  );
-}
-
-/**
- * Publish a version, retrying a gateway error, timeout or dropped connection only after the live
- * deployment shows the publish did not land. When it did, the published version is read back
- * instead of publishing it again over a deployment that may have followed.
- */
-async function publishVersion(
-  api: CloudflareApi,
-  accountId: string,
-  workerName: string,
-  publish: () => Promise<CloudflareWorkerVersionReply>,
-  signal: AbortSignal | undefined,
-): Promise<CloudflareWorkerVersionReply> {
-  const before = await readLatestDeployment(api, accountId, workerName, signal);
-  return await retry(
-    async (attempt) => {
-      if (attempt > 0) {
-        const live = await readLatestDeployment(api, accountId, workerName, signal);
-        if (live && live.id !== before?.id && live.versionId) {
-          return await api.request<CloudflareWorkerVersionReply>(
-            'GET',
-            apiPath`/accounts/${accountId}/workers/workers/${workerName}/versions/${live.versionId}`,
-            signal ? { signal } : {},
-          );
-        }
-      }
-      return await publish();
-    },
-    { delays: [500, 1500, 3000], retryOn: isAmbiguousFailure, signal },
   );
 }
 
