@@ -144,7 +144,7 @@ async function dayRows(projectId: string) {
     areas: Array<string>;
   }>(sql`
     SELECT generation, actor, day::text AS day, areas FROM people_days
-    WHERE project_id = ${projectId} ORDER BY actor, day`);
+    WHERE project_id = ${projectId} ORDER BY actor COLLATE "C", day`);
   return result.rows;
 }
 
