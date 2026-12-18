@@ -249,13 +249,13 @@ export async function sweepEndedDeploymentBundles(
   return removed;
 }
 
-/** Whether a deployment ended without going live and no release needs it. */
+/** Whether a deployment failed, was canceled or was evicted, long enough ago to sweep. */
 function endedDeployment(now: number) {
   const cutoff = new Date(now - FAILED_BUNDLE_GRACE_MS).toISOString();
   return and(
     eq(deployments.retained, false),
-    // An evicted deployment is live and unretained. A cutover makes a
-    // deployment live, active and retained together, or within the grace.
+    // An evicted deployment is live and unretained. A serving one never is: its
+    // cutover makes it live, active and retained in one transaction.
     inArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
     sql`${deployments.updated_at} < ${cutoff}::timestamptz`,
   );

@@ -881,7 +881,8 @@ async function runScheduledMaintenance(
   // Hourly tier (every :00): full maintenance.
 
   // Failed and canceled deployments are never retained, so retention never
-  // evicts their bundles.
+  // evicts their bundles, and an eviction whose bundle delete failed is not
+  // retried by a later one.
   await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, db).catch((error: unknown) =>
     console.error('[scheduled] ended deployment bundle sweep failed', error),
   );
