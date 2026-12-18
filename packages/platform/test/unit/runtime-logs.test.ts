@@ -217,4 +217,18 @@ describe('runtime manifest runtimeLogs protocol', () => {
       'Unsupported runtime logs protocol.',
     );
   });
+
+  it('accepts and keeps applicationRoutingVersion: 1', () => {
+    expect(
+      parsePlatformRuntimeManifest({ ...runtime, applicationRoutingVersion: 1 })
+        .applicationRoutingVersion,
+    ).toBe(1);
+  });
+
+  // Every other runtime protocol refused a value it doesn't know; this one dropped it.
+  it.each([0, 2, '1', true, null])('rejects applicationRoutingVersion %j', (value) => {
+    expect(() =>
+      parsePlatformRuntimeManifest({ ...runtime, applicationRoutingVersion: value }),
+    ).toThrow('Unsupported application routing version.');
+  });
 });

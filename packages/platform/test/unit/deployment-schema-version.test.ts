@@ -98,6 +98,16 @@ describe('deployment manifest schema versions', () => {
     }
   });
 
+  it('reads a version 3 document whose OIDC provider implies configurable sign-in', () => {
+    const stored = CREATED_DEPLOYMENT_MANIFESTS[2].replace('"configurable":true,', '');
+    expect(stored).not.toContain('configurable');
+
+    const manifest = parsePlatformDeploymentManifest(JSON.parse(stored));
+
+    expect(manifest.schemaVersion).toBe(3);
+    expect(manifest.authentication.providers).toEqual(['github', 'oidc']);
+  });
+
   it('names the entry a stored version is missing or lacks', () => {
     const images = JSON.parse(CREATED_DEPLOYMENT_MANIFESTS[8]);
     expect(() => parsePlatformDeploymentManifest({ ...images, schemaVersion: 8 })).toThrow(
