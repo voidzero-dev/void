@@ -32,6 +32,7 @@ import {
   backfilledState,
   coreRow,
   fakeAnalytics,
+  familyOf,
   schedulerHarness,
   seedDims,
 } from './insights-harness.ts';
@@ -625,5 +626,69 @@ describe('InsightsScheduler', () => {
     }
     expect(h.state().shards).toHaveLength(1);
     expect(h.state().shards[0].slowCalls).toBe(3);
+  });
+
+  it('splits a sampled shard and reads both halves before writing anything', async () => {
+    const [first, second] = await twoProjects();
+    const fake = fakeAnalytics();
+    fake.events.push(
+      { project: first, at: HOUR - 3 * MINUTE_MS },
+      { project: second, at: HOUR - 3 * MINUTE_MS },
+    );
+    // The whole shard comes back sampled (x20) with rows of both projects.
+    const bucket = (HOUR - 5 * MINUTE_MS) / 1000;
+    fake.queued.push(() =>
+      Response.json(
+        {
+          data: [first, second].map((project) => ({
+            c_project: project,
+            c_bucket: String(bucket),
+            c_type: 'ssr',
+            c_deploy: '',
+            m_req: 20,
+          })),
+        },
+        { headers: { 'x-abr-multiplier': '20' } },
+      ),
+    );
+    const h = harness();
+    await h.tick(HOUR + 7 * MINUTE_MS);
+
+    // The whole shard, then each half in the same tick.
+    expect(fake.queries).toHaveLength(3);
+    expect(h.state().shards).toHaveLength(2);
+    expect(h.state().lastTick).toMatchObject({ splits: 1, core: { ok: 2, failed: 0 } });
+    // Only the exact answers of the halves were written.
+    expect((await coreRows('5m')).map((entry) => entry.requests)).toEqual([1, 1]);
+    expect(h.state().shards.map((shard) => shard.coreThrough)).toEqual([
+      HOUR + 5 * MINUTE_MS,
+      HOUR + 5 * MINUTE_MS,
+    ]);
+  });
+
+  it('when the first list of a bundle splits a sampled shard, every list reads the halves', async () => {
+    const [first, second] = await twoProjects();
+    // Lists over the whole shard come back sampled; CORE, SETTLE and the halves do not.
+    const fake = fakeAnalytics({
+      abr: (query) =>
+        familyOf(query) !== 'core' && !query.includes("blob1 >= '") && !query.includes("blob1 < '")
+          ? '20'
+          : '1',
+    });
+    for (const project of [first, second]) {
+      fake.events.push(
+        { project, at: HOUR - 30 * MINUTE_MS, view: true },
+        { project, at: HOUR - 20 * MINUTE_MS, group: 'search' },
+      );
+    }
+    const h = harness();
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    // D1 splits the shard; D2-D5 find it split and read both halves too. No whole-shard
+    // answer of a list is written.
+    const lists = fake.queries.filter((query) => familyOf(query) !== 'core');
+    expect(lists).toHaveLength(15);
+    expect(h.state().lastTick).toMatchObject({ splits: 1, dims: { ok: 10, failed: 0 } });
+    expect(h.state().shards.map((shard) => shard.dimsThrough)).toEqual([HOUR, HOUR]);
   });
 });

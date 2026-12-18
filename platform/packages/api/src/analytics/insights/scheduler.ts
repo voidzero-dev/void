@@ -875,6 +875,27 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       }
       return fail(job.lane);
     }
+    // Read-time sampling blurs small projects: a shard of 2+ projects splits and each half
+    // reads again now, so the sampled answer is never written. One busy project alone is
+    // sampled however small its shard, so it is not split.
+    const sampled =
+      answer.abrMultiplier !== null &&
+      answer.abrMultiplier > 1 &&
+      holdsSeveralProjects(answer.data);
+    if (sampled && job.range && !job.retry) {
+      // The shard splits now, or an earlier job of this tick (D1 of the same bundle) already
+      // split it: then the pieces inside the range read again.
+      const range = job.range;
+      const pieces = shardAt(range)
+        ? split(range)
+        : state.shards.filter((shard) => contains(range, shard)).map(rangeOf);
+      if (pieces.length > 1) {
+        for (const piece of pieces) {
+          await execute({ ...job, range: piece, retry: true }, onCommit);
+        }
+        return;
+      }
+    }
     try {
       await write(job, answer.data);
     } catch (error) {
@@ -892,14 +913,8 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     if (shard) {
       shard.slowCalls = 0;
     }
-    if (
-      job.range &&
-      answer.abrMultiplier !== null &&
-      answer.abrMultiplier > 1 &&
-      holdsSeveralProjects(answer.data)
-    ) {
-      // Read-time sampling blurs small projects; a smaller shard reads them exactly next time.
-      // One busy project alone is sampled however small its shard, so it is not split.
+    if (sampled && job.range) {
+      // A half that is still sampled was written; it splits for the next tick.
       split(job.range);
     }
   };

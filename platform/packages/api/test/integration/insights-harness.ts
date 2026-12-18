@@ -286,7 +286,10 @@ function mixedIfBranches(query: string): string | null {
   return null;
 }
 
-export function fakeAnalytics(options: { abr?: string } = {}): FakeAnalytics {
+/** `abr`: the `x-abr-multiplier` of every answer, or of each query. */
+export function fakeAnalytics(
+  options: { abr?: string | ((query: string) => string) } = {},
+): FakeAnalytics {
   const fake: FakeAnalytics = { events: [], queries: [], queued: [] };
   vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
@@ -309,7 +312,11 @@ export function fakeAnalytics(options: { abr?: string } = {}): FakeAnalytics {
     return Response.json(
       { data: answer(fake.events, query) },
       {
-        headers: { ratelimit: '"default";r=1199;t=1', 'x-abr-multiplier': options.abr ?? '1' },
+        headers: {
+          ratelimit: '"default";r=1199;t=1',
+          'x-abr-multiplier':
+            typeof options.abr === 'function' ? options.abr(query) : (options.abr ?? '1'),
+        },
       },
     );
   });
