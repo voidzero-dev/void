@@ -3,6 +3,12 @@
  * `VoidAppCall` entrypoint and the dev server, so every hop applies the same rules.
  */
 import { matchSegmentPattern } from './pattern.ts';
+export {
+  APP_NAME_PATTERN,
+  appCallBindingName,
+  appCallDevUrlVariable,
+  PROJECT_SLUG_PATTERN,
+} from '@void/deploy-core';
 import { VoidHeader } from './void-headers.ts';
 
 /** Why an app call failed, as `AppCallError.code` and the `Void-App-Error` header report it. */
@@ -41,19 +47,6 @@ export type AppCallers = Readonly<Record<string, Readonly<{ app: string; routes:
  */
 export function matchAppCallRoute(routes: AppCallRoutes, pathname: string): string | null {
   return routes.find((pattern) => matchSegmentPattern(pattern, pathname)) ?? null;
-}
-
-/** A name in `apps` or `callers`: a letter, then letters, digits, `_` or `-`. */
-export const APP_NAME_PATTERN: RegExp = /^[A-Za-z][A-Za-z0-9_-]{0,62}$/;
-
-/** The binding a caller's Worker calls the app named `app` through: `__VOID_APP_INBOX`. */
-export function appCallBindingName(app: string): string {
-  return `__VOID_APP_${app.toUpperCase().replaceAll('-', '_')}`;
-}
-
-/** The dev server sends calls for `app` to this URL, when set: `VOID_APP_INBOX_URL`. */
-export function appCallDevUrlVariable(app: string): string {
-  return `VOID_APP_${app.toUpperCase().replaceAll('-', '_')}_URL`;
 }
 
 /** The props the platform sets on a caller's `__VOID_APP_*` binding to dispatch. */

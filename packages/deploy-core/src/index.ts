@@ -9,6 +9,14 @@ export {
 } from './storage.ts';
 
 export {
+  APP_NAME_PATTERN,
+  PROJECT_SLUG_PATTERN,
+  appCallBindingName,
+  appCallDevUrlVariable,
+} from './app-calls.ts';
+
+export {
+  APP_CALLS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -367,7 +375,23 @@ export type DeployManifest = {
   live?: LiveManifestMeta;
   durableObjects?: DurableObjectManifestMeta;
   workflows?: Array<WorkflowDefinition>;
+  /**
+   * The apps this Worker calls with `callApp()`, by the name its code uses, each with the platform
+   * project it calls. Requires manifest version 12 or later.
+   */
+  apps?: Record<string, AppCallTarget>;
+  /**
+   * The projects that may call this Worker, by the name its route files use in `allowApps`, each
+   * with the route patterns whose `allowApps` names it. Requires manifest version 12 or later.
+   */
+  callers?: Record<string, AppCallerGrant>;
 };
+
+/** An app a Worker calls: the platform project's slug. */
+export type AppCallTarget = { project: string };
+
+/** A project allowed to call a Worker, and the route-file patterns it may call. */
+export type AppCallerGrant = { project: string; routes: Array<string> };
 
 export type DeployEvent =
   | { event: 'start'; deploymentId: string }

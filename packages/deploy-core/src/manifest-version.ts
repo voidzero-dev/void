@@ -7,7 +7,7 @@
  * the manifest and silently ignore the field. The new version makes that
  * platform reject the deployment instead.
  */
-export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 10, 11];
+export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12];
 
 /** The first version that can declare custom Durable Objects. */
 export const DURABLE_OBJECTS_MANIFEST_VERSION = 4;
@@ -35,6 +35,9 @@ export const WORKER_SETTINGS_MANIFEST_VERSION = 10;
 
 /** The first version that provisions a per-project Cloudflare Artifacts namespace. */
 export const ARTIFACTS_MANIFEST_VERSION = 11;
+
+/** The first version that can declare app-to-app calls: `apps` and `callers` (record 0105). */
+export const APP_CALLS_MANIFEST_VERSION = 12;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);

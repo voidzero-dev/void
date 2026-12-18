@@ -1,6 +1,8 @@
+import { APP_NAME_PATTERN, PROJECT_SLUG_PATTERN, appCallBindingName } from './app-calls.ts';
 import { FLAGS_BINDING, isWorkerManifestWithFlags } from './flags.ts';
 import { isRecord } from './is-record.ts';
 import {
+  APP_CALLS_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -453,6 +455,11 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
   }
 
+  const appCallsError = validateAppCalls(manifest, version);
+  if (appCallsError) {
+    return appCallsError;
+  }
+
   if (manifest.placement !== undefined) {
     if (version < WORKER_SETTINGS_MANIFEST_VERSION) {
       return `invalid manifest shape: placement requires manifest version ${WORKER_SETTINGS_MANIFEST_VERSION} or later`;
@@ -821,6 +828,58 @@ export function validateManifestShape(manifest: unknown): string | null {
     }
     if (names.has(FLAGS_BINDING)) {
       return `invalid manifest shape: ${FLAGS_BINDING} is reserved for feature flags`;
+    }
+  }
+  return null;
+}
+
+// One app's routes: one pattern per route file, like `pages`.
+const MAX_APP_CALL_ROUTES = MAX_PAGES;
+const MAX_APP_CALL_NAMES = 100;
+
+/** `apps` and `callers` (record 0105): names, project slugs and route patterns. */
+function validateAppCalls(
+  manifest: Readonly<{ apps?: unknown; callers?: unknown }>,
+  version: number,
+): string | null {
+  for (const key of ['apps', 'callers'] as const) {
+    const declared = manifest[key];
+    if (declared === undefined) {
+      continue;
+    }
+    if (version < APP_CALLS_MANIFEST_VERSION) {
+      return `invalid manifest shape: ${key} requires manifest version ${APP_CALLS_MANIFEST_VERSION} or later`;
+    }
+    if (!isRecord(declared) || Object.keys(declared).length > MAX_APP_CALL_NAMES) {
+      return `invalid manifest shape: ${key} must be an object with at most ${MAX_APP_CALL_NAMES} entries`;
+    }
+    const bindings = new Set<string>();
+    for (const [name, entry] of Object.entries(declared)) {
+      if (!APP_NAME_PATTERN.test(name)) {
+        return `invalid manifest shape: ${key} name "${name}" must start with a letter and use only letters, digits, "_" and "-"`;
+      }
+      const binding = appCallBindingName(name);
+      if (bindings.has(binding)) {
+        return `invalid manifest shape: ${key} names must differ by more than case and "-" versus "_"`;
+      }
+      bindings.add(binding);
+      const allowed = key === 'apps' ? ['project'] : ['project', 'routes'];
+      if (
+        !isRecord(entry) ||
+        Object.keys(entry).some((field) => !allowed.includes(field)) ||
+        typeof entry.project !== 'string' ||
+        !PROJECT_SLUG_PATTERN.test(entry.project)
+      ) {
+        return `invalid manifest shape: ${key}.${name}.project must be a project slug`;
+      }
+      if (
+        key === 'callers' &&
+        (!Array.isArray(entry.routes) ||
+          entry.routes.length > MAX_APP_CALL_ROUTES ||
+          !entry.routes.every((route) => typeof route === 'string' && route.startsWith('/')))
+      ) {
+        return `invalid manifest shape: callers.${name}.routes must be an array of route patterns`;
+      }
     }
   }
   return null;
