@@ -742,9 +742,7 @@ export async function createVoidRouter<Component = unknown>(
     return () => {
       resource.dispose();
       engine.flush(resource.fetchUrl);
-      if (resource.resolvedUrl) {
-        engine.flush(resource.resolvedUrl);
-      }
+      engine.flush(resource.destination.fetchUrl);
     };
   }
 
@@ -788,10 +786,7 @@ export async function createVoidRouter<Component = unknown>(
         keepsPageInstance(shownPage.pageData, pageData, preserveState)
           ? { ...result, pageData: { ...pageData, errors: null } }
           : result;
-      const url = pageRouteUrl(
-        pageData.url,
-        resource.resolvedUrl ?? resource.fetchUrl + resource.hash,
-      );
+      const url = pageRouteUrl(pageData.url, resource.destination);
       routeUrl = url;
       routeParams = pageData.params ?? {};
       routeQuery = pageData.query ?? {};
