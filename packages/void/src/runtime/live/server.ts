@@ -1,6 +1,8 @@
 import { LiveCallerSlots } from './server-callers.ts';
 import { LiveConnection } from './server-connection.ts';
 import type {
+  AppConnectionSlot,
+  AppConnectionSlotRequest,
   AppSlotRelease,
   AppSlotRequest,
   ConnectRequest,
@@ -64,6 +66,10 @@ export function createLiveDurableObject(): LiveDurableObjectClass {
           return this.caller().take(await request.json<AppSlotRequest>());
         case '/app-slot-release':
           return this.caller().release(await request.json<AppSlotRelease>());
+        case '/app-connection':
+          return this.caller().takeConnection(await request.json<AppConnectionSlotRequest>());
+        case '/app-connection-release':
+          return this.caller().releaseConnection(await request.json<AppConnectionSlot>());
         case '/register':
           return this.topic().register(await request.json<RegisterRequest>());
         case '/unregister':

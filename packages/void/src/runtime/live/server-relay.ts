@@ -2,7 +2,7 @@ import { AppCallError, sendAppCall } from '../app-call/send.ts';
 import { connectLiveStream } from './client.ts';
 import type { LiveClient, LiveSubscriptionStatus } from './client.ts';
 import { fetchEventSource } from './fetch-event-source.ts';
-import type { LiveClientEvent } from './index.ts';
+import type { LiveClientEvent, LiveControlResponse } from './index.ts';
 import type { LiveRelayTarget } from './server-protocol.ts';
 
 export type LiveRelayHandlers = {
@@ -22,7 +22,7 @@ export type LiveRelayHandlers = {
  * `allowApps` again.
  *
  * A refusal stops it, whether the gate refused the call or the other app's stream refused the
- * subscription. Only that app's deploy can change the answer, and each retry would be a request
+ * connection or the subscription. Only that app's deploy can change the answer, and each retry would be a request
  * it pays for, so the relay waits for the topic's next subscribe instead of backing off forever.
  * It backs off only while the other app is unavailable or the stream dropped.
  */
@@ -54,8 +54,22 @@ export class LiveRelay {
         throw error;
       }
     };
+    const openStream = async (url: string, init: RequestInit) => {
+      const response = await call(url, init);
+      // Past the connections it allows this app, the other app refuses the stream itself.
+      if (response.status === 409) {
+        const body = await response
+          .clone()
+          .json<LiveControlResponse>()
+          .catch(() => null);
+        if (body?.accepted === false && body.error.code === 'SUBSCRIPTION_LIMIT') {
+          this.refuse(target, body.error.message);
+        }
+      }
+      return response;
+    };
     this.client = connectLiveStream(new URL(target.path, 'https://app-call.invalid'), {
-      eventSource: fetchEventSource(call),
+      eventSource: fetchEventSource(openStream),
       fetch: (input, init) => call(String(input), init ?? {}),
       releaseHiddenAfter: false,
       onError: (error) => {

@@ -213,14 +213,21 @@ export type LiveStream = {
 let liveBindingName = 'VOID_LIVE';
 /**
  * What another app's connection gets (record 0105): it closes after 15 minutes, and one calling
- * app holds at most 1,000 open subscriptions to a stream. Tests lower them.
+ * app holds at most 1,000 open subscriptions and 1,000 open connections to a stream. A relay is
+ * one connection with one subscription per relayed topic, so a calling app within its
+ * subscriptions always fits its connections. Tests lower them.
  */
 const appCallLimits: LiveAppCallLimits = {
   lifetimeMs: 15 * 60_000,
   maxSubscriptionsPerCaller: 1000,
+  maxConnectionsPerCaller: 1000,
 };
 
-type LiveAppCallLimits = { lifetimeMs: number; maxSubscriptionsPerCaller: number };
+type LiveAppCallLimits = {
+  lifetimeMs: number;
+  maxSubscriptionsPerCaller: number;
+  maxConnectionsPerCaller: number;
+};
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
 // never call the setter, so production clients get a fixed internal error.
 let liveDev = false;
@@ -311,6 +318,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
           caller: incoming.app,
           lifetimeMs: appCallLimits.lifetimeMs,
           maxSubscriptions: appCallLimits.maxSubscriptionsPerCaller,
+          maxConnections: appCallLimits.maxConnectionsPerCaller,
         },
       };
     }

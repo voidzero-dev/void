@@ -1232,6 +1232,37 @@ describe('live Durable Object runtime', () => {
       error: { code: 'BAD_REQUEST', message: 'live: control request body must be JSON.' },
     });
   });
+  it('frees the connection slot of an app connection whose object restarted without closing', async () => {
+    const harness = createHarness();
+    const connect = (connectionId: string) =>
+      harness.stub(`live:app:connection:${connectionId}`).fetch(
+        jsonRequest('/connect', {
+          streamId: 'app',
+          connectionId,
+          owner: 'app:inbox',
+          limits: LIMITS,
+          appCall: { caller: 'inbox', lifetimeMs: 60_000, maxSubscriptions: 10, maxConnections: 1 },
+        }),
+      );
+    const lost = await connect('connection-lost');
+    await readConnected(lost.body!.getReader());
+    const refused = await connect('connection-next');
+    expect(refused.status).toBe(409);
+    expect(await refused.json()).toEqual({
+      accepted: false,
+      error: {
+        code: 'SUBSCRIPTION_LIMIT',
+        message:
+          'live: app "inbox" already holds 1 open connections to this stream, the most one calling app may hold.',
+      },
+    });
+
+    // The object loses its memory, so its stream never runs the cleanup that gives the slot back.
+    harness.restart('live:app:connection:connection-lost');
+    const next = await connect('connection-next');
+    expect(next.status).toBe(200);
+    await readConnected(next.body!.getReader());
+  });
 });
 
 function createHarness(options?: {

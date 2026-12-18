@@ -16,6 +16,8 @@ import {
   topicStub,
 } from './server-protocol.ts';
 import type {
+  AppConnectionSlot,
+  AppConnectionSlotRequest,
   AppSlotRelease,
   AppSlotRequest,
   ConnectRequest,
@@ -95,6 +97,17 @@ export class LiveConnection {
 
     const generation = ((await this.state.storage.get<number>(GENERATION_KEY)) ?? 0) + 1;
     await this.state.storage.put(GENERATION_KEY, generation);
+    const slot: AppConnectionSlot = {
+      streamId: message.streamId,
+      connectionId: message.connectionId,
+      generation,
+    };
+    if (message.appCall) {
+      const refusal = await this.takeConnectionSlot(message.appCall, slot);
+      if (refusal) {
+        return refusal;
+      }
+    }
     const abort = new AbortController();
 
     return eventStream(
@@ -146,12 +159,10 @@ export class LiveConnection {
           if (this.connection?.generation === generation) {
             this.connection = null;
           }
-          await this.unregisterTopics(
-            message.streamId,
-            message.connectionId,
-            active,
-            message.appCall,
-          );
+          await Promise.all([
+            this.unregisterTopics(message.streamId, message.connectionId, active, message.appCall),
+            message.appCall && this.releaseConnectionSlot(message.appCall, slot),
+          ]);
         }
       },
       { signal: abort.signal, keepAlive: { intervalMs: 15_000, comment: 'keep-alive' } },
@@ -471,6 +482,47 @@ export class LiveConnection {
         ),
       ),
     ]);
+  }
+
+  /** Takes a slot under the calling app's connection limit, or returns the refusal to answer. */
+  private async takeConnectionSlot(
+    appCall: LiveAppCallTerms,
+    slot: AppConnectionSlot,
+  ): Promise<Response | null> {
+    const response = await callerStub(this.env, slot.streamId, appCall.caller).fetch(
+      internalUrl('/app-connection'),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          slot,
+          caller: appCall.caller,
+          maxConnections: appCall.maxConnections,
+        } satisfies AppConnectionSlotRequest),
+      },
+    );
+    if (response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    if (response.status === 409) {
+      const { message } = await response.json<{ message: string }>();
+      return controlBatchError('SUBSCRIPTION_LIMIT', message, 409);
+    }
+    return controlBatchError('INTERNAL_ERROR', await response.text(), 500);
+  }
+
+  /** Gives back the connection's slot. A slot that stays is found stale at the limit. */
+  private async releaseConnectionSlot(
+    appCall: LiveAppCallTerms,
+    slot: AppConnectionSlot,
+  ): Promise<void> {
+    await callerStub(this.env, slot.streamId, appCall.caller)
+      .fetch(internalUrl('/app-connection-release'), {
+        method: 'POST',
+        body: JSON.stringify(slot satisfies AppConnectionSlot),
+      })
+      .then((response) => response.body?.cancel())
+      .catch(() => {});
   }
 
   /** Takes a slot under the calling app's limit for `row`, or returns why there is none. */
