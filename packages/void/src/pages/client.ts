@@ -95,10 +95,8 @@ export {
   formReplyFromAction,
   submitIslandForm,
   type FormController,
-  type FormDataAccess,
   type FormReply,
   type FormSnapshot,
-  type FormSubmission,
 } from './form-controller.ts';
 export {
   cloneFormValue,
@@ -123,7 +121,6 @@ export type {
   VisitOptions,
 } from './navigation-engine.ts';
 export { pageNonce } from './page-nonce.ts';
-export { keepsPageInstance, pageIdentity, type PageIdentitySource } from './page-identity.ts';
 export { latestHotPageModule } from './page-hot.ts';
 export type { ClientRoutingRule } from './routing-rules.ts';
 export {
@@ -190,7 +187,7 @@ export type VoidRouter = {
 export type PageUpdateOptions = {
   /**
    * Key the page component's element by this. It changes when the page needs a new instance
-   * (see `keepsPageInstance`); layouts keep theirs.
+   * (a different page component or route params, or `preserveState: false`); layouts keep theirs.
    */
   pageKey: string;
   /** The URL the page renders at until the router reports another through `onRouteChange`. */
