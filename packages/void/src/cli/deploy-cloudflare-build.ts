@@ -1,22 +1,25 @@
-import { existsSync, lstatSync } from 'node:fs';
-import { cleanBuildOutputDir } from '@cloudflare/build-output-utils';
+import { existsSync, lstatSync, statSync } from 'node:fs';
+import { cleanBuildOutputDir, readBuildOutput } from '@cloudflare/build-output-utils';
 import {
+  appendCloudflareAssetsIgnore,
   parseRootWranglerConfig,
   readStoredResourceName,
   resolveD1MigrateTarget,
   assertCloudflareDurableObjectLifecycleSupported,
 } from '@void/deploy-cloudflare';
-import { dirname, join, relative } from 'pathslash';
+import { dirname, join, relative, resolve } from 'pathslash';
 import type { VoidConfig } from '../config.ts';
 import { collectMigrations } from '../migrations/collect.ts';
 import { SqliteMigrationError } from '../migrations/sqlite-validation.ts';
 import type { detectFramework } from '../plugin-inference.ts';
+import { PRIVATE_PROJECT_FILES } from '../shared/cloudflare-asset-ignore.ts';
 import {
   CLOUDFLARE_DEPLOY_BUILD_ENV,
   CLOUDFLARE_QUEUE_NAMES_BUILD_ENV,
   CLOUDFLARE_WORKER_NAME_BUILD_ENV,
 } from '../shared/env.ts';
 import { CLOUDFLARE_PRESERVE_BINDINGS_BUILD_ENV } from '../shared/version-metadata.ts';
+import { workerAssetFiles } from '../shared/worker-assets.ts';
 import { prepareCfBuildOutput, prepareCfFrameworkBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record } from './cf-config-migrate.ts';
@@ -43,7 +46,7 @@ import {
   assertRemoteMigrationsDeployable,
   checkWranglerMigrationApplySet,
 } from './deploy-migrations.ts';
-import { withDeployStep } from './deploy-progress.ts';
+import { formatBytes, withDeployStep } from './deploy-progress.ts';
 import type { DeployProgress } from './deploy-progress.ts';
 import {
   scrubManagedDeployBuildMarkers,
@@ -59,6 +62,37 @@ import { deleteEnvVarCaseAware, isRealKvId, provisionCloudflareResources } from 
 import { findBindingNameOwner } from './wrangler.ts';
 
 export type CloudflareBuild = Awaited<ReturnType<typeof buildCloudflareWorker>>;
+
+/** Measure the staged files after framework wrapping, before compression. */
+async function reportBuildSize(directory: string) {
+  const { workers } = await readBuildOutput(directory);
+  let js = 0;
+  let modules = 0;
+  let assets = 0;
+  for (const { config, bundleDir, assetsDir } of Object.values(workers)) {
+    if (bundleDir && config.manifest) {
+      for (const [name, { type }] of Object.entries(config.manifest.modules)) {
+        if (type === 'sourcemap') {
+          continue;
+        }
+        const size = statSync(join(bundleDir, name)).size;
+        if (type === 'esm' || type === 'cjs') {
+          js += size;
+        } else {
+          modules += size;
+        }
+      }
+    }
+    if (assetsDir) {
+      for (const file of workerAssetFiles(assetsDir)) {
+        assets += statSync(file).size;
+      }
+    }
+  }
+  log.info(
+    `Worker JavaScript ${formatBytes(js)} · ${formatBytes(modules)} other modules · ${formatBytes(assets)} static assets (uncompressed)`,
+  );
+}
 
 /** Build the Worker without Cloudflare credentials, then run the post-build gates. */
 export async function buildCloudflareWorker(input: {
@@ -435,6 +469,16 @@ export async function buildCloudflareWorker(input: {
   const generatedConfigPath =
     native?.configPath ??
     (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
+  if (!native) {
+    // Wrangler uploads the build's asset folder with only its .assetsignore to go by. cf uploads
+    // a staged copy that already leaves these files out.
+    const assets = record(parseRootWranglerConfig(generatedConfigPath).assets)?.directory;
+    const assetsDirectory =
+      typeof assets === 'string' ? resolve(dirname(generatedConfigPath), assets) : undefined;
+    if (assetsDirectory && existsSync(assetsDirectory)) {
+      appendCloudflareAssetsIgnore(assetsDirectory, PRIVATE_PROJECT_FILES);
+    }
+  }
   let astroImages: { binding: string } | undefined;
   if (astroConfig) {
     const canonical = readGeneratedWranglerConfigFile(generatedConfigPath);
@@ -532,14 +576,20 @@ export async function buildCloudflareWorker(input: {
     return output;
   };
   await native?.output.verifySettings?.();
-  if (usesCf && !native) {
+  if (native) {
+    await reportBuildSize(native.output.directory);
+  } else if (usesCf) {
     // Validate the exact upload format before changing a remote database or secret.
     const preflight = await prepareBuildOutput();
     if (!preflight) {
       log.error('deploy: cf could not prepare the built Worker for deployment.');
       return exit(1);
     }
-    await preflight.dispose();
+    try {
+      await reportBuildSize(preflight.directory);
+    } finally {
+      await preflight.dispose();
+    }
   }
   return {
     migrations,

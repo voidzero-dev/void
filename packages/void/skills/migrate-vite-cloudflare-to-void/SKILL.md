@@ -42,6 +42,8 @@ framework apps keep their framework's routing conventions.
 
 To adopt direct Cloudflare deployment first, keep the existing handler object and named exports with `cloudflare.main`. Use a separate Worker build if the frontend already has a Vite config. See `integrations/cloudflare.md` for the setup and limitations.
 
+For a separate frontend build, keep `cloudflare.assets.directory` outside the Worker build output and build the frontend first. Check the staged files and Worker module types. Text and Data imports should remain separate modules.
+
 For native Void apps, move named Worker exports to `worker.exports.ts`. List each name explicitly. Void supplies the default handler. See `integrations/cloudflare.md`.
 
 Preserve configured bindings and resource IDs. Use `void.config.ts` for authored
