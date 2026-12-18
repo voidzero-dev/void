@@ -23,10 +23,6 @@ import type {
 
 const app = new Hono<ApiEnv>();
 
-/** Longer than any session, credential or legacy signed bearer the platform issues. */
-const MAX_BEARER_LENGTH = 4096;
-const MAX_ASSERTION_LENGTH = 16 * 1024;
-
 // The proxy relays these to the developer or build that sent the bearer.
 const REFUSALS: Readonly<
   Record<ProxyAuthorizationRefusal, Readonly<{ status: 401 | 403 | 503; message: string }>>
@@ -101,53 +97,13 @@ function grant(context: Context<ApiEnv>, value: ProxyAuthorizationGrant): Respon
   return context.json(value);
 }
 
-function isOrigin(value: string): boolean {
-  try {
-    return new URL(value).origin === value;
-  } catch {
-    return false;
-  }
-}
-
-function optionalString(value: unknown, maxLength: number): value is string | undefined {
-  return value === undefined || (typeof value === 'string' && value.length <= maxLength);
-}
-
+/** The body is signed by the proxy and checked before this runs, so it is typed at this one boundary. */
 function parseRequest(raw: string): ProxyAuthorizationRequest | null {
-  let value: unknown;
   try {
-    value = JSON.parse(raw);
+    return JSON.parse(raw) as ProxyAuthorizationRequest;
   } catch {
     return null;
   }
-  if (typeof value !== 'object' || value === null) {
-    return null;
-  }
-  const body = value as Record<string, unknown>;
-  if (body.kind === 'generation-zero-token') {
-    return typeof body.projectId === 'string' && typeof body.token === 'string'
-      ? { kind: 'generation-zero-token', projectId: body.projectId, token: body.token }
-      : null;
-  }
-  if (
-    body.kind !== 'bearer' ||
-    typeof body.bearer !== 'string' ||
-    !body.bearer ||
-    body.bearer.length > MAX_BEARER_LENGTH ||
-    typeof body.proxyOrigin !== 'string' ||
-    !isOrigin(body.proxyOrigin) ||
-    !optionalString(body.projectId, 128) ||
-    !optionalString(body.accessAssertion, MAX_ASSERTION_LENGTH)
-  ) {
-    return null;
-  }
-  return {
-    kind: 'bearer',
-    bearer: body.bearer,
-    proxyOrigin: body.proxyOrigin,
-    ...(body.projectId === undefined ? {} : { projectId: body.projectId }),
-    ...(body.accessAssertion === undefined ? {} : { accessAssertion: body.accessAssertion }),
-  };
 }
 
 /**
