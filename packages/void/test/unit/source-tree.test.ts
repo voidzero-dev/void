@@ -141,6 +141,18 @@ describe('source tree', () => {
     expect(listSourceFiles(join(root, 'pages'))).toEqual(['docs/post.tsx', 'index.tsx']);
   });
 
+  it('lists an entry it cannot read only for a caller that asks for it', async () => {
+    await write('migrations/0002.sql');
+    await symlink(join(root, 'missing.sql'), join(root, 'migrations/0001.sql'));
+
+    expect(listDirectoryFiles(join(root, 'migrations'))).toEqual(['0002.sql']);
+    expect(listSourceFiles(root)).toEqual(['migrations/0002.sql']);
+    expect(listDirectoryFiles(join(root, 'migrations'), { includeUnreadable: true })).toEqual([
+      '0001.sql',
+      '0002.sql',
+    ]);
+  });
+
   it('reads the file system again once the last watcher releases the tree', async () => {
     await write('pages/index.tsx');
     const first = watchSourceTree(root);

@@ -23,10 +23,11 @@ export function assertFlatMigrationLayout(migrationsDir: string): void {
 
 /**
  * Collect all .sql migration files from the migrations directory,
- * sorted by filename (lexicographic order).
+ * sorted by filename (lexicographic order). A migration that can't be read, such as a link
+ * whose target is gone, fails here, before any migration applies.
  */
 export function collectMigrations(migrationsDir: string): Array<{ name: string; sql: string }> {
-  return listDirectoryFiles(migrationsDir)
+  return listDirectoryFiles(migrationsDir, { includeUnreadable: true })
     .filter((f) => f.endsWith('.sql') && f !== 'seed.sql')
     .map((name) => ({
       name,
