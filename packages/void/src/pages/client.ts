@@ -779,10 +779,13 @@ export async function createVoidRouter<Component = unknown>(
       }
 
       const { pageData } = result;
-      // submitAction delivers validation to the caller. Publishing those same errors
-      // to every form on the page would overwrite local edits and onError callbacks.
+      const preserveState = resource.options.preserveState;
+      // A retained form handles its own validation. A replacement page needs the
+      // response errors because the submitting form unmounts.
       const page =
-        resource.options._onActionResult && pageData.errors
+        resource.options._onActionResult &&
+        pageData.errors &&
+        keepsPageInstance(shownPage.pageData, pageData, preserveState)
           ? { ...result, pageData: { ...pageData, errors: null } }
           : result;
       const url = pageRouteUrl(
@@ -793,7 +796,6 @@ export async function createVoidRouter<Component = unknown>(
       routeParams = pageData.params ?? {};
       routeQuery = pageData.query ?? {};
 
-      const preserveState = resource.options.preserveState;
       const renderAndCommit = async (): Promise<boolean> => {
         if (!(await renderPage(page, url, preserveState, discardVisit(resource)))) {
           return false;

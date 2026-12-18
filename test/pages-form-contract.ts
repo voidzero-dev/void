@@ -69,6 +69,21 @@ export function registerSharedFormTests({
     }
   });
 
+  it('shows validation on the destination when submitting from another page', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-contract/start');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await page.waitForURL(BASE + '/form-contract/errors');
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('keeps validation errors on the submitting form when the action renders the page', async ({
     expect,
   }) => {
@@ -377,5 +392,9 @@ export async function writeFormContractFixtures(
     const path = join(root, 'pages/form-contract', file);
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, source);
+    // Two pages with the same form, both submitting to the validation action on /errors.
+    if (file.startsWith('errors.') && file !== 'errors.server.ts') {
+      await writeFile(join(dirname(path), file.replace('errors.', 'start.')), source);
+    }
   }
 }
