@@ -10,6 +10,7 @@ import {
 import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { appCallDevUrlVariable } from '@void/deploy-core';
 import { isClientManifest } from '@void/edge';
 import { basename, dirname, join, relative } from 'pathslash';
 import pc from 'picocolors';
@@ -31,6 +32,7 @@ import {
   viteAuthConfigImporter,
 } from './auth/config.ts';
 import { lintRoutingPhases, mergeRoutingRules } from './cli/headers.ts';
+import { readProjectConfig } from './cli/project.ts';
 import type { AssetConfig } from './cli/types.ts';
 import { stampClientAssetCachePolicy } from './client-asset-manifest.ts';
 import type { ClientAsset } from './client-asset-manifest.ts';
@@ -50,6 +52,7 @@ import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
+import { appCallRoutes } from './router/app-callers.ts';
 import {
   compileRouteTable,
   compileBrowserClient,
@@ -67,6 +70,7 @@ import type {
 import { stampIsrBuildId } from './router/isr-build-id.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import type { ScanResult } from './router/scan.ts';
+import type { DevAppCallTargets } from './runtime/app-call/apps.ts';
 import type { VoidAuthRuntimeOptions } from './runtime/auth/better-auth-shared.ts';
 import { writeFileAtomic } from './shared/atomic-write.ts';
 import { cloudflareAssetIgnore } from './shared/cloudflare-asset-ignore.ts';
@@ -134,6 +138,8 @@ type RoutingPluginOptions = {
   workflows?: ApplicationAnalysis['workflows'];
   /** Data-preserving exports for removed WebSocket routes and `durable-objects/` definitions. */
   durableObjectTombstones?: Array<string>;
+  /** `apps` and `callers` from void.config.ts (record 0105). */
+  appCalls?: Pick<VoidConfig, 'apps' | 'callers'>;
   onDevAssetRoutingPolicyChange?: (policy: AssetRoutingPolicy) => boolean;
 };
 
@@ -152,6 +158,34 @@ function readDevAccessEmail(): string | undefined {
     );
   }
   return value;
+}
+
+/**
+ * The other apps' dev servers `callApp()` reaches on `void dev`, from `VOID_APP_<NAME>_URL`, and
+ * this app's own project, which their `callers` name: `VOID_PROJECT` or the linked project, as
+ * `void deploy` resolves it. Only the dev route module reads it.
+ */
+function readDevAppCallTargets(
+  root: string,
+  apps: VoidConfig['apps'],
+): DevAppCallTargets | undefined {
+  const urls: Record<string, string> = {};
+  for (const name of Object.keys(apps ?? {})) {
+    const url = process.env[appCallDevUrlVariable(name)]?.trim();
+    if (url) {
+      urls[name] = new URL(url).href;
+    }
+  }
+  if (Object.keys(urls).length === 0) {
+    return undefined;
+  }
+  const project = process.env.VOID_PROJECT?.trim() || readProjectConfig(root)?.slug;
+  if (!project) {
+    throw new Error(
+      `${Object.keys(urls).map(appCallDevUrlVariable).join(', ')} sends calls to another dev server, which checks this app against its callers. Set VOID_PROJECT to the project its callers names, or link this app with \`void project link\`.`,
+    );
+  }
+  return { project, urls };
 }
 
 function resolveAuthClientFramework(config: import('vite').ResolvedConfig) {
@@ -788,6 +822,18 @@ export function routingPlugin(
     writeFileIfChanged(join(outDir, 'index.ts'), compileNodeServer(target));
   }
 
+  /**
+   * Whether this build checks calls from other apps itself: on the dev server, and in a native
+   * Cloudflare build through the `VoidAppCall` entrypoint. Dispatch checks them on a platform.
+   */
+  function acceptsAppCalls(): boolean {
+    const callers = Object.values(options.appCalls?.callers ?? {});
+    return (
+      callers.some((project) => project !== undefined) &&
+      (compileOptions.dev === true || (!options.target && !compileOptions.managedDispatch))
+    );
+  }
+
   /** Write the Cloudflare worker entry from the completed scan. */
   function writeWorkerEntry(isr: WorkerEntryOptions['isr']): void {
     const { queues, websockets = [] } = completedScan();
@@ -815,6 +861,7 @@ export function routingPlugin(
         serveSpaFallback: policy.workerSpaFallback,
         live: options.live,
         dev: compileOptions.dev,
+        acceptsAppCalls: acceptsAppCalls(),
         isr,
         notFound: policy.assetConfig.not_found_handling ?? 'none',
         durableObjects: options.durableObjects,
@@ -876,6 +923,9 @@ export function routingPlugin(
       // so it never compiles the route table as dev.
       compileOptions.dev = config.command === 'serve' && !previewing;
       compileOptions.devAccessEmail = compileOptions.dev ? readDevAccessEmail() : undefined;
+      compileOptions.devAppCalls = compileOptions.dev
+        ? readDevAppCallTargets(root, options.appCalls?.apps)
+        : undefined;
       const clientOptimizer = config.environments?.client?.optimizeDeps;
       if (compileOptions.dev && options.isAuthEnabled() && clientOptimizer) {
         const specifier = `better-auth/${authClientFramework ?? 'client'}`;
@@ -1185,6 +1235,9 @@ export function routingPlugin(
           await regenerateInOrder(() => rescan());
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
+        compileOptions.appCallGate = acceptsAppCalls()
+          ? appCallRoutes(options.appCalls ?? {}, completedScan().routes)
+          : undefined;
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,

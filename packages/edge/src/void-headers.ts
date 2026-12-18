@@ -112,6 +112,16 @@ export const VoidHeader = {
   CallerSub: { name: 'Void-Caller-Sub', level: 'asserted', direction: 'request', public: true },
   /** Percent-encoded, like `Void-Access-Name`. */
   CallerName: { name: 'Void-Caller-Name', level: 'asserted', direction: 'request', public: true },
+  /**
+   * `void dev` only: the calling dev server's project, which the callee's dev server looks up in its
+   * `callers`. Dispatch strips it like every `Void-*` header and never sets it.
+   */
+  CallerProject: {
+    name: 'Void-Caller-Project',
+    level: 'asserted',
+    direction: 'request',
+    public: false,
+  },
   /** Dispatch's own answer to an app call it refused or couldn't deliver: an `AppCallError` code. */
   AppError: { name: 'Void-App-Error', level: 'asserted', direction: 'response', public: true },
   /** Dispatch and the static edge Worker, after a rewrite or fallback: `c.originalUrl()`. */

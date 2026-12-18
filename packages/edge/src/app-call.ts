@@ -28,6 +28,20 @@ export function isAppCallErrorCode(value: string | null): value is AppCallErrorC
 /** A call deeper than this is refused: it stops accidental loops between apps. */
 export const APP_CALL_DEPTH_LIMIT = 4;
 
+/**
+ * A hop's own answer to an app call it refused or couldn't deliver. `callApp()` turns it into an
+ * `AppCallError`.
+ */
+export function appCallErrorResponse(code: AppCallErrorCode): Response {
+  return Response.json(
+    { error: code },
+    {
+      status: code === 'refused' ? 403 : 503,
+      headers: { [VoidHeader.AppError.name]: code, 'Cache-Control': 'no-store' },
+    },
+  );
+}
+
 /** How long a person grant lasts: the request and the `waitUntil()` work after it. */
 export const PERSON_GRANT_TTL_SECONDS = 60;
 
@@ -74,13 +88,18 @@ export function setAppCallHeaders(headers: Headers, call: DeliveredAppCall): voi
   headers.set(VoidHeader.CallerApp.name, call.app);
   headers.set(VoidHeader.CallerDepth.name, String(call.depth));
   if (call.person) {
-    headers.set(VoidHeader.CallerEmail.name, call.person.email);
-    if (call.person.sub) {
-      headers.set(VoidHeader.CallerSub.name, call.person.sub);
-    }
-    if (call.person.name) {
-      headers.set(VoidHeader.CallerName.name, encodeURIComponent(call.person.name));
-    }
+    setAppCallPersonHeaders(headers, call.person);
+  }
+}
+
+/** Sets `Void-Caller-Email`, `-Sub` and `-Name`, which `readAppCallPerson()` reads. */
+export function setAppCallPersonHeaders(headers: Headers, person: AppCallPerson): void {
+  headers.set(VoidHeader.CallerEmail.name, person.email);
+  if (person.sub) {
+    headers.set(VoidHeader.CallerSub.name, person.sub);
+  }
+  if (person.name) {
+    headers.set(VoidHeader.CallerName.name, encodeURIComponent(person.name));
   }
 }
 
@@ -112,19 +131,19 @@ export function readAppCallHeaders(headers: Headers): DeliveredAppCall | null {
   if (!target || !app) {
     return null;
   }
+  return { target, app, depth: readAppCallDepth(headers), person: readAppCallPerson(headers) };
+}
+
+/** The person in `Void-Caller-Email`, `-Name` and `-Sub`, or `null` for a call as the app alone. */
+export function readAppCallPerson(headers: Headers): AppCallPerson | null {
   const email = headers.get(VoidHeader.CallerEmail.name)?.trim();
-  return {
-    target,
-    app,
-    depth: readAppCallDepth(headers),
-    person: email
-      ? {
-          email,
-          name: decodeName(headers.get(VoidHeader.CallerName.name)),
-          sub: headers.get(VoidHeader.CallerSub.name)?.trim() || null,
-        }
-      : null,
-  };
+  return email
+    ? {
+        email,
+        name: decodeName(headers.get(VoidHeader.CallerName.name)),
+        sub: headers.get(VoidHeader.CallerSub.name)?.trim() || null,
+      }
+    : null;
 }
 
 /**
