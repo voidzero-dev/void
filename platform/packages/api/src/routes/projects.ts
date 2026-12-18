@@ -67,7 +67,7 @@ import {
   ACTIVE_BUILD_STATUSES,
 } from '../db.ts';
 import { databaseTimestampMs, publishRecentAssetDeployments } from '../deploy/recovery.ts';
-import { deploymentAssetCount, parseAssetManifest } from '../deploy/serving-assets.ts';
+import { parseAssetManifest } from '../deploy/serving-assets.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
@@ -1243,14 +1243,16 @@ const app = new Hono<ApiEnv>()
                         : 'void');
           const isStaticDeployment = targetType === 'static' || targetType === 'spa';
           // A deployment from before segments records its assets only in asset_hashes.
-          if (
-            target.asset_count === null &&
-            target.asset_hashes &&
-            !parseAssetManifest(target.asset_hashes)
-          ) {
+          const legacyAssets =
+            target.asset_count === null
+              ? parseAssetManifest(target.asset_hashes ?? '{}')
+              : undefined;
+          if (legacyAssets === null) {
             throw new RollbackError(400, 'target deployment has invalid asset metadata');
           }
-          const targetHasAssets = deploymentAssetCount(target) > 0;
+          const targetHasAssets = legacyAssets
+            ? Object.keys(legacyAssets).length > 0
+            : (target.asset_count ?? 0) > 0;
 
           let routingJson: string;
           if (isStaticDeployment) {
