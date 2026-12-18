@@ -57,7 +57,7 @@ export type FormController = {
   subscribe(this: void, listener: () => void): () => void;
   /** Report an edit to the data, which clears the errors of the fields that changed. */
   dataChanged(this: void): void;
-  /** Show the page response's validation errors when they differ from the last ones seen. */
+  /** Apply validation errors from a new page response, even if its messages repeat. */
   syncPageErrors(this: void, errors: Readonly<FormErrorMessages>): void;
   /** Send the data. A newer submission owns the state, even when an older one completes. */
   submit(
@@ -236,7 +236,12 @@ export function createFormController(init: {
     },
     dataChanged,
     syncPageErrors(errors) {
-      if (isEqualFormValue(errors, pageErrors)) {
+      // A new response can repeat a message that an edit cleared. Adapters may also
+      // supply a fresh empty object on every render, which must preserve client errors.
+      if (
+        errors === pageErrors ||
+        (Object.keys(errors).length === 0 && Object.keys(pageErrors).length === 0)
+      ) {
         return;
       }
       pageErrors = errors;

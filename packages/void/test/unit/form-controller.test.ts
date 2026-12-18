@@ -68,13 +68,17 @@ describe('createFormController', () => {
     expect(form.state.errors).toEqual({ 'profile.name': 'Too short' });
   });
 
-  it('shows new page-level errors and ignores the same errors arriving again', () => {
+  it('preserves edits when rendering the same page response again', () => {
     const form = createForm(undefined, {});
     form.controller.setError('title', 'Client error');
     form.controller.syncPageErrors({});
     expect(form.state.errors).toEqual({ title: 'Client error' });
-    form.controller.syncPageErrors({ 'profile.name': 'Required' });
-    expect(form.state.errors).toEqual({ 'profile.name': 'Required' });
+    const errors = { 'profile.name': 'Required' };
+    form.controller.syncPageErrors(errors);
+    expect(form.state.errors).toEqual(errors);
+    form.controller.clearErrors();
+    form.controller.syncPageErrors(errors);
+    expect(form.state.errors).toEqual({});
   });
 
   it('replaces errors set during a submission with the validation errors it answers with', async () => {
