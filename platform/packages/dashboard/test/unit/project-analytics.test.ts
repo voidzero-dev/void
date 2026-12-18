@@ -155,7 +155,7 @@ describe('analytics loader', () => {
       [`GET ${PROJECT_PATH}`]: (url) =>
         url.searchParams.has('host')
           ? Response.json(
-              { error: 'invalid host parameter', message: 'Use one of this project’s hosts.' },
+              { error: 'invalid_host', message: 'Use one of this project’s hosts.' },
               { status: 400 },
             )
           : Response.json(analyticsBody()),
@@ -186,7 +186,7 @@ describe('analytics loader', () => {
       'GET /projects': projectList(),
       [`GET ${PROJECT_PATH}`]: () =>
         Response.json(
-          { error: 'platform busy', message, retryAfterSeconds: 180 },
+          { error: 'platform_busy', message, retryAfterSeconds: 180 },
           { status: 503, headers: { 'Retry-After': '180' } },
         ),
     });

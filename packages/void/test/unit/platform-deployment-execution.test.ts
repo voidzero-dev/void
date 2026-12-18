@@ -190,6 +190,7 @@ it.each([1, 0])(
           createDispatchNamespace: provision,
           deleteKvBulk: provision,
           deleteKvValue: provision,
+          getKvValue: provision,
           getWorkerPlainTextBindings: provision,
           listKvKeys: provision,
           listWorkerDomains: provision,

@@ -1,6 +1,6 @@
 import { dirname, join } from 'pathslash';
-import { globSync } from 'tinyglobby';
 import type { ProjectPaths } from '../project-paths.ts';
+import { listDirectoryFiles } from '../project/source-tree.ts';
 import { DIRECTORY_MIDDLEWARE_FILES } from '../shared/convention-files.ts';
 
 export type DirectoryMiddlewareScan = {
@@ -17,7 +17,7 @@ export function scanDirectoryMiddleware(
   const lookup = (dir: string) => {
     if (!guards.has(dir)) {
       // Compare the directory entries themselves so casing is identical on every filesystem.
-      const files = globSync('_middleware.*', { cwd: join(paths.routesDir, dir) })
+      const files = listDirectoryFiles(join(paths.routesDir, dir))
         .filter((name) => DIRECTORY_MIDDLEWARE_FILES.has(name))
         .sort()
         .map((name) => join(dir, name));

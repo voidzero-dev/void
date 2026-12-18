@@ -6,6 +6,7 @@ import {
 } from '@void/platform';
 import type { PlatformCapabilities, PlatformDeployCapability } from '@void/platform';
 import type { Context, MiddlewareHandler } from 'hono';
+import { apiError } from './api-error.ts';
 import type { ApiEnv } from './env.ts';
 
 const HOSTED_CAPABILITIES: PlatformCapabilities = mapPlatformCapabilities(
@@ -63,13 +64,12 @@ export function capabilityUnavailable(
   context: Context<ApiEnv>,
   capability: keyof PlatformCapabilities,
 ) {
-  return context.json(
-    {
-      error: 'platform capability unavailable',
-      capability,
-      message: `This Void platform does not enable ${PLATFORM_FEATURES[capability].label}.`,
-    },
+  return apiError(
+    context,
     501,
+    'capability_unavailable',
+    `This Void platform does not enable ${PLATFORM_FEATURES[capability].label}.`,
+    { capability },
   );
 }
 

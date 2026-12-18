@@ -6,19 +6,13 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { VOID_SECRET_DRAFT_MESSAGE, VOID_SECRET_DRAFT_SOURCE } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
-  CLOUDFLARE_CLI_USER_AGENT,
   CloudflareApiError,
   CloudflareApiTimeoutError,
   apiPath,
-  cloudflareBearerAuth,
-  createCloudflareApi,
 } from '@void/deploy-cloudflare/api';
-import type {
-  CloudflareApi,
-  CloudflareApiAuth,
-  CloudflareApiResult,
-} from '@void/deploy-cloudflare/api';
+import type { CloudflareApi, CloudflareApiResult } from '@void/deploy-cloudflare/api';
 import { setFlagValue } from '@void/deploy-cloudflare/flags';
+import { deadline } from '@void/deploy-core/async';
 import { parse } from 'jsonc-parser';
 import { resolve } from 'pathslash';
 import type { CloudflareConfig } from '../config.ts';
@@ -26,16 +20,14 @@ import { workflowSettingsFit } from '../workflows/limits.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { isD1Bookmark } from './cf-command-values.ts';
 import { importD1SqlFile } from './cf-d1-import.ts';
+import { cloudflareApiForCredentials, cloudflareApiForToken } from './cloudflare-api-client.ts';
 import { applyD1Migrations, listPendingD1Migrations } from './cloudflare-d1-migrations.ts';
 import {
   cloudflareOperationTimeoutMessage,
   cloudflareOperationTimeoutMs,
 } from './cloudflare-operation-timeout.ts';
-import {
-  readCloudflareCredentials,
-  runCloudflareAuthOperation,
-  applyCloudflareProxyEnvironment,
-} from './cloudflare-session.ts';
+import { cloudflareCliIdentityHeaders } from './cloudflare-request-headers.ts';
+import { readCloudflareCredentials, runCloudflareAuthOperation } from './cloudflare-session.ts';
 import {
   cloudflareApiFailure,
   runCloudflareWorkerOperation,
@@ -43,7 +35,6 @@ import {
 import type { CloudflareWorkerOperation } from './cloudflare-worker-operations.ts';
 import { normalizeD1SqlLineEndings } from './d1-sql-line-endings.ts';
 import { Buffer } from './node-buffer.ts';
-import { resolvePinnedApiBaseUrl } from './provision.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 /** Where and as whom an operation runs. */
@@ -117,7 +108,7 @@ class CloudflareOperationScope {
   readonly execution: CloudflareExecution;
   readonly cwd: string;
   readonly signal: AbortSignal;
-  #api: Promise<{ api: CloudflareApi; auth: CloudflareApiAuth }> | undefined;
+  #api: Promise<CloudflareApi> | undefined;
 
   constructor(operation: CloudflareOperation, execution: CloudflareExecution, signal: AbortSignal) {
     this.operation = operation;
@@ -126,34 +117,21 @@ class CloudflareOperationScope {
     this.signal = signal;
   }
 
-  async #connect(): Promise<{ api: CloudflareApi; auth: CloudflareApiAuth }> {
-    let auth: CloudflareApiAuth;
+  async #connect(): Promise<CloudflareApi> {
+    const init = this.execution.apiBaseUrl ? { apiBaseUrl: this.execution.apiBaseUrl } : {};
     if (this.execution.apiToken) {
-      auth = cloudflareBearerAuth(this.execution.apiToken);
-    } else {
-      const credentials = await readCloudflareCredentials(this.execution.root);
-      if (!credentials) {
-        throw new Error(AUTHENTICATION_REQUIRED);
-      }
-      auth = credentials.auth;
+      return cloudflareApiForToken(this.execution.apiToken, init);
     }
-    applyCloudflareProxyEnvironment();
-    const api = createCloudflareApi({
-      auth,
-      baseUrl: (this.execution.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),
-    });
-    return { api, auth };
+    const credentials = await readCloudflareCredentials(this.execution.root);
+    if (!credentials) {
+      throw new Error(AUTHENTICATION_REQUIRED);
+    }
+    return cloudflareApiForCredentials(credentials, init);
   }
 
-  async api(): Promise<CloudflareApi> {
+  api(): Promise<CloudflareApi> {
     this.#api ??= this.#connect();
-    return (await this.#api).api;
-  }
-
-  /** The request headers for uploads that bypass the API client. */
-  async headers(): Promise<Record<string, string>> {
-    this.#api ??= this.#connect();
-    return { 'User-Agent': CLOUDFLARE_CLI_USER_AGENT, ...(await (await this.#api).auth()) };
+    return this.#api;
   }
 
   configPath(): string {
@@ -312,8 +290,8 @@ async function d1(
     case 'd1.import': {
       const database = scope.d1Database(operation.database);
       await importD1SqlFile({
-        endpoint: `${(await scope.api()).baseUrl}${apiPath`/accounts/${scope.accountId()}/d1/database/${database.id}/import`}`,
-        headers: await scope.headers(),
+        api: await scope.api(),
+        path: apiPath`/accounts/${scope.accountId()}/d1/database/${database.id}/import`,
         file: resolve(scope.cwd, operation.file),
       });
       return succeeded([]);
@@ -851,9 +829,15 @@ async function triggers(
   return succeeded();
 }
 
-/** Open a tail session's stream, sending cf's User-Agent in the handshake as every request does. */
+/**
+ * Open a tail session's stream. The handshake carries cf's identity headers but not
+ * CLOUDFLARE_API_HEADERS, which cf applies only to API requests; the URL authorizes the stream.
+ */
 function openTailWebSocket(url: string): WebSocket {
-  const init = { protocols: 'trace-v1', headers: { 'User-Agent': CLOUDFLARE_CLI_USER_AGENT } };
+  const init = {
+    protocols: 'trace-v1',
+    headers: Object.fromEntries(cloudflareCliIdentityHeaders()),
+  };
   // @ts-expect-error -- Node's and Bun's WebSocket take this init object; the DOM types leave it out.
   return new WebSocket(url, init);
 }
@@ -1100,7 +1084,12 @@ async function accountReads(
 
 /** The account reads that take nothing but the account. */
 async function accountList(
-  type: 'd1.list' | 'kv.namespace.list' | 'containers.list' | 'workers.subdomain.get',
+  type:
+    | 'd1.list'
+    | 'kv.namespace.list'
+    | 'containers.list'
+    | 'workers.list'
+    | 'workers.subdomain.get',
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   const account = apiPath`/accounts/${scope.accountId()}`;
@@ -1113,6 +1102,8 @@ async function accountList(
       );
     case 'containers.list':
       return succeeded(await scope.request('GET', `${account}/containers/applications`));
+    case 'workers.list':
+      return succeeded(await scope.request('GET', `${account}/workers/scripts`));
     case 'workers.subdomain.get': {
       const { subdomain } = await scope.request<
         CloudflareApiResult<'worker-subdomain-get-subdomain'>
@@ -1133,6 +1124,7 @@ function dispatch(
     case 'd1.list':
     case 'kv.namespace.list':
     case 'containers.list':
+    case 'workers.list':
     case 'workers.subdomain.get':
       return accountList(operation.type, scope);
     case 'auth.whoami':
@@ -1234,25 +1226,23 @@ async function runWithinDeadline(
   operation: CloudflareOperation,
   execution: CloudflareExecution,
 ): Promise<CloudflareCommandResult> {
-  const deadline = new AbortController();
-  let timeoutMs: number | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  // A tail streams until the user stops it, so it has no deadline.
+  const timeoutMs =
+    operation.type === 'tail'
+      ? Number.POSITIVE_INFINITY
+      : cloudflareOperationTimeoutMs(operation.type);
+  using signal = deadline(timeoutMs);
   try {
-    // A tail streams until the user stops it.
-    if (operation.type !== 'tail') {
-      timeoutMs = cloudflareOperationTimeoutMs(operation.type);
-      timer = setTimeout(() => deadline.abort(), timeoutMs);
-    }
     const result = await dispatch(
       operation,
-      new CloudflareOperationScope(operation, execution, deadline.signal),
+      new CloudflareOperationScope(operation, execution, signal),
     );
     // Worker operations report an aborted request as a result rather than throwing.
-    return deadline.signal.aborted && timeoutMs !== undefined
+    return signal.aborted
       ? timedOut(cloudflareOperationTimeoutMessage(operation.type, timeoutMs))
       : result;
   } catch (error) {
-    if (deadline.signal.aborted && timeoutMs !== undefined) {
+    if (signal.aborted) {
       return timedOut(cloudflareOperationTimeoutMessage(operation.type, timeoutMs));
     }
     if (error instanceof CloudflareApiTimeoutError) {
@@ -1262,7 +1252,5 @@ async function runWithinDeadline(
       return cloudflareApiFailure(error);
     }
     return failed(error instanceof Error ? error.message : String(error));
-  } finally {
-    clearTimeout(timer);
   }
 }

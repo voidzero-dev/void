@@ -1,5 +1,7 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { hmacSignState } from '../../src/auth/hmac.ts';
 import { setActiveDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { deriveProxyInternalAuth } from '../../src/proxy-token.ts';
@@ -29,7 +31,11 @@ beforeEach(async () => {
 });
 
 async function resolveWorker(projectId: string): Promise<Response> {
-  const auth = await deriveProxyInternalAuth(env.JWT_SECRET, 'resolve-worker', projectId);
+  const auth = await deriveProxyInternalAuth(
+    ProxyKeyring.fromRoot(env.JWT_SECRET),
+    'resolve-worker',
+    projectId,
+  );
   return app.fetch(
     new Request(`http://localhost/internal/resolve-worker/${projectId}`, {
       method: 'POST',
@@ -52,6 +58,7 @@ describe('POST /internal/resolve-worker/:projectId', () => {
       workerName: `user-${project.slug}-${newer.id}`,
       deploymentId: newer.id,
       proxyTokenGen: 0,
+      proxyToken: await hmacSignState(project.id, env.JWT_SECRET),
       limits: { cpuMs: 10, subRequests: 50 },
     });
 
@@ -62,6 +69,7 @@ describe('POST /internal/resolve-worker/:projectId', () => {
       workerName: `user-${project.slug}-${rollbackTarget.id}`,
       deploymentId: rollbackTarget.id,
       proxyTokenGen: 0,
+      proxyToken: await hmacSignState(project.id, env.JWT_SECRET),
       limits: { cpuMs: 10, subRequests: 50 },
     });
   });
@@ -77,6 +85,7 @@ describe('POST /internal/resolve-worker/:projectId', () => {
       workerName: `user-${project.slug}-${deployment.id}`,
       deploymentId: deployment.id,
       proxyTokenGen: 0,
+      proxyToken: await hmacSignState(project.id, env.JWT_SECRET),
       limits: { cpuMs: 50, subRequests: 1000 },
     });
 
@@ -89,6 +98,7 @@ describe('POST /internal/resolve-worker/:projectId', () => {
       workerName: `user-${project.slug}-${deployment.id}`,
       deploymentId: deployment.id,
       proxyTokenGen: 0,
+      proxyToken: await hmacSignState(project.id, env.JWT_SECRET),
       limits: { cpuMs: 200, subRequests: 1000 },
     });
   });
@@ -108,6 +118,7 @@ describe('POST /internal/resolve-worker/:projectId', () => {
       workerName: `user-${project.slug}-${deployment.id}`,
       deploymentId: deployment.id,
       proxyTokenGen: 0,
+      proxyToken: await hmacSignState(project.id, env.JWT_SECRET),
       limits: { cpuMs: 10, subRequests: 50 },
     });
   });
@@ -121,7 +132,8 @@ describe('POST /internal/resolve-worker/:projectId', () => {
     const response = await resolveWorker(project.id);
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'active deployment has no worker',
+      error: 'deployment_has_no_worker',
+      message: 'The active deployment serves static assets only and has no Worker.',
       deploymentId: deployment.id,
     });
   });
@@ -135,6 +147,9 @@ describe('POST /internal/resolve-worker/:projectId', () => {
 
     const response = await resolveWorker(project.id);
     expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'active deployment not found' });
+    expect(await response.json()).toEqual({
+      error: 'active_deployment_not_found',
+      message: expect.any(String),
+    });
   });
 });

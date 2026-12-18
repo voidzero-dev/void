@@ -4,10 +4,12 @@
  * (`httpRequestsAdaptiveGroups` over GraphQL), one request per zone. It adds no binding, no
  * deploy step and no entitlement probe, so it works on Workers Free.
  */
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
 import { parseUserAgent, VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { VisitBotGroup, VisitRangeId } from '@void/edge/visit-analytics';
 import type { AnalyticsBreakdownColumn, VisitTraffic } from './analytics-api-types.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
 import { runWranglerAuthToken } from './deploy-cloudflare-auth.ts';
 import {
@@ -117,7 +119,8 @@ export interface CloudflareAnalyticsInput {
   host: string;
   path: string;
   traffic: VisitTraffic;
-  fetchImpl: EmailFetch;
+  /** Sends each request; defaults to the global `fetch`. A test double goes here. */
+  fetchImpl?: EmailFetch;
   now: Date;
   /** Defaults to the session bearer of the pinned Cloudflare runner. */
   readBearer?: () => Promise<string | null>;
@@ -312,23 +315,38 @@ function isAuthzError(error: unknown): boolean {
  * the header; every error text is scrubbed of it before it is thrown.
  */
 async function postCloudflareGraphql<T>(
-  fetchImpl: EmailFetch,
+  fetchImpl: EmailFetch | undefined,
   bearer: string,
   apiBaseUrl: string,
   body: ZoneQuery | ZoneBreakdownQuery,
   read: (data: unknown) => T,
 ): Promise<T> {
+  // Built outside the try, so an invalid CLOUDFLARE_API_HEADERS stops the command with cf's message.
+  const api = cloudflareApiForToken(bearer, { apiBaseUrl, fetch: fetchImpl });
   const scrub = (value: string): string => value.split(bearer).join('[redacted]');
   let response: Response;
   try {
-    response = await fetchImpl(`${apiBaseUrl}/graphql`, {
-      method: 'POST',
-      redirect: 'error',
+    // A query only reads, so it is safe to repeat after a 5xx. The signal bounds the body read too.
+    response = await api.requestResponse('POST', '/graphql', {
+      json: body,
+      idempotent: true,
+      deadlineMs: GRAPHQL_TIMEOUT_MS,
       signal: AbortSignal.timeout(GRAPHQL_TIMEOUT_MS),
-      headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
     });
   } catch (error) {
+    if (error instanceof CloudflareApiError) {
+      const message = error.messages[0]?.message;
+      const detail = message ? `: ${scrub(message)}` : '';
+      if (
+        error.status === 401 ||
+        error.status === 403 ||
+        error.messages.some((entry) => entry.message.toLowerCase().includes('not authorized'))
+      ) {
+        throw new CloudflareAnalyticsAuthError(`Cloudflare refused the analytics query${detail}`);
+      }
+      // oxlint-disable-next-line preserve-caught-error -- The cause holds Cloudflare's unscrubbed messages, so only the scrubbed text leaves.
+      throw new Error(`Cloudflare analytics answered ${error.status}${detail}`);
+    }
     // oxlint-disable-next-line preserve-caught-error -- A transport error can carry the request, so only its scrubbed message leaves.
     throw new Error(
       scrub(
@@ -342,12 +360,12 @@ async function postCloudflareGraphql<T>(
     const message = graphqlMessage(error);
     return message ? [scrub(message)] : [];
   });
-  if (response.status === 401 || response.status === 403 || errors.some(isAuthzError)) {
+  if (errors.some(isAuthzError)) {
     throw new CloudflareAnalyticsAuthError(
       scrub(`Cloudflare refused the analytics query${messages[0] ? `: ${messages[0]}` : ''}`),
     );
   }
-  if (!response.ok || messages.length > 0 || !record) {
+  if (messages.length > 0 || !record) {
     throw new Error(
       scrub(
         `Cloudflare analytics answered ${response.status}${messages[0] ? `: ${messages[0]}` : ''}`,

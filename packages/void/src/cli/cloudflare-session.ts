@@ -1,4 +1,4 @@
-import { setGlobalProxyFromEnv } from 'node:http';
+import { readFileSync } from 'node:fs';
 import { getCloudflareAuthUseKeyringFromEnv } from '@cloudflare/workers-auth';
 import {
   createCfAuth,
@@ -8,16 +8,19 @@ import {
 } from '@cloudflare/workers-auth/cf';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
-  CLOUDFLARE_CLI_USER_AGENT,
   CloudflareApiError,
   cloudflareApiKeyAuth,
   cloudflareBearerAuth,
-  createCloudflareApi,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, CloudflareApiAuth } from '@void/deploy-cloudflare/api';
+import {
+  applyCloudflareProxyEnvironment,
+  cloudflareApiForCredentials,
+} from './cloudflare-api-client.ts';
+import type { CloudflareProjectApiInit } from './cloudflare-api-client.ts';
 import { createCloudflareLoginOutput } from './cloudflare-login-output.ts';
 import type { CloudflareAuthLogger } from './cloudflare-login-output.ts';
-import { resolvePinnedApiBaseUrl } from './provision.ts';
+import { cloudflareCliUserAgent } from './cloudflare-request-headers.ts';
 
 /**
  * Void's Cloudflare sign-in, run in-process through `cf`'s own auth library. It reads and writes
@@ -69,11 +72,6 @@ export type CloudflareWhoami =
       authType: 'Global API Key' | 'OAuth Token' | 'API Token';
     }>;
 
-export type CloudflareProjectApiInit = Readonly<{
-  /** Defaults to `CLOUDFLARE_API_BASE_URL`, or the API for the compliance region. */
-  apiBaseUrl?: string;
-}>;
-
 const silentLogger: CloudflareAuthLogger = {
   debug() {},
   info() {},
@@ -90,24 +88,6 @@ async function refusePrompt(): Promise<never> {
   throw new Error('Cloudflare sign-in cannot prompt here.');
 }
 
-let proxyConfigured = false;
-
-/**
- * Send Cloudflare requests through `HTTP(S)_PROXY`, as the `cf` CLI did. Node's fetch ignores
- * those variables until told to read them, and the setting is process-wide. Every Cloudflare
- * request (sign-in, token refresh, API calls) starts in this module, so it is applied here.
- */
-export function applyCloudflareProxyEnvironment(): void {
-  if (proxyConfigured) {
-    return;
-  }
-  proxyConfigured = true;
-  const env = process.env;
-  if (env.HTTP_PROXY || env.HTTPS_PROXY || env.http_proxy || env.https_proxy) {
-    setGlobalProxyFromEnv();
-  }
-}
-
 function cfAuth(root: string, logger: CloudflareAuthLogger = silentLogger) {
   applyCloudflareProxyEnvironment();
   // Void keeps browser sign-ins in the encrypted store unless the user opts out.
@@ -115,7 +95,7 @@ function cfAuth(root: string, logger: CloudflareAuthLogger = silentLogger) {
   const auth = createCfAuth({
     logger,
     // workers-auth sends this on its API calls; its OAuth requests set none, as in cf.
-    userAgent: CLOUDFLARE_CLI_USER_AGENT,
+    userAgent: cloudflareCliUserAgent(),
     prompt: refusePrompt,
     select: refusePrompt,
     isNoDefaultValueProvidedError: () => false,
@@ -183,31 +163,117 @@ export async function readCloudflareProfileCredentials(
   root: string,
 ): Promise<CloudflareOAuthCredentials | null> {
   const auth = cfAuth(root);
-  const token = await auth.getOAuthTokenFromLocalState();
-  if (!token) {
+  const session = await readOAuthSession(root, auth);
+  if (!session) {
     return null;
   }
-  persistCfKeyringPreference(root);
-  const scopes = auth.getScopes();
   return {
     kind: 'oauth',
-    auth: cloudflareBearerAuth(token),
+    // Asked per request, so an operation that outlives the bearer sends the refreshed one.
+    auth: async () => {
+      const current = await readOAuthSession(root, auth);
+      if (!current) {
+        throw new Error(
+          'The Cloudflare sign-in expired and could not be refreshed. Run `void cloudflare login`.',
+        );
+      }
+      return { Authorization: `Bearer ${current.token}` };
+    },
     profile: auth.getActiveProfile(),
-    token,
-    ...(scopes ? { scopes } : {}),
+    token: session.token,
+    ...(session.scopes ? { scopes: session.scopes } : {}),
   };
 }
 
-/** A Cloudflare API client for these credentials. */
-export function cloudflareApiForCredentials(
-  credentials: CloudflareCredentials,
-  init: CloudflareProjectApiInit = {},
-): CloudflareApi {
-  applyCloudflareProxyEnvironment();
-  return createCloudflareApi({
-    auth: credentials.auth,
-    baseUrl: (init.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),
-  });
+/** An OAuth sign-in as read from a cf profile's credential store. */
+type CloudflareOAuthSession = Readonly<{
+  token: string;
+  /** When the bearer expires, in epoch milliseconds. */
+  expiresAt: number;
+  scopes?: ReadonlyArray<string>;
+  /**
+   * The store file as it was read. The encrypted store uses a fresh IV on every write, so any
+   * rewrite changes it, where a timestamp can repeat within the file system's resolution.
+   */
+  storeContents: string | undefined;
+}>;
+
+/**
+ * OAuth sign-ins read in this process, by credential store file. Each read of the encrypted store
+ * asks the OS keychain for its key, which on macOS spawns `security`, and a deploy runs dozens of
+ * Cloudflare operations. So the store is read once, and read again only when its file changes (a
+ * sign-in, sign-out or refresh by any process) or the bearer expires.
+ */
+const oauthSessions = new Map<string, CloudflareOAuthSession>();
+/** Reads in flight, so concurrent operations share one read and one refresh. */
+const oauthSessionReads = new Map<string, Promise<CloudflareOAuthSession | null>>();
+
+/** The store file, read without its key, so checking it starts no keychain process. */
+function readCredentialStoreFile(path: string): string | undefined {
+  try {
+    return readFileSync(path, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+async function readOAuthSession(
+  root: string,
+  auth: ReturnType<typeof cfAuth>,
+): Promise<CloudflareOAuthSession | null> {
+  const path = auth.getCredentialStore().path();
+  const session = oauthSessions.get(path);
+  if (
+    session &&
+    Date.now() < session.expiresAt &&
+    session.storeContents === readCredentialStoreFile(path)
+  ) {
+    return session;
+  }
+  let reading = oauthSessionReads.get(path);
+  if (!reading) {
+    reading = readOAuthSessionFromStore(root, auth, path)
+      .then((read) => {
+        if (read) {
+          oauthSessions.set(path, read);
+        } else {
+          oauthSessions.delete(path);
+        }
+        return read;
+      })
+      .finally(() => oauthSessionReads.delete(path));
+    oauthSessionReads.set(path, reading);
+  }
+  return await reading;
+}
+
+async function readOAuthSessionFromStore(
+  root: string,
+  auth: ReturnType<typeof cfAuth>,
+  path: string,
+): Promise<CloudflareOAuthSession | null> {
+  let stored = auth.readAuthCredentials();
+  if (!stored?.oauth_token) {
+    return null;
+  }
+  if (!(Date.now() < Date.parse(stored.expiration_time ?? ''))) {
+    // Refreshes and saves the expired bearer, as cf does.
+    if (!(await auth.getOAuthTokenFromLocalState())) {
+      return null;
+    }
+    stored = auth.readAuthCredentials();
+    if (!stored?.oauth_token) {
+      return null;
+    }
+  }
+  persistCfKeyringPreference(root);
+  return {
+    token: stored.oauth_token,
+    expiresAt: Date.parse(stored.expiration_time ?? ''),
+    ...(stored.scopes ? { scopes: stored.scopes } : {}),
+    // After the read and any refresh, which may have rewritten the file.
+    storeContents: readCredentialStoreFile(path),
+  };
 }
 
 /** A Cloudflare API client for the project's credentials. Throws when there are none. */

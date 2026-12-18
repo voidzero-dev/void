@@ -39,6 +39,12 @@ import { WORKER_CONDITIONS } from './worker-conditions.ts';
 export interface CfBuildOutput {
   directory: string;
   assetsDirectory?: string;
+  /**
+   * Upload the assets' `_redirects` as an asset rule. Only for apps a framework builds: a plain
+   * Void app compiles its `_redirects` into the Worker, and applying the rules twice can change
+   * a `200` rewrite that targets a Worker route.
+   */
+  forwardAssetRedirects?: boolean;
   codeUpdateStrategy?: ReturnType<typeof codeUpdateStrategy>;
   verifySettings?: () => Promise<void>;
   activeSecrets?: {

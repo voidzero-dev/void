@@ -232,7 +232,7 @@ describe('cliVersionGate — defers to project authorization', () => {
 
     expect(res.status).toBe(404);
     const body = await res.json<{ error?: string }>();
-    expect(body.error).toBe('project not found');
+    expect(body.error).toBe('project_not_found');
   });
 
   it('returns 403 (not 426) when project belongs to another user, even with stale version header', async () => {
@@ -360,6 +360,7 @@ describe('cliVersionGate — defers to project authorization', () => {
       const res = await reqPromise;
       expect(res.status).toBe(410);
       const body = await res.json<{ error?: string }>();
+      // MIN_CLI_VERSION predates coded errors, so it gets the sentence it reads.
       expect(body.error).toBe('project is being deleted');
     } finally {
       setTestDb(realDb);

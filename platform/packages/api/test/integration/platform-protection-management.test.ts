@@ -12,13 +12,13 @@ import {
   updatePlatformProtection,
   verifyProtectionAuthority,
 } from '../../src/auth/protection-management.ts';
-import { createHumanSession, validateHumanSession } from '../../src/auth/sessions.ts';
+import { validateHumanSession } from '../../src/auth/sessions.ts';
 import {
   platformAuthSettings,
   platformHumanSessions,
   platformLoginConnections,
 } from '../../src/schema.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, createTestUser, setupEnv, startTestSession, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -48,7 +48,7 @@ beforeEach(async () => {
   );
   const admin = await createTestUser(env.db, 'admin', 'github', '123', 'custom', 'admin');
   await importLegacyAuthentication(env.db, env);
-  const minted = await createHumanSession(env.db, env.JWT_SECRET, {
+  const minted = await startTestSession(env.db, {
     userId: admin.id,
     connectionId: 'github',
     revision: 1,
@@ -113,7 +113,7 @@ describe('live platform protection', () => {
       origins,
       verifiedIdentity: identity,
     });
-    const minted = await createHumanSession(env.db, env.JWT_SECRET, {
+    const minted = await startTestSession(env.db, {
       userId: actor.userId,
       connectionId: 'github',
       revision: 1,
@@ -230,7 +230,7 @@ describe('live platform protection', () => {
       origins,
       verifiedIdentity: identity,
     });
-    const minted = await createHumanSession(env.db, env.JWT_SECRET, {
+    const minted = await startTestSession(env.db, {
       userId: actor.userId,
       connectionId: 'github',
       revision: 1,

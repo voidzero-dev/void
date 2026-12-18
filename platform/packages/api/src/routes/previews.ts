@@ -14,9 +14,9 @@ import {
   lockNewProjectAiLoggingInputs,
   publishProjectAiLogging,
 } from '../ai-logging.ts';
-import { signJwt, verifyJwt } from '../auth/jwt.ts';
 import type { activeOAuthClient } from '../auth/oauth.ts';
 import { activeOAuthGrant, oauthBearer, OAuthError } from '../auth/oauth.ts';
+import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { hashLoginProof, randomLoginProof } from '../auth/proofs.ts';
 import { createProject, getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
@@ -200,7 +200,7 @@ app.post('/preview-deployment-requests', async (context) => {
     );
   }
   const id = crypto.randomUUID();
-  await context.get('db').transaction(async (tx) => {
+  const token = await context.get('db').transaction(async (tx) => {
     // At most 60 builds per workspace per hour, enforced before upload or provisioning.
     await tx.select().from(projects).where(eq(projects.id, project.id)).for('update');
     const [recent] = await tx
@@ -246,17 +246,16 @@ app.post('/preview-deployment-requests', async (context) => {
         Math.min(Date.now() + 900_000, Date.parse(grant.expires_at)),
       ).toISOString(),
     });
-  });
-  const token = await signJwt(
-    { sub: user.id, login: '', aud: 'oauth-preview', project: project.id, oauthApproval: id },
-    context.env.JWT_SECRET,
-    {
-      ttlSeconds: Math.max(
-        1,
-        Math.min(900, Math.floor((Date.parse(grant.expires_at) - Date.now()) / 1000)),
+    const credential = await issueProjectCredential(tx, {
+      projectId: project.id,
+      issuedBy: user.id,
+      binding: { kind: 'approval', approvalId: id },
+      expiresAt: new Date(
+        Math.max(Date.now() + 1000, Math.min(Date.now() + 900_000, Date.parse(grant.expires_at))),
       ),
-    },
-  );
+    });
+    return credential.token;
+  });
   return context.json({ access_token: token, project_id: project.id, approval_id: id }, 201);
 });
 
@@ -272,6 +271,7 @@ app.post('/previews/:id/launch', async (context) => {
     .insert(previewTickets)
     .values({
       token_hash: await hashLoginProof(ticket),
+      kind: 'launch',
       project_id: project.id,
       grant_id: grant.id,
       expires_at: expiry(60),
@@ -303,6 +303,7 @@ app.all('/preview-serve/:id', async (context) => {
       .where(
         and(
           eq(previewTickets.token_hash, await hashLoginProof(ticket)),
+          eq(previewTickets.kind, 'launch'),
           eq(previewTickets.project_id, project.id),
           gt(previewTickets.expires_at, new Date().toISOString()),
         ),
@@ -311,43 +312,48 @@ app.all('/preview-serve/:id', async (context) => {
     if (!receipt) {
       throw new OAuthError('invalid_token', 'Reopen the preview from your application.', 401);
     }
-    const { grant, user, client } = await activeOAuthGrant(context.get('db'), receipt.grant_id);
+    const { grant, client } = await activeOAuthGrant(context.get('db'), receipt.grant_id);
     requirePreviewPermission(grant, client);
     await ownedPreview(context, project.id, grant, project);
     const seconds = Math.min(3600, Math.floor((Date.parse(grant.expires_at) - Date.now()) / 1000));
-    const token = await signJwt(
-      {
-        sub: user.id,
-        login: '',
-        aud: 'oauth-preview-view',
-        project: project.id,
-        oauthGrant: grant.id,
-      },
-      context.env.JWT_SECRET,
-      { ttlSeconds: seconds },
-    );
+    // The visit's cookie is its own opaque row, bound to the grant like the launch ticket.
+    const view = randomLoginProof();
+    await context
+      .get('db')
+      .insert(previewTickets)
+      .values({
+        token_hash: await hashLoginProof(view),
+        kind: 'view',
+        project_id: project.id,
+        grant_id: grant.id,
+        expires_at: expiry(seconds),
+      });
     // No credential-bearing URL is served to generated code or kept in history.
     context.header(
       'Set-Cookie',
-      `${cookieName}=${token}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${seconds}`,
+      `${cookieName}=${view}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${seconds}`,
     );
     context.header('Referrer-Policy', 'no-referrer');
     return context.redirect(url.origin + '/', 303);
   }
-  const proof = await verifyJwt(
-    getCookie(context, cookieName) ?? '',
-    context.env.JWT_SECRET,
-    'oauth-preview-view',
-  );
-  if (!proof?.oauthGrant || proof.project !== project.id) {
+  const [visit] = await context
+    .get('db')
+    .select({ grantId: previewTickets.grant_id })
+    .from(previewTickets)
+    .where(
+      and(
+        eq(previewTickets.token_hash, await hashLoginProof(getCookie(context, cookieName) ?? '')),
+        eq(previewTickets.kind, 'view'),
+        eq(previewTickets.project_id, project.id),
+        gt(previewTickets.expires_at, new Date().toISOString()),
+      ),
+    );
+  if (!visit) {
     throw new OAuthError('invalid_token', 'Reopen the preview from your application.', 401);
   }
-  const { grant, user, client } = await activeOAuthGrant(context.get('db'), proof.oauthGrant);
+  const { grant, client } = await activeOAuthGrant(context.get('db'), visit.grantId);
   requirePreviewPermission(grant, client);
   await ownedPreview(context, project.id, grant, project);
-  if (proof.sub !== user.id) {
-    throw new OAuthError('invalid_token', 'Preview unavailable.', 401);
-  }
   const headers = new Headers(context.req.raw.headers);
   if (
     (!['GET', 'HEAD', 'OPTIONS'].includes(context.req.method) ||

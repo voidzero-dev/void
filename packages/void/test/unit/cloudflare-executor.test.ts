@@ -7,7 +7,11 @@ import { connect } from 'node:net';
 import { join } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { pathToFileURL } from 'node:url';
-import { VOID_SECRET_DRAFT_MESSAGE, VOID_SECRET_DRAFT_SOURCE } from '@void/deploy-cloudflare';
+import {
+  readCloudflareWorkerMigrationTag,
+  VOID_SECRET_DRAFT_MESSAGE,
+  VOID_SECRET_DRAFT_SOURCE,
+} from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
@@ -137,6 +141,35 @@ describe('dispatch', () => {
 
     expect(result).toMatchObject({ status: 0, data: [{ id: 'deployment' }] });
     expect(api.requests()).toEqual([{ method: 'GET', path: deployments }]);
+  });
+
+  it('reads the Durable Object migration tag through the client, with CLOUDFLARE_API_HEADERS', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway-token' }));
+    try {
+      const scripts = `${ACCOUNT}/workers/scripts`;
+      const api = await startApi(({ method, path }) =>
+        method === 'GET' && path === scripts
+          ? ok([
+              { id: 'other-worker', migration_tag: 'v0' },
+              { id: 'test-worker', migration_tag: 'v2' },
+            ])
+          : undefined,
+      );
+      const { root, configPath } = await project();
+
+      // The deploy's lifecycle check runs this read through the same executor.
+      const tag = await readCloudflareWorkerMigrationTag({
+        runWrangler: (operation) => execute({ configPath, ...operation }, api, { root }),
+        workerName: 'test-worker',
+      });
+
+      expect(tag).toBe('v2');
+      expect(api.requests()).toEqual([{ method: 'GET', path: scripts }]);
+      expect(api.calls[0].headers['x-gateway']).toBe('gateway-token');
+      expect(api.calls[0].headers.authorization).toBe('Bearer synthetic-token');
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('reports a refused Worker operation as a result with its code', async () => {
@@ -771,6 +804,24 @@ describe('D1', () => {
     expect(sql.at(-1)).toContain('CREATE TABLE b (id);');
     expect(sql.at(-1)).toContain(`INSERT INTO "applied" (name)\nvalues ('0002_more.up.sql');`);
     expect(sql.some((statement) => statement.includes('notes.sql'))).toBe(false);
+  });
+
+  it('sends one Authorization on a D1 import when CLOUDFLARE_API_HEADERS replaces it', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ Authorization: 'Bearer gateway-token' }));
+    try {
+      const { root } = await project(database);
+      const api = await startApi(() =>
+        ok({ success: true, at_bookmark: 'cached', status: 'complete' }),
+      );
+      await expect(
+        importCloudflareD1Sql(d1Context(root, api), 'SELECT 1;\n'),
+      ).resolves.toBeUndefined();
+      expect(api.calls.map(({ headers }) => headers.authorization)).toEqual([
+        'Bearer gateway-token',
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('imports large D1 SQL through the import API without sending credentials to the upload', async () => {
@@ -1423,7 +1474,7 @@ describe('tail', () => {
     const { root, configPath } = await project();
     const sockets = new Set<Duplex>();
     let initialization: string | undefined;
-    let handshakeUserAgent: string | undefined;
+    let handshake: IncomingHttpHeaders = {};
     // The tail session's WebSocket stream, apart from the API.
     const server = createServer();
     const stream = `${(await listen(server)).replace('http:', 'ws:')}/stream`;
@@ -1437,7 +1488,7 @@ describe('tail', () => {
       method === 'POST' ? ok({ id: 'owned-tail', url: stream }) : ok(null),
     );
     server.on('upgrade', (request, socket) => {
-      handshakeUserAgent = request.headers['user-agent'];
+      handshake = request.headers;
       sockets.add(socket);
       socket.once('close', () => sockets.delete(socket));
       const accept = createHash('sha1')
@@ -1507,6 +1558,8 @@ describe('tail', () => {
       stderr.push(String(chunk));
       return true;
     });
+    // An operator's gateway headers go to the API, not to the tail stream the URL authorizes.
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway-token' }));
     const result = await execute(
       {
         type: 'tail',
@@ -1518,13 +1571,16 @@ describe('tail', () => {
       },
       tailApi,
       { root, capture: false },
-    );
+    ).finally(() => vi.unstubAllEnvs());
     vi.restoreAllMocks();
     const output = stdout.join('');
     expect(result.status, stderr.join('')).toBe(0);
     expect(initialization).toBe('{"debug":false}');
-    expect(handshakeUserAgent).toBe('cf-cli/1.1.0');
+    expect(handshake['user-agent']).toBe('cf-cli/1.1.0');
+    expect(handshake['x-cf-cli-mode']).toBeDefined();
+    expect(handshake['x-gateway']).toBeUndefined();
     expect(tailApi.calls[0].headers['user-agent']).toBe('cf-cli/1.1.0');
+    expect(tailApi.calls[0].headers['x-gateway']).toBe('gateway-token');
     expect(stderr.join('')).not.toContain('malformed tail');
     expect(output).toContain('POST https://isolated.invalid/runtime - ok');
     expect(output).toContain('  (log) binary marker');

@@ -15,6 +15,7 @@
  * two could meet a cap, so it asks for the report while it still fits.
  */
 import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
+import { BodyTooLarge, readText, sleep } from '@void/deploy-core/async';
 import {
   currentSecurityModelId,
   getSecurityModel,
@@ -199,10 +200,7 @@ export function securityModelProxyDeps(env: ApiEnv['Bindings']): SecurityModelPr
   const scheduler = () => securityScheduler(env);
   return {
     now: () => Date.now(),
-    sleep: (ms) =>
-      new Promise((resolve) => {
-        setTimeout(resolve, ms);
-      }),
+    sleep,
     loadScan: (scanId) => loadSecurityModelScan(db, scanId),
     readPolicy: () => readSecurityPolicyLenient(db),
     admit: (input) => scheduler().admitModelCall(input),
@@ -1015,30 +1013,6 @@ async function callGateway(
 
 // --- The call ---
 
-/** The body as text, or `null` past `limit` bytes. */
-async function readLimited(request: Request, limit: number): Promise<string | null> {
-  if (!request.body) {
-    return '';
-  }
-  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    text += decoder.decode(value, { stream: true });
-  }
-  return text + decoder.decode();
-}
-
 function parseObject(text: string): Record<string, unknown> | null {
   try {
     return asObject(JSON.parse(text));
@@ -1074,9 +1048,14 @@ export async function handleSecurityModelRequest(
   if (session === 'invalid') {
     return refuse(400, 'invalid_request', `${SECURITY_SESSION_HEADER} must be 0–63.`);
   }
-  const text = await readLimited(request, SECURITY_MODEL_MAX_REQUEST_BYTES);
-  if (text === null) {
-    return refuse(413, 'request_too_large', 'The model request is too large.');
+  let text: string;
+  try {
+    text = await readText(request, { limit: SECURITY_MODEL_MAX_REQUEST_BYTES });
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return refuse(413, 'request_too_large', 'The model request is too large.');
+    }
+    throw error;
   }
   const body = parseObject(text);
   if (!body) {

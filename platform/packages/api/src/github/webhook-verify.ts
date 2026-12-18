@@ -1,23 +1,6 @@
+import { hmacKey } from '@void/deploy-core/async';
+
 const encoder = new TextEncoder();
-
-// Cache the verify CryptoKey per webhook secret — importKey is expensive and
-// the secret never changes per isolate.
-const verifyKeyCache = new Map<string, CryptoKey>();
-
-async function getVerifyKey(secret: string): Promise<CryptoKey> {
-  let key = verifyKeyCache.get(secret);
-  if (!key) {
-    key = await crypto.subtle.importKey(
-      'raw',
-      encoder.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
-    verifyKeyCache.set(secret, key);
-  }
-  return key;
-}
 
 function hexToBytes(hex: string): Uint8Array | null {
   if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
@@ -55,7 +38,7 @@ export async function verifyGithubWebhookSignature(
     return false;
   }
 
-  const key = await getVerifyKey(secret);
+  const key = await hmacKey(secret, 'verify');
   const body = typeof rawBody === 'string' ? encoder.encode(rawBody) : rawBody;
   return crypto.subtle.verify('HMAC', key, sigBytes.buffer as ArrayBuffer, body.slice().buffer);
 }

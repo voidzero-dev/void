@@ -11,6 +11,7 @@
  * The registry checks each blob against its digest, so a push of the right bytes cannot store
  * wrong ones. Fetch-only: it runs in Node and in Workers.
  */
+import { sleep } from '@void/deploy-core/async';
 import { CLOUDFLARE_CLI_USER_AGENT, apiPath } from './client.ts';
 import type { CloudflareApi } from './client.ts';
 
@@ -112,10 +113,13 @@ async function send(
 ): Promise<Response> {
   const fetcher = target.fetch ?? globalThis.fetch;
   const signal = init.signal ?? target.requestSignal?.();
+  // An upload Location may name another host, such as presigned storage. The registry
+  // credentials go only to the registry; the other host authorizes the request by its URL.
+  const toRegistry = new URL(url).origin === new URL(repositoryUrl(target)).origin;
   const response = await fetcher(url, {
     ...init,
     headers: {
-      Authorization: target.authorization,
+      ...(toRegistry ? { Authorization: target.authorization } : {}),
       ...init.headers,
       'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
     },
@@ -291,8 +295,6 @@ export async function prepareContainerImage(
         'Cloudflare is still preparing the container image.',
       );
     }
-    await new Promise((resolve) => {
-      setTimeout(resolve, pollMs);
-    });
+    await sleep(pollMs);
   }
 }

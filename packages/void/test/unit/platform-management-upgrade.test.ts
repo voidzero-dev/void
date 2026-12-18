@@ -2316,7 +2316,7 @@ describe('installed platform upgrade', () => {
         expect(state.cfRunner).toHaveBeenCalledOnce();
         expect(state.cfRunner.mock.calls[0][0]).toMatchObject({
           type: 'versions.upload',
-          interactive: true,
+          message: 'Void: replace changes made outside Void',
         });
         expect(state.events).toEqual([
           'installer-start',

@@ -1,3 +1,4 @@
+import { sleep } from '@void/deploy-core/async';
 import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -21,6 +22,7 @@ import {
 import type { Tx } from '../db.ts';
 import { sendDeployFailedEmail } from '../email.ts';
 import type { ApiEnv } from '../env.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import { createIsrStore } from '../isr-store.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { ProjectAccessDeniedError } from '../project-access.ts';
@@ -52,7 +54,7 @@ import {
   publishRecentAssetDeployments,
   cutoverReadyKey,
   cutoverCompensatedKey,
-  hostRestoreDeadline,
+  hostRestoreBudget,
   parseCutoverMarker,
   replayDeploymentCutover,
   clearProjectExternalState,
@@ -93,8 +95,8 @@ export async function recoverFailedDeployment(input: {
    */
   readonly securityScanModules: ReadonlyArray<WorkerModule>;
   readonly securityScanOriginalSources?: WorkerModule;
-  /** The queued run's upload deadline; undefined for a request deploy. */
-  readonly runDeadline?: number;
+  /** The queued run's host move budget; undefined for a request deploy. */
+  readonly cutover?: InvocationBudget | undefined;
 }): Promise<void> {
   const {
     err,
@@ -292,9 +294,7 @@ export async function recoverFailedDeployment(input: {
         });
       }
       if (attempt < 2) {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 25 * 2 ** attempt);
-        });
+        await sleep(25 * 2 ** attempt);
       }
     }
     ambiguousCutoverOutcome ??= durableReadSucceeded ? 'not_committed' : 'unknown';
@@ -347,10 +347,10 @@ export async function recoverFailedDeployment(input: {
     // Admission and the Sandbox drain wait for a compensation claimed less
     // than CUTOVER_RECOVERY_STALE_MS ago, and a queued run ends with its
     // invocation, so host moves outside the lock end before either.
-    let hostMoveDeadline = 0;
-    let claim: string | null = null;
+    // The compensation claim, and the time host moves under it may take.
+    let claim: { id: string; hostMoves: InvocationBudget } | null = null;
     if (needsProtectedClaim) {
-      claim = await context.get('db').transaction(async (tx) => {
+      const claimed = await context.get('db').transaction(async (tx) => {
         await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
         const intent = parseCutoverMarker(
           await context.env.ROUTING.get(cutoverIntentKey(deployment.id)),
@@ -360,14 +360,14 @@ export async function recoverFailedDeployment(input: {
         }
         return await beginDeploymentCompensation(tx, deployment.id);
       });
-      if (claim === null) {
+      if (claimed === null) {
         logger.warn('catch', 'cutover_compensation_claim_lost', {
           deploymentId: deployment.id,
         });
         emitError();
         return;
       }
-      hostMoveDeadline = hostRestoreDeadline(Date.now(), input.runDeadline);
+      claim = { id: claimed, hostMoves: hostRestoreBudget(input.cutover) };
       input.currentStatus = 'compensating';
     }
 
@@ -423,12 +423,13 @@ export async function recoverFailedDeployment(input: {
     // owns its status and markers from then on.
     let lostClaim = false;
     if (claim !== null) {
-      const compensationClaim = claim;
+      const compensationClaim = claim.id;
+      const { hostMoves } = claim;
       // Moving a custom Durable Object host back replays every module of the
       // committed release onto it, which takes minutes for a large app: longer
       // than a transaction holding the project lock keeps its connection. Move
       // the hosts first, under this deployment's compensation claim, which
-      // keeps other deploys out until `hostMoveDeadline`. The replay under
+      // keeps other deploys out until `hostMoves` ends. The replay under
       // the lock only verifies them, and sends any not in place back here.
       const db = context.get('db');
       const moveHosts = async () => {
@@ -442,7 +443,7 @@ export async function recoverFailedDeployment(input: {
               ? await getDeployment(db, unlockedProject.active_deployment_id)
               : null,
             {
-              deadline: hostMoveDeadline,
+              budget: hostMoves,
               owns: async () => {
                 if (!(await holdsDeploymentCompensation(db, deployment.id, compensationClaim))) {
                   throw new Error('The compensation lost its claim.');
@@ -544,7 +545,7 @@ export async function recoverFailedDeployment(input: {
         };
         const outcome = await finishAfterHostMoves(moveHosts, () => db.transaction(finishRestore), {
           deploymentId: deployment.id,
-          deadline: hostMoveDeadline,
+          budget: hostMoves,
         });
         failedInRestore = outcome === 'failed';
         lostClaim = outcome === 'lost';

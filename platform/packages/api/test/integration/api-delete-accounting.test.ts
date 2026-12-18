@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite-plus/test';
 import app from '../../src/index.ts';
@@ -217,7 +218,7 @@ it.each(['fresh', 'initialized'] as const)(
     unavailable = false;
     await restarted.alarm();
     expect(queries).toHaveLength(2);
-    const usageTag = await deriveAiUsageTag(env.JWT_SECRET, project.id);
+    const usageTag = await deriveAiUsageTag(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id);
     for (const query of queries) {
       expect(query).toContain(
         `metadataRaw: ${JSON.stringify(JSON.stringify({ projectId: usageTag }))}`,

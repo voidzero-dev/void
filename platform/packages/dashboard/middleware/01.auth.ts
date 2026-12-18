@@ -1,7 +1,7 @@
-import { deleteCookie, getCookie } from 'hono/cookie';
 import { defineMiddleware } from 'void';
 import { getCurrentUser } from '../lib/api.ts';
 import type { API } from '../lib/api.ts';
+import { clearSessionToken, readSessionToken } from '../lib/session-cookie.ts';
 
 export type DashboardUser = API<'me'>;
 
@@ -32,7 +32,7 @@ export default defineMiddleware(async (context, next) => {
     return next();
   }
 
-  const token = getCookie(context, 'void_token');
+  const token = readSessionToken(context);
   if (!token) {
     context.set('shared', { user: null });
     return context.redirect('/login');
@@ -41,7 +41,7 @@ export default defineMiddleware(async (context, next) => {
   context.set('token', token);
   const user = await getCurrentUser(context);
   if (!user) {
-    deleteCookie(context, 'void_token', { path: '/' });
+    clearSessionToken(context);
     context.set('shared', { user: null });
     return context.redirect('/login');
   }

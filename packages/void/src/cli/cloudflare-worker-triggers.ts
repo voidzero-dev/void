@@ -10,6 +10,7 @@ import type { convertToWranglerConfig } from '@cloudflare/config';
 import { cloudflareWorkerSettingsFromSnapshot } from '@void/deploy-cloudflare';
 import { CloudflareApiError, apiPath } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi } from '@void/deploy-cloudflare/api';
+import { deadline, sleep } from '@void/deploy-core/async';
 
 /** A Wrangler config, the format Void writes a version's trigger snapshot in. */
 export type WranglerTriggerConfig = ReturnType<typeof convertToWranglerConfig>;
@@ -473,7 +474,10 @@ async function waitForDeployedWorker<T>(
   read: () => Promise<T | undefined>,
   isPending: (error: unknown) => boolean,
 ): Promise<T> {
-  const deadline = Date.now() + EMAIL_ROUTING_WAIT_MS;
+  using wait = deadline(EMAIL_ROUTING_WAIT_MS, {
+    reason: () =>
+      new Error('Email Routing could not find the deployed Worker yet. Re-run the deployment.'),
+  });
   for (;;) {
     try {
       const value = await read();
@@ -485,14 +489,8 @@ async function waitForDeployedWorker<T>(
         throw error;
       }
     }
-    if (Date.now() + EMAIL_ROUTING_POLL_MS >= deadline) {
-      throw new Error(
-        'Email Routing could not find the deployed Worker yet. Re-run the deployment.',
-      );
-    }
-    await new Promise((resolve) => {
-      setTimeout(resolve, EMAIL_ROUTING_POLL_MS);
-    });
+    // Rejects with the reason above once the wait runs out.
+    await sleep(EMAIL_ROUTING_POLL_MS, wait);
   }
 }
 
@@ -561,8 +559,9 @@ async function applyEmailRoutingChange(
 }
 
 /**
- * The refusal for an Email Routing plan that deletes or takes over rules. cf asked first in a
- * terminal; Void deploys never ask, so it names each change and how to resolve it.
+ * The refusal for an Email Routing plan that deletes or takes over rules. A standalone cf asks
+ * in a terminal, but Void ran `cf workers triggers deploy` without one, so cf always refused
+ * here. Deploys keep refusing, and name each change and how to resolve it.
  */
 function destructiveEmailRoutingError(changes: ReadonlyArray<EmailRoutingChange>): Error {
   const lines = changes.map((change) =>

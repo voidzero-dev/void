@@ -136,7 +136,7 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
   },
   managedBuilds: { label: 'managed builds', default: false, hosted: true, schemaVersion: 1 },
   sandbox: {
-    label: 'Sandbox',
+    label: 'sandbox deployments',
     default: false,
     hosted: true,
     schemaVersion: 1,

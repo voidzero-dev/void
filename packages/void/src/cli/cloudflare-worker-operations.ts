@@ -422,9 +422,8 @@ async function withConfigBuildOutput<T>(
 
 /**
  * Upload a version, or with `worker.deploy` create the Worker if needed and deploy the version
- * to all traffic. `interactive` has no effect: the API asks nothing. Neither has
- * `deferWorkflowSchedules`: cf left those schedules out of only its own Workflow PUTs, and this
- * upload makes none, so `triggers.deploy` installs every schedule afterwards.
+ * to all traffic. The upload makes no Workflow schedule PUTs; `triggers.deploy` installs every
+ * schedule afterwards.
  */
 async function uploadVersion(
   scope: WorkerOperationScope,

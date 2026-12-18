@@ -44,6 +44,7 @@ import type {
   CloudflareWorkerPlacement,
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
+import { deadline, sleep } from '@void/deploy-core/async';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { extname, join, relative, toSlash } from 'pathslash';
@@ -700,7 +701,8 @@ async function ensureContainerApplications(options: {
   if (options.plans.length === 0) {
     return;
   }
-  const deadline = Date.now() + 60_000;
+  // Cloudflare may not list a new version's Containers at once.
+  using wait = deadline(60_000);
   let version: CloudflareScriptVersionReply;
   for (;;) {
     try {
@@ -713,13 +715,12 @@ async function ensureContainerApplications(options: {
       if (
         !(cause instanceof CloudflareApiError) ||
         !cause.codes.includes(100_146) ||
-        Date.now() >= deadline
+        wait.aborted
       ) {
         throw cause;
       }
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.min(2000, deadline - Date.now()));
-      });
+      // Ends early at the deadline, so the last try runs right at it.
+      await sleep(2000, wait).catch(() => {});
     }
   }
   if (version.id !== versionId) {
@@ -785,8 +786,8 @@ async function ensureContainerApplications(options: {
 }
 
 /**
- * The asset directory's `_headers` and `_redirects`, which the upload sends as Worker modules
- * rather than as assets. `.assetsignore` can still leave either out.
+ * The asset directory's `_headers` and, for a framework's build, `_redirects`, which the upload
+ * sends as Worker modules rather than as assets. `.assetsignore` can still leave either out.
  */
 function readAssetRuleFiles(output: CfBuildOutput): Array<{ name: string; content: string }> {
   if (!output.assetsDirectory) {
@@ -796,7 +797,7 @@ function readAssetRuleFiles(output: CfBuildOutput): Array<{ name: string; conten
   const ignored = cloudflareAssetIgnore(directory, { keepRoutingFiles: true });
   const files: Array<{ name: string; content: string }> = [];
   for (const name of ['_headers', '_redirects']) {
-    if (ignored.ignores(name)) {
+    if (ignored.ignores(name) || (name === '_redirects' && !output.forwardAssetRedirects)) {
       continue;
     }
     const content = readAssetRuleFile(join(directory, name));

@@ -10,8 +10,11 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { apiError } from '../api-error.ts';
+import type { ApiErrorBody } from '../api-error.ts';
+import { authenticateBearer } from '../auth/bearer.ts';
 import { readAuthSettings, readEnabledLoginConnections } from '../auth/configuration.ts';
-import { signJwt, verifyJwt } from '../auth/jwt.ts';
+import { readSessionCookie, writeSessionCookie } from '../auth/cookies.ts';
 import type { OAuthRequestData, OAuthSession, OAuthScope } from '../auth/oauth-types.ts';
 import {
   activeOAuthClient,
@@ -22,17 +25,17 @@ import {
   OAuthError,
 } from '../auth/oauth.ts';
 import { createCodeChallenge, isValidCodeVerifier } from '../auth/pkce.ts';
+import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { hashLoginProof, randomLoginProof } from '../auth/proofs.ts';
-import { validateHumanSession } from '../auth/sessions.ts';
+import { issueSessionToken } from '../auth/sessions.ts';
 import { platformBrowserPage, platformBrowserError } from '../browser-page.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
-import { consumeCliAuthCode, getProjectBySlug, getUser } from '../db.ts';
+import { consumeCliAuthCode, getProjectBySlug } from '../db.ts';
 import type { DbOrTx } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
 import { MAX_SLUG_LENGTH } from '../project-names.ts';
 import { oauthClients, oauthGrants, oauthRefreshTokens, oauthRequests } from '../schema.ts';
-import { isAdminSuspended } from '../suspension.ts';
 import previews from './previews.ts';
 import { createUserProject } from './projects.ts';
 
@@ -40,7 +43,6 @@ const app = new Hono<ApiEnv>();
 const FLOW_SECONDS = 300;
 const TOKEN_SECONDS = 3600;
 const browserCookie = 'void_oauth_browser';
-const userCookie = 'void_oauth_user';
 const until = (seconds: number) => new Date(Date.now() + seconds * 1000).toISOString();
 const h = escapeBrowserHtml;
 export function oauthMetadata(context: Context<ApiEnv>) {
@@ -75,25 +77,28 @@ function cookieOptions(context: Context<ApiEnv>, maxAge: number) {
   };
 }
 async function userSession(context: Context<ApiEnv>): Promise<OAuthSession | null> {
-  const token = getCookie(context, userCookie);
-  const payload = token ? await verifyJwt(token, context.env.JWT_SECRET, 'api') : null;
+  const token = readSessionCookie(context, 'void_oauth_user');
+  const authentication = token
+    ? await authenticateBearer(context.get('db'), token, {
+        root: context.env.JWT_SECRET,
+        companyIdentity: context.get('companyIdentity'),
+      })
+    : null;
   if (
-    !token ||
-    !payload ||
-    !(await validateHumanSession(context.get('db'), payload, context.get('companyIdentity')))
+    !authentication ||
+    !('principal' in authentication) ||
+    authentication.principal.kind !== 'session' ||
+    authentication.principal.session.audience !== 'api'
   ) {
     return null;
   }
-  const user = await getUser(context.get('db'), payload.sub);
-  if (!user || isAdminSuspended(user.suspended_reason)) {
-    return null;
-  }
+  const { session, user } = authentication.principal;
   context.set('user', user);
   return {
-    sub: payload.sub,
-    sid: payload.sid,
+    sub: user.id,
+    sid: session.id,
     aud: 'api',
-    exp: payload.exp,
+    exp: Math.floor(Date.parse(session.expires_at) / 1000),
     companyIdentity: context.get('companyIdentity'),
   };
 }
@@ -175,17 +180,15 @@ async function newRequest(
 async function loginPage(context: Context<ApiEnv>, id: string) {
   const settings = await readAuthSettings(context.get('db'));
   const capabilities = getPlatformCapabilities(context.env);
-  const methods = isDevBypass(context.env)
-    ? [{ id: 'local', label: 'Continue locally' }]
-    : settings
-      ? (await readEnabledLoginConnections(context.get('db'))).map(({ configuration }) => ({
-          id: configuration.id,
-          label: configuration.label,
-        }))
-      : [
-          ...(capabilities.githubOAuth ? [{ id: 'github', label: 'GitHub' }] : []),
-          ...(capabilities.googleOAuth ? [{ id: 'google', label: 'Google' }] : []),
-        ];
+  const methods = settings
+    ? (await readEnabledLoginConnections(context.get('db'))).map(({ configuration }) => ({
+        id: configuration.id,
+        label: configuration.label,
+      }))
+    : [
+        ...(capabilities.githubOAuth ? [{ id: 'github', label: 'GitHub' }] : []),
+        ...(capabilities.googleOAuth ? [{ id: 'google', label: 'Google' }] : []),
+      ];
   return platformBrowserPage(
     context,
     'Sign in to Void',
@@ -283,7 +286,10 @@ app.onError((error, context) =>
   error instanceof OAuthError
     ? context.req.header('Accept')?.includes('text/html')
       ? platformBrowserError(context, 'Authorization failed', error.message, error.status)
-      : context.json({ error: error.code, error_description: error.message }, error.status)
+      : // RFC 6749 clients read `error_description`; Void clients read `message`.
+        apiError(context, error.status, error.code, error.message, {
+          error_description: error.message,
+        })
     : platformBrowserError(
         context,
         'Authorization failed',
@@ -381,20 +387,6 @@ app.get('/login', async (context) => {
   target.searchParams.set('provider', context.req.query('provider') ?? '');
   target.searchParams.set('code_challenge', await createCodeChallenge(verifier));
   target.searchParams.set('code_challenge_method', 'S256');
-  if (isDevBypass(context.env) && context.req.query('provider') === 'local') {
-    const { users } = await import('../schema.ts');
-    const [user] = await context.get('db').select().from(users).limit(1);
-    if (!user) {
-      throw new OAuthError('access_denied', 'Create a local platform user first.');
-    }
-    const token = await signJwt(
-      { sub: user.id, login: user.login, aud: 'api' },
-      context.env.JWT_SECRET,
-      { ttlSeconds: TOKEN_SECONDS },
-    );
-    setCookie(context, userCookie, token, cookieOptions(context, TOKEN_SECONDS));
-    return context.redirect('/oauth/authorize?request=' + request.id);
-  }
   return context.redirect(target.href);
 });
 
@@ -404,27 +396,32 @@ app.get('/login/callback', async (context) => {
   if (!request.data.loginVerifier || !code) {
     throw new OAuthError('invalid_request', 'Sign-in expired.');
   }
-  const token = await consumeCliAuthCode(
+  const sessionId = await consumeCliAuthCode(
     context.get('db'),
     code,
     request.id,
     await createCodeChallenge(request.data.loginVerifier),
     'S256',
   );
-  const payload = token ? await verifyJwt(token, context.env.JWT_SECRET, 'api') : null;
+  const token = sessionId ? await issueSessionToken(context.get('db'), sessionId) : null;
+  const authentication = token
+    ? await authenticateBearer(context.get('db'), token, {
+        root: context.env.JWT_SECRET,
+        companyIdentity: context.get('companyIdentity'),
+      })
+    : null;
   if (
     !token ||
-    !payload ||
-    !(await validateHumanSession(context.get('db'), payload, context.get('companyIdentity')))
+    !authentication ||
+    !('principal' in authentication) ||
+    authentication.principal.kind !== 'session'
   ) {
     throw new OAuthError('access_denied', 'Sign-in expired.', 401);
   }
-  setCookie(
-    context,
-    userCookie,
-    token,
-    cookieOptions(context, Math.min(TOKEN_SECONDS, payload.exp - Math.floor(Date.now() / 1000))),
+  const sessionSeconds = Math.floor(
+    (Date.parse(authentication.principal.session.expires_at) - Date.now()) / 1000,
   );
+  writeSessionCookie(context, 'void_oauth_user', token, Math.min(TOKEN_SECONDS, sessionSeconds));
   const { loginVerifier: _verifier, ...data } = request.data;
   await context
     .get('db')
@@ -486,11 +483,11 @@ app.post('/approve', async (context) => {
     if (!(await getProjectBySlug(context.get('db'), slug))) {
       const result = await createUserProject(context, { slug });
       if (!result.ok) {
-        const payload = await result.json<{ error: string }>();
+        const payload = await result.json<ApiErrorBody>();
         if (result.status !== 409) {
-          throw new OAuthError('invalid_request', payload.error);
+          throw new OAuthError('invalid_request', payload.message);
         }
-        slugTaken = payload.error;
+        slugTaken = payload.message;
       }
     }
   }
@@ -751,19 +748,12 @@ app.post('/token', async (context) => {
       .set({ consumed_at: new Date().toISOString() })
       .where(eq(oauthRequests.id, request.id));
     if (request.data.kind === 'deployment') {
-      const token = await signJwt(
-        {
-          sub: grant.user_id,
-          login: '',
-          aud: 'oauth-deploy',
-          project: request.data.projectId,
-          oauthApproval: request.id,
-        },
-        context.env.JWT_SECRET,
-        {
-          ttlSeconds: Math.max(1, Math.floor((Date.parse(request.expires_at) - Date.now()) / 1000)),
-        },
-      );
+      const { token } = await issueProjectCredential(tx, {
+        projectId: request.data.projectId ?? '',
+        issuedBy: grant.user_id,
+        binding: { kind: 'approval', approvalId: request.id },
+        expiresAt: new Date(Math.max(Date.now() + 1000, Date.parse(request.expires_at))),
+      });
       return context.json({
         access_token: token,
         token_type: 'Bearer',

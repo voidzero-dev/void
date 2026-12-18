@@ -105,8 +105,11 @@ export const PLATFORM_RUNTIME_PROTOCOL_NAMES: ReadonlyArray<PlatformRuntimeProto
 
 export type PlatformRuntimeManifest = Readonly<
   Partial<Record<PlatformRuntimeProtocol, 1>> & {
-    /** Version 2 also invalidates administrator credentials when the account's role changes. */
-    authenticationProtocolVersion?: 1 | 2;
+    /**
+     * Version 2 also invalidates administrator credentials when the account's role changes. Version 3
+     * issues opaque session and project credential bearers, which earlier runtimes can't read.
+     */
+    authenticationProtocolVersion?: 1 | 2 | 3;
     artifacts: Readonly<
       Record<'api' | 'dispatch' | 'proxy' | 'tail', PlatformRuntimeArtifact> &
         Partial<Record<'emailGateway', PlatformRuntimeArtifact>>
@@ -173,7 +176,8 @@ export function parsePlatformRuntimeManifest(value: unknown): PlatformRuntimeMan
   if (
     root.authenticationProtocolVersion !== undefined &&
     root.authenticationProtocolVersion !== 1 &&
-    root.authenticationProtocolVersion !== 2
+    root.authenticationProtocolVersion !== 2 &&
+    root.authenticationProtocolVersion !== 3
   ) {
     throw new Error('Unsupported authentication protocol version.');
   }

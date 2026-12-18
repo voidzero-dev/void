@@ -1,7 +1,9 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-plus/test';
+import { authenticateBearer } from '../../src/auth/bearer.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
-import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
+import { hmacSignState } from '../../src/auth/hmac.ts';
 import { revokeConnectionSessions } from '../../src/auth/sessions.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import {
@@ -20,7 +22,7 @@ import {
   proxyTokenRotationStuckWarning,
   proxyTokenRotationTarget,
 } from '../../src/proxy-token-rotation.ts';
-import { deriveProxyInternalAuth, deriveProxyToken } from '../../src/proxy-token.ts';
+import { deriveProxyToken } from '../../src/proxy-token.ts';
 import { users } from '../../src/schema.ts';
 import {
   deployments,
@@ -30,24 +32,26 @@ import {
   projectMembers,
   resources,
   projectDatabaseCredentials,
-  projectDeployCredentials,
+  projectCredentials,
   platformLoginConnections,
   platformSettings,
   projectCleanupJobs,
 } from '../../src/schema.ts';
-import { verifyDeployToken, verifyPrerenderToken } from '../helpers/project-token.ts';
 import {
+  cfError,
+  cfSuccess,
+  clearTables,
   createTestBuild,
+  createTestBuildCredential,
+  createTestCiCredential,
+  createTestDeployment,
+  createTestProject,
+  createTestUser,
+  mockCfApi,
+  readBudgetNamespace,
+  readTestCredential,
   setupEnv,
   teardownEnv,
-  clearTables,
-  createTestUser,
-  createTestProject,
-  createTestDeployment,
-  mockCfApi,
-  cfSuccess,
-  cfError,
-  readBudgetNamespace,
   withTestTransaction,
 } from './helpers.ts';
 import type { MockCfApiHandle, TestEnv } from './helpers.ts';
@@ -89,11 +93,9 @@ describe('GET /projects', () => {
       }),
       env,
     );
+    // Deleting the account deletes its sessions, so the bearer no longer exists.
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({
-      error: 'user not found',
-      message: expect.stringMatching(/sign in with an active account/i),
-    });
+    expect(await res.json()).toMatchObject({ error: 'invalid_token' });
   });
 
   it('returns 403 when user is admin-suspended', async () => {
@@ -111,7 +113,7 @@ describe('GET /projects', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'account suspended',
+      error: 'account_suspended',
       message: expect.stringMatching(/contact a platform administrator/i),
     });
   });
@@ -361,10 +363,11 @@ describe('GET /projects/resolve', () => {
       userId: owner.id,
       status: 'building',
     });
-    const token = await signDeployToken(
-      { projectId: assigned.id, userId: owner.id, login: owner.login, buildId: build.id },
-      env.JWT_SECRET,
-    );
+    const token = await createTestBuildCredential(env.db, {
+      projectId: assigned.id,
+      userId: owner.id,
+      buildId: build.id,
+    });
 
     const allowed = await resolve(assigned.slug, token);
     expect(allowed.status).toBe(200);
@@ -421,10 +424,11 @@ describe('GET /projects/choices', () => {
       userId: owner.id,
       status: 'building',
     });
-    const token = await signDeployToken(
-      { projectId: project.id, userId: owner.id, login: owner.login, buildId: build.id },
-      env.JWT_SECRET,
-    );
+    const token = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: owner.id,
+      buildId: build.id,
+    });
     expect((await app.fetch(new Request('http://localhost/projects/choices'), env)).status).toBe(
       401,
     );
@@ -482,10 +486,11 @@ describe('GET /projects/:id', () => {
       userId: owner.id,
       status: 'building',
     });
-    const token = await signDeployToken(
-      { projectId: assigned.id, userId: owner.id, login: owner.login, buildId: build.id },
-      env.JWT_SECRET,
-    );
+    const token = await createTestBuildCredential(env.db, {
+      projectId: assigned.id,
+      userId: owner.id,
+      buildId: build.id,
+    });
     const read = (id: string) =>
       app.fetch(
         new Request(`http://localhost/projects/${id}`, {
@@ -541,7 +546,7 @@ describe('GET /projects/:id', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.any(String),
     });
   });
@@ -605,12 +610,12 @@ describe('project CI credential ownership', () => {
       role: 'admin',
       added_by_user_id: owner.id,
     });
-    await env.db.insert(projectDeployCredentials).values({
+    await createTestCiCredential(env.db, {
       id: 'credential-owner-only-row',
-      project_id: project.id,
-      issued_by: owner.id,
+      projectId: project.id,
+      userId: owner.id,
       name: 'Owner CI',
-      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000),
     });
     const operations = [
       { method: 'GET' as const },
@@ -652,7 +657,7 @@ describe('project CI credential ownership', () => {
       );
       expect(missingResponse.status).toBe(404);
       expect(await missingResponse.json()).toEqual({
-        error: 'project not found',
+        error: 'project_not_found',
         message: expect.any(String),
       });
     }
@@ -661,12 +666,12 @@ describe('project CI credential ownership', () => {
   it('does not mint or renew a credential after project teardown begins', async () => {
     const owner = await createTestUser(env.db, 'deleting-credential-owner');
     const project = await createTestProject(env.db, owner.id, 'deleting-credential-project');
-    await env.db.insert(projectDeployCredentials).values({
+    await createTestCiCredential(env.db, {
       id: 'deleting-credential-row',
-      project_id: project.id,
-      issued_by: owner.id,
+      projectId: project.id,
+      userId: owner.id,
       name: 'Existing CI',
-      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000),
     });
     await env.db.update(projects).set({ status: 'deleting' }).where(eq(projects.id, project.id));
 
@@ -686,8 +691,8 @@ describe('project CI credential ownership', () => {
     expect(
       await env.db
         .select()
-        .from(projectDeployCredentials)
-        .where(eq(projectDeployCredentials.project_id, project.id)),
+        .from(projectCredentials)
+        .where(eq(projectCredentials.project_id, project.id)),
     ).toMatchObject([{ id: 'deleting-credential-row', revoked_at: null }]);
   });
 
@@ -766,7 +771,9 @@ describe('POST /projects/:id/prerender-token', () => {
         body: JSON.stringify({ projectId, model: 'test-model', inputs: {} }),
       }),
       {
-        ...env,
+        // The proxy holds only its derived keys, never the root.
+        ...Object.fromEntries(Object.entries(env).filter(([name]) => name !== 'JWT_SECRET')),
+        PLATFORM_PROXY_KEY: await ProxyKeyring.serialize(env.JWT_SECRET),
         API: apiBinding,
         AI: {
           run: vi.fn(async () => ({ response: 'ok' })),
@@ -802,14 +809,14 @@ describe('POST /projects/:id/prerender-token', () => {
     );
     expect(derived.status).toBe(200);
     const { token } = await derived.json<{ token: string }>();
-    const payload = await verifyPrerenderToken(token, env.JWT_SECRET);
-    expect(payload).toMatchObject({
-      aud: 'prerender',
-      sub: user.id,
-      project: project.id,
-      credential: credential.id,
+    expect(await readTestCredential(env.db, token)).toMatchObject({
+      kind: 'prerender',
+      scopes: ['bindings'],
+      issued_by: user.id,
+      project_id: project.id,
+      parent_credential_id: credential.id,
+      session_id: null,
     });
-    expect(payload?.sid).toBeUndefined();
     expect((await proxyRequest(token, project.id)).status).toBe(200);
     return { ...credential, derivedToken: token };
   }
@@ -827,13 +834,15 @@ describe('POST /projects/:id/prerender-token', () => {
     );
     expect(res.status).toBe(200);
     const { token } = await res.json<{ token: string }>();
-    const payload = await verifyPrerenderToken(token, env.JWT_SECRET);
-    expect(payload).toMatchObject({
-      aud: 'prerender',
-      sub: user.id,
-      project: project.id,
+    const derived = await readTestCredential(env.db, token);
+    expect(derived).toMatchObject({
+      kind: 'prerender',
+      issued_by: user.id,
+      project_id: project.id,
+      session_id: expect.any(String),
     });
-    expect(payload!.exp - payload!.iat).toBe(65 * 60);
+    const lifetime = Date.parse(derived?.expires_at ?? '') - Date.parse(derived?.created_at ?? '');
+    expect(Math.abs(lifetime - 65 * 60_000)).toBeLessThan(5000);
   });
 
   it('checks prerender authority with the proxy credential alone', async () => {
@@ -894,10 +903,11 @@ describe('POST /projects/:id/prerender-token', () => {
       userId: user.id,
       status: 'building',
     });
-    const deployToken = await signDeployToken(
-      { projectId: project.id, userId: user.id, login: user.login, buildId: build.id },
-      env.JWT_SECRET,
-    );
+    const deployToken = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      buildId: build.id,
+    });
 
     const res = await app.fetch(
       new Request(`http://localhost/projects/${project.id}/prerender-token`, {
@@ -917,15 +927,11 @@ describe('POST /projects/:id/prerender-token', () => {
       userId: user.id,
       status: 'building',
     });
-    const deployToken = await signDeployToken(
-      {
-        projectId: project.id,
-        userId: user.id,
-        login: user.login,
-        buildId: build.id,
-      },
-      env.JWT_SECRET,
-    );
+    const deployToken = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      buildId: build.id,
+    });
 
     const mint = () =>
       app.fetch(
@@ -938,34 +944,16 @@ describe('POST /projects/:id/prerender-token', () => {
     const minted = await mint();
     expect(minted.status).toBe(200);
     const { token } = await minted.json<{ token: string }>();
-    expect(await verifyPrerenderToken(token, env.JWT_SECRET)).toMatchObject({
-      aud: 'prerender',
-      project: project.id,
-      build: build.id,
+    const derived = await readTestCredential(env.db, token);
+    const parent = await readTestCredential(env.db, deployToken);
+    expect(derived).toMatchObject({
+      kind: 'prerender',
+      project_id: project.id,
+      parent_credential_id: parent?.id,
     });
-    const payload = await verifyPrerenderToken(token, env.JWT_SECRET);
-    const parent = await verifyDeployToken(deployToken, env.JWT_SECRET);
-    expect(payload!.exp).toBeLessThanOrEqual(parent!.exp);
-    expect(payload!.exp).toBeGreaterThanOrEqual(parent!.exp - 1);
-
-    const internalAuth = await deriveProxyInternalAuth(
-      env.JWT_SECRET,
-      'verify-prerender-build',
-      project.id,
+    expect(Date.parse(derived?.expires_at ?? '')).toBeLessThanOrEqual(
+      Date.parse(parent?.expires_at ?? ''),
     );
-    const verifyBuild = () =>
-      app.fetch(
-        new Request(`http://localhost/internal/verify-prerender-build/${project.id}`, {
-          method: 'POST',
-          headers: {
-            'content-type': 'application/json',
-            'x-void-proxy-internal': internalAuth,
-          },
-          body: JSON.stringify({ userId: user.id, buildId: build.id }),
-        }),
-        env,
-      );
-    expect((await verifyBuild()).status).toBe(200);
     expect((await proxyRequest(token, project.id)).status).toBe(200);
 
     await env.db
@@ -977,7 +965,7 @@ describe('POST /projects/:id/prerender-token', () => {
     expect((await proxyRequest(token, project.id)).status).toBe(200);
 
     await db.markBuildTerminalIfActive(env.db, build.id, 'cancelled');
-    expect((await verifyBuild()).status).toBe(403);
+    expect((await proxyRequest(token, project.id)).status).toBe(403);
     expect((await mint()).status).toBe(403);
   });
 
@@ -1010,9 +998,9 @@ describe('POST /projects/:id/prerender-token', () => {
 
     const expired = await issueCiPrerenderToken(user, project, 'expire-parent');
     await env.db
-      .update(projectDeployCredentials)
+      .update(projectCredentials)
       .set({ expires_at: new Date(0).toISOString() })
-      .where(eq(projectDeployCredentials.id, expired.id));
+      .where(eq(projectCredentials.id, expired.id));
     expect((await proxyRequest(expired.derivedToken, project.id)).status).toBe(403);
 
     const suspended = await issueCiPrerenderToken(user, project, 'suspend-owner');
@@ -1053,37 +1041,24 @@ describe('POST /projects/:id/prerender-token', () => {
     expect((await proxyRequest(credential.derivedToken, project.id)).status).toBe(403);
   });
 
-  it('retains validated credential provenance when the parent JWT expires before minting', async () => {
+  it('mints nothing from a parent credential that expires during the request', async () => {
     const startedAt = new Date('2026-09-18T00:00:00.000Z').getTime();
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(startedAt);
     try {
       const user = await createTestUser(env.db, 'prerender-expiry-boundary');
       const project = await createTestProject(env.db, user.id, 'prerender-expiry-boundary-app');
-      const credentialId = crypto.randomUUID();
-      const expiresAt = new Date(startedAt + 2000);
-      await env.db.insert(projectDeployCredentials).values({
-        id: credentialId,
-        project_id: project.id,
-        issued_by: user.id,
+      const { token: parentToken } = await createTestCiCredential(env.db, {
+        projectId: project.id,
+        userId: user.id,
         name: 'expiry-boundary',
-        expires_at: expiresAt.toISOString(),
+        expiresAt: new Date(startedAt + 2000),
       });
-      const parentToken = await signProjectCredentialToken(
-        {
-          credentialId,
-          projectId: project.id,
-          userId: user.id,
-          login: user.login,
-          expiresAt,
-        },
-        env.JWT_SECRET,
-      );
 
       const requireCapability = projectAccess.requireProjectCapability;
       vi.spyOn(projectAccess, 'requireProjectCapability').mockImplementation(async (...args) => {
-        // authMiddleware has already verified the real JWT and credential row;
-        // the route capability check crosses the JWT expiry boundary.
+        // authMiddleware has already accepted the live credential; the route
+        // capability check crosses its expiry.
         vi.setSystemTime(startedAt + 2000);
         return requireCapability(...args);
       });
@@ -1094,20 +1069,13 @@ describe('POST /projects/:id/prerender-token', () => {
         }),
         env,
       );
-      expect(response.status).toBe(200);
-      expect(await verifyDeployToken(parentToken, env.JWT_SECRET)).toBeNull();
-      const { token } = await response.json<{ token: string }>();
-      const payload = await verifyPrerenderToken(token, env.JWT_SECRET);
-      expect(payload).toMatchObject({
-        aud: 'prerender',
-        project: project.id,
-        sub: user.id,
-        credential: credentialId,
-      });
-      expect(payload?.sid).toBeUndefined();
-      // The parent record expired at the same boundary as its JWT, so the
-      // credential-bound derived token is immediately rejected authoritatively.
-      expect((await proxyRequest(token, project.id)).status).toBe(403);
+      expect(response.status).toBe(401);
+      expect(
+        await env.db
+          .select()
+          .from(projectCredentials)
+          .where(eq(projectCredentials.kind, 'prerender')),
+      ).toHaveLength(0);
     } finally {
       vi.useRealTimers();
     }
@@ -1136,7 +1104,7 @@ describe('POST /projects/:id/prerender-token', () => {
     expect(parentStillValid.status).toBe(200);
   });
 
-  it('preserves the owner-suspension error from the locked capability recheck', async () => {
+  it('refuses a prerender credential whose owner was suspended while it was issued', async () => {
     const owner = await createTestUser(env.db, 'prerender-suspended-owner');
     const collaborator = await createTestUser(env.db, 'prerender-suspended-collaborator');
     const project = await createTestProject(env.db, owner.id, 'prerender-suspended-app');
@@ -1151,15 +1119,11 @@ describe('POST /projects/:id/prerender-token', () => {
       userId: collaborator.id,
       status: 'building',
     });
-    const deployToken = await signDeployToken(
-      {
-        projectId: project.id,
-        userId: collaborator.id,
-        login: collaborator.login,
-        buildId: build.id,
-      },
-      env.JWT_SECRET,
-    );
+    const deployToken = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: collaborator.id,
+      buildId: build.id,
+    });
 
     const requireCapability = projectAccess.requireProjectCapability;
     let suspended = false;
@@ -1183,12 +1147,16 @@ describe('POST /projects/:id/prerender-token', () => {
       env,
     );
 
+    // A suspension racing issuance can't lock in access: the credential checks that its issuer can
+    // still deploy each time it is used, so it is refused from the first request.
     expect(suspended).toBe(true);
-    expect(response.status).toBe(403);
-    expect(await response.json()).toEqual({
-      error: 'project owner suspended',
-      message: expect.any(String),
+    expect(response.status).toBe(200);
+    const { token } = await response.json<{ token: string }>();
+    const authentication = await authenticateBearer(env.db, token, {
+      root: env.JWT_SECRET,
+      companyIdentity: undefined,
     });
+    expect('principal' in authentication).toBe(false);
   });
 
   it("does not mint a token for another user's project", async () => {
@@ -1427,7 +1395,8 @@ describe('PUT /projects/:id/database-url', () => {
 
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
-      error: 'Connection string must start with "postgres://", "postgresql://", or "mysql://".',
+      error: 'invalid_connection_string',
+      message: 'Connection string must start with "postgres://", "postgresql://", or "mysql://".',
     });
     expect(cf).not.toHaveBeenCalled();
   });
@@ -1505,7 +1474,8 @@ describe('PUT /projects/:id/database-url', () => {
 
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({
-      error: 'Failed to provision Hyperdrive',
+      error: 'hyperdrive_provision_failed',
+      message: 'Failed to provision Hyperdrive: Origin database is unreachable.',
       detail: 'origin database is unreachable',
     });
   });
@@ -1621,7 +1591,10 @@ describe('GET /projects/:id/database-url', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'Project is being deleted' });
+    expect(await res.json()).toEqual({
+      error: 'project_deleting',
+      message: 'This project is being deleted.',
+    });
     // Bailed before touching Cloudflare — no Hyperdrive create attempted.
     expect(cf).not.toHaveBeenCalled();
   });
@@ -1711,7 +1684,10 @@ describe('GET /projects/:id/database-url', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'Project is being deleted' });
+    expect(await res.json()).toEqual({
+      error: 'project_deleting',
+      message: 'This project is being deleted.',
+    });
     expect(cf).not.toHaveBeenCalled();
   });
 
@@ -2050,7 +2026,8 @@ describe('POST /projects', () => {
     );
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
-      error: 'slug must be lowercase alphanumeric with dashes',
+      error: 'invalid_project_slug',
+      message: 'Slug must be lowercase alphanumeric with dashes.',
     });
   });
 
@@ -2072,7 +2049,10 @@ describe('POST /projects', () => {
         env,
       );
       expect(res.status, slug).toBe(400);
-      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+      expect(await res.json()).toEqual({
+        error: 'invalid_project_slug',
+        message: 'This name is reserved.',
+      });
     }
   });
 
@@ -2104,7 +2084,10 @@ describe('POST /projects', () => {
     for (const slug of ['void', 'console', 'internal']) {
       const res = await create(slug);
       expect(res.status, slug).toBe(400);
-      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+      expect(await res.json()).toEqual({
+        error: 'invalid_project_slug',
+        message: 'This name is reserved.',
+      });
     }
     // Neither names a hostname directly under the application domain.
     for (const slug of ['edge-proxy', 'inbound-mail']) {
@@ -2129,7 +2112,10 @@ describe('POST /projects', () => {
         env,
       );
       expect(res.status, slug).toBe(400);
-      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+      expect(await res.json()).toEqual({
+        error: 'invalid_project_slug',
+        message: 'This name is reserved.',
+      });
     }
   });
 
@@ -2175,7 +2161,10 @@ describe('POST /projects', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'slug must be at most 56 characters' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_project_slug',
+      message: 'Slug must be at most 56 characters.',
+    });
     // Refused before allocation: nothing was inserted.
     expect(await env.db.select().from(projects).where(eq(projects.slug, slug))).toEqual([]);
   });
@@ -2196,7 +2185,8 @@ describe('POST /projects', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'the selected plan does not permit short slugs (5 characters or fewer)',
+      error: 'project_slug_too_short',
+      message: 'The selected plan does not permit short slugs (5 characters or fewer).',
     });
   });
 
@@ -2235,7 +2225,10 @@ describe('POST /projects', () => {
       env,
     );
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'slug already taken' });
+    expect(await res.json()).toEqual({
+      error: 'project_slug_taken',
+      message: 'This project slug is already taken. Choose another slug.',
+    });
   });
 
   // A slug is also a mailbox on the shared mail domain, so it may not take
@@ -2260,7 +2253,10 @@ describe('POST /projects', () => {
       env,
     );
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'slug already taken' });
+    expect(await res.json()).toEqual({
+      error: 'project_slug_taken',
+      message: 'This project slug is already taken. Choose another slug.',
+    });
     expect(await env.db.select().from(projects).where(eq(projects.slug, 'taken-alias'))).toEqual(
       [],
     );
@@ -2438,10 +2434,11 @@ describe('GET /projects/:id/deployments', () => {
       userId: owner.id,
       status: 'building',
     });
-    const deployToken = await signDeployToken(
-      { projectId: project.id, userId: owner.id, login: owner.login, buildId: build.id },
-      env.JWT_SECRET,
-    );
+    const deployToken = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: owner.id,
+      buildId: build.id,
+    });
     await createDeployment(env.db, project.id, JSON.stringify({ version: 3, bindings: {} }));
 
     const listAs = async (jwt: string) => {
@@ -2680,7 +2677,7 @@ describe('POST /projects/:id/rollback', () => {
       env,
     );
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: 'workflow schedule limit' });
+    expect(await res.json()).toMatchObject({ error: 'workflow_schedule_limit_exceeded' });
   });
 
   it('restores the target deployment type and Worker asset metadata', async () => {
@@ -2840,7 +2837,7 @@ describe('POST /projects/:id/rollback', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'deployment not retained (worker script evicted)' });
+    expect(await res.json()).toMatchObject({ error: 'deployment_not_retained' });
   });
 
   it('rejects rollback while a deployment is in progress', async () => {
@@ -2876,7 +2873,10 @@ describe('POST /projects/:id/rollback', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: `deploy in progress: ${pending.id}` });
+    expect(await res.json()).toMatchObject({
+      error: 'deployment_in_progress',
+      deployment: pending.id,
+    });
     expect((await db.getProject(env.db, project.id))?.active_deployment_id).toBe(current.id);
     expect(await env.ROUTING.get(project.slug)).toBeNull();
   });
@@ -2902,7 +2902,7 @@ describe('POST /projects/:id/rollback', () => {
       env,
     );
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'deployment not found' });
+    expect(await res.json()).toMatchObject({ error: 'deployment_not_found' });
   });
 
   it('returns migrationDiff when rolling back past migrations', async () => {
@@ -3481,7 +3481,11 @@ describe('POST /projects/:id/rollback', () => {
       await markDeploymentRetained(env.db, d2.id, true);
       await setActiveDeployment(env.db, project.id, d2.id);
 
-      const heldToken = await deriveProxyToken(env.JWT_SECRET, project.id, held);
+      // Generation 0 is the legacy raw-root HMAC, which nothing derives any more.
+      const heldToken =
+        held === 0
+          ? await hmacSignState(project.id, env.JWT_SECRET)
+          : await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, held);
       mockCfApi({
         listWorkerBindings: () =>
           cfSuccess([{ type: 'plain_text', name: '__VOID_PROXY_TOKEN', text: heldToken }]),
@@ -3672,7 +3676,7 @@ describe('GET /projects/:id/logs', () => {
     expect(res.status).toBe(502);
     const json = await res.json<{ error: string; status: number; detail: string }>();
     expect(json).toMatchObject({
-      error: 'log query failed',
+      error: 'log_query_failed',
       status: 400,
       detail: 'SQL compilation failed',
     });
@@ -3893,9 +3897,9 @@ describe('GET /projects/:id/logs', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const json = await res.json<{ error: string }>();
-    expect(json.error).toMatch(/invalid level parameter/);
-    expect(json.error).toMatch(/error, warn, info, log, debug/);
+    const json = await res.json<{ error: string; message: string }>();
+    expect(json.error).toBe('invalid_level');
+    expect(json.message).toMatch(/error, warn, info, log, debug/);
     expect(aeCalls).toBe(0);
   });
 
@@ -4906,7 +4910,7 @@ describe('shared Cloudflare read budget', () => {
     expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
     const body = await res.json<Record<string, unknown>>();
     expect(body).toEqual({
-      error: 'platform busy',
+      error: 'platform_busy',
       message: expect.stringContaining('The platform is busy right now. Try again in about '),
       retryAfterSeconds: expect.any(Number),
     });

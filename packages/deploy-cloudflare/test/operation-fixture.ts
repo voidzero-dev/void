@@ -293,6 +293,8 @@ function operationFixtureArgs(operation: CloudflareOperation): Array<string> {
       return ['d1', 'time-travel', 'info', operation.database, '--json', ...config, '--env='];
     case 'containers.list':
       return ['containers', 'list', '--json', ...config, '--env='];
+    case 'workers.list':
+      return ['workers', 'list', '--json', ...config, '--env='];
     case 'secret.list':
       return ['secret', 'list', '--format=json', ...target];
     case 'secret.put':
@@ -366,6 +368,9 @@ export function operationFixtureRequest(args: Array<string>): CloudflareOperatio
   }
   if (args[0] === 'queues' && args[1] === 'info') {
     return { type: 'queues.info', name: args[2], configPath: value('-c') };
+  }
+  if (args[0] === 'workers' && args[1] === 'list') {
+    return { type: 'workers.list', configPath: value('-c') };
   }
   if (args[0] === 'containers') {
     return { type: 'containers.list', configPath: value('-c') };

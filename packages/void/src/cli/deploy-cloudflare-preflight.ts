@@ -359,7 +359,6 @@ export async function preflightCloudflareWorker(input: {
       runWrangler,
       nonInteractive: deps.isCI,
       confirm: deps.confirmEmailSetup,
-      fetchImpl: fetch,
       dns: deps.emailDns,
     });
     if (email.abortDeploy) {

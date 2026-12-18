@@ -1,8 +1,9 @@
 import { execSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
 import { parseRootWranglerConfig, readWranglerTopLevelString } from '@void/deploy-cloudflare';
+import { CLOUDFLARE_API_BASE_URL, CloudflareApiError } from '@void/deploy-cloudflare/api';
+import { deadline, retry, sleep } from '@void/deploy-core/async';
 import { join } from 'pathslash';
 import { readConfig } from '../config.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -11,6 +12,7 @@ import { getToken, openBrowser } from './auth.ts';
 import { PlatformApiError, PlatformClient } from './client.ts';
 import type { EmailDomainResponse, EmailOperationResponse, EmailSharedInbound } from './client.ts';
 import { writeClipboard } from './clipboard.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import {
   createDeployWranglerRunner,
   deriveWorkerName,
@@ -350,27 +352,18 @@ type CfTokenVerification = 'active' | 'inactive' | 'unknown';
 
 /**
  * Local active check. 'unknown' means the check could not run (network or CF error); the
- * caller proceeds and the platform verifies authoritatively. The token is never logged.
+ * caller proceeds and the platform verifies authoritatively. The token is never logged. An
+ * invalid CLOUDFLARE_API_HEADERS throws, since every other Cloudflare request would fail too.
  */
 async function verifyCfApiToken(token: string): Promise<CfTokenVerification> {
-  let res: Response;
+  const api = cloudflareApiForToken(token, { apiBaseUrl: CLOUDFLARE_API_BASE_URL });
   try {
-    res = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
-      headers: { authorization: `Bearer ${token}` },
-    });
-  } catch {
-    return 'unknown';
-  }
-  if (res.status === 401 || res.status === 403) {
-    return 'inactive';
-  }
-  if (!res.ok) {
-    return 'unknown';
-  }
-  try {
-    const body = await res.json<{ result?: { status?: unknown } }>();
-    return body.result?.status === 'active' ? 'active' : 'inactive';
-  } catch {
+    const result = await api.request<{ status?: unknown }>('GET', '/user/tokens/verify');
+    return result?.status === 'active' ? 'active' : 'inactive';
+  } catch (error) {
+    if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
+      return 'inactive';
+    }
     return 'unknown';
   }
 }
@@ -437,8 +430,6 @@ export interface EmailDomainAddDeps {
   watchIntervalMs?: number;
   /** Default 10 minutes. */
   watchTimeoutMs?: number;
-  /** Sleep between reconcile polls after a lost answer (default: setTimeout). */
-  sleep?: (ms: number) => Promise<void>;
   /** Default: wrangler's interactivity gate, same as `void email setup`. */
   isInteractive?: boolean;
   exit?: (code: number) => never;
@@ -475,21 +466,15 @@ async function reconcileEmailOperation(
   projectId: string,
   attemptId: string,
   title: string,
-  sleep: (ms: number) => Promise<void> = delay,
 ): Promise<EmailOperationResponse | undefined> {
   if (error instanceof PlatformApiError && [400, 403, 404, 409].includes(error.status)) {
     throw error;
   }
-  for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt++) {
-    if (attempt > 0) {
-      await sleep(RECONCILE_INTERVAL_MS);
-    }
-    let operation: EmailOperationResponse;
-    try {
-      operation = await client.getEmailOperation(projectId, attemptId);
-    } catch {
-      continue;
-    }
+  const operation = await retry(() => client.getEmailOperation(projectId, attemptId), {
+    delays: Array.from({ length: RECONCILE_ATTEMPTS - 1 }, () => RECONCILE_INTERVAL_MS),
+    retryOn: () => true,
+  }).catch(() => undefined);
+  if (operation) {
     note(
       [
         `Operation:   ${operation.operationId}`,
@@ -500,9 +485,8 @@ async function reconcileEmailOperation(
       ].join('\n'),
       title,
     );
-    return operation;
   }
-  return undefined;
+  return operation;
 }
 
 export async function emailDomainAdd(
@@ -617,23 +601,24 @@ export async function emailDomainAdd(
         ].join('\n'),
       );
       const spinner = watchSpinner;
-      const deadline = Date.now() + (deps.watchTimeoutMs ?? 10 * 60 * 1000);
-      const interval = deps.watchIntervalMs ?? 1000;
-      const snapshotTrimmed = snapshot.trim();
-      const enterDuringWatch = createEnterRace(deps.waitForEnter);
       // Either race outcome must stop the poll branch, or an orphaned loop keeps reading the
       // clipboard (and could verify a later token) after the flow has moved on.
-      let watchSettled = false;
-      let watchTimer: ReturnType<typeof setTimeout> | undefined;
+      const watchSettled = new AbortController();
+      using watch = deadline(deps.watchTimeoutMs ?? 10 * 60 * 1000, {
+        parent: watchSettled.signal,
+      });
+      const interval = deps.watchIntervalMs ?? 1000;
+      // False once the watch times out or settles.
+      const tick = () =>
+        sleep(interval, watch).then(
+          () => true,
+          () => false,
+        );
+      const snapshotTrimmed = snapshot.trim();
+      const enterDuringWatch = createEnterRace(deps.waitForEnter);
       outcome = await Promise.race([
         (async (): Promise<WatchOutcome> => {
-          while (!watchSettled && Date.now() < deadline) {
-            await new Promise<void>((resolve) => {
-              watchTimer = setTimeout(resolve, interval);
-            });
-            if (watchSettled) {
-              break;
-            }
+          while (await tick()) {
             const value = readClip()?.trim();
             if (!value || value === snapshotTrimmed) {
               continue;
@@ -659,11 +644,8 @@ export async function emailDomainAdd(
         })(),
         enterDuringWatch.promise.then((): WatchOutcome => ({ type: 'enter' })),
       ]);
-      watchSettled = true;
+      watchSettled.abort();
       enterDuringWatch.stop();
-      // Unref the timer the losing poll branch is parked on — it wakes once,
-      // sees the flag and exits; it must not keep the process alive meanwhile.
-      watchTimer?.unref();
     }
 
     if (outcome.type === 'token') {
@@ -735,7 +717,6 @@ export async function emailDomainAdd(
       projectId,
       attemptId,
       'Email Setup',
-      deps.sleep,
     );
     if (!operation) {
       return fail(
@@ -873,7 +854,6 @@ export async function emailDomainRotateSecret(
   client: Pick<PlatformClient, 'rotateEmailDomainSecret' | 'getEmailOperation'>,
   projectId: string,
   rawDomain: string,
-  deps: { sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<void> {
   const domain = normalizeEmailDomainInput(rawDomain);
   const attemptId = crypto.randomUUID();
@@ -887,7 +867,6 @@ export async function emailDomainRotateSecret(
       projectId,
       attemptId,
       'Email Secret Rotation',
-      deps.sleep,
     );
     if (!operation) {
       // oxlint-disable-next-line preserve-caught-error -- The operator sees the tracked operation state without provider details.
@@ -1117,7 +1096,7 @@ async function runEmailCloudflareCommandInConfig(
     apiBaseUrl,
     runWrangler,
     getSessionBearer,
-    fetchImpl: deps.fetchImpl ?? fetch,
+    fetchImpl: deps.fetchImpl,
     dns: deps.dns ?? (await createNodeEmailDns()),
   };
 

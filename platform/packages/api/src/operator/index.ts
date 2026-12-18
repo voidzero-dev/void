@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { apiError } from '../api-error.ts';
 import { AuthenticationConfigurationError } from '../auth/configuration.ts';
+import type { PlatformBusyBody } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
 import { operatorAudit, operatorAuditRoutes } from './audit.ts';
 import { authenticationConfigRoutes } from './auth-config.ts';
@@ -18,34 +20,32 @@ import { zeroTrustOperatorRoutes } from './zero-trust-routes.ts';
 export const operatorApi = new Hono<ApiEnv>();
 operatorApi.onError((error, context) => {
   if (error instanceof AuthenticationConfigurationError) {
-    return context.json(
-      { error: error.code, message: error.message },
-      error.status as ContentfulStatusCode,
-    );
+    return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
   }
   if (error instanceof OperatorError) {
     // A busy platform also says when to retry, like the other capped reads.
     const retryAfter =
-      error.code === 'platform busy' ? error.details?.retryAfterSeconds : undefined;
-    return context.json(
-      {
-        error: error.code,
-        message: error.message,
-        ...(error.details ? { details: error.details } : {}),
-      },
+      error.code === ('platform_busy' satisfies PlatformBusyBody['error'])
+        ? error.details?.retryAfterSeconds
+        : undefined;
+    if (typeof retryAfter === 'number') {
+      context.header('Retry-After', String(retryAfter));
+      context.header('Cache-Control', 'no-store');
+    }
+    return apiError(
+      context,
       error.status,
-      typeof retryAfter === 'number'
-        ? { 'Retry-After': String(retryAfter), 'Cache-Control': 'no-store' }
-        : undefined,
+      error.code,
+      error.message,
+      error.details ? { details: error.details } : undefined,
     );
   }
   console.error('[operator] request failed', error);
-  return context.json(
-    {
-      error: 'internal_error',
-      message: 'The operator request failed. Inspect platform events before retrying a mutation.',
-    },
+  return apiError(
+    context,
     500,
+    'internal_error',
+    'The operator request failed. Inspect platform events before retrying a mutation.',
   );
 });
 operatorApi.use('*', async (context, next) => {
@@ -58,10 +58,7 @@ operatorApi.use(
   bodyLimit({
     maxSize: 32 * 1024,
     onError: (context) =>
-      context.json(
-        { error: 'body_too_large', message: 'Operator request bodies must not exceed 32 KiB.' },
-        413,
-      ),
+      apiError(context, 413, 'body_too_large', 'Operator request bodies must not exceed 32 KiB.'),
   }),
 );
 operatorApi.route('/', operatorSessionRoutes);
@@ -78,5 +75,5 @@ operatorApi.route('/', customDomainOperatorRoutes);
 operatorApi.route('/', zeroTrustOperatorRoutes);
 operatorApi.route('/', securityOperatorRoutes);
 operatorApi.notFound((context) =>
-  context.json({ error: 'not_found', message: 'Unknown operator API endpoint.' }, 404),
+  apiError(context, 404, 'not_found', 'Unknown operator API endpoint.'),
 );

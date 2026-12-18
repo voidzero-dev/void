@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   CloudflareApiError,
@@ -82,6 +83,8 @@ describe('createCloudflareApi', () => {
     expect(cloudflare.calls[0]?.headers.get('Authorization')).toBe('Bearer token-1');
     expect(cloudflare.calls[0]?.headers.get('Content-Type')).toBe('application/json');
     expect(cloudflare.calls[0]?.headers.get('User-Agent')).toBe('cf-cli/1.1.0');
+    // cf's mode without a terminal, which the platform Worker always is.
+    expect(cloudflare.calls[0]?.headers.get('X-CF-CLI-Mode')).toBe('non-interactive');
   });
 
   it('reports an HTML error page with its status and request instead of a SyntaxError', async () => {
@@ -293,8 +296,7 @@ describe('streamed bodies', () => {
     await new Promise<void>((resolve) => {
       server.listen(0, '127.0.0.1', resolve);
     });
-    const address = server.address();
-    const port = typeof address === 'object' && address ? address.port : 0;
+    const { port } = server.address() as AddressInfo;
     return { received, baseUrl: `http://127.0.0.1:${port}`, close: () => server.close() };
   }
 
@@ -343,8 +345,7 @@ describe('redirects', () => {
     await new Promise<void>((resolve) => {
       other.listen(0, '127.0.0.1', resolve);
     });
-    const otherAddress = other.address();
-    const otherPort = typeof otherAddress === 'object' && otherAddress ? otherAddress.port : 0;
+    const otherPort = (other.address() as AddressInfo).port;
     const redirecting = createServer((_request, response) => {
       response.writeHead(302, { Location: `http://localhost:${otherPort}/steal` });
       response.end();
@@ -352,8 +353,7 @@ describe('redirects', () => {
     await new Promise<void>((resolve) => {
       redirecting.listen(0, '127.0.0.1', resolve);
     });
-    const address = redirecting.address();
-    const port = typeof address === 'object' && address ? address.port : 0;
+    const { port } = redirecting.address() as AddressInfo;
     try {
       const api = createCloudflareApi({
         auth: cloudflareApiKeyAuth({ email: 'user@example.com', key: 'global-key' }),

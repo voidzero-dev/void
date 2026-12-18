@@ -295,7 +295,6 @@ export async function buildCloudflareWorker(input: {
       configPath: lifecycleConfigPath,
       workerName,
       accountId,
-      apiBaseUrl,
       allowPendingAtomicMigration: atomic,
     });
   } catch (error) {
@@ -532,16 +531,26 @@ export async function buildCloudflareWorker(input: {
       bindingIdentitySnapshot.set(sessionKey, id);
     }
   }
-  const prepareBuildOutput = async () =>
-    native?.output ??
-    (frameworkPreset?.cloudflareArtifact === 'worker-output'
-      ? await prepareCfFrameworkBuildOutput({
-          projectRoot: root,
-          configPath: generatedConfigPath,
-          accountId,
-          astroImages,
-        })
-      : await prepareCfBuildOutput(dirname(generatedConfigPath), accountId, undefined, root));
+  const prepareBuildOutput = async () => {
+    const output =
+      native?.output ??
+      (frameworkPreset?.cloudflareArtifact === 'worker-output'
+        ? await prepareCfFrameworkBuildOutput({
+            projectRoot: root,
+            configPath: generatedConfigPath,
+            accountId,
+            astroImages,
+          })
+        : await prepareCfBuildOutput(dirname(generatedConfigPath), accountId, undefined, root));
+    if (
+      output &&
+      frameworkPreset !== undefined &&
+      (voidConfig.inference?.appType ?? 'framework') === 'framework'
+    ) {
+      output.forwardAssetRedirects = true;
+    }
+    return output;
+  };
   await native?.output.verifySettings?.();
   if (native) {
     await reportBuildSize(native.output.directory);

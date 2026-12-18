@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { CloudflareTriggerConfig } from '@void/deploy-cloudflare';
+import { mapPool } from '@void/deploy-core/async';
 import {
   createPlatformResourceOwnershipMarker,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
@@ -130,43 +131,35 @@ export async function reconcilePlatformInstallationResources(
       .then(() => writeRemoteInstallationCheckpoint(dependencies.client, plan, manifest));
     return checkpoints;
   };
-  let next = 0;
-  let failure: { error: unknown } | undefined;
-  const createInTurn = async (): Promise<void> => {
-    while (!failure && next < creates.length) {
-      const action = creates[next++];
-      try {
-        const created = await createResource(
-          dependencies.client,
-          plan,
-          action,
-          secrets.databaseUrl,
-          zoneId,
-        );
-        manifest = recordResource(
-          manifest,
-          action,
-          created.id,
-          'created',
-          now(),
-          secrets.databaseUrl,
-          action.kind === 'hyperdrive' ? externalHyperdriveOriginHash : created.fingerprint,
-        );
-        onManifestChange(manifest);
-        writeInstallationManifest(manifest);
-        // The marker lets a resume prove a bucket is this installation's
-        // before its checkpoint records it.
-        await writeR2OwnershipMarkerIfNeeded(dependencies.client, plan, manifest, action);
-        await checkpoint();
-      } catch (error) {
-        failure ??= { error };
-      }
-    }
-  };
-  await Promise.all([createInTurn(), createInTurn()]);
-  if (failure) {
-    throw failure.error;
-  }
+  // Two creates at a time; the first failure stops new ones and waits for the other.
+  await mapPool(
+    creates,
+    async (action) => {
+      const created = await createResource(
+        dependencies.client,
+        plan,
+        action,
+        secrets.databaseUrl,
+        zoneId,
+      );
+      manifest = recordResource(
+        manifest,
+        action,
+        created.id,
+        'created',
+        now(),
+        secrets.databaseUrl,
+        action.kind === 'hyperdrive' ? externalHyperdriveOriginHash : created.fingerprint,
+      );
+      onManifestChange(manifest);
+      writeInstallationManifest(manifest);
+      // The marker lets a resume prove a bucket is this installation's
+      // before its checkpoint records it.
+      await writeR2OwnershipMarkerIfNeeded(dependencies.client, plan, manifest, action);
+      await checkpoint();
+    },
+    { concurrency: 2 },
+  );
   return manifest;
 }
 

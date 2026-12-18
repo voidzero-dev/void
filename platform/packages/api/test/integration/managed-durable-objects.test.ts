@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate } from 'node:timers/promises';
+import { within } from '@void/deploy-core/async';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { eq } from 'drizzle-orm';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -17,7 +18,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { AssetDigestError, computeAssetHash } from '../../src/assets.ts';
-import { R2_CONCURRENCY, countR2Calls } from '../../src/concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS, countR2Calls } from '../../src/concurrency.ts';
 import { createDeployment, getDeployment, getProjectResources } from '../../src/db.ts';
 import {
   CUTOVER_RECOVERY_STALE_MS,
@@ -35,6 +36,7 @@ import {
 } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
+import { InvocationBudget } from '../../src/invocation-budget.ts';
 import { createIsrStore } from '../../src/isr-store.ts';
 import { materializeDurableSnapshots } from '../../src/operator/durable-snapshot-operations.ts';
 import { decryptPlatformCredential, encryptPlatformCredential } from '../../src/project-secrets.ts';
@@ -47,7 +49,7 @@ import {
   reconcileManagedDurableObjects,
   storeDurableObjectSnapshot,
 } from '../../src/provisioning/durable-objects.ts';
-import { SNAPSHOT_PUT_ATTEMPTS, untilAborted } from '../../src/provisioning/durable-snapshot.ts';
+import { SNAPSHOT_PUT_ATTEMPTS } from '../../src/provisioning/durable-snapshot.ts';
 import { sandboxControllerWorkerName } from '../../src/provisioning/sandbox-controller.ts';
 // oxlint-disable-next-line import/no-namespace -- The test stands in for the Workflows API.
 import * as workflows from '../../src/provisioning/workflows.ts';
@@ -84,8 +86,14 @@ import {
   WORKER_UPLOAD_IDLE_MS,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
 } from '../../src/worker-upload.ts';
-// oxlint-disable-next-line import/no-namespace -- The test replaces the upload deadline.
+// oxlint-disable-next-line import/no-namespace -- The test replaces the upload budget.
 import * as workerUpload from '../../src/worker-upload.ts';
+
+/** Settles with `promise`, or rejects once `signal` aborts, as a Workers fetch does. */
+function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  promise.catch(() => {});
+  return signal ? within(signal, () => promise) : promise;
+}
 import {
   cfSuccess,
   clearTables,
@@ -849,7 +857,7 @@ describe('managed native Durable Objects', () => {
     // Each release's module source in the store. A project keeps five
     // bundles, so the releases span two projects.
     const sources = new Map<string, string>();
-    for (let index = 0; index < R2_CONCURRENCY + 2; index++) {
+    for (let index = 0; index < R2_CALLS_AWAITING_HEADERS + 2; index++) {
       if (index === 4) {
         project = await createTestProject(env.db, user.id);
       }
@@ -866,7 +874,7 @@ describe('managed native Durable Objects', () => {
     )
       .map((row) => row.id)
       .sort();
-    expect(stored).toHaveLength(R2_CONCURRENCY + 2);
+    expect(stored).toHaveLength(R2_CALLS_AWAITING_HEADERS + 2);
     await env.STATIC_ASSETS_R2.delete(sources.get(stored[0])!);
     const bindings = env as unknown as ApiEnv['Bindings'];
 
@@ -1586,8 +1594,8 @@ describe('managed native Durable Objects', () => {
         return get(key, options);
       });
       // The upload budget leaves one attempt and 40 seconds.
-      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
-        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS + 40_000,
+      vi.spyOn(workerUpload, 'workerUploadBudget').mockImplementation(
+        () => new InvocationBudget(WORKER_UPLOAD_MIN_ATTEMPT_MS + 40_000),
       );
       const providerFetch = globalThis.fetch;
       vi.stubGlobal('fetch', (input: RequestInfo | URL, init?: RequestInit) =>
@@ -1616,8 +1624,8 @@ describe('managed native Durable Objects', () => {
     it('keeps waiting for the answer to an upload that read the whole previous release pack', async () => {
       await deployFromStore('one', chunks(6));
       // The upload budget leaves one attempt and 40 seconds.
-      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
-        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS + 40_000,
+      vi.spyOn(workerUpload, 'workerUploadBudget').mockImplementation(
+        () => new InvocationBudget(WORKER_UPLOAD_MIN_ATTEMPT_MS + 40_000),
       );
       const providerFetch = globalThis.fetch;
       let appPuts = 0;
@@ -1690,8 +1698,8 @@ describe('managed native Durable Objects', () => {
       const first = await deployFromStore('one', chunks(6));
       const reads = countKeyReads();
       // The upload budget leaves exactly one attempt's time.
-      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
-        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS,
+      vi.spyOn(workerUpload, 'workerUploadBudget').mockImplementation(
+        () => new InvocationBudget(WORKER_UPLOAD_MIN_ATTEMPT_MS),
       );
       const second = await deployFromStore('one', changedChunks);
       expect(second.id).toBeDefined();
@@ -1715,8 +1723,8 @@ describe('managed native Durable Objects', () => {
         return get(key, options);
       });
       // Half a second more than one attempt needs, far less than WORKER_UPLOAD_IDLE_MS.
-      vi.spyOn(workerUpload, 'workerUploadDeadline').mockImplementation(
-        () => Date.now() + WORKER_UPLOAD_MIN_ATTEMPT_MS + 500,
+      vi.spyOn(workerUpload, 'workerUploadBudget').mockImplementation(
+        () => new InvocationBudget(WORKER_UPLOAD_MIN_ATTEMPT_MS + 500),
       );
       const second = await deployFromStore('one', changedChunks);
       expect(second.id).toBeDefined();
@@ -2013,7 +2021,7 @@ describe('managed native Durable Objects', () => {
     await sweepBundles();
     const r2 = env.STATIC_ASSETS_R2;
     const keys: Array<string> = [];
-    for (let index = 0; index < 2 * R2_CONCURRENCY; index++) {
+    for (let index = 0; index < 2 * R2_CALLS_AWAITING_HEADERS; index++) {
       const deployment = await createDeployment(env.db, project.id, '{}');
       await env.db
         .update(deployments)
@@ -2045,7 +2053,7 @@ describe('managed native Durable Objects', () => {
       }) as never);
     }
     await sweepBundles(afterGrace());
-    expect(peak).toBe(R2_CONCURRENCY);
+    expect(peak).toBe(R2_CALLS_AWAITING_HEADERS);
     vi.restoreAllMocks();
     for (const key of keys) {
       expect(await r2.head(key)).toBeNull();
@@ -2985,19 +2993,19 @@ describe('managed native Durable Objects', () => {
     const worker = await durableObjectWorkerName(project.id, binding.className);
     expect(currentRelease(worker)).toBe(second.id);
     const manifest = await stored(first.id!);
-    const replay = (deadline: number) =>
+    const replay = (budgetMs: number) =>
       reconcileManagedDurableObjects(
         env as unknown as ApiEnv['Bindings'],
         env.db,
         project.id,
         first.id!,
         manifest,
-        { deadline },
+        { budget: new InvocationBudget(budgetMs) },
       );
 
     // Too little of the run is left: nothing is sent.
     const sent = writes.length;
-    await expect(replay(Date.now() + 30_000)).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
+    await expect(replay(30_000)).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     expect(writes).toHaveLength(sent);
     expect(currentRelease(worker)).toBe(second.id);
 
@@ -3008,7 +3016,7 @@ describe('managed native Durable Objects', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     try {
       let outcome: unknown = 'pending';
-      const settled = replay(Date.now() + 200_000).then(
+      const settled = replay(200_000).then(
         () => (outcome = 'published'),
         (error: unknown) => (outcome = error),
       );
@@ -3033,7 +3041,7 @@ describe('managed native Durable Objects', () => {
     const workers = await Promise.all(
       twoBatches.map((value) => durableObjectWorkerName(project.id, value.className)),
     );
-    const deadline = Date.now() + 300_000;
+    const budget = new InvocationBudget(300_000);
     // The first batch takes 100 seconds to move. Moving the next may then use
     // only half of what is left once 100 seconds to move the first back are
     // kept: 50 seconds, less than one attempt.
@@ -3051,7 +3059,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         await stored(first.id!),
-        { deadline },
+        { budget },
       ),
     ).rejects.toThrow(DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
     const releases = workers.map(currentRelease);
@@ -3870,7 +3878,7 @@ describe('managed native Durable Objects', () => {
     const response = await rollback(target.id!);
 
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: 'workflow schedule limit' });
+    expect(await response.json()).toMatchObject({ error: 'workflow_schedule_limit_exceeded' });
     expect(writes.filter((write) => write.name === worker)).toHaveLength(priorWrites);
     expect(currentRelease(worker)).toBe(active.id);
   });
@@ -3998,7 +4006,7 @@ describe('managed native Durable Objects', () => {
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     const keys: Array<string> = [];
     // More assets than the pool runs at once, so it refills several times.
-    for (let index = 0; index < 4 * R2_CONCURRENCY; index++) {
+    for (let index = 0; index < 4 * R2_CALLS_AWAITING_HEADERS; index++) {
       const hash = assetHash(new Uint8Array([index]), `/asset-${index}.js`);
       keys.push(`assets/${project.id}/${hash}`);
       await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
@@ -4040,7 +4048,7 @@ describe('managed native Durable Objects', () => {
     expect(currentRelease(worker)).toBe(first.id);
     // The deploy cache buster is read too.
     expect([...read]).toEqual(expect.arrayContaining(keys));
-    expect(peak).toBe(R2_CONCURRENCY);
+    expect(peak).toBe(R2_CALLS_AWAITING_HEADERS);
   });
 
   it.each([false, true])(
@@ -4127,7 +4135,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         manifest,
-        { deadline: Date.now() + WORKER_UPLOAD_BUDGET_MS },
+        { budget: new InvocationBudget(WORKER_UPLOAD_BUDGET_MS) },
       ).then(
         () => (outcome = 'published'),
         (error: unknown) => (outcome = error),
@@ -4180,7 +4188,7 @@ describe('managed native Durable Objects', () => {
         project.id,
         first.id!,
         release,
-        { deadline: Date.now() + WORKER_UPLOAD_BUDGET_MS },
+        { budget: new InvocationBudget(WORKER_UPLOAD_BUDGET_MS) },
       );
       const rejected = expect(restore).rejects.toThrow('time limit while reading');
       await vi.waitFor(() => expect(pulling).toHaveBeenCalled());
@@ -4195,7 +4203,7 @@ describe('managed native Durable Objects', () => {
   it('stops a restored host’s other asset reads when one fails', async () => {
     const assetManifest: Record<string, { blake3: string; md5: string; size: number }> = {};
     // Fill the pool, so every other read is in flight when one fails.
-    for (let index = 0; index < R2_CONCURRENCY; index++) {
+    for (let index = 0; index < R2_CALLS_AWAITING_HEADERS; index++) {
       const hash = assetHash(new Uint8Array([index]), `/asset-${index}.js`);
       await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${hash}`, new Uint8Array([index]));
       assetManifest[`/asset-${index}.js`] = { blake3: hash, md5: 'b'.repeat(32), size: 1 };
@@ -4226,7 +4234,7 @@ describe('managed native Durable Objects', () => {
       () => (outcome = 'published'),
       (error: unknown) => (outcome = error),
     );
-    await vi.waitFor(() => expect(reads.held.size).toBe(R2_CONCURRENCY));
+    await vi.waitFor(() => expect(reads.held.size).toBe(R2_CALLS_AWAITING_HEADERS));
     const [failing] = reads.held.values();
     failing.reject(new Error('R2 read failed'));
     await vi.waitFor(() => expect(outcome).toMatchObject({ message: 'R2 read failed' }));
@@ -4234,7 +4242,7 @@ describe('managed native Durable Objects', () => {
     await reads.settleLate();
     expect(reads.late).toEqual({ fallbacks: 0, bodies: 0 });
     // The asset the pool had not reached is never read.
-    expect(reads.held.size).toBe(R2_CONCURRENCY);
+    expect(reads.held.size).toBe(R2_CALLS_AWAITING_HEADERS);
     expect(currentRelease(worker)).not.toBe(first.id);
   });
 
@@ -4894,20 +4902,23 @@ describe('managed native Durable Objects', () => {
       const now = Date.now.bind(Date);
       let elapsed = 0;
       vi.spyOn(Date, 'now').mockImplementation(() => now() + elapsed);
-      // Once the next release lands on its hosts, which move in one batch,
+      // Once the next release lands on both hosts, which move in one batch,
       // another deployment takes over the cutover with 90 seconds of the
-      // invocation left.
+      // invocation left. Waiting for both keeps the second host's upload from
+      // depending on whether it started before the first one answered.
       let superseded: string | undefined;
+      const landed = new Set<string>();
       const stubbed = globalThis.fetch;
       vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
         const response = await stubbed(input, init);
-        const release = workers
-          .filter((worker) => urlOf(input).endsWith(`/scripts/${worker}`))
-          .map(currentRelease)[0];
-        if (init?.method === 'PUT' && !superseded && release === queued.id) {
-          superseded = release;
+        const worker = workers.find((name) => urlOf(input).endsWith(`/scripts/${name}`));
+        if (init?.method === 'PUT' && worker && currentRelease(worker) === queued.id) {
+          landed.add(worker);
+        }
+        if (!superseded && landed.size === workers.length) {
+          superseded = queued.id;
           await env.ROUTING.put(
-            cutoverIntentKey(release),
+            cutoverIntentKey(queued.id),
             JSON.stringify({ projectId: project.id, ownerId: 'another-deploy', buildId: null }),
           );
           elapsed = startedAt + DEPLOYMENT_INVOCATION_MS - 90_000 - now();

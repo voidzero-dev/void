@@ -9,7 +9,7 @@ import type { Context } from 'hono';
  * release shipping the direct-to-R2 path; everything earlier sent the
  * removed multipart body.
  */
-export const MIN_CLI_VERSION = '0.7.0';
+export const MIN_CLI_VERSION = '0.7.10';
 
 // SemVer 2.0 with optional prerelease (`-...`) and/or build metadata (`+...`).
 // Both suffixes must be `[\w.-]+` (word chars, dots, hyphens). The build

@@ -21,9 +21,21 @@ import type { OAuthScope } from './oauth-types.ts';
 import { hashLoginProof, randomLoginProof } from './proofs.ts';
 import { validateHumanSession, validHumanSessionSnapshot } from './sessions.ts';
 
+/** The OAuth 2.0 error codes (RFC 6749, RFC 7591) this platform answers with. */
+export type OAuthErrorCode =
+  | 'access_denied'
+  | 'invalid_client'
+  | 'invalid_client_metadata'
+  | 'invalid_grant'
+  | 'invalid_request'
+  | 'invalid_scope'
+  | 'invalid_token'
+  | 'server_error'
+  | 'temporarily_unavailable';
+
 export class OAuthError extends Error {
   constructor(
-    public code: string,
+    public code: OAuthErrorCode,
     message: string,
     public status: 400 | 401 | 403 | 404 | 409 | 503 = 400,
   ) {

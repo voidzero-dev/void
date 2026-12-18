@@ -45,7 +45,11 @@ describe('cloudflareRegistryCredentials', () => {
 
 type RegistryCall = { method: string; url: string; auth: string | null; body: string };
 
-function fakeRegistry(stored: Set<string>, overrides: Partial<Record<string, number>> = {}) {
+function fakeRegistry(
+  stored: Set<string>,
+  overrides: Partial<Record<string, number>> = {},
+  location = '/v2/acct/app/blobs/uploads/session-1?state=x',
+) {
   const calls: Array<RegistryCall> = [];
   const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? 'GET';
@@ -61,7 +65,7 @@ function fakeRegistry(stored: Set<string>, overrides: Partial<Record<string, num
     if (method === 'POST') {
       return new Response(null, {
         status: overrides.start ?? 202,
-        headers: { Location: '/v2/acct/app/blobs/uploads/session-1?state=x' },
+        headers: { Location: location },
       });
     }
     if (path.includes('/manifests/')) {
@@ -114,6 +118,30 @@ describe('pushOciImage', () => {
     expect(calls[3].body).toBe('layer-bytes');
     expect(calls[4].body).toBe('{"schemaVersion":2}');
   });
+
+  it.each([
+    ['another host', 'https://storage.example.com/upload/session-1?signature=s'],
+    ['plain HTTP on the registry host', 'http://registry.cloudflare.com/upload/session-1'],
+  ])(
+    'sends the registry credentials only to the registry, not to an upload on %s',
+    async (_, location) => {
+      const { calls, target } = fakeRegistry(new Set(), {}, location);
+      await pushOciImage({
+        target,
+        manifest,
+        reference: 'latest',
+        blobs: [{ digest: 'sha256:layer', size: 1, open: async () => new Uint8Array(1) }],
+      });
+      expect(
+        calls.map(({ method, url, auth }) => `${method} ${new URL(url).origin} ${auth}`),
+      ).toEqual([
+        'HEAD https://registry.cloudflare.com Basic creds',
+        'POST https://registry.cloudflare.com Basic creds',
+        `PUT ${new URL(location).origin} null`,
+        'PUT https://registry.cloudflare.com Basic creds',
+      ]);
+    },
+  );
 
   it('reports a refused upload, layer or manifest with its status', async () => {
     const refusedLayer = fakeRegistry(new Set(), { blob: 400 });

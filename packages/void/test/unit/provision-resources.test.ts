@@ -58,10 +58,9 @@ describe('D1 read-replication API', () => {
         `https://api.example.test/client/v4/accounts/account-one/d1/database/${uuid('db1')}`,
       );
       expect(requests[0].init.method).toBe('PUT');
-      expect(requests[0].init.headers).toEqual({
-        Authorization: 'Bearer token-one',
-        'Content-Type': 'application/json',
-      });
+      const headers = new Headers(requests[0].init.headers);
+      expect(headers.get('Authorization')).toBe('Bearer token-one');
+      expect(headers.get('Content-Type')).toBe('application/json');
       expect(requests[0].init.body).toBe(
         JSON.stringify({
           read_replication: { mode: readReplication ? 'auto' : 'disabled' },
@@ -1899,9 +1898,9 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
     expect(urls[0]).toContain('/accounts/config-acct/hyperdrive/configs');
   });
 
-  it('the lister URL uses the pinned base with wrangler-EXACT concatenation (no trailing-slash trim)', async () => {
-    // Wrangler appends the resource path to the base verbatim, so a trailing slash gives
-    // `//accounts/`. The lister must request the same URL as the create.
+  it('the lister URL uses the pinned base as the create does, without its trailing slash', async () => {
+    // The lister and the create both go through the Cloudflare client, which drops a trailing
+    // slash from the base, so both request `/api/accounts/`.
     const pinnedBase = 'https://proxy.example/api/';
     vi.stubEnv('CLOUDFLARE_API_BASE_URL', pinnedBase);
     await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
@@ -1917,9 +1916,30 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
       { runWrangler: run, apiToken: 'tok', log: silentLog },
     );
     expect(urls[0]).toBe(
-      `${pinnedBase}/accounts/config-acct/hyperdrive/configs?page=1&per_page=100`,
+      'https://proxy.example/api/accounts/config-acct/hyperdrive/configs?page=1&per_page=100',
     );
-    expect(urls[0]).toContain('/api//accounts/');
+  });
+
+  it('the lister sends CLOUDFLARE_API_HEADERS with its token', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    const sent: Array<Headers> = [];
+    vi.stubGlobal('fetch', async (_url: string | URL, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers));
+      return Response.json({ success: true, result: [], result_info: { total_count: 0 } });
+    });
+    const { run } = makeRunner([]);
+    await provisionCloudflareResources(
+      tmpDir,
+      wranglerPath,
+      {
+        ...emptyDesired,
+        hyperdrive: { binding: 'HYPERDRIVE', name: 'myapp-hd', connectionString: '' },
+      },
+      { runWrangler: run, apiToken: 'tok', log: silentLog },
+    );
+    expect(sent[0].get('X-Gateway')).toBe('gateway');
+    expect(sent[0].get('Authorization')).toBe('Bearer tok');
   });
 
   it('the injected lister receives the pinned apiBaseUrl + a deadline AbortSignal in its transport context', async () => {

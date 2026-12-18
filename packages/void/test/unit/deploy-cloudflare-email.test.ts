@@ -64,8 +64,7 @@ function cpojerAccount() {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.slice(url.indexOf('/zones'));
     const method = init?.method ?? 'GET';
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    fetchCalls.push({ method, path, auth: headers.Authorization ?? '' });
+    fetchCalls.push({ method, path, auth: new Headers(init?.headers).get('authorization') ?? '' });
     const prefix = '/zones?name=';
     if (method === 'GET' && path.startsWith(prefix)) {
       const name = decodeURIComponent(path.slice(prefix.length));

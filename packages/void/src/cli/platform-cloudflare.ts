@@ -12,6 +12,7 @@ import type {
   CloudflareApiRequestInit,
   CloudflarePaginationInit,
 } from '@void/deploy-cloudflare/api';
+import { withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
 import { formatUrl } from './output.ts';
 import {
   describePlatformCredential,
@@ -458,7 +459,7 @@ export class PlatformCloudflareClient {
       baseUrl: this.apiBaseUrl,
       deadlineMs: PLATFORM_CLOUDFLARE_DEADLINE_MS,
       headers: { accept: 'application/json' },
-      ...(options?.fetcher ? { fetch: options.fetcher } : {}),
+      fetch: withCloudflareCliHeaders(options?.fetcher),
     });
     if (options?.aiGatewayToken) {
       const aiGatewayCredential = options.aiGatewayCredential ?? { role: 'runtime' };

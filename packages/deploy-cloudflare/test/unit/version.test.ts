@@ -3006,7 +3006,6 @@ describe('Cloudflare version activation', () => {
         message: desired,
         runWrangler: async (operation) => {
           if (operation.type === 'worker.deploy') {
-            expect(operation.deferWorkflowSchedules).toEqual(attempt < 3 ? ['pinned'] : undefined);
             activeMessage = operation.message ?? '';
           }
           if (operation.type === 'triggers.clear-workflow-schedules') {
@@ -6566,7 +6565,6 @@ describe('Cloudflare version activation', () => {
           configPath,
           workerName: 'first-with-existing-secret',
           accountId: 'account',
-          apiBaseUrl: 'https://api.cloudflare.test/client/v4',
           readMigrationTag,
         });
         expect(readMigrationTag).toHaveBeenCalledTimes(2);

@@ -71,6 +71,7 @@ import {
   validateReplannedWorkerActions,
   withoutPlatformWorkerTrafficAttachments,
 } from './platform-installer-resources.ts';
+import type { PlatformWorkerSecretPolicy } from './platform-installer-secrets.ts';
 import { PlatformWorkerRecoveryIncompleteError } from './platform-installer-types.ts';
 import type {
   InstallerClient,
@@ -694,10 +695,77 @@ export async function uploadPlatformWorkerLiveVersion(
   }
 }
 
+/** What an upload of an existing Worker sends and inherits under its secret policy. */
+type PlatformWorkerSecretUpload = Readonly<{
+  secrets: Record<string, string> | null;
+  /** Set when the active version holds a retired secret: inherit exactly these from it. */
+  inherited: ReadonlyArray<string> | null;
+}>;
+
+/** Whether a version already holds what the policy manages, so a new one needs no extra secrets. */
+function platformWorkerSecretsCurrent(
+  policy: PlatformWorkerSecretPolicy,
+  secretNames: ReadonlyArray<string>,
+): boolean {
+  return (
+    !policy.rederive &&
+    Object.keys(policy.derived).every((name) => secretNames.includes(name)) &&
+    !policy.retired.some((name) => secretNames.includes(name))
+  );
+}
+
+/**
+ * Resolve a secret policy against the active version's secret names. A derived value is sent only
+ * when the active version lacks it, so an unchanged Worker uploads no secrets, keeps its content
+ * hash and needs no root. A retired secret switches the upload to inheriting the rest by name.
+ */
+async function resolvePlatformWorkerSecretUpload(
+  policy: PlatformWorkerSecretPolicy,
+  secrets: Record<string, string> | null,
+  secretNames: ReadonlyArray<string>,
+): Promise<PlatformWorkerSecretUpload> {
+  const derived: Record<string, string> = {};
+  for (const [name, derive] of Object.entries(policy.derived)) {
+    if (policy.rederive || !secretNames.includes(name)) {
+      derived[name] = await derive();
+    }
+  }
+  return {
+    secrets: Object.keys(derived).length > 0 ? { ...secrets, ...derived } : secrets,
+    inherited: policy.retired.some((name) => secretNames.includes(name))
+      ? secretNames.filter((name) => !policy.retired.includes(name))
+      : null,
+  };
+}
+
+/** A platform Worker upload config that inherits only the secrets it names. */
+type PlatformWorkerSecretInheritance = Record<string, unknown> &
+  Readonly<{
+    secrets: Readonly<{ required: Array<string> }>;
+    unsafe: Readonly<{ metadata: Readonly<{ keep_bindings: Array<string> }> }>;
+  }>;
+
+/**
+ * Inherit exactly `names` from the active version. cf otherwise keeps every secret by type, which
+ * would carry a retired secret into the new version. cf uploads with `bindings_inherit=strict`,
+ * so each listed name must exist on the active version: the names come from it.
+ */
+export function inheritOnlyPlatformWorkerSecrets(
+  config: Record<string, unknown>,
+  names: ReadonlyArray<string>,
+): PlatformWorkerSecretInheritance {
+  return {
+    ...config,
+    secrets: { required: [...names] },
+    unsafe: { metadata: { keep_bindings: [] } },
+  };
+}
+
 export async function deployPlatformWorker(
   config: Record<string, unknown>,
   secrets: Record<string, string> | null,
-  options: PlatformWorkerDeploymentOptions,
+  options: PlatformWorkerDeploymentOptions &
+    Readonly<{ secretPolicy?: PlatformWorkerSecretPolicy | null }>,
 ): Promise<PlatformWorkerRollback | null> {
   const directory = mkdtempSync(join(tmpdir(), 'void-platform-deploy-'));
   const workerName = String(config.name);
@@ -715,15 +783,22 @@ export async function deployPlatformWorker(
   const previousTraffic = isolatePlatformWorkerCustomDomains(options.previousConfig);
   let uploadConfig = withoutPlatformWorkerTrafficAttachments(nextTraffic.wranglerConfig);
   const nextTriggers = readTriggerConfigFromObject(nextTraffic.wranglerConfig);
-  const contentHash =
-    secrets === null ? platformWorkerUploadFingerprint(config, options.managedRoutes) : null;
-  const reuseMatchingVersion = options.reuseMatchingVersion !== false;
   let previousTriggers = readTriggerConfigFromObject(previousTraffic.wranglerConfig);
   try {
     const configPath = join(directory, 'wrangler.json');
     writeFileSync(configPath, `${JSON.stringify(uploadConfig, null, 2)}\n`, {
       mode: 0o600,
     });
+    const secretPolicy = options.workerExisted ? (options.secretPolicy ?? null) : null;
+    // The secret policy is resolved against the active version once it is read below.
+    let uploadSecrets = secrets;
+    let contentHash =
+      uploadSecrets === null
+        ? platformWorkerUploadFingerprint(config, options.managedRoutes)
+        : null;
+    // The active version, and any version built on it, still holds a retired secret.
+    let retiringSecrets = false;
+    const reuseMatchingVersion = options.reuseMatchingVersion !== false;
     const reconcileExistingVersion = async (
       versionId: string,
       triggerConfig: CloudflareTriggerConfig,
@@ -822,7 +897,7 @@ export async function deployPlatformWorker(
         fingerprintSource: contentHash ? config : null,
         managedRoutes: options.managedRoutes,
         triggers: nextTriggers,
-        secrets,
+        secrets: uploadSecrets,
         ...(options.workerExisted
           ? {}
           : {
@@ -880,7 +955,11 @@ export async function deployPlatformWorker(
         changedDuringRead =
           before[0]?.id !== after[0]?.id ||
           !deploymentRunsOnlyVersion(after[0], snapshot.versionId);
-        if (!changedDuringRead && snapshot.contentHash === contentHash) {
+        if (
+          !changedDuringRead &&
+          snapshot.contentHash === contentHash &&
+          (!secretPolicy || platformWorkerSecretsCurrent(secretPolicy, snapshot.secretNames))
+        ) {
           candidate = { deploymentId: after[0].id, snapshot };
         }
       } catch (error) {
@@ -918,6 +997,19 @@ export async function deployPlatformWorker(
         options.replaceOutsideChanges ? previousTriggers : undefined,
       );
       previousVersionId = previous.versionId;
+      if (secretPolicy) {
+        const secretUpload = await resolvePlatformWorkerSecretUpload(
+          secretPolicy,
+          secrets,
+          previous.secretNames,
+        );
+        uploadSecrets = secretUpload.secrets;
+        contentHash = uploadSecrets === null ? contentHash : null;
+        if (secretUpload.inherited) {
+          retiringSecrets = true;
+          uploadConfig = inheritOnlyPlatformWorkerSecrets(uploadConfig, secretUpload.inherited);
+        }
+      }
       const deployments = await readPlatformWorkerDeployments(
         configPath,
         accountId,
@@ -934,6 +1026,7 @@ export async function deployPlatformWorker(
       if (
         contentHash &&
         reuseMatchingVersion &&
+        !retiringSecrets &&
         previous.contentHash === contentHash &&
         platformWorkerUploadFingerprint(config, options.managedRoutes) === contentHash
       ) {
@@ -959,7 +1052,11 @@ export async function deployPlatformWorker(
       );
       // A version built on the active one inherited its secrets, so with the
       // same content it is the version this call would upload.
-      if (contentHash && options.liveVersion?.baseVersionId === previousVersionId) {
+      if (
+        contentHash &&
+        !retiringSecrets &&
+        options.liveVersion?.baseVersionId === previousVersionId
+      ) {
         uploadedVersionId = await readMatchingPlatformWorkerVersion(
           configPath,
           accountId,
@@ -1258,7 +1355,6 @@ export async function uploadPlatformWorkerForReview(
         type: 'versions.upload',
         configPath,
         message: 'Void: replace changes made outside Void',
-        interactive: true,
       },
       accountId,
       directory,

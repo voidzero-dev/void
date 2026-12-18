@@ -73,7 +73,10 @@ describe('shared Pages plugin scan lifecycle', () => {
     const build = handler(plugin.buildStart)();
     const renderer = handler(plugin.load)('\0virtual:void-pages-renderer');
     const client = handler(plugin.load)('\0virtual:void-pages-client');
-    expect(scanPages).toHaveBeenCalledExactlyOnceWith(root, { pagesDir, environment: 'dev' });
+    expect(scanPages).toHaveBeenCalledExactlyOnceWith(root, {
+      pagesDir: normalizePath(pagesDir),
+      environment: 'dev',
+    });
 
     pending.resolve(scanWithLayout('layout.tsx'));
     await build;
@@ -94,9 +97,10 @@ describe('shared Pages plugin scan lifecycle', () => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: {},
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
     const pending = pendingScan();
     vi.mocked(scanPages).mockReturnValueOnce(pending.promise);
@@ -133,9 +137,10 @@ describe('shared Pages plugin scan lifecycle', () => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: { client: { hot: { send }, moduleGraph: { getModuleById: () => undefined } } },
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
     const file = join(pagesDir, 'index.tsx');
     const save = async (source: string) => {
@@ -172,7 +177,10 @@ describe('shared Pages plugin scan lifecycle', () => {
     await expect(handler(plugin.load)('\0virtual:void-pages-renderer')).resolves.toContain(
       'recovered.tsx',
     );
-    expect(scanPages).toHaveBeenLastCalledWith(root, { pagesDir, environment: 'prod' });
+    expect(scanPages).toHaveBeenLastCalledWith(root, {
+      pagesDir: normalizePath(pagesDir),
+      environment: 'prod',
+    });
     expect(scanPages).toHaveBeenCalledTimes(2);
   });
 

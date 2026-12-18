@@ -1,6 +1,7 @@
 import { apiPath } from '@void/deploy-cloudflare/api';
 import { normalizeApplicationDomain } from '@void/platform';
 import type { Context } from 'hono';
+import { apiError } from './api-error.ts';
 import { platformCloudflareApi } from './cloudflare-client.ts';
 import type { ApiEnv } from './env.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
@@ -12,7 +13,7 @@ export async function platformDomainPreflight(context: Context<ApiEnv>): Promise
     !context.env.PLATFORM_APPLICATION ||
     !context.env.PLATFORM_INSTALLATION_ID
   ) {
-    return context.json({ error: 'not found' }, 404);
+    return apiError(context, 404, 'route_not_found', 'This route does not exist.');
   }
   let zoneId: string;
   let domain: string;
@@ -24,7 +25,7 @@ export async function platformDomainPreflight(context: Context<ApiEnv>): Promise
     zoneId = body.zoneId;
     domain = normalizeApplicationDomain(body.domain);
   } catch {
-    return context.json({ error: 'Invalid domain or zone ID.' }, 400);
+    return apiError(context, 400, 'invalid_domain_or_zone', 'Invalid domain or zone ID.');
   }
   try {
     await platformCloudflareApi(context.env.CF_API_TOKEN, { deadlineMs: 15_000 }).request(
@@ -36,11 +37,11 @@ export async function platformDomainPreflight(context: Context<ApiEnv>): Promise
     );
     return context.json({ ok: true, installationId: context.env.PLATFORM_INSTALLATION_ID });
   } catch {
-    return context.json(
-      {
-        error: `Grant the running platform token Cache Purge: Purge on ${domain}, then retry domain setup.`,
-      },
+    return apiError(
+      context,
       403,
+      'cache_purge_permission_missing',
+      `Grant the running platform token Cache Purge: Purge on ${domain}, then retry domain setup.`,
     );
   }
 }

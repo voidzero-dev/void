@@ -1,13 +1,13 @@
 import { join } from 'pathslash';
-import { globSync } from 'tinyglobby';
 import type { JobDefinition } from '../crons/scan.ts';
-import { scanPages } from '../pages/scan.ts';
 import type { PageScanResult } from '../pages/types.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
+import { readProjectPages } from '../project/pages.ts';
+import { hasDotSegment, listSourceFiles } from '../project/source-tree.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
 import { listRouteFiles } from '../shared/convention-files.ts';
-import { DECLARATION_GLOB, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
+import { isDeclarationFile, SCRIPT_EXTENSIONS } from '../shared/file-extensions.ts';
 import { detectHttpExports } from './detect-exports.ts';
 import type { DirectoryMiddlewareScan } from './directory-middleware.ts';
 import type { EmailHandlersScan } from './email.ts';
@@ -67,10 +67,10 @@ export async function scanRoutes(
   },
 ): Promise<ScanResult> {
   const { paths, inventory } = options;
-  const pages = await scanPages(root, {
+  const pages = await readProjectPages(root, {
     trailingSlash: options.trailingSlash,
     output: options.output,
-    paths,
+    pagesDir: paths.pagesDir,
     checkRoutes: options.checkPageRoutes,
     environment: options.environment,
   });
@@ -94,10 +94,12 @@ export function scanMiddlewareSync(
   paths: ProjectPaths = readProjectPaths(root),
 ): Array<MiddlewareDefinition> {
   return parseMiddlewareDefinitions(
-    globSync(`**/*.{${SCRIPT_EXTENSIONS.join(',')}}`, {
-      cwd: paths.middlewareDir,
-      ignore: [DECLARATION_GLOB],
-    }),
+    listSourceFiles(paths.middlewareDir).filter(
+      (file) =>
+        !hasDotSegment(file) &&
+        !isDeclarationFile(file) &&
+        SCRIPT_EXTENSIONS.some((extension) => file.endsWith(`.${extension}`)),
+    ),
   );
 }
 

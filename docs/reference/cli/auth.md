@@ -64,9 +64,12 @@ method interactively. The optional dashboard exposes the same flow in **Account*
 
 ### `void account logout` {#void-account-logout}
 
-Removes saved credentials, or says you're not logged in when there are none. With
-`--everywhere`, it first ends every session of your account on the platform: other
-browsers, CLI logins and connected apps. Project deploy tokens keep working. The
+Ends your session on the platform, then removes the saved token from this
+machine. If the platform can't be reached, logout still removes the token and
+warns that the platform may accept it until it expires. Says you're not logged
+in when there is no saved token. With `--everywhere`, it first ends every
+session of your account on the platform: other browsers, CLI logins and
+connected apps. Project deploy tokens keep working. The
 optional dashboard has the same action, **Sign out everywhere**, under **Account**. If the keychain is locked or unavailable, logout still removes a token that an older CLI version saved in its config file, then fails with the keychain error because the keychain couldn't be checked. Unlock the keychain and run it again.
 
 ### `void account whoami` {#void-account-whoami}
@@ -98,3 +101,5 @@ Signing in changes the browser session, not `account_id` in the project configur
 When the project folder is bound to a `cf` profile, or `CLOUDFLARE_AUTH_PROFILE` is set, `void cloudflare login` and `logout` act on that profile instead of the default one, and deploys use the same profile. Logout revokes and removes the profile's saved sign-in but keeps the profile bound to the folder, so the next login signs in to it again. Run these commands from the project folder; `void cloudflare status` shows which profile is in use.
 
 A global API key pair or an API token in the environment takes precedence over browser credentials, and the key pair wins when both are set. Explicit browser login stops with the names of these overrides; remove them from that shell before signing in. `status` reports the active credential source, and `logout` warns if environment credentials remain active. Explicit browser login requires an interactive terminal; automatic deployment checks continue to reuse valid sessions.
+
+Void sends Cloudflare API requests the way the `cf` CLI does, with the same `User-Agent` and request headers. Behind a gateway or proxy that needs extra headers, set `CLOUDFLARE_API_HEADERS` to a JSON object of header names and string values, such as `{"CF-Access-Client-Id":"…","CF-Access-Client-Secret":"…"}`. Void adds them to every Cloudflare API request and stops with an error when the value isn't a valid JSON object, or when it sets a header the request owns, such as `Content-Type` or `Host`. A `void logs` tail stream doesn't receive them: its URL authorizes it. `HTTPS_PROXY` and `HTTP_PROXY` apply to sign-in, token refresh, status and deploys.

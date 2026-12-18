@@ -27,7 +27,7 @@ d1.post('/query', async (context) => {
   // Fallback: CF REST API (for old deploys without /__void handler)
   let dbId: string;
   try {
-    dbId = await resolveResource(context.env.API, context.env.JWT_SECRET, projectId, 'd1', binding);
+    dbId = await resolveResource(context.env, projectId, 'd1', binding);
   } catch {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }

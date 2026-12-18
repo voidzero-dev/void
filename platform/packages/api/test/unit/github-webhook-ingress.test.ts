@@ -76,6 +76,10 @@ describe('GitHub webhook ingress Worker', () => {
       env(fetch),
     );
     expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      error: 'invalid_signature',
+      message: 'The webhook signature does not match the configured GitHub webhook secret.',
+    });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -115,11 +119,52 @@ describe('GitHub webhook ingress Worker', () => {
       env(fetch),
     );
     expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toEqual({
+      error: 'body_too_large',
+      message: `The webhook body is larger than ${GITHUB_WEBHOOK_MAX_BODY_BYTES} bytes.`,
+    });
     const inconsistent = await githubWebhookIngressFetch(
       await request('{}', { 'Content-Length': '1' }),
       env(fetch),
     );
     expect(inconsistent.status).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a streamed body past the limit and cancels it, with or without Content-Length', async () => {
+    const fetch = vi.fn(async () => Response.json({ ok: true }));
+    async function send(headers: Record<string, string>) {
+      let cancelled = false;
+      let pulled = 0;
+      const chunk = new Uint8Array(1024 * 1024);
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled += chunk.byteLength;
+          controller.enqueue(chunk);
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      const base = await request('{}', headers);
+      const response = await githubWebhookIngressFetch(
+        new Request(base.url, {
+          method: 'POST',
+          headers: base.headers,
+          body,
+          duplex: 'half',
+        } as RequestInit),
+        env(fetch),
+      );
+      return { status: response.status, cancelled, pulled };
+    }
+
+    const streamed = await send({});
+    expect(streamed).toMatchObject({ status: 413, cancelled: true });
+    expect(streamed.pulled).toBeLessThanOrEqual(GITHUB_WEBHOOK_MAX_BODY_BYTES + 2 * 1024 * 1024);
+    // A declared length past the limit is refused unread, and the body is released.
+    const declared = await send({ 'Content-Length': String(GITHUB_WEBHOOK_MAX_BODY_BYTES + 1) });
+    expect(declared).toMatchObject({ status: 413, cancelled: true });
     expect(fetch).not.toHaveBeenCalled();
   });
 

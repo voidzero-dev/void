@@ -83,7 +83,7 @@ async function runCloudflareAnalytics(
     host: args.host,
     path: args.path,
     traffic: args.traffic,
-    fetchImpl: deps.fetchImpl ?? fetch,
+    fetchImpl: deps.fetchImpl,
     now: deps.now?.() ?? new Date(),
     readBearer: deps.readBearer,
   };

@@ -12,7 +12,8 @@
     "./routing-records": "./src/routing-records.ts",
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
-    "./proxy-token": "./src/proxy-token.ts"
+    "./proxy-token": "./src/proxy-token.ts",
+    "./platform-gate": "./src/platform-gate.ts"
   },
   "scripts": {
     "check:ai-logging": "node scripts/check-ai-logging.ts",
@@ -54,6 +55,7 @@
     "react-dom": "catalog:",
     "react-fate": "catalog:",
     "shiki": "catalog:",
+    "valibot": "^1.5.0",
     "void": "workspace:*"
   },
   "devDependencies": {

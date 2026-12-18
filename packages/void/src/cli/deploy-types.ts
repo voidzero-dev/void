@@ -205,13 +205,14 @@ export interface CloudflareEmailStepInput {
   handlers: EmailHandlersScan;
   workerName: string;
   accountId: string;
-  /** The ONE pinned transport (3a) — the two bearer `fetch` calls follow it like every wrangler child. */
+  /** The pinned API base URL; the email step's bearer requests use it like every other Cloudflare request. */
   apiBaseUrl: string;
   runWrangler: CloudflareDeployRun;
   /** wrangler's gate ({@link isWranglerNonInteractiveOrCI}) or the test override. */
   nonInteractive: boolean;
   confirm: (message: string) => Promise<boolean>;
-  fetchImpl: EmailFetch;
+  /** Sends each request; defaults to the global `fetch`. A test double goes here. */
+  fetchImpl?: EmailFetch;
   dns: EmailDns;
 }
 

@@ -63,11 +63,18 @@ afterEach(() => {
 
 const nativeSetTimeout = globalThis.setTimeout.bind(globalThis);
 
+/** Skips retry backoff. Run time limits keep their real length, so they never fire early. */
 function mockSetTimeout() {
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
     fn: TimerHandler,
+    delay?: number,
     ...args: Array<unknown>
-  ) => nativeSetTimeout(fn, 0, ...args)) as typeof setTimeout);
+  ) =>
+    nativeSetTimeout(
+      fn,
+      delay !== undefined && delay >= 60_000 ? delay : 0,
+      ...args,
+    )) as typeof setTimeout);
 }
 
 // Synthetic 32-hex blake3 / md5 strings. Real hashes round-trip through the
@@ -209,8 +216,9 @@ describe('POST /projects/:id/deploy/upload-urls', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toMatch(/blake3.*32 lowercase hex/);
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.error).toBe('invalid_assets');
+    expect(body.message).toMatch(/blake3.*32 lowercase hex/);
   });
 
   it('rejects malformed md5', async () => {
@@ -230,8 +238,9 @@ describe('POST /projects/:id/deploy/upload-urls', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ error: string }>();
-    expect(body.error).toMatch(/md5.*32 lowercase hex/);
+    const body = await res.json<{ error: string; message: string }>();
+    expect(body.error).toBe('invalid_assets');
+    expect(body.message).toMatch(/md5.*32 lowercase hex/);
   });
 
   it('rejects negative size', async () => {
@@ -290,7 +299,7 @@ describe('POST /projects/:id/deploy/upload-urls', () => {
       );
       expect(res.status).toBe(410);
       const body = await res.json<{ error: string; urls?: unknown }>();
-      expect(body.error).toMatch(/being deleted/);
+      expect(body.error).toBe('project_deleting');
       expect(body.urls).toBeUndefined();
       expect(calls).toBe(1);
     } finally {
@@ -322,7 +331,7 @@ describe('POST /projects/:id/deploy/upload-urls', () => {
     );
     expect(res.status).toBe(410);
     const body = await res.json<{ error: string; urls?: unknown }>();
-    expect(body.error).toMatch(/being deleted/);
+    expect(body.error).toBe('project_deleting');
     // Bytes must NOT be presigned — the response must not carry any `urls`.
     expect(body.urls).toBeUndefined();
   });
@@ -493,7 +502,8 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       expect(events.find((event) => isEvent(event, 'error'))).toBeUndefined();
       expect(events.find((event) => isEvent(event, 'done'))).toBeDefined();
       expect(head).not.toHaveBeenCalled();
-      expect(pending).toHaveLength(1);
+      // The orphan sweep, and arming the two-minute maintenance tier after the response.
+      expect(pending).toHaveLength(2);
       await vi.waitFor(() =>
         expect(list.mock.calls.filter(([options]) => options?.prefix === assetPrefix)).toHaveLength(
           1,
@@ -1421,8 +1431,9 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ event?: string; message?: string }>();
-    expect(body.message).toContain('assetManifestVersion: 2');
+    const body = await res.json<{ error?: string; message?: string }>();
+    expect(body.error).toBe('asset_manifest_version_unsupported');
+    expect(body.message).toContain('assetManifestVersion 2');
   });
 
   it('rejects malformed blake3 in assetManifest', async () => {
@@ -1804,8 +1815,11 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ message?: string }>();
-    expect(body.message).toMatch(/worker.*not allowed.*spa or static/);
+    const body = await res.json<{ error?: string; message?: string }>();
+    expect(body.error).toBe('worker_not_allowed');
+    expect(body.message).toMatch(
+      /Worker modules are not allowed when manifest.type is spa or static/,
+    );
 
     // No phantom placeholder row should remain — the rejection happened
     // before the precheck-and-claim transaction.
@@ -1835,8 +1849,11 @@ describe('POST /projects/:id/deploy (JSON mode — direct-to-R2)', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ message?: string }>();
-    expect(body.message).toMatch(/worker.*not allowed.*spa or static/);
+    const body = await res.json<{ error?: string; message?: string }>();
+    expect(body.error).toBe('worker_not_allowed');
+    expect(body.message).toMatch(
+      /Worker modules are not allowed when manifest.type is spa or static/,
+    );
   });
 
   // Bug 3 — A `cancelDeployment` call landing during the early-error
@@ -2162,7 +2179,7 @@ describe('direct Worker module upload', () => {
     const project = await createTestProject(env.db, user.id, 'wu-invalid');
     const res = await requestUrls(project.id, body);
     expect(res.status).toBe(400);
-    expect(await res.json()).toMatchObject({ error: expect.any(String) });
+    expect(await res.json()).toMatchObject({ error: 'invalid_worker_modules' });
   });
 
   it('applies the 64 MiB Worker limit to code but not to source maps', async () => {
@@ -2416,9 +2433,10 @@ describe('direct Worker module upload', () => {
       env,
     );
     expect(res.status).toBe(413);
-    const { error } = await res.json<{ error: string }>();
-    expect(error).toContain('source maps');
-    expect(error).toContain('Upgrade the void CLI');
-    expect(error).not.toContain('asset bytes');
+    const { error, message } = await res.json<{ error: string; message: string }>();
+    expect(error).toBe('request_body_too_large');
+    expect(message).toContain('source maps');
+    expect(message).toContain('Upgrade the void CLI');
+    expect(message).not.toContain('asset bytes');
   });
 });

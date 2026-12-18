@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -330,6 +330,22 @@ describe('void db migrate', () => {
       'db: The platform is busy right now. Try again in about a minute.',
     );
     expect(infoMessagesWithoutColor()).toContain('  001_create_users.sql  local: applied');
+  });
+
+  // Without a journal, the files are the list of migrations, so one that can't be read must stop
+  // the run before a later one applies.
+  it('fails before applying anything when a handwritten migration cannot be read', async () => {
+    const root = await createProjectRoot({
+      '0002_create_posts.sql': 'CREATE TABLE posts (id integer primary key);',
+    });
+    const migrationsDir = join(root, 'db', 'migrations');
+    await rm(join(migrationsDir, 'meta'), { recursive: true });
+    await symlink(join(root, 'missing.sql'), join(migrationsDir, '0001_create_users.sql'));
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      /ENOENT.*0001_create_users\.sql/,
+    );
+    expect(mockRunMigrations).not.toHaveBeenCalled();
   });
 
   it('fails before applying a pending destructive migration without pragma', async () => {

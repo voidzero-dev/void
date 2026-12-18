@@ -335,6 +335,43 @@ describe('platform post-success rollback', () => {
       ),
     ).toThrow('session revocation protocol');
   });
+  it('refuses to roll back from opaque sessions to a runtime that cannot read them', () => {
+    const target = runtime({
+      digest: 'a'.repeat(64),
+      migrations: [firstMigration],
+      platformVersion: '1.0.0',
+      schemaDigest: 'c'.repeat(64),
+    });
+    const source = runtime({
+      digest: 'b'.repeat(64),
+      migrations: [firstMigration, secondMigration],
+      platformVersion: '1.1.0',
+      schemaDigest: 'd'.repeat(64),
+      rollbackSafeFrom: [{ platformVersion: '1.0.0', schemaDigest: 'c'.repeat(64) }],
+    });
+    const opaqueSource = {
+      ...source,
+      manifest: { ...source.manifest, authenticationProtocolVersion: 3 as const },
+    };
+    for (const version of [undefined, 1, 2] as const) {
+      const olderTarget = {
+        ...target,
+        manifest: { ...target.manifest, authenticationProtocolVersion: version },
+      };
+      expect(() =>
+        assertPlatformRollbackCompatibility(installed(opaqueSource), olderTarget, opaqueSource),
+      ).toThrow(
+        'The rollback target predates opaque sessions (authentication protocol 3), so it cannot read the logins and project credentials the installed runtime issued. Roll back to a runtime with authentication protocol 3 or later',
+      );
+    }
+    const opaqueTarget = {
+      ...target,
+      manifest: { ...target.manifest, authenticationProtocolVersion: 3 as const },
+    };
+    expect(() =>
+      assertPlatformRollbackCompatibility(installed(opaqueSource), opaqueTarget, opaqueSource),
+    ).not.toThrow();
+  });
   it('blocks rollback below the installed ownership-aware usage protocol', () => {
     const target = runtime({
       digest: 'a'.repeat(64),

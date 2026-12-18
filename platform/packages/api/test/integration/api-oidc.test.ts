@@ -37,13 +37,12 @@ import {
   projects,
   users,
 } from '../../src/schema.ts';
-import { verifyDeployToken } from '../helpers/project-token.ts';
 import {
-  createTestBuild,
-  JWT_SECRET,
   clearTables,
+  createTestBuild,
   createTestProject,
   createTestUser,
+  readTestCredential,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -413,9 +412,11 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 't', project: project.slug });
 
     expect(res.status).toBe(401);
-    expect((await res.json<{ error: string }>()).error).toBe(
-      'no authorized github actions connection for repository; reconnect the repository',
-    );
+    expect(await res.json()).toEqual({
+      error: 'github_actions_connection_not_found',
+      message:
+        'No project is connected to this repository for GitHub Actions deploys. Reconnect the repository.',
+    });
     expect(await getProjectBuilds(env.db, project.id)).toEqual([]);
   });
 
@@ -435,6 +436,7 @@ describe('POST /auth/github-oidc', () => {
     setVerifyResult(makeClaims());
     const res = await exchange(app, env, { oidcToken: 't', project: project.slug });
     expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: 'github_actions_connection_not_found' });
   });
 
   it('returns 401 when the declared project slug does not match the connection', async () => {
@@ -621,15 +623,16 @@ describe('POST /auth/github-oidc', () => {
     expect(json.buildId).toBeTruthy();
 
     // The minted token is a project-scoped deploy token.
-    const payload = await verifyDeployToken(json.token, JWT_SECRET);
-    expect(payload).not.toBeNull();
-    expect(payload!.aud).toBe('deploy');
-    expect(payload!.sub).toBe(user.id);
-    expect(payload!.project).toBe(project.id);
-    expect(payload!.login).toBe('octo-user');
+    expect(json.token).toMatch(/^void_p_/);
     // The token is bound to the created build so the deploy endpoint can reject
     // it once that build is superseded/cancelled by a newer run.
-    expect(payload!.build).toBe(json.buildId);
+    expect(await readTestCredential(env.db, json.token)).toMatchObject({
+      kind: 'build',
+      scopes: ['deploy'],
+      issued_by: user.id,
+      project_id: project.id,
+      build_id: json.buildId,
+    });
 
     // A building actions build row was created with the OIDC run metadata.
     const projectBuilds = await getProjectBuilds(env.db, project.id);
@@ -666,7 +669,7 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.any(String),
     });
     expect(await getProjectBuilds(env.db, project.id)).toEqual([]);
@@ -778,7 +781,10 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(401);
     const json = await res.json<{ error?: string }>();
-    expect(json.error).toBe('oidc token missing run_attempt');
+    expect(json).toEqual({
+      error: 'oidc_token_claim_missing',
+      message: 'The GitHub Actions OIDC token has no run_attempt claim.',
+    });
     expect((await getProjectBuilds(env.db, project.id)).length).toBe(0);
   });
 
@@ -807,10 +813,10 @@ describe('POST /auth/github-oidc', () => {
     expect(res.status).toBe(200);
 
     const json = await res.json<{ token: string }>();
-    const payload = await verifyDeployToken(json.token, JWT_SECRET);
-    expect(payload).not.toBeNull();
-    // exp - iat is the token TTL. sponsored = 20*60 + 300 margin = 1500s.
-    const ttl = payload!.exp - payload!.iat;
+    const credential = await readTestCredential(env.db, json.token);
+    // The token TTL. sponsored = 20*60 + 300 margin = 1500s.
+    const ttl =
+      (Date.parse(credential?.expires_at ?? '') - Date.parse(credential?.created_at ?? '')) / 1000;
     expect(ttl).toBeGreaterThan(15 * 60); // strictly longer than the old default
     // A few seconds of slack for any clock rounding across the mint.
     expect(Math.abs(ttl - (20 * 60 + 5 * 60))).toBeLessThanOrEqual(5);
@@ -856,8 +862,10 @@ describe('POST /auth/github-oidc', () => {
     });
     expect(response.status).toBe(200);
     const { token } = await response.json<{ token: string }>();
-    const payload = await verifyDeployToken(token, JWT_SECRET);
-    expect(payload!.exp - payload!.iat).toBe(20 * 60 + 5 * 60);
+    const credential = await readTestCredential(env.db, token);
+    const ttl =
+      (Date.parse(credential?.expires_at ?? '') - Date.parse(credential?.created_at ?? '')) / 1000;
+    expect(Math.abs(ttl - (20 * 60 + 5 * 60))).toBeLessThanOrEqual(5);
   });
 
   it('accepts the exchange when no project slug is supplied in the body', async () => {
@@ -1587,8 +1595,9 @@ describe('POST /auth/github-oidc', () => {
 
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(409);
-    expect(await res.json<{ error: string }>()).toEqual({
-      error: 'connected branch changed concurrently',
+    expect(await res.json()).toEqual({
+      error: 'github_branch_changed',
+      message: expect.any(String),
     });
 
     // No build was created from the now-untrusted old branch.
@@ -1978,7 +1987,10 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 'good' });
     expect(res.status).toBe(401);
     const json = await res.json<{ error?: string }>();
-    expect(json.error).toContain('multiple projects');
+    expect(json).toEqual({
+      error: 'github_actions_project_ambiguous',
+      message: 'Multiple projects are connected to this repository. Pass --project to choose one.',
+    });
 
     expect((await getProjectBuilds(env.db, projectA.id)).length).toBe(0);
     expect((await getProjectBuilds(env.db, projectB.id)).length).toBe(0);
@@ -2318,8 +2330,9 @@ describe('POST /auth/github-oidc', () => {
 
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(409);
-    expect(await res.json<{ error: string }>()).toEqual({
-      error: 'oidc sha is not the current branch head',
+    expect(await res.json()).toEqual({
+      error: 'oidc_commit_not_branch_head',
+      message: expect.stringContaining('is not the current head of branch "main"'),
     });
 
     // The row WAS created (it passed the pre-check) but must be terminal —
@@ -2353,8 +2366,9 @@ describe('POST /auth/github-oidc', () => {
 
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(503);
-    expect(await res.json<{ error: string }>()).toEqual({
-      error: 'unable to verify branch head; retry',
+    expect(await res.json()).toEqual({
+      error: 'branch_head_check_failed',
+      message: 'GitHub could not confirm the branch head. Retry the workflow.',
     });
 
     const rows = await getProjectBuilds(env.db, project.id);

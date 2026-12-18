@@ -8,6 +8,7 @@ import {
   readPlatformRuntimeManifest,
   resolvePlatformRuntime,
 } from '@void/platform/installer';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { describe, expect, it } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -37,15 +38,17 @@ describe('platform runtime manifest', () => {
     );
   });
 
-  it('declares administrator session generation checks and still parses earlier auth protocols', () => {
+  it('declares opaque sessions and still parses earlier auth protocols', () => {
     const current = readPlatformRuntimeManifest();
-    expect(current.authenticationProtocolVersion).toBe(2);
-    expect(
-      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 1 })
-        .authenticationProtocolVersion,
-    ).toBe(1);
+    expect(current.authenticationProtocolVersion).toBe(3);
+    for (const version of [1, 2] as const) {
+      expect(
+        parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: version })
+          .authenticationProtocolVersion,
+      ).toBe(version);
+    }
     expect(() =>
-      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 3 }),
+      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 4 }),
     ).toThrow('Unsupported authentication protocol version');
   });
 
@@ -243,6 +246,9 @@ describe('platform runtime manifest', () => {
       const miniflare = new Miniflare(
         convertV4MiniflareOptions({
           bindings: {
+            ...(name === 'proxy'
+              ? { PLATFORM_PROXY_KEY: await ProxyKeyring.serialize('test-platform-root') }
+              : {}),
             PLATFORM_HEALTH_PROBE_TOKEN: 'probe',
             PLATFORM_TRAFFIC_STATE: 'staging',
           },

@@ -3,8 +3,11 @@ import {
   CloudflareApiError,
   CLOUDFLARE_CLI_USER_AGENT,
 } from '@void/deploy-cloudflare/api';
+import { mapPool } from '@void/deploy-core/async';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
 import {
@@ -14,26 +17,22 @@ import {
   readBudgetFor,
 } from '../cloudflare-read-budget.ts';
 import type { ReadBudget } from '../cloudflare-read-budget.ts';
-import { uploadPool } from '../concurrency.ts';
 import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { deriveAiUsageTag } from '../proxy-token.ts';
 import { parseRetryAfter } from '../retry-after.ts';
 import { projectOwnershipPeriods, projects as projectsTable } from '../schema.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
 import type { Project } from '../types.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
 
 const projectUsage = new Hono<ApiEnv>()
 
   // Project usage for current billing period
-  .get('/:id/usage', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/usage', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
 
     // Dev bypass — skip slow CF Analytics Engine API calls
     if (isDevBypass(context.env)) {
@@ -79,7 +78,12 @@ const projectUsage = new Hono<ApiEnv>()
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
       }
-      return context.json({ error: 'usage unavailable' }, 503);
+      return apiError(
+        context,
+        503,
+        'usage_unavailable',
+        'Usage is unavailable right now. Try again in a minute.',
+      );
     }
 
     return context.json({
@@ -160,7 +164,12 @@ const accountUsage = new Hono<ApiEnv>()
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
       }
-      return context.json({ error: 'usage unavailable' }, 503);
+      return apiError(
+        context,
+        503,
+        'usage_unavailable',
+        'Usage is unavailable right now. Try again in a minute.',
+      );
     }
     const projectUsages = projectWindows.map(({ project }, i) => ({
       projectId: project.id,
@@ -476,7 +485,7 @@ export async function sumAiUsageForWindows(
     if (intervals.length === 0) {
       continue;
     }
-    const usageTag = await deriveAiUsageTag(jwtSecret, projectId);
+    const usageTag = await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), projectId);
     for (const interval of intervals) {
       tasks.push({ usageTag, interval, index });
     }
@@ -486,12 +495,23 @@ export async function sumAiUsageForWindows(
     batches.push(tasks.slice(start, start + AI_USAGE_BATCH_SIZE));
   }
   // The whole sum fails on the first error, which also ends the request in flight.
-  await uploadPool(batches, AI_USAGE_BATCH_CONCURRENCY, async (batch, _index, signal) => {
-    const neurons = await queryAiUsageBatch(accountId, apiToken, gatewayId, batch, budget, signal);
-    for (const [position, task] of batch.entries()) {
-      totals[task.index] += neurons[position];
-    }
-  });
+  await mapPool(
+    batches,
+    async (batch, _index, signal) => {
+      const neurons = await queryAiUsageBatch(
+        accountId,
+        apiToken,
+        gatewayId,
+        batch,
+        budget,
+        signal,
+      );
+      for (const [position, task] of batch.entries()) {
+        totals[task.index] += neurons[position];
+      }
+    },
+    { concurrency: AI_USAGE_BATCH_CONCURRENCY },
+  );
   return totals;
 }
 
@@ -869,7 +889,7 @@ async function queryProjectAiUsage(
   // a value signed under JWT_SECRET; filtering on that value means rows the
   // platform did not write are never counted.
   // The proxy owns the whole metadata object and writes only this projectId.
-  const usageTag = await deriveAiUsageTag(jwtSecret, projectId);
+  const usageTag = await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), projectId);
   const query = `query {
   viewer {
     accounts(filter: { accountTag: "${accountId}" }) {

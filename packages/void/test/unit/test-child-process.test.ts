@@ -29,7 +29,7 @@ describe('spawnAsync', () => {
       const grandchild = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)'], {
         stdio: 'inherit',
       });
-      console.log(grandchild.pid);
+      process.stdout.write(String(grandchild.pid));
       setInterval(() => {}, 1000);
     `;
     const started = performance.now();

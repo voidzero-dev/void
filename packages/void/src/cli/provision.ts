@@ -1,5 +1,6 @@
 import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
+import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
 import { parse } from 'jsonc-parser';
@@ -9,6 +10,7 @@ import lockfile from 'proper-lockfile';
 import { voidLog, voidWarn } from '../log.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { scanWranglerDotenvKeys } from '../shared/dotenv.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import {
   assertNoDuplicateMembers,
   persistMaterializedWranglerConfig,
@@ -587,24 +589,19 @@ function createDefaultListHyperdriveConfigs(apiToken?: string): ListHyperdriveCo
     return undefined;
   }
   return async ({ accountId, apiBaseUrl, signal }) => {
-    // Concatenate exactly like wrangler (no trimming, no encoding), so both hit the same URL.
+    const api = cloudflareApiForToken(token, { apiBaseUrl });
     const perPage = 100;
-    const listUrl = (page: number): string =>
-      `${apiBaseUrl}/accounts/${accountId}/hyperdrive/configs?page=${page}&per_page=${perPage}`;
     // Read every page and prove the list is complete against `result_info.total_count`. A
     // malformed payload, missing metadata, duplicate id or early empty page fails closed.
     const byId = new Map<string, HyperdriveConfig>();
     let expectedTotal: number | undefined;
     for (let page = 1; ; page++) {
-      const res = await fetch(listUrl(page), {
-        headers: { Authorization: `Bearer ${token}` },
-        signal,
-      });
-      if (!res.ok) {
-        throw new Error(`Cloudflare API returned HTTP ${res.status} listing Hyperdrive configs`);
-      }
-      const body = await res.json<Record<string, unknown>>();
-      if (!isRecord(body) || body.success !== true || !Array.isArray(body.result)) {
+      const body = await api.requestEnvelope<unknown>(
+        'GET',
+        apiPath`/accounts/${accountId}/hyperdrive/configs`,
+        { query: { page, per_page: perPage }, signal },
+      );
+      if (!Array.isArray(body.result)) {
         throw new Error(
           'Cloudflare API returned an unsuccessful or malformed Hyperdrive configs payload',
         );
@@ -1253,24 +1250,28 @@ export type D1ReplicationContext = {
 export async function setD1ReadReplicationViaApi(
   context: D1ReplicationContext,
   token: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl?: typeof fetch,
 ): Promise<void> {
-  const response = await fetchImpl(
-    `${context.apiBaseUrl}/accounts/${context.accountId}/d1/database/${context.databaseId}`,
-    {
-      method: 'PUT',
-      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        read_replication: { mode: context.readReplication ? 'auto' : 'disabled' },
-      }),
-      signal: AbortSignal.timeout(15_000),
-    },
-  );
-  const envelope = (await response.json().catch(() => null)) as { success?: unknown } | null;
-  if (!response.ok || envelope?.success !== true) {
+  const api = cloudflareApiForToken(token, { apiBaseUrl: context.apiBaseUrl, fetch: fetchImpl });
+  try {
+    await api.request(
+      'PUT',
+      apiPath`/accounts/${context.accountId}/d1/database/${context.databaseId}`,
+      {
+        json: { read_replication: { mode: context.readReplication ? 'auto' : 'disabled' } },
+        // Setting the mode again leaves it the same, so a retry is safe.
+        idempotent: true,
+        deadlineMs: 15_000,
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof CloudflareApiError)) {
+      throw error;
+    }
     throw new Error(
       `provision: could not ${context.readReplication ? 'enable' : 'disable'} D1 read replication for database ${context.databaseId} ` +
-        `(Cloudflare API status ${response.status}). The credential needs D1 Edit permission.`,
+        `(Cloudflare API status ${error.status}). The credential needs D1 Edit permission.`,
+      { cause: error },
     );
   }
 }

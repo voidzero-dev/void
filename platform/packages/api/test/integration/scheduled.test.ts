@@ -1,6 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vite-plus/test';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
+import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
 import { FAST_MAINTENANCE_KEY } from '../../src/fast-maintenance.ts';
 import { app, FAST_CRON, scheduled } from '../../src/index.ts';
 import { transferOperatorProjectOwner } from '../../src/operator/tenant-service.ts';
@@ -13,6 +14,7 @@ import {
   domains,
   projectAiLogging,
   projectCleanupJobs,
+  projectCredentials,
   projects,
 } from '../../src/schema.ts';
 import {
@@ -22,6 +24,7 @@ import {
   clearTables,
   createTestUser,
   createTestProject,
+  createTestCiCredential,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -714,6 +717,41 @@ describe('scheduled()', () => {
   });
 });
 
+describe('scheduled() project credential purge', () => {
+  it('deletes expired machine credentials and keeps CI tokens and live ones', async () => {
+    const user = await createTestUser(env.db, 'purge-owner');
+    const project = await createTestProject(env.db, user.id, 'purge-project');
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 3_600_000);
+    const expiredCi = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      expiresAt: past,
+    });
+    const liveCi = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      expiresAt: future,
+    });
+    const prerender = (expiresAt: Date) =>
+      issueProjectCredential(env.db, {
+        projectId: project.id,
+        issuedBy: user.id,
+        binding: { kind: 'prerender', parentCredentialId: liveCi.credential.id },
+        expiresAt,
+      });
+    await prerender(past);
+    const livePrerender = await prerender(future);
+
+    await scheduled(mockController, makeBindings(env), mockCtx);
+
+    const remaining = await env.db.select({ id: projectCredentials.id }).from(projectCredentials);
+    expect(remaining.map(({ id }) => id).sort()).toEqual(
+      [expiredCi.credential.id, liveCi.credential.id, livePrerender.credential.id].sort(),
+    );
+  });
+});
+
 describe('scheduled() proxy token rotations', () => {
   const fastController = { cron: FAST_CRON, scheduledTime: Date.now() } as ScheduledController;
 
@@ -853,6 +891,43 @@ describe('scheduled() fast tier gate', () => {
     expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).toBeNull();
 
     expect((await send('DELETE', owner.jwt)).status).toBeLessThan(400);
+    expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).not.toBeNull();
+  });
+
+  it('answers a mutating request before arming, and arms in waitUntil', async () => {
+    const owner = await createTestUser(env.db, 'arm-after-response-owner');
+    const project = await createTestProject(env.db, owner.id);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // The same store, with the marker write held until the test releases it.
+    const routing: KVNamespace = Object.create(env.ROUTING);
+    routing.put = async (key, ...rest) => {
+      if (key === FAST_MAINTENANCE_KEY) {
+        await held;
+      }
+      return env.ROUTING.put(key, ...rest);
+    };
+    const extended: Array<Promise<unknown>> = [];
+    try {
+      const response = await app.fetch(
+        new Request(`http://localhost/projects/${project.id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${owner.jwt}` },
+        }),
+        { ...makeBindings(env), ROUTING: routing },
+        {
+          waitUntil: (promise: Promise<unknown>) => extended.push(promise),
+          passThroughOnException: () => {},
+        } as unknown as ExecutionContext,
+      );
+      expect(response.status).toBeLessThan(400);
+      expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).toBeNull();
+    } finally {
+      release();
+      await Promise.all(extended);
+    }
     expect(await env.ROUTING.get(FAST_MAINTENANCE_KEY)).not.toBeNull();
   });
 });

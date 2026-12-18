@@ -7,6 +7,7 @@
  *
  * No bucket means Cloudflare already holds every file, and the session JWT completes the upload.
  */
+import { retry, sleep, within } from '@void/deploy-core/async';
 import { apiPath } from './client.ts';
 import type { CloudflareApi } from './client.ts';
 import { parseCloudflareEnvelope } from './envelope.ts';
@@ -110,24 +111,8 @@ const BUCKET_DEADLINE_MS = 5 * 60_000;
 /** Buckets in flight at once, as Wrangler. */
 export const CLOUDFLARE_ASSET_UPLOAD_CONCURRENCY = 3;
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
-/** `work`, until `signal` aborts: a read that ignores its signal is not waited for. */
-function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    if (signal.aborted) {
-      onAbort();
-      return;
-    }
-    signal.addEventListener('abort', onAbort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
-  });
-}
+/** A 4xx for the session: Cloudflare will refuse it again, so it is not retried. */
+class CloudflareAssetSessionRefused extends Error {}
 
 /** What an upload session or a bucket upload answers with. */
 type CloudflareAssetUploadAnswer = Readonly<{ jwt?: string; buckets?: Array<Array<string>> }>;
@@ -168,47 +153,50 @@ export async function createCloudflareAssetSession(
   for (const [name, entry] of Object.entries(manifest)) {
     entries[name] = { hash: entry.hash, size: entry.size };
   }
-  for (let attempt = 1; attempt <= SESSION_ATTEMPTS; attempt++) {
-    const last = attempt === SESSION_ATTEMPTS;
-    let status: number | undefined;
-    let body: string;
-    try {
-      const response = await api.requestResponse('POST', path, {
-        json: { manifest: entries },
-        inspectResponse: (response) => {
-          status = response.status;
-          return response;
-        },
-      });
-      body = await response.text();
-    } catch (error) {
-      if (status !== undefined && status < 500 && status >= 400) {
-        throw error instanceof CloudflareApiError
-          ? error
-          : new Error(`Cloudflare refused the asset upload session (HTTP ${status}).`, {
-              cause: error,
-            });
-      }
-      if (last) {
-        throw isTimeout(error)
+  const delays = Array.from({ length: SESSION_ATTEMPTS - 1 }, (_, i) => retryDelayMs * 2 ** i);
+  return await retry(
+    async (attempt) => {
+      const last = attempt === delays.length;
+      let status: number | undefined;
+      let body: string;
+      try {
+        const response = await api.requestResponse('POST', path, {
+          json: { manifest: entries },
+          inspectResponse: (response) => {
+            status = response.status;
+            return response;
+          },
+        });
+        body = await response.text();
+      } catch (error) {
+        if (status !== undefined && status < 500 && status >= 400) {
+          throw error instanceof CloudflareApiError
+            ? error
+            : new CloudflareAssetSessionRefused(
+                `Cloudflare refused the asset upload session (HTTP ${status}).`,
+                { cause: error },
+              );
+        }
+        throw last && isTimeout(error)
           ? new Error('Cloudflare did not open the asset upload session in time.', {
               cause: error,
             })
           : error;
       }
-      await sleep(retryDelayMs * 2 ** (attempt - 1));
-      continue;
-    }
-    const session = envelopeResult(body);
-    if (session?.jwt !== undefined && session.buckets !== undefined) {
+      const session = envelopeResult(body);
+      if (session?.jwt === undefined || session.buckets === undefined) {
+        // The body stays out of the message: platform errors reach tenants.
+        throw new Error('asset upload session returned invalid response after retries');
+      }
       return { jwt: session.jwt, buckets: session.buckets };
-    }
-    if (!last) {
-      await sleep(retryDelayMs * 2 ** (attempt - 1));
-    }
-  }
-  // The body stays out of the message: platform errors reach tenants.
-  throw new Error('asset upload session returned invalid response after retries');
+    },
+    {
+      delays,
+      retryOn: (error) =>
+        !(error instanceof CloudflareAssetSessionRefused) &&
+        !(error instanceof CloudflareApiError && error.status >= 400 && error.status < 500),
+    },
+  );
 }
 
 /**
@@ -445,7 +433,8 @@ export async function uploadCloudflareAssetBuckets(
           init.readConcurrency ?? 8,
           async (hash) => {
             try {
-              const file = await untilAborted(init.readAsset(hash, reads.signal), reads.signal);
+              // A read that ignores its signal is not waited for once the reads stop.
+              const file = await within(reads.signal, (signal) => init.readAsset(hash, signal));
               const bytes =
                 file.bytes instanceof Blob
                   ? new Uint8Array(await file.bytes.arrayBuffer())

@@ -1,4 +1,5 @@
-import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
+import { mapPool } from '@void/deploy-core/async';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 
 /** Find only project-scoped objects; legacy stores have separate placement rules. */
 export async function findR2Assets(
@@ -14,13 +15,17 @@ export async function findR2Assets(
   // A small delta should not scan the project's entire retained history. Keep
   // direct probes within one bounded wave; large manifests still use LIST so
   // thousands of files cannot exhaust the per-request subrequest budget.
-  if (requiredHashes.size <= R2_CONCURRENCY) {
-    await uploadPool([...requiredHashes], R2_CONCURRENCY, async (hash) => {
-      const object = await r2.head(`${prefix}${hash}`);
-      if (object) {
-        found.set(hash, object);
-      }
-    });
+  if (requiredHashes.size <= R2_CALLS_AWAITING_HEADERS) {
+    await mapPool(
+      requiredHashes,
+      async (hash) => {
+        const object = await r2.head(`${prefix}${hash}`);
+        if (object) {
+          found.set(hash, object);
+        }
+      },
+      { concurrency: R2_CALLS_AWAITING_HEADERS },
+    );
     return found;
   }
   let cursor: string | undefined;

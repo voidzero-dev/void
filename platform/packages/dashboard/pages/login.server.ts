@@ -9,7 +9,6 @@ export type Props = Readonly<{
   methods: ReadonlyArray<{ id: string; label: string; url: string }>;
   platformName: string;
   unavailable?: boolean;
-  devLoginUrl?: string;
 }>;
 
 export const head = defineHead<Props>((_context, props) => ({
@@ -111,16 +110,5 @@ export const loader = defineHandler<Props>(async (context) => {
     unavailable = true;
   }
   context.header('Cache-Control', 'no-store');
-
-  let devLoginUrl: string | undefined;
-  try {
-    const apiHostname = new URL(platformUrl).hostname;
-    if (apiHostname === 'localhost' || apiHostname === '127.0.0.1') {
-      devLoginUrl = `${platformUrl}/auth/dev-login?redirect=${encodeURIComponent(callbackWithNonce)}`;
-    }
-  } catch {
-    // malformed platformUrl — treat as non-local
-  }
-
-  return { methods, platformName, unavailable, devLoginUrl };
+  return { methods, platformName, unavailable };
 });

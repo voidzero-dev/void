@@ -38,6 +38,7 @@ const workers = [
 const sourceAliases = {
   '@void/deploy-cloudflare/flags': join(packageRoot, '..', 'deploy-cloudflare/src/flags.ts'),
   '@void/deploy-core': join(repositoryRoot, 'packages', 'deploy-core', 'src', 'index.ts'),
+  '@void/deploy-core/async': join(repositoryRoot, 'packages', 'deploy-core', 'src', 'async.ts'),
   '@void/edge': join(repositoryRoot, 'packages', 'edge', 'src', 'index.ts'),
   '@void/isr': join(repositoryRoot, 'packages', 'isr', 'src', 'index.ts'),
   '@void/isr/core': join(repositoryRoot, 'packages', 'isr', 'src', 'core.ts'),
@@ -168,7 +169,7 @@ try {
       },
     },
     ...runtimeProtocols,
-    authenticationProtocolVersion: 2,
+    authenticationProtocolVersion: 3,
     database,
     platformVersion: packageJson.version,
     // headerStrip: dispatch strips asserted headers and projects get `__VOID_ACCESS_IDENTITY: '2'`.

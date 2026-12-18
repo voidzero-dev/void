@@ -125,7 +125,13 @@ async function runSubcommandGroup<T>(
           ...(details !== null && typeof details === 'object' && !Array.isArray(details)
             ? details
             : {}),
-          error: typeof code === 'string' ? code : 'invalid_command',
+          // A platform refusal has a status; one from an older platform may have no code.
+          error:
+            typeof code === 'string'
+              ? code
+              : typeof status === 'number'
+                ? 'request_failed'
+                : 'invalid_command',
           message,
           ...(typeof status === 'number' ? { status } : {}),
         }),

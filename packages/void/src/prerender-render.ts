@@ -1,4 +1,5 @@
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mapPool } from '@void/deploy-core/async';
 import { extractPageDataFromHtml } from '@void/isr/core';
 import type { Plugin } from 'miniflare';
 import { dirname, isAbsolute, join, relative } from 'pathslash';
@@ -224,74 +225,68 @@ export async function renderPrerenderPaths(
   host: PrerenderHost = 'cloudflare',
 ): Promise<PrerenderResult> {
   const results = paths.map((): PrerenderResult => ({ rendered: [], failed: [] }));
-  let next = 0;
-  await Promise.all(
-    Array.from(
-      { length: Math.min(paths.length, renderConcurrency(paths, clientDir, host)) },
-      async () => {
-        while (next < paths.length) {
-          const index = next++;
-          const path = paths[index];
-          const result = results[index];
-          const outputFile = outputFileForPath(path, host);
-          const outputPath = join(clientDir, outputFile);
-          const pageDataPath = join(clientDir, pageDataFileForPath(path, host));
-          // Paths come from getPrerenderPaths and may include unencoded user data
-          // such as '../', which must not write files outside the output directory.
-          if (
-            !isInside(clientDir, outputPath) ||
-            !isInside(join(clientDir, '_void/pages'), pageDataPath)
-          ) {
-            const error = 'prerender path resolves outside the output directory';
-            result.failed.push({ path, error });
-            onResult?.(path, outputFile, error);
-            continue;
-          }
-          try {
-            const response = await fetchPath(path);
-            const html = await response.text();
-            // Redirects are served by routing and have no HTML or page data to emit.
-            if (
-              [301, 302, 303, 307, 308].includes(response.status) &&
-              response.headers.get('Location')
-            ) {
-              continue;
-            }
-            if (!response.ok) {
-              const error = `HTTP ${response.status}`;
-              result.failed.push({ path, error });
-              onResult?.(path, outputFile, error);
-              continue;
-            }
-            mkdirSync(dirname(outputPath), { recursive: true });
-            writeFileSync(outputPath, html);
-            // Reuse the page object the HTML embeds for hydration, re-stringified to drop
-            // the \u003c-style escapes. Deferred props embed unresolved, so those pages
-            // still make the X-VoidPages request. HTML without the script gets no JSON.
-            const embeddedPageData = extractPageDataFromHtml(html);
-            let pageData: unknown;
-            if (embeddedPageData !== null) {
-              pageData = JSON.parse(embeddedPageData);
-            } else if (fetchPageData && html.includes(PAGE_DATA_SCRIPT_ID)) {
-              const pageDataResponse = await fetchPageData(path);
-              if (pageDataResponse.headers.get('X-VoidPages')) {
-                pageData = await pageDataResponse.json();
-              }
-            }
-            if (pageData !== undefined) {
-              mkdirSync(dirname(pageDataPath), { recursive: true });
-              writeFileSync(pageDataPath, JSON.stringify(pageData));
-            }
-            result.rendered.push(path);
-            onResult?.(path, outputFile);
-          } catch (err) {
-            const error = err instanceof Error ? err.message : String(err);
-            result.failed.push({ path, error });
-            onResult?.(path, outputFile, error);
+  await mapPool(
+    paths,
+    async (path, index) => {
+      const result = results[index];
+      const outputFile = outputFileForPath(path, host);
+      const outputPath = join(clientDir, outputFile);
+      const pageDataPath = join(clientDir, pageDataFileForPath(path, host));
+      // Paths come from getPrerenderPaths and may include unencoded user data
+      // such as '../', which must not write files outside the output directory.
+      if (
+        !isInside(clientDir, outputPath) ||
+        !isInside(join(clientDir, '_void/pages'), pageDataPath)
+      ) {
+        const error = 'prerender path resolves outside the output directory';
+        result.failed.push({ path, error });
+        onResult?.(path, outputFile, error);
+        return;
+      }
+      try {
+        const response = await fetchPath(path);
+        const html = await response.text();
+        // Redirects are served by routing and have no HTML or page data to emit.
+        if (
+          [301, 302, 303, 307, 308].includes(response.status) &&
+          response.headers.get('Location')
+        ) {
+          return;
+        }
+        if (!response.ok) {
+          const error = `HTTP ${response.status}`;
+          result.failed.push({ path, error });
+          onResult?.(path, outputFile, error);
+          return;
+        }
+        mkdirSync(dirname(outputPath), { recursive: true });
+        writeFileSync(outputPath, html);
+        // Reuse the page object the HTML embeds for hydration, re-stringified to drop
+        // the \u003c-style escapes. Deferred props embed unresolved, so those pages
+        // still make the X-VoidPages request. HTML without the script gets no JSON.
+        const embeddedPageData = extractPageDataFromHtml(html);
+        let pageData: unknown;
+        if (embeddedPageData !== null) {
+          pageData = JSON.parse(embeddedPageData);
+        } else if (fetchPageData && html.includes(PAGE_DATA_SCRIPT_ID)) {
+          const pageDataResponse = await fetchPageData(path);
+          if (pageDataResponse.headers.get('X-VoidPages')) {
+            pageData = await pageDataResponse.json();
           }
         }
-      },
-    ),
+        if (pageData !== undefined) {
+          mkdirSync(dirname(pageDataPath), { recursive: true });
+          writeFileSync(pageDataPath, JSON.stringify(pageData));
+        }
+        result.rendered.push(path);
+        onResult?.(path, outputFile);
+      } catch (err) {
+        const error = err instanceof Error ? err.message : String(err);
+        result.failed.push({ path, error });
+        onResult?.(path, outputFile, error);
+      }
+    },
+    { concurrency: renderConcurrency(paths, clientDir, host) },
   );
   return {
     rendered: results.flatMap((result) => result.rendered),

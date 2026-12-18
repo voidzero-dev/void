@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, asc, eq, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { DEFAULT_DISPATCH_NAMESPACE } from './constants.ts';
@@ -41,8 +42,9 @@ export {
  * Proxy token generations per project.
  *
  * `projects.proxy_token_gen` is the highest generation the platform has issued
- * for the project (0 = the legacy token). Deploys bake the token for that
- * generation into the Worker. A Worker deploy moves 0 to 1
+ * for the project (0 = none yet, or only the retired generation-0 token).
+ * Deploys bake the token for that generation into the Worker. A Worker deploy
+ * moves 0 to 1
  * (`issueProjectProxyToken`); after that only a rotation raises it. The KV
  * accept floor (`proxy-token:<projectId>`) never exceeds it.
  *
@@ -66,10 +68,10 @@ export type RotationBudget = { cfCallsRemaining: number; readonly deadline: numb
 /**
  * The token a deploy bakes into its Worker: the one for the project's issued
  * generation. A project still on generation 0 moves to generation 1 here, so
- * new code never receives the legacy token. The floor stays where it is:
- * older Workers of the project keep the legacy token, which stays accepted
- * until a rotation raises the floor. The caller records `gen` on its
- * deployment row.
+ * new code never receives a generation-0 token. The floor stays where it is:
+ * older Workers of the project keep their generation-0 token, accepted only
+ * while a rotation is pending (`proxy-token-generation-zero.ts`). The caller
+ * records `gen` on its deployment row.
  */
 export async function issueProjectProxyToken(
   db: Db,
@@ -85,7 +87,7 @@ export async function issueProjectProxyToken(
     console.info('[proxy-token] initialized', { projectId });
     return {
       gen: initialized.gen,
-      token: await deriveProxyToken(jwtSecret, projectId, initialized.gen),
+      token: await deriveProxyToken(ProxyKeyring.fromRoot(jwtSecret), projectId, initialized.gen),
     };
   }
   const [row] = await db
@@ -96,7 +98,10 @@ export async function issueProjectProxyToken(
   if (!row) {
     throw new Error(`project ${projectId} not found`);
   }
-  return { gen: row.gen, token: await deriveProxyToken(jwtSecret, projectId, row.gen) };
+  return {
+    gen: row.gen,
+    token: await deriveProxyToken(ProxyKeyring.fromRoot(jwtSecret), projectId, row.gen),
+  };
 }
 
 // --- Rotation ---
@@ -578,7 +583,11 @@ async function patchNext(tx: DbOrTx, ctx: StepContext, locked: LockedStep): Prom
   }
   ctx.workerName = row.workerName;
   const gen = project.proxy_token_gen;
-  const token = await deriveProxyToken(ctx.env.JWT_SECRET, ctx.projectId, gen);
+  const token = await deriveProxyToken(
+    ProxyKeyring.fromRoot(ctx.env.JWT_SECRET),
+    ctx.projectId,
+    gen,
+  );
   const bindings = await ctx.cf.getScriptBindings(row.workerName);
   const current = bindings ? tokenBinding(bindings) : undefined;
   if (bindings && !current) {
@@ -743,7 +752,11 @@ async function revoke(tx: DbOrTx, ctx: StepContext, locked: LockedStep): Promise
     await finishStep(tx, ctx.projectId, sql`'{"phase":"patch","cursor":""}'::jsonb`);
     return { kind: 'continue' };
   }
-  const token = await deriveProxyToken(ctx.env.JWT_SECRET, ctx.projectId, gen);
+  const token = await deriveProxyToken(
+    ProxyKeyring.fromRoot(ctx.env.JWT_SECRET),
+    ctx.projectId,
+    gen,
+  );
   const active = await activeWorker(tx, project);
   if (active) {
     ctx.workerName = active.workerName;

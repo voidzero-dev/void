@@ -1,14 +1,14 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { glob } from 'tinyglobby';
 import type { ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { scanPages } from 'void/pages';
+import { listSourceFiles } from 'void/pages-islands-plugin';
 import { extractMetadata } from '../../src/metadata.ts';
 import { voidMarkdown } from '../../src/plugin.ts';
 
-vi.mock('tinyglobby', { spy: true });
+vi.mock('void/pages-islands-plugin', { spy: true });
 
 const VALID = '---\ntitle: Good title\n---\n\n# Hello\n';
 const INVALID = '---\ntitle\ndescription: Missing colon above\n---\n\n# Hello\n';
@@ -79,7 +79,7 @@ async function startPlugin(root: string, command: 'serve' | 'build') {
     watchPages(): WatcherListener {
       let listener: WatcherListener | undefined;
       configureServer({
-        config: { logger },
+        config: { root, logger, server: { watch: null } },
         moduleGraph: { getModuleById: () => undefined },
         watcher: {
           on(event: string, callback: WatcherListener) {
@@ -87,6 +87,7 @@ async function startPlugin(root: string, command: 'serve' | 'build') {
               listener = callback;
             }
           },
+          close: async () => {},
         },
       } as unknown as ViteDevServer);
       return listener!;
@@ -95,7 +96,7 @@ async function startPlugin(root: string, command: 'serve' | 'build') {
 }
 
 afterEach(async () => {
-  vi.mocked(glob).mockReset();
+  vi.mocked(listSourceFiles).mockReset();
   while (tempDirs.length > 0) {
     await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -174,8 +175,8 @@ describe('voidMarkdown invalid pages on the dev server', () => {
     await plugin.scan();
     const onChange = plugin.watchPages();
 
-    // The glob result is stale by the time the file is read, as when switching branches.
-    vi.mocked(glob).mockResolvedValueOnce(['index.md', 'removed.md']);
+    // The listing is stale by the time the file is read, as when switching branches.
+    vi.mocked(listSourceFiles).mockReturnValueOnce(['index.md', 'removed.md']);
     await expect(onChange(join(pagesDir, 'index.md'))).resolves.toBeUndefined();
 
     expect(plugin.listPages().map((page) => page.path)).toEqual(['/']);
@@ -188,7 +189,9 @@ describe('voidMarkdown invalid pages on the dev server', () => {
     await plugin.scan();
     const onChange = plugin.watchPages();
 
-    vi.mocked(glob).mockRejectedValueOnce(new Error('scan failed'));
+    vi.mocked(listSourceFiles).mockImplementationOnce(() => {
+      throw new Error('scan failed');
+    });
     await expect(onChange(join(pagesDir, 'index.md'))).resolves.toBeUndefined();
 
     expect(plugin.listPages().map((page) => page.path)).toEqual(['/']);
@@ -221,7 +224,7 @@ describe('voidMarkdown invalid pages in a build', () => {
     const { root } = await createApp({ 'index.md': VALID });
     const plugin = await startPlugin(root, 'build');
 
-    vi.mocked(glob).mockResolvedValueOnce(['removed.md']);
+    vi.mocked(listSourceFiles).mockReturnValueOnce(['removed.md']);
 
     await expect(plugin.scan()).rejects.toThrow(/pages\/removed\.md.*ENOENT/);
   });

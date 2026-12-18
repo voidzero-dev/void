@@ -2842,9 +2842,6 @@ async function bootstrapFirstDeployment(
       configPath: options.configPath,
       workerName: options.workerName,
       message: options.message,
-      ...(desiredTriggerConfig.deferredWorkflowSchedules?.length && {
-        deferWorkflowSchedules: desiredTriggerConfig.deferredWorkflowSchedules,
-      }),
       secretsFilePath: options.candidateSecretsFilePath,
       assetsDirectory: options.assetsDirectoryOverride,
     },
