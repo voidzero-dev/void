@@ -293,7 +293,7 @@ export function mergeWorkerBindings(
   // binding for apps that serve assets in dev without exposing them to the Worker.
   const assetsBinding =
     (workerConfig.assets as { binding?: string } | undefined)?.binding ?? resolved.assets?.binding;
-  const emailDevInboxBinding = assetsBinding ?? 'ASSETS';
+  const emailDevInboxBinding = assetsBinding ?? '__VOID_INBOX_ASSETS';
   if (shouldInjectEmailDevInboxVar(routeEnvironment, bindings.needsEmail, emailDevInboxBinding)) {
     if (assetsBinding === undefined) {
       result.assets = { binding: emailDevInboxBinding };
