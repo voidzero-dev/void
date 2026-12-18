@@ -211,22 +211,6 @@ function shellQuoteExecutable(value: string): string {
   return `'${value.replaceAll("'", String.raw`'\''`)}'`;
 }
 
-/** Resolve the bundled cf transport without consulting project dependencies. */
-export function resolveCloudflareOperationArgv(): Array<string> {
-  const directory = import.meta.dirname;
-  const entry = [
-    join(directory, 'cloudflare-operation-process.ts'),
-    join(directory, 'cloudflare-operation-process.mjs'),
-    join(directory, 'cli', 'cloudflare-operation-process.mjs'),
-  ].find((candidate) => existsSync(candidate));
-  if (!entry) {
-    throw new Error(
-      `Void's bundled Cloudflare tooling is unavailable. Reinstall the project's dependencies from its trusted lockfile, then retry.`,
-    );
-  }
-  return [process.execPath, entry];
-}
-
 /**
  * Format a user-facing command string, rewriting `vite` to `vp` when the
  * project depends on Vite+ without expanding to an absolute local bin path.

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -30,15 +30,15 @@ describe.each(['react', 'void/jsx'])('server JSX with %s', (jsxImportSource) => 
   let devTypes: string;
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(repository, 'playground/node-app');
+    playground = await createIsolatedPlayground(repository, 'playground/node-app');
     const root = playground.root;
-    rmSync(join(root, 'routes'), { recursive: true });
-    rmSync(join(root, 'pages'), { recursive: true });
-    mkdirSync(join(root, 'routes'));
-    const tsconfig = JSON.parse(readFileSync(join(root, 'tsconfig.json'), 'utf8'));
+    await rm(join(root, 'routes'), { recursive: true });
+    await rm(join(root, 'pages'), { recursive: true });
+    await mkdir(join(root, 'routes'));
+    const tsconfig = JSON.parse(await readFile(join(root, 'tsconfig.json'), 'utf8'));
     tsconfig.compilerOptions.jsxImportSource = jsxImportSource;
-    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify(tsconfig));
-    writeFileSync(
+    await writeFile(join(root, 'tsconfig.json'), JSON.stringify(tsconfig));
+    await writeFile(
       join(root, 'vite.config.ts'),
       `import { writeFileSync } from 'node:fs';
 import { defineConfig } from 'vite-plus';
@@ -57,49 +57,55 @@ export default defineConfig({
     const handler = (text: string) => `import { defineHandler } from 'void';
 ${jsxImportSource === 'react' ? "import { renderToStaticMarkup } from 'react-dom/server';" : ''}
 export const GET = defineHandler(c => c.html(${jsxImportSource === 'react' ? `renderToStaticMarkup(<h1>${text}</h1>)` : `<h1>${text}</h1>`}));`;
-    for (const ext of httpExtensions) {
-      mkdirSync(join(root, 'routes', ext));
-      for (const [file, text] of [
-        [`jsx.${ext}`, 'JSX handler'],
-        [`environment.dev.${ext}`, 'Development JSX handler'],
-        [`environment.prod.${ext}`, 'Production JSX handler'],
-        [`debug.dev.${ext}`, 'DEV_ONLY_JSX_HANDLER'],
-      ]) {
-        writeFileSync(join(root, 'routes', ext, file), handler(text));
-      }
-    }
-    if (jsxImportSource === 'react') {
-      mkdirSync(join(root, 'pages'));
-      for (const { name, extension } of companionPages) {
-        writeFileSync(
-          join(root, `pages/${name}.${extension}`),
-          'export default function Foo({ html }) { return <article dangerouslySetInnerHTML={{ __html: html }} />; }',
+    await Promise.all(
+      httpExtensions.map(async (ext) => {
+        await mkdir(join(root, 'routes', ext));
+        await Promise.all(
+          [
+            [`jsx.${ext}`, 'JSX handler'],
+            [`environment.dev.${ext}`, 'Development JSX handler'],
+            [`environment.prod.${ext}`, 'Production JSX handler'],
+            [`debug.dev.${ext}`, 'DEV_ONLY_JSX_HANDLER'],
+          ].map(([file, text]) => writeFile(join(root, 'routes', ext, file), handler(text))),
         );
-        writeFileSync(
-          join(root, `pages/${name}.server.${extension}`),
-          `import { basename } from 'node:path';
+      }),
+    );
+    if (jsxImportSource === 'react') {
+      await mkdir(join(root, 'pages'));
+      await Promise.all(
+        companionPages.map(async ({ name, extension }) => {
+          await writeFile(
+            join(root, `pages/${name}.${extension}`),
+            'export default function Foo({ html }) { return <article dangerouslySetInnerHTML={{ __html: html }} />; }',
+          );
+          await writeFile(
+            join(root, `pages/${name}.server.${extension}`),
+            `import { basename } from 'node:path';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { defineHandler } from 'void';
 export const ssr = true;
 export const prerender = false;
 export const loader = defineHandler(() => ({ html: renderToStaticMarkup(<p>{basename('/private/${name}_COMPANION_SERVER_ONLY')}</p>) }));
 export const actions = { save: defineHandler(c => c.html(renderToStaticMarkup(<strong>${name}_COMPANION_ACTION_ONLY</strong>))) };`,
-        );
-      }
-      for (const [file, text] of environmentPages) {
-        writeFileSync(
-          join(root, `pages/${file}.tsx`),
-          'export default function Page({ text }) { return <h1>{text}</h1>; }',
-        );
-        writeFileSync(
-          join(root, `pages/${file}.server.tsx`),
-          `import { defineHandler } from 'void';
+          );
+        }),
+      );
+      await Promise.all(
+        environmentPages.map(async ([file, text]) => {
+          await writeFile(
+            join(root, `pages/${file}.tsx`),
+            'export default function Page({ text }) { return <h1>{text}</h1>; }',
+          );
+          await writeFile(
+            join(root, `pages/${file}.server.tsx`),
+            `import { defineHandler } from 'void';
 export const ssr = true;
 export const prerender = false;
 export const loader = defineHandler(() => ({ text: ${JSON.stringify(text)} }));
 export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
-        );
-      }
+          );
+        }),
+      );
     }
 
     const dev = await startServer(
@@ -115,7 +121,7 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
     );
     servers.push(dev.child);
     bases.dev = dev.base;
-    devTypes = readFileSync(join(root, '.void/routes.d.ts'), 'utf8');
+    devTypes = await readFile(join(root, '.void/routes.d.ts'), 'utf8');
 
     const build = spawn.sync('vp', ['build'], {
       cwd: root,
@@ -139,7 +145,7 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
 
   afterAll(async () => {
     await Promise.all(servers.map((child) => killChild(child)));
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it.each(httpExtensions.flatMap((ext) => ['dev', 'prod'].map((env) => ({ ext, env }))))(
@@ -158,8 +164,8 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
     },
   );
 
-  it('generates environment-specific JSX HTTP types and excludes dev routes from the production graph', () => {
-    const prodTypes = readFileSync(join(playground.root, '.void/routes.d.ts'), 'utf8');
+  it('generates environment-specific JSX HTTP types and excludes dev routes from the production graph', async () => {
+    const prodTypes = await readFile(join(playground.root, '.void/routes.d.ts'), 'utf8');
     for (const [env, types] of [
       ['dev', devTypes],
       ['prod', prodTypes],
@@ -170,7 +176,7 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
         expect(types).not.toContain(`environment.${env === 'dev' ? 'prod' : 'dev'}.${ext}`);
       }
     }
-    const serverGraph = readFileSync(join(playground.root, '.void/jsx-ssr.json'), 'utf8');
+    const serverGraph = await readFile(join(playground.root, '.void/jsx-ssr.json'), 'utf8');
     for (const ext of httpExtensions) {
       expect(serverGraph).toContain(`/routes/${ext}/jsx.${ext}`);
       expect(serverGraph).toContain(`/routes/${ext}/environment.prod.${ext}`);
@@ -196,22 +202,24 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
       );
     });
 
-    it('leaves .dev pages out of the production types and bundles', () => {
-      const prodTypes = readFileSync(join(playground.root, '.void/routes.d.ts'), 'utf8');
+    it('leaves .dev pages out of the production types and bundles', async () => {
+      const prodTypes = await readFile(join(playground.root, '.void/routes.d.ts'), 'utf8');
       expect(devTypes).toContain('pages/greeting.dev.server.tsx');
       expect(devTypes).not.toContain('greeting.prod');
       expect(prodTypes).toContain('pages/greeting.prod.server.tsx');
       expect(prodTypes).not.toContain('greeting.dev');
       expect(prodTypes).not.toContain('debug.dev');
-      for (const graph of readdirSync(join(playground.root, '.void'))) {
-        if (!graph.startsWith('jsx-') || !graph.endsWith('.json')) {
-          continue;
-        }
-        const modules = readFileSync(join(playground.root, '.void', graph), 'utf8');
-        expect(modules, graph).not.toContain('debug.dev');
-        expect(modules, graph).not.toContain('greeting.dev');
-      }
-      const client = readFileSync(join(playground.root, '.void/jsx-client.json'), 'utf8');
+      await Promise.all(
+        (await readdir(join(playground.root, '.void'))).map(async (graph) => {
+          if (!graph.startsWith('jsx-') || !graph.endsWith('.json')) {
+            return;
+          }
+          const modules = await readFile(join(playground.root, '.void', graph), 'utf8');
+          expect(modules, graph).not.toContain('debug.dev');
+          expect(modules, graph).not.toContain('greeting.dev');
+        }),
+      );
+      const client = await readFile(join(playground.root, '.void/jsx-client.json'), 'utf8');
       expect(client).toContain('pages/greeting.prod.tsx');
     });
 
@@ -230,25 +238,28 @@ export const action = defineHandler(c => c.text(${JSON.stringify(text)}));`,
       },
     );
 
-    it('includes the companion on the server and excludes it from the client graph and assets', () => {
+    it('includes the companion on the server and excludes it from the client graph and assets', async () => {
       const root = playground.root;
-      const serverGraph = readFileSync(join(root, '.void/jsx-ssr.json'), 'utf8');
-      const clientGraph = readFileSync(join(root, '.void/jsx-client.json'), 'utf8');
+      const serverGraph = await readFile(join(root, '.void/jsx-ssr.json'), 'utf8');
+      const clientGraph = await readFile(join(root, '.void/jsx-client.json'), 'utf8');
       for (const { name, extension } of companionPages) {
         expect(serverGraph).toContain(`/pages/${name}.server.${extension}`);
         expect(clientGraph).toContain(`/pages/${name}.${extension}`);
         expect(clientGraph).not.toContain(`.server.${extension}`);
       }
       expect(clientGraph).not.toContain('/routes/');
-      const files = readdirSync(join(root, 'dist/client'), { recursive: true }) as Array<string>;
-      const clientCode = files
-        .filter((file) => file.endsWith('.js') || file.endsWith('.json'))
-        .map((file) => readFileSync(join(root, 'dist/client', file), 'utf8'))
-        .join('\n');
+      const files = await readdir(join(root, 'dist/client'), { recursive: true });
+      const clientCode = (
+        await Promise.all(
+          files
+            .filter((file) => file.endsWith('.js') || file.endsWith('.json'))
+            .map((file) => readFile(join(root, 'dist/client', file), 'utf8')),
+        )
+      ).join('\n');
       expect(clientCode).not.toContain('COMPANION_SERVER_ONLY');
       expect(clientCode).not.toContain('COMPANION_ACTION_ONLY');
       expect(clientCode).not.toContain('DEV_ONLY_JSX_HANDLER');
-      const types = readFileSync(join(root, '.void/routes.d.ts'), 'utf8');
+      const types = await readFile(join(root, '.void/routes.d.ts'), 'utf8');
       for (const { name, extension } of companionPages) {
         expect(clientCode).not.toContain(`${name}.server`);
         expect(types).toContain(`typeof import("../pages/${name}.server.${extension}")`);

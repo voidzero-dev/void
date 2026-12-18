@@ -1,9 +1,9 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import type { PageDefinition } from '../../src/pages/types.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
@@ -11,10 +11,12 @@ import type { ScanResult } from '../../src/router/scan.ts';
 const voidDist = join(import.meta.dirname, '..', '..', 'dist');
 const roots: Array<string> = [];
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 const schemaTypes = `
@@ -63,8 +65,8 @@ function page(pattern: string, serverPath: string, env?: 'dev' | 'prod'): PageDe
 }
 
 /** A project small enough that `skipLibCheck: false` only sees the generated file. */
-function typecheckDeclarationsOnly() {
-  const root = mkdtempSync(join(tmpdir(), 'void-page-query-decls-'));
+async function typecheckDeclarationsOnly() {
+  const root = await mkdtemp(join(tmpdir(), 'void-page-query-decls-'));
   roots.push(root);
   const { dts } = generateRouteTypes(
     {
@@ -101,28 +103,30 @@ function typecheckDeclarationsOnly() {
     'check.ts':
       "import type { RouteUrlArgs } from 'void/routes';\nexport type Args = RouteUrlArgs<never>;\n",
   };
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
   );
-  return spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+  return await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
     encoding: 'utf8',
     cwd: root,
   });
 }
 
-it('compiles with skipLibCheck off, which projects default to', () => {
-  const result = typecheckDeclarationsOnly();
+it('compiles with skipLibCheck off, which projects default to', async () => {
+  const result = await typecheckDeclarationsOnly();
   expect(result.stdout + result.stderr).toBe('');
   expect(result.status).toBe(0);
 });
 
-function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'void-page-query-types-'));
+async function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) {
+  const root = await mkdtemp(join(tmpdir(), 'void-page-query-types-'));
   roots.push(root);
   const { dts } = generateRouteTypes(
     {
@@ -163,30 +167,32 @@ function typecheck(pages: Array<PageDefinition>, files: Record<string, string>) 
     'routes-base.d.ts': 'export {};',
     ...files,
   };
-  for (const [path, content] of Object.entries(all)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(all).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   const tsrs = join(
     dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
     'bin/tsrs',
   );
-  return spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+  return await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
     encoding: 'utf8',
     cwd: root,
   });
 }
 
 function expectClean(
-  result: ReturnType<typeof typecheck>,
+  result: Awaited<ReturnType<typeof typecheck>>,
   output: { stdout: string; stderr: string },
 ) {
   expect(output.stdout + output.stderr).toBe('');
   expect(result.status).toBe(0);
 }
 
-it('checks routeUrl() query keys and values against the page schema', () => {
-  const result = typecheck(
+it('checks routeUrl() query keys and values against the page schema', async () => {
+  const result = await typecheck(
     [page('/payments', 'payments.server.ts'), page('/search', 'search.server.ts')],
     {
       'pages/payments.server.ts': pageWithSchema(
@@ -212,8 +218,8 @@ it('checks routeUrl() query keys and values against the page schema', () => {
   expectClean(result, result);
 });
 
-it('keeps excess keys checked when every schema key is optional', () => {
-  const result = typecheck([page('/payments', 'payments.server.ts')], {
+it('keeps excess keys checked when every schema key is optional', async () => {
+  const result = await typecheck([page('/payments', 'payments.server.ts')], {
     'pages/payments.server.ts': pageWithSchema(
       "{ status?: 'paid' | 'pending'; page?: number }",
       "{ status: 'paid' | 'pending'; page: number }",
@@ -231,8 +237,8 @@ it('keeps excess keys checked when every schema key is optional', () => {
   expectClean(result, result);
 });
 
-it('accepts the URL form of an input that is not a URL primitive', () => {
-  const result = typecheck([page('/reports', 'reports.server.ts')], {
+it('accepts the URL form of an input that is not a URL primitive', async () => {
+  const result = await typecheck([page('/reports', 'reports.server.ts')], {
     'pages/reports.server.ts': pageWithSchema('{ since: Date }', '{ since: Date }'),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -244,8 +250,8 @@ it('accepts the URL form of an input that is not a URL primitive', () => {
   expectClean(result, result);
 });
 
-it('keeps a loader that links to its own page typed', () => {
-  const result = typecheck([page('/payments', 'payments.server.ts')], {
+it('keeps a loader that links to its own page typed', async () => {
+  const result = await typecheck([page('/payments', 'payments.server.ts')], {
     'pages/payments.server.ts': `
 import { defineHandler } from 'void';
 import { routeUrl } from 'void/routes';
@@ -266,8 +272,8 @@ export const loader = defineHandler.withValidator({ query })((c, { query }) => (
   expectClean(result, result);
 });
 
-it('uses the required schema in a .dev + .prod pair when only one exports a schema', () => {
-  const result = typecheck(
+it('uses the required schema in a .dev + .prod pair when only one exports a schema', async () => {
+  const result = await typecheck(
     [
       page('/payments', 'payments.dev.server.ts', 'dev'),
       page('/payments', 'payments.prod.server.ts', 'prod'),
@@ -291,10 +297,10 @@ it('uses the required schema in a .dev + .prod pair when only one exports a sche
   expectClean(result, result);
 });
 
-it('reads the schema output only when the page exposes its query', () => {
+it('reads the schema output only when the page exposes its query', async () => {
   const input = "{ status: 'paid' | 'pending'; page?: number }";
   const output = "{ status: 'paid' | 'pending'; page: number }";
-  const result = typecheck(
+  const result = await typecheck(
     [page('/payments', 'payments.server.ts'), page('/orders', 'orders.server.ts')],
     {
       'pages/payments.server.ts': `${pageWithSchema(input, output)}export const exposeQuery = true;\n`,
@@ -315,9 +321,9 @@ it('reads the schema output only when the page exposes its query', () => {
   expectClean(result, result);
 });
 
-it('accepts URL values for an input the schema types as unknown', () => {
+it('accepts URL values for an input the schema types as unknown', async () => {
   // Zod 4's `z.coerce.number()` and friends take `unknown` as input.
-  const result = typecheck([page('/search', 'search.server.ts')], {
+  const result = await typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': `${pageWithSchema(
       '{ q: string; page?: unknown; tags?: unknown }',
       '{ q: string; page: number; tags: Array<number> }',
@@ -337,9 +343,9 @@ it('accepts URL values for an input the schema types as unknown', () => {
   expectClean(result, result);
 });
 
-it('includes raw query values only on exposed pages that can skip the loader', () => {
+it('includes raw query values only on exposed pages that can skip the loader', async () => {
   const server = `${pageWithSchema('{ page?: string }', '{ page: number }')}export const exposeQuery = true;\n`;
-  const result = typecheck(
+  const result = await typecheck(
     [
       { ...page('/count', 'count.server.ts'), clientProps: true },
       page('/total', 'total.server.ts'),
@@ -364,8 +370,8 @@ it('includes raw query values only on exposed pages that can skip the loader', (
   expectClean(result, result);
 });
 
-it('includes both parsed and raw query types for a conditional opt-in', () => {
-  const result = typecheck([page('/count', 'count.server.ts')], {
+it('includes both parsed and raw query types for a conditional opt-in', async () => {
+  const result = await typecheck([page('/count', 'count.server.ts')], {
     'pages/count.server.ts': `${pageWithSchema('{ page?: string }', '{ page: number }')}
 export declare const exposeQuery: boolean;
 `,
@@ -379,8 +385,8 @@ export declare const exposeQuery: boolean;
   expectClean(result, result);
 });
 
-it('keeps query accessible to generic route options and accepts existing router mocks', () => {
-  const result = typecheck([page('/count', 'count.server.ts')], {
+it('keeps query accessible to generic route options and accepts existing router mocks', async () => {
+  const result = await typecheck([page('/count', 'count.server.ts')], {
     'pages/count.server.ts': pageWithSchema('{ page?: string }', '{ page: number }'),
     'check.ts': [
       "import type { RouteOptions, RoutePath, RouteQuery } from 'void/routes';",
@@ -396,8 +402,8 @@ it('keeps query accessible to generic route options and accepts existing router 
   expectClean(result, result);
 });
 
-it('uses the required schema when the other environment has no loader', () => {
-  const result = typecheck(
+it('uses the required schema when the other environment has no loader', async () => {
+  const result = await typecheck(
     [
       page('/payments', 'payments.dev.server.ts', 'dev'),
       { ...page('/payments', 'unused', 'prod'), serverPath: null, methods: [] },
@@ -420,8 +426,8 @@ it('uses the required schema when the other environment has no loader', () => {
   expectClean(result, result);
 });
 
-it('requires a query that both environments accept', () => {
-  const result = typecheck(
+it('requires a query that both environments accept', async () => {
+  const result = await typecheck(
     [
       page('/filter', 'filter.dev.server.ts', 'dev'),
       page('/filter', 'filter.prod.server.ts', 'prod'),
@@ -445,8 +451,8 @@ it('requires a query that both environments accept', () => {
   expectClean(result, result);
 });
 
-it('checks a shared query key against index-signature values in either environment', () => {
-  const result = typecheck(
+it('checks a shared query key against index-signature values in either environment', async () => {
+  const result = await typecheck(
     [
       page('/filter', 'filter.dev.server.ts', 'dev'),
       page('/filter', 'filter.prod.server.ts', 'prod'),
@@ -465,8 +471,8 @@ it('checks a shared query key against index-signature values in either environme
   expectClean(result, result);
 });
 
-it('requires multiple URL values for array inputs', () => {
-  const result = typecheck([page('/search', 'search.server.ts')], {
+it('requires multiple URL values for array inputs', async () => {
+  const result = await typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema(
       '{ tag: string[]; aliases?: string | string[] }',
       '{}',
@@ -483,8 +489,8 @@ it('requires multiple URL values for array inputs', () => {
   expectClean(result, result);
 });
 
-it('allows an empty query schema without accepting strings or unexpected keys', () => {
-  const result = typecheck([page('/empty', 'empty.server.ts')], {
+it('allows an empty query schema without accepting strings or unexpected keys', async () => {
+  const result = await typecheck([page('/empty', 'empty.server.ts')], {
     'pages/empty.server.ts': pageWithSchema('{}', '{}'),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -499,9 +505,9 @@ it('allows an empty query schema without accepting strings or unexpected keys', 
   expectClean(result, result);
 });
 
-it('keeps each branch of a union schema input', () => {
+it('keeps each branch of a union schema input', async () => {
   const union = "{ kind: 'id'; id: string } | { kind: 'slug'; slug: string }";
-  const result = typecheck([page('/item', 'item.server.ts')], {
+  const result = await typecheck([page('/item', 'item.server.ts')], {
     'pages/item.server.ts': pageWithSchema(union, union),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -516,8 +522,8 @@ it('keeps each branch of a union schema input', () => {
 
 it.each(['number', '[string, string]'])(
   'reads raw strings when an exposed schema returns %s',
-  (output) => {
-    const result = typecheck([page('/count', 'count.server.ts')], {
+  async (output) => {
+    const result = await typecheck([page('/count', 'count.server.ts')], {
       'pages/count.server.ts': `${pageWithSchema('{ page: string }', output)}export const exposeQuery = true;\n`,
       'check.ts': [
         "import type { PageQuery } from 'void/routes';",
@@ -532,8 +538,8 @@ it.each(['number', '[string, string]'])(
   },
 );
 
-it('includes the raw fallback when only one output branch is publishable', () => {
-  const result = typecheck([page('/count', 'count.server.ts')], {
+it('includes the raw fallback when only one output branch is publishable', async () => {
+  const result = await typecheck([page('/count', 'count.server.ts')], {
     'pages/count.server.ts': `${pageWithSchema('{ page: string }', '{ page: number } | false')}export const exposeQuery = true;\n`,
     'check.ts': [
       "import type { PageQuery } from 'void/routes';",
@@ -547,8 +553,8 @@ it('includes the raw fallback when only one output branch is publishable', () =>
   expectClean(result, result);
 });
 
-it('asks callers to narrow destinations with different query contracts', () => {
-  const result = typecheck(
+it('asks callers to narrow destinations with different query contracts', async () => {
+  const result = await typecheck(
     [page('/a', 'a.server.ts'), page('/b', 'b.server.ts'), page('/search', 'search.server.ts')],
     {
       'pages/a.server.ts': pageWithSchema('{ q: string; debug?: string }', '{}'),
@@ -572,8 +578,8 @@ it('asks callers to narrow destinations with different query contracts', () => {
   expectClean(result, result);
 });
 
-it('permits a union destination with matching query contracts or an omitted optional query', () => {
-  const result = typecheck(
+it('permits a union destination with matching query contracts or an omitted optional query', async () => {
+  const result = await typecheck(
     [
       page('/a', 'a.server.ts'),
       page('/b', 'b.server.ts'),
@@ -604,8 +610,8 @@ it('permits a union destination with matching query contracts or an omitted opti
   expectClean(result, result);
 });
 
-it('preserves numeric index signatures for a known destination', () => {
-  const result = typecheck([page('/levels', 'levels.server.ts')], {
+it('preserves numeric index signatures for a known destination', async () => {
+  const result = await typecheck([page('/levels', 'levels.server.ts')], {
     'pages/levels.server.ts': pageWithSchema("{ [key: number]: 'on' | 'off'; q?: string }", '{}'),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -617,8 +623,8 @@ it('preserves numeric index signatures for a known destination', () => {
   expectClean(result, result);
 });
 
-it('distinguishes the query contracts of unions and dictionaries', () => {
-  const result = typecheck(
+it('distinguishes the query contracts of unions and dictionaries', async () => {
+  const result = await typecheck(
     [
       page('/a', 'a.server.ts'),
       page('/b', 'b.server.ts'),
@@ -678,8 +684,8 @@ it('distinguishes the query contracts of unions and dictionaries', () => {
   expectClean(result, result);
 });
 
-it('only accepts null for query fields that can be omitted', () => {
-  const result = typecheck([page('/search', 'search.server.ts')], {
+it('only accepts null for query fields that can be omitted', async () => {
+  const result = await typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema('{ q: string | null; detail?: string | null }', '{}'),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -691,8 +697,8 @@ it('only accepts null for query fields that can be omitted', () => {
   expectClean(result, result);
 });
 
-it('can omit an optional dictionary key with a null value', () => {
-  const result = typecheck([page('/search', 'search.server.ts')], {
+it('can omit an optional dictionary key with a null value', async () => {
+  const result = await typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema('Record<string, string | null>', '{}'),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -703,9 +709,9 @@ it('can omit an optional dictionary key with a null value', () => {
   expectClean(result, result);
 });
 
-it('accepts arrays whose zero and one value encodings are accepted by the same schema', () => {
+it('accepts arrays whose zero and one value encodings are accepted by the same schema', async () => {
   const fields = "{ tag?: string | string[]; all?: string[]; color?: 'red' | string[] }";
-  const result = typecheck([page('/filters', 'filters.server.ts')], {
+  const result = await typecheck([page('/filters', 'filters.server.ts')], {
     'pages/filters.server.ts': pageWithSchema(fields, fields),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -720,8 +726,8 @@ it('accepts arrays whose zero and one value encodings are accepted by the same s
   expectClean(result, result);
 });
 
-it('keeps tuple length and positional values when converting query inputs', () => {
-  const result = typecheck([page('/range', 'range.server.ts')], {
+it('keeps tuple length and positional values when converting query inputs', async () => {
+  const result = await typecheck([page('/range', 'range.server.ts')], {
     'pages/range.server.ts': pageWithSchema("{ bounds: ['min', 'max'] }", '{ bounds: string[] }'),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",
@@ -735,9 +741,9 @@ it('keeps tuple length and positional values when converting query inputs', () =
   expectClean(result, result);
 });
 
-it('keeps URL values checked when the whole schema input is unknown', () => {
+it('keeps URL values checked when the whole schema input is unknown', async () => {
   // A preprocessed object schema takes `unknown` as its input.
-  const result = typecheck([page('/search', 'search.server.ts')], {
+  const result = await typecheck([page('/search', 'search.server.ts')], {
     'pages/search.server.ts': pageWithSchema('unknown', '{ page: number }'),
     'check.ts': [
       "import { routeUrl } from 'void/routes';",

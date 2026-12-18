@@ -1,17 +1,18 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 import { createTestApp } from '../../src/testing/index.ts';
@@ -19,14 +20,14 @@ import { createTestApp } from '../../src/testing/index.ts';
 const source = (file: string) =>
   fileURLToPath(new URL(`../../src/runtime/${file}`, import.meta.url));
 
-const directory = mkdtempSync(join(tmpdir(), 'void-request-scope-'));
+const directory = await mkdtemp(join(tmpdir(), 'void-request-scope-'));
 let runtime: Miniflare;
 let url: URL;
 
-function write(path: string, contents: string): void {
+async function write(path: string, contents: string): Promise<void> {
   const file = join(directory, path);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, contents);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, contents);
 }
 
 // Each handler records what its request saw across an await and writes that to KV, so the
@@ -124,9 +125,9 @@ async function event(key: string): Promise<unknown> {
 describe('the request scope in a generated Worker', () => {
   beforeAll(async () => {
     for (const [path, contents] of Object.entries(files)) {
-      write(path, contents);
+      await write(path, contents);
     }
-    mkdirSync(join(directory, 'middleware'), { recursive: true });
+    await mkdir(join(directory, 'middleware'), { recursive: true });
     const route = (pattern: string, filePath: string) => ({
       pattern,
       methods: ['GET'],
@@ -162,7 +163,7 @@ describe('the request scope in a generated Worker', () => {
     };
     const runtimeEnvPath = source('env/runtime.ts');
     const routeTable = join(directory, 'generated-routes.ts');
-    writeFileSync(
+    await writeFile(
       routeTable,
       compileRouteTable(
         scan,
@@ -183,7 +184,7 @@ describe('the request scope in a generated Worker', () => {
       ),
     );
     const entry = join(directory, 'worker.ts');
-    writeFileSync(
+    await writeFile(
       entry,
       compileWorkerEntry({
         webSocketClasses: ['ChatWs'],
@@ -247,7 +248,7 @@ describe('the request scope in a generated Worker', () => {
 
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   });
 
   it('gives each HTTP request its own scope, across awaits', async () => {
@@ -379,26 +380,32 @@ export default function TrailPage({ loaded, streamed }: Props) {
 `,
   };
   let root: string;
-  let cleanup: () => void;
+  let cleanup: IsolatedPlayground['cleanup'] | undefined;
 
-  beforeAll(() => {
+  beforeAll(async () => {
     // The playground brings its installed `@void/react` and React; its own app files go.
-    ({ root, cleanup } = createIsolatedPlayground(
+    ({ root, cleanup } = await createIsolatedPlayground(
       fileURLToPath(new URL('../../../..', import.meta.url)),
       'playground/react-pages',
     ));
-    for (const path of ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts']) {
-      rmSync(join(root, path), { recursive: true, force: true });
-    }
-    for (const [path, contents] of Object.entries(pages)) {
-      mkdirSync(dirname(join(root, path)), { recursive: true });
-      writeFileSync(join(root, path), contents);
-    }
-    execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+    await Promise.all(
+      ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts'].map(
+        async (path) => {
+          await rm(join(root, path), { recursive: true, force: true });
+        },
+      ),
+    );
+    await Promise.all(
+      Object.entries(pages).map(async ([path, contents]) => {
+        await mkdir(dirname(join(root, path)), { recursive: true });
+        await writeFile(join(root, path), contents);
+      }),
+    );
+    await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
   }, 120_000);
 
-  afterAll(() => {
-    cleanup?.();
+  afterAll(async () => {
+    await cleanup?.();
   });
 
   it('shares one value across middleware, the loader and defer()', async () => {

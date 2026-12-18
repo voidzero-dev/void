@@ -17,6 +17,7 @@ const apiRoot = join(repositoryRoot, 'platform', 'packages', 'api');
 const {
   PLATFORM_ADMIN_CLIENT_ASSET_PATH,
   PLATFORM_ADMIN_STYLE_ASSET_PATH,
+  PLATFORM_RUNTIME_PROTOCOL_NAMES,
   parsePlatformRuntimeManifest,
   platformDatabaseSchemaDigest,
 } = await import(pathToFileURL(join(packageRoot, 'dist', 'installer.mjs')).href);
@@ -37,6 +38,7 @@ const workers = [
 const sourceAliases = {
   '@void/deploy-cloudflare/flags': join(packageRoot, '..', 'deploy-cloudflare/src/flags.ts'),
   '@void/deploy-core': join(repositoryRoot, 'packages', 'deploy-core', 'src', 'index.ts'),
+  '@void/deploy-core/async': join(repositoryRoot, 'packages', 'deploy-core', 'src', 'async.ts'),
   '@void/edge': join(repositoryRoot, 'packages', 'edge', 'src', 'index.ts'),
   '@void/isr': join(repositoryRoot, 'packages', 'isr', 'src', 'index.ts'),
   '@void/isr/core': join(repositoryRoot, 'packages', 'isr', 'src', 'core.ts'),
@@ -51,7 +53,7 @@ const sourceAliases = {
   '@void/react': join(repositoryRoot, 'packages', 'react', 'src', 'runtime', 'index.ts'),
   'void/pages-client': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'client.ts'),
   'void/pages-head': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'head.ts'),
-  'void/pages-server': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'serialize.ts'),
+  'void/pages-server': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'server.ts'),
 };
 
 try {
@@ -146,6 +148,12 @@ try {
   });
   const packageJson = JSON.parse(readFileSync(join(packageRoot, 'package.json'), 'utf8'));
   const database = buildDatabaseManifest();
+  // This source implements every runtime protocol it defines.
+  /** @type {Record<string, 1>} */
+  const runtimeProtocols = {};
+  for (const name of PLATFORM_RUNTIME_PROTOCOL_NAMES) {
+    runtimeProtocols[name] = 1;
+  }
   const manifest = parsePlatformRuntimeManifest({
     artifacts,
     assets: {
@@ -160,23 +168,8 @@ try {
         size: adminStyleContents.byteLength,
       },
     },
-    applicationRoutingVersion: 1,
-    privatePreviews: 1,
-    flagship: 1,
-    managedWorkflows: 1,
-    projectLimits: 1,
-    sandboxSnapshotLimits: 1,
-    authenticationProtocolVersion: 2,
-    deploymentExecution: 1,
-    appAccessSetup: 1,
-    runtimeLogs: 1,
-    securityAudits: 1,
-    images: 1,
-    workloadIdentity: 1,
-    outboundPolicy: 1,
-    cloudflareArtifacts: 1,
-    storageLocationHint: 1,
-    emailProtocolVersion: 1,
+    ...runtimeProtocols,
+    authenticationProtocolVersion: 3,
     database,
     platformVersion: packageJson.version,
     // headerStrip: dispatch strips asserted headers and projects get `__VOID_ACCESS_IDENTITY: '2'`.

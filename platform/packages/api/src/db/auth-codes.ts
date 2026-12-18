@@ -1,4 +1,4 @@
-import { and, eq, isNull, sql } from 'drizzle-orm';
+import { and, eq, isNull, sql, isNotNull } from 'drizzle-orm';
 import { oauthNonces, authCodes } from '../schema.ts';
 import type { Db } from './client.ts';
 
@@ -30,10 +30,11 @@ export async function purgeExpiredOAuthNonces(db: Db): Promise<void> {
 // auth codes (dashboard login code exchange)
 // ---------------------------------------------------------------------------
 
+/** Store a single-use code for a session whose bearer is issued only when the code is redeemed. */
 export async function storeAuthCode(
   db: Db,
   code: string,
-  jwt: string,
+  sessionId: string,
   ttlSeconds: number,
   options?: {
     cliState?: string;
@@ -43,7 +44,7 @@ export async function storeAuthCode(
 ): Promise<void> {
   await db.insert(authCodes).values({
     code,
-    jwt,
+    session_id: sessionId,
     cli_state: options?.cliState,
     code_challenge: options?.codeChallenge,
     code_challenge_method: options?.codeChallengeMethod,
@@ -51,7 +52,7 @@ export async function storeAuthCode(
   });
 }
 
-/** Atomically consume an auth code — returns the JWT if valid, null otherwise. */
+/** Atomically consume a dashboard auth code; returns its session id, or null. */
 export async function consumeAuthCode(db: Db, code: string): Promise<string | null> {
   const rows = await db
     .delete(authCodes)
@@ -61,14 +62,15 @@ export async function consumeAuthCode(db: Db, code: string): Promise<string | nu
         isNull(authCodes.cli_state),
         isNull(authCodes.code_challenge),
         isNull(authCodes.code_challenge_method),
+        isNotNull(authCodes.session_id),
         sql`expires_at > now()`,
       ),
     )
-    .returning({ jwt: authCodes.jwt });
-  return rows[0]?.jwt ?? null;
+    .returning({ sessionId: authCodes.session_id });
+  return rows[0]?.sessionId ?? null;
 }
 
-/** Atomically consume a CLI auth code after matching its PKCE challenge. */
+/** Atomically consume a CLI auth code after matching its PKCE challenge; returns its session id. */
 export async function consumeCliAuthCode(
   db: Db,
   code: string,
@@ -84,11 +86,12 @@ export async function consumeCliAuthCode(
         eq(authCodes.cli_state, state),
         eq(authCodes.code_challenge, codeChallenge),
         eq(authCodes.code_challenge_method, codeChallengeMethod),
+        isNotNull(authCodes.session_id),
         sql`expires_at > now()`,
       ),
     )
-    .returning({ jwt: authCodes.jwt });
-  return rows[0]?.jwt ?? null;
+    .returning({ sessionId: authCodes.session_id });
+  return rows[0]?.sessionId ?? null;
 }
 
 /** Delete expired auth codes left behind by abandoned login flows. */

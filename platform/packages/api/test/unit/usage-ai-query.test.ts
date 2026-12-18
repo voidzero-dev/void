@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
 import { PlatformBusyError } from '../../src/cloudflare-read-budget.ts';
 import type { ReadBudget } from '../../src/cloudflare-read-budget.ts';
@@ -51,7 +52,9 @@ describe('queryProjectAiUsage strict accounting', () => {
     expect(request.query).toContain('gateway: "void"');
     expect(request.query).toContain(
       `metadataRaw: ${JSON.stringify(
-        JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'project-1') }),
+        JSON.stringify({
+          projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), 'project-1'),
+        }),
       )}`,
     );
     expect(request.query).not.toContain('metadata_projectId');
@@ -162,6 +165,37 @@ describe('queryProjectAiUsage strict accounting', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(`invalid ${apiToken}`));
     await expect(query()).rejects.toThrow('AI usage query returned invalid JSON');
   });
+
+  it('stops reading an answer whose body stalls after its first byte', async () => {
+    let cancelled = false;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x7b]));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      ),
+    );
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const settled = query().then(
+      () => 'resolved',
+      (error: unknown) => error as Error,
+    );
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(60_000);
+    const outcome = await Promise.race([settled, Promise.resolve('still reading')]);
+
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toContain('timed out after 60 seconds');
+    expect(cancelled).toBe(true);
+  });
 });
 
 describe('queryProjectAiUsage best-effort compatibility', () => {
@@ -241,10 +275,14 @@ describe('account usage query bounds', () => {
     expect(peak).toBeLessThanOrEqual(2);
     // The filters and signed tag of queryProjectAiUsage, once per alias.
     const tagOne = JSON.stringify(
-      JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'one') }),
+      JSON.stringify({
+        projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), 'one'),
+      }),
     );
     const tagTwo = JSON.stringify(
-      JSON.stringify({ projectId: await deriveAiUsageTag(jwtSecret, 'two') }),
+      JSON.stringify({
+        projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(jwtSecret), 'two'),
+      }),
     );
     expect(queries[0].split(`metadataRaw: ${tagOne}`)).toHaveLength(11);
     expect(queries[2].split(`metadataRaw: ${tagOne}`)).toHaveLength(4);

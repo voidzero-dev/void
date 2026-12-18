@@ -1,12 +1,14 @@
 import { createHash } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
-import { setTimeout } from 'node:timers/promises';
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
+import type { CloudflareApi } from '@void/deploy-cloudflare/api';
+import { sleep } from '@void/deploy-core/async';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
 
 type Json = Record<string, unknown>;
 
-// Bounds one D1 API request. Like wrangler, the import as a whole has no
-// deadline: a large file may take a long time to upload and ingest.
+// Bounds one D1 API request. The import as a whole runs under the caller's
+// operation deadline, which allows for a large file to upload and ingest.
 const D1_IMPORT_REQUEST_TIMEOUT_MS = 2 * 60_000;
 
 // The presigned upload gets the request timeout plus the time to send the file at 1 Mbit/s,
@@ -72,15 +74,20 @@ function unknownOutcome(error: unknown, bookmark: string | undefined): Error {
 
 /** Upload SQL separately from process arguments and wait for D1 to finish ingesting it. */
 export async function importD1SqlFile({
-  endpoint,
-  headers,
+  api,
+  path,
   file,
   pollIntervalMs = 1000,
+  signal,
 }: {
-  endpoint: string;
-  headers: Record<string, string>;
+  /** Sends every D1 request; the caller binds it to the operation's deadline. */
+  api: CloudflareApi;
+  /** The database's `/import` path under the account. */
+  path: string;
   file: string;
   pollIntervalMs?: number;
+  /** Stops the upload and the polling, so nothing is sent once the operation's deadline passes. */
+  signal?: AbortSignal;
 }): Promise<void> {
   const blob = await openAsBlob(file);
   const hash = createHash('md5');
@@ -90,34 +97,29 @@ export async function importD1SqlFile({
   const etag = hash.digest('hex');
 
   async function request(body: Json): Promise<Json> {
-    const response = await fetch(endpoint, {
-      method: 'POST',
-      headers: { ...headers, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      redirect: 'error',
-      signal: AbortSignal.timeout(D1_IMPORT_REQUEST_TIMEOUT_MS),
-    });
-    let data: Json;
+    let result: unknown;
     try {
-      data = object(await response.json());
+      result = await api.request('POST', path, {
+        json: body,
+        deadlineMs: D1_IMPORT_REQUEST_TIMEOUT_MS,
+      });
     } catch (error) {
-      // A 4xx refusal is still a refusal when a proxy answers it with HTML.
-      if (response.ok || response.status >= 500) {
+      if (!(error instanceof CloudflareApiError)) {
         throw error;
       }
-      data = {};
-    }
-    if (!response.ok || data.success !== true) {
-      const errors = Array.isArray(data.errors) ? data.errors : [];
-      const detail = errors
-        .map((error) => String(object(error).message ?? ''))
+      const detail = error.messages
+        .map((entry) => entry.message)
         .filter(Boolean)
         .join('; ');
-      const message = `D1 import failed (HTTP ${response.status})${detail ? ': ' + sanitizeTerminalLogText(detail) : '.'}`;
-      // A server error does not prove that the request was not acted on.
-      throw response.status < 500 ? new D1ImportRefusedError(message) : new Error(message);
+      const message = `D1 import failed (HTTP ${error.status})${detail ? ': ' + sanitizeTerminalLogText(detail) : '.'}`;
+      // A server error, or a 2xx body that is not an answer, does not prove that the request
+      // was not acted on. A 4xx refusal is still a refusal when a proxy answers it with HTML.
+      const refused = error.status < 500 && (error.status >= 300 || error.messages.length > 0);
+      throw refused
+        ? new D1ImportRefusedError(message, { cause: error })
+        : new Error(message, { cause: error });
     }
-    const state = object(data.result);
+    const state = object(result);
     if (state.status === 'error' || state.success === false) {
       throw new D1ImportStatusError(`D1 import failed: ${importFailureDetail(state)}`);
     }
@@ -154,7 +156,7 @@ export async function importD1SqlFile({
     } catch {
       throw new Error('Cloudflare returned an invalid D1 import upload URL.');
     }
-    const localApi = new URL(endpoint);
+    const localApi = new URL(api.baseUrl);
     if (
       uploadUrl.protocol !== 'https:' &&
       !(
@@ -174,7 +176,9 @@ export async function importD1SqlFile({
         method: 'PUT',
         body: blob,
         redirect: 'error',
-        signal: AbortSignal.timeout(uploadTimeoutMs),
+        signal: signal
+          ? AbortSignal.any([AbortSignal.timeout(uploadTimeoutMs), signal])
+          : AbortSignal.timeout(uploadTimeoutMs),
       });
       await upload.body?.cancel();
     } catch (error) {
@@ -206,7 +210,7 @@ export async function importD1SqlFile({
         throw new Error('Cloudflare returned an invalid D1 import status.');
       }
       bookmark = state.at_bookmark;
-      await setTimeout(pollIntervalMs);
+      await sleep(pollIntervalMs, signal);
       state = await request({ action: 'poll', current_bookmark: bookmark });
     }
   } catch (error) {

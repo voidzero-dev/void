@@ -1,6 +1,8 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { URL } from 'node:url';
 import { fileURLToPath } from 'node:url';
+import { ProxyKeyring } from '@void/platform/platform-key';
+import { deriveProxyToken } from '@voidcloud/api/proxy-token';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 
 // `cloudflare:email` is a workerd built-in with no npm shim. The root
@@ -26,34 +28,11 @@ const { clearProxyTokenStateCache } = await import('../../src/proxy-token.ts');
 const { buildMime, normalizeEmail } =
   await import('../../../../../packages/void/src/runtime/email/mime.ts');
 
-const JWT_SECRET = 'test-secret-key';
+const ROOT = 'test-secret-key';
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 const EMAIL_SIGNING_SECRET = 'test-email-signing-key-independent';
 const PROD_DOMAIN = 'mail.void.cloud';
 const STAGING_DOMAIN = 'mail.voidcloud.dev';
-
-// --- HMAC helper (mirrors the worker's project token signing) ---
-
-function base64urlEncode(data: Uint8Array): string {
-  let binary = '';
-  for (const byte of data) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-}
-
-async function signHmac(data: string, secret: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  return base64urlEncode(
-    new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(data))),
-  );
-}
 
 // --- Mock env ---
 
@@ -142,7 +121,7 @@ function createMockEnv(
   });
   return {
     AI: {},
-    JWT_SECRET,
+    PLATFORM_PROXY_KEY,
     EMAIL_SIGNING_SECRET,
     ROUTING: kv,
     CF_ACCOUNT_ID: 'acct',
@@ -194,7 +173,7 @@ async function sendBody(overrides: Record<string, unknown> = {}) {
   const from = typeof overrides.from === 'string' ? overrides.from : DEFAULT_FROM;
   return {
     projectId: 'proj_000000000001',
-    aiToken: await signHmac('proj_000000000001', JWT_SECRET),
+    aiToken: await deriveProxyToken(ProxyKeyring.fromRoot(ROOT), 'proj_000000000001', 1),
     from,
     recipients: ['dev@example.com'],
     mimeBase64: mimeBase64(mimeFor(from)),
@@ -261,7 +240,7 @@ function parseJsonc(source: string): Record<string, unknown> {
 }
 
 const wranglerConfig = parseJsonc(
-  readFileSync(fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url)), 'utf8'),
+  await readFile(fileURLToPath(new URL('../../wrangler.jsonc', import.meta.url)), 'utf8'),
 );
 
 describe('proxy wrangler config', () => {
@@ -294,12 +273,12 @@ describe('proxy wrangler config', () => {
     expect((env.staging.vars as Record<string, string>).EMAIL_SENDER_DOMAIN).toBe(STAGING_DOMAIN);
   });
 
-  it('keeps each API and public gateway environment on the same email routing identity', () => {
+  it('keeps each API and public gateway environment on the same email routing identity', async () => {
     const config = parseJsonc(
-      readFileSync(new URL('../../../api/wrangler.jsonc', import.meta.url), 'utf8'),
+      await readFile(new URL('../../../api/wrangler.jsonc', import.meta.url), 'utf8'),
     );
     const gatewayConfig = parseJsonc(
-      readFileSync(new URL('../../../email-gateway/wrangler.jsonc', import.meta.url), 'utf8'),
+      await readFile(new URL('../../../email-gateway/wrangler.jsonc', import.meta.url), 'utf8'),
     );
     const env = config.env as Record<string, Record<string, unknown>>;
     const proxyEnv = wranglerConfig.env as Record<string, Record<string, unknown>>;

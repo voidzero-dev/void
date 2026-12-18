@@ -5,6 +5,7 @@ import {
   parsePlatformLoginConfiguration,
 } from '@void/platform';
 import type { PlatformLoginConfiguration } from '@void/platform';
+import { editablePlanLimitKeys } from '@void/platform/plans';
 import { and, eq, gt, inArray, ne } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { getPlatformCapabilities, securityAuditsEnabled } from '../../capabilities.ts';
@@ -534,11 +535,19 @@ export async function loadPlansPage(context: AdminContext, path: string) {
   ]);
   // The scan cap column and field show only while security audits are on (M27).
   const securityAudits = securityAuditsEnabled(context.env);
-  // The Images limit is editable only while Images is on; the API refuses other edits.
-  const images = getPlatformCapabilities(context.env).images === true;
+  // A capability-gated limit is editable only while its capability is on; the API refuses other edits.
+  const editableLimits = editablePlanLimitKeys(getPlatformCapabilities(context.env));
   const selectedPlanId = match?.[1] ?? null;
   if (selectedPlanId && !data.catalog.plans.some((plan) => plan.id === selectedPlanId)) {
     throw new OperatorError(404, 'Plan not found.');
   }
-  return { id: path, ...data, aiLogging, securityCaps, securityAudits, images, selectedPlanId };
+  return {
+    id: path,
+    ...data,
+    aiLogging,
+    securityCaps,
+    securityAudits,
+    editableLimits,
+    selectedPlanId,
+  };
 }

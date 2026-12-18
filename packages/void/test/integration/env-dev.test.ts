@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { createBuilder, createServer, preview } from 'vite';
@@ -9,28 +9,30 @@ import { voidPlugin } from '../../src/index.ts';
 
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
-function createApp(dotenv?: string): string {
+async function createApp(dotenv?: string): Promise<string> {
   vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
   const packageRoot = join(import.meta.dirname, '../..');
-  const root = createPackageFixtureDir(packageRoot, 'void-env-dev-');
+  const root = await createPackageFixtureDir(packageRoot, 'void-env-dev-');
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await writeFile(
     join(root, 'void.config.ts'),
     `import { defineConfig } from 'void/config';
 export default defineConfig({ worker: { compatibility_date: '2026-11-01' } });`,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'env.ts'),
     `import { defineEnv, string } from 'void/env';
 export default defineEnv({
@@ -39,10 +41,10 @@ export default defineEnv({
 });`,
   );
   if (dotenv !== undefined) {
-    writeFileSync(join(root, '.env'), `LINK_SECRET=${dotenv}\n`);
+    await writeFile(join(root, '.env'), `LINK_SECRET=${dotenv}\n`);
   }
-  mkdirSync(join(root, 'routes'));
-  writeFileSync(
+  await mkdir(join(root, 'routes'));
+  await writeFile(
     join(root, 'routes/index.ts'),
     `import { env } from 'void/env';
 export const GET = () => ({ secret: env.LINK_SECRET, url: env.PUBLIC_URL });`,
@@ -62,7 +64,7 @@ describe('required server env values', () => {
     ['shell only', undefined, 'shell-secret', 'shell-secret'],
   ])('serves the %s value in development', async (_source, dotenv, shell, expected) => {
     vi.stubEnv('LINK_SECRET', shell);
-    const root = createApp(dotenv);
+    const root = await createApp(dotenv);
     const server = await createServer({
       ...config(root),
       server: { host: '127.0.0.1', port: 0 },
@@ -82,14 +84,14 @@ describe('required server env values', () => {
 
   it('keeps production secrets opaque and supplies local values only to preview', async () => {
     vi.stubEnv('LINK_SECRET', undefined);
-    const root = createApp('local-secret');
+    const root = await createApp('local-secret');
     // A development-mode build is still a build; Vite's mode must not allow secret overrides.
     await (await createBuilder({ ...config(root), mode: 'development' }, null)).buildApp();
     const output = await readBuildOutput(root);
     const worker = output.workers.default;
     expect(worker.config.env?.LINK_SECRET).toEqual({ type: 'secret' });
     const paths = [worker.configPath, join(root, 'dist/ssr/wrangler.json')];
-    const builtConfigs = paths.map((path) => readFileSync(path, 'utf8'));
+    const builtConfigs = await Promise.all(paths.map((path) => readFile(path, 'utf8')));
     for (const text of builtConfigs) {
       expect(text).not.toContain('local-secret');
     }
@@ -104,7 +106,7 @@ describe('required server env values', () => {
         secret: 'local-secret',
         url: 'https://default.example.com',
       });
-      expect(paths.map((path) => readFileSync(path, 'utf8'))).toEqual(builtConfigs);
+      expect(await Promise.all(paths.map((path) => readFile(path, 'utf8')))).toEqual(builtConfigs);
     } finally {
       await server.close();
     }

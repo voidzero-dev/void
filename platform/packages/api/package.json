@@ -13,6 +13,7 @@
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
     "./proxy-token": "./src/proxy-token.ts",
+    "./platform-gate": "./src/platform-gate.ts",
     "./workload-identity": "./src/workload-identity.ts"
   },
   "scripts": {
@@ -55,6 +56,7 @@
     "react-dom": "catalog:",
     "react-fate": "catalog:",
     "shiki": "catalog:",
+    "valibot": "^1.5.0",
     "void": "workspace:*"
   },
   "devDependencies": {

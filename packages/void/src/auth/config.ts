@@ -1,12 +1,13 @@
-import { existsSync, readFileSync } from 'node:fs';
 import { isRunnableDevEnvironment, parseSync, runnerImport } from 'vite';
 import type { AliasOptions, ViteDevServer } from 'vite';
 import { discoverSchema } from '../drizzle/discover.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
+import { isSourceFile } from '../project/source-tree.ts';
 import type { VoidAuthConfig } from '../runtime/auth/index.ts';
 import { asAstProgram } from '../shared/ast.ts';
 import type { AstNode } from '../shared/ast.ts';
+import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 
 function isVoidAuthConfigSource(code: string, filename: string): boolean {
   if (!code.includes('void/auth')) {
@@ -36,11 +37,12 @@ export function findVoidAuthConfig(
   paths: ProjectPaths = readProjectPaths(root),
 ): string | null {
   for (const absPath of paths.authConfigCandidates) {
-    if (!existsSync(absPath)) {
+    if (!isSourceFile(absPath)) {
       continue;
     }
-    const code = readFileSync(absPath, 'utf8');
-    if (isVoidAuthConfigSource(code, absPath)) {
+    if (
+      deriveFromSource(absPath, 'void-auth-config', (code) => isVoidAuthConfigSource(code, absPath))
+    ) {
       return absPath;
     }
   }

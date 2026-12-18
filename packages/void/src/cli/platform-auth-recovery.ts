@@ -1,7 +1,8 @@
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { platformAuthenticationRecoveryMessage } from '@void/platform';
+import { PlatformKey } from '@void/platform/platform-key';
 import { openBrowser } from './auth.ts';
 import { confirm, isCancel } from './interactive-prompts.ts';
 import { resolveOperatorOrigin } from './operator-auth.ts';
@@ -213,9 +214,11 @@ export async function runPlatformAuthRecovery(args: PlatformConfigArgs): Promise
           };
           const recovery = {
             ...unsigned,
-            signature: createHmac('sha256', secrets.jwtSecret)
-              .update(platformAuthenticationRecoveryMessage(unsigned))
-              .digest('base64url'),
+            signature: await PlatformKey.sign(
+              secrets.jwtSecret,
+              'auth-recovery',
+              platformAuthenticationRecoveryMessage(unsigned),
+            ),
           };
           await db.query(
             "INSERT INTO platform_auth_attempts (id,connection_id,revision,generation,purpose,browser_hash,context,expires_at) VALUES ($1,$2,$3,$4,'test',$5,$6::jsonb,$7)",

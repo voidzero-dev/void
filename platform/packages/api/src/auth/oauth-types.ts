@@ -1,6 +1,5 @@
 import type { DeployArtifact } from '@void/deploy-core';
 import type { CompanyIdentity } from './identity-types.ts';
-import type { JwtPayload } from './jwt.ts';
 
 export type OAuthScope = 'profile' | 'deploy:approve' | 'preview:deploy';
 export type OAuthRequestData = {
@@ -18,7 +17,14 @@ export type OAuthRequestData = {
   workerModules?: Array<string>;
   projectId?: string;
 };
-export type OAuthSession = Pick<JwtPayload, 'sub' | 'aud' | 'sid' | 'exp'> & {
+/** The login session a connected-app grant was approved from; the grant ends with it. */
+export type OAuthSession = {
+  sub: string;
+  aud: 'api';
+  /** Absent only on grants approved before every login had a session; those no longer validate. */
+  sid?: string;
+  /** The session's expiry, epoch seconds. */
+  exp: number;
   // Attested by Void's Access middleware during consent, never by the client.
   companyIdentity?: CompanyIdentity;
 };

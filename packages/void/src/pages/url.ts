@@ -122,3 +122,89 @@ export function currentRouterUrl(router: VoidRouter): URL {
   }
   return url;
 }
+
+/** Page data holds a decoded path. Compare it with browser URLs in their encoded form. */
+function encodedPageUrl(url: string): string {
+  const parsed = new URL(url, 'http://localhost');
+  return parsed.pathname + parsed.search;
+}
+
+/** Static hosts serve one page at `/a`, `/a/`, `/a.html` and `/a/index.html`. */
+function staticPagePath(pathname: string): string {
+  let path = pathname;
+  if (path.endsWith('/index.html')) {
+    path = path.slice(0, -'index.html'.length);
+  } else if (path.endsWith('.html')) {
+    path = path.slice(0, -'.html'.length);
+  }
+  return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+}
+
+function splitQuery(url: string): [path: string, query: string] {
+  const queryStart = url.indexOf('?');
+  return queryStart === -1 ? [url, ''] : [url.slice(0, queryStart), url.slice(queryStart)];
+}
+
+/**
+ * Static page data serves every query of a path, so its url has no query. Returns the query of
+ * `fetchUrl` when the page data is such data for its path, or null.
+ */
+function staticVisitQuery(pageUrl: string, fetchUrl: string): string | null {
+  if (!pageUrl || pageUrl.includes('?')) {
+    return null;
+  }
+  const [fetchPath, query] = splitQuery(fetchUrl);
+  return staticPagePath(fetchPath) === staticPagePath(pageUrl) ? query : null;
+}
+
+/** Where a visit lands after redirects: its path and query, and its hash. */
+export type VisitDestination = { readonly fetchUrl: string; readonly hash: string };
+
+/**
+ * The URL a page renders at before its visit commits: its page data URL, with the visitor's
+ * query when static page data left it out, and the visit's hash.
+ */
+export function pageRouteUrl(pageDataUrl: string, { fetchUrl, hash }: VisitDestination): string {
+  if (!pageDataUrl) {
+    return fetchUrl + hash;
+  }
+  const pageUrl = encodedPageUrl(pageDataUrl);
+  return pageUrl + (staticVisitQuery(pageUrl, fetchUrl) ?? '') + hash;
+}
+
+/**
+ * The URL a page renders at once its visit has written `browserUrl` (path, query and hash).
+ * Static hosts may spell the page's path with `.html` or a trailing slash; the page keeps its
+ * own spelling, with the browser's query and hash.
+ */
+export function committedRouteUrl(pageDataUrl: string, browserUrl: string): string {
+  if (!pageDataUrl) {
+    return browserUrl;
+  }
+  const hashStart = browserUrl.indexOf('#');
+  const [browserPath, query] = splitQuery(
+    hashStart === -1 ? browserUrl : browserUrl.slice(0, hashStart),
+  );
+  const [pagePath] = splitQuery(encodedPageUrl(pageDataUrl));
+  if (staticPagePath(browserPath) !== staticPagePath(pagePath)) {
+    return browserUrl;
+  }
+  return pagePath + query + (hashStart === -1 ? '' : browserUrl.slice(hashStart));
+}
+
+/**
+ * The URL prerendered HTML was rendered at, when its page data lacks the visitor's query, or
+ * null. Hydration renders with this URL, so the markup matches, and then moves to the browser's.
+ */
+export function prerenderedRouteUrl(pageDataUrl: string, browserUrl: string): string | null {
+  if (!pageDataUrl) {
+    return null;
+  }
+  const hashStart = browserUrl.indexOf('#');
+  const pageUrl = encodedPageUrl(pageDataUrl);
+  const query = staticVisitQuery(
+    pageUrl,
+    hashStart === -1 ? browserUrl : browserUrl.slice(0, hashStart),
+  );
+  return query ? pageUrl + (hashStart === -1 ? '' : browserUrl.slice(hashStart)) : null;
+}

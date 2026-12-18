@@ -1,13 +1,4 @@
-import {
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -15,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { build, createLogger, createServer } from 'vite';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   analogDevTriggerInjectPlugin,
@@ -28,8 +20,8 @@ import type { QueueBatch } from '../../src/runtime/handler/index.ts';
 
 const tempDirs: Array<string> = [];
 
-function createTempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-fw-triggers-'));
+async function createTempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-fw-triggers-'));
   tempDirs.push(root);
   return root;
 }
@@ -107,29 +99,33 @@ function callConfigureServer(
   }
 }
 
-afterEach(() => {
+afterEach(async () => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   }
   vi.restoreAllMocks();
 });
 
 describe('frameworkTriggersPlugin', () => {
   it('runs every job sharing a schedule once and skips unrelated jobs', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'crons'));
-    for (const [name, crons] of [
-      ['first', ['0 * * * *']],
-      ['second', ['0 * * * *', '0 * * * *', '30 * * * *']],
-      ['other', ['*/5 * * * *']],
-    ] as const) {
-      writeFileSync(
-        join(root, 'crons', `${name}.mjs`),
-        `export const cron = ${JSON.stringify(crons)};
+    const root = await createTempRoot();
+    await mkdir(join(root, 'crons'));
+    await Promise.all(
+      (
+        [
+          ['first', ['0 * * * *']],
+          ['second', ['0 * * * *', '0 * * * *', '30 * * * *']],
+          ['other', ['*/5 * * * *']],
+        ] as const
+      ).map(async ([name, crons]) => {
+        await writeFile(
+          join(root, 'crons', `${name}.mjs`),
+          `export const cron = ${JSON.stringify(crons)};
 export default (controller, env, ctx) => env.handlers.${name}(controller, env, ctx);`,
-      );
-    }
+        );
+      }),
+    );
     const handle = await loadDevTrigger(root);
     const env = { handlers: { first: vi.fn(), second: vi.fn(), other: vi.fn() } };
     const ctx = { waitUntil: vi.fn(), passThroughOnException: vi.fn() };
@@ -153,14 +149,14 @@ export default (controller, env, ctx) => env.handlers.${name}(controller, env, c
   it.each(['throw', 'reject'] as const)(
     'waits for sibling jobs before reporting a handler that can %s',
     async (failureMode) => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'crons'));
-      writeFileSync(
+      const root = await createTempRoot();
+      await mkdir(join(root, 'crons'));
+      await writeFile(
         join(root, 'crons', 'first.mjs'),
         `export const cron = '0 * * * *';
 export default (controller, env) => env.fail();`,
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'crons', 'second.mjs'),
         `export const cron = '0 * * * *';
 export default (controller, env) => env.sibling();`,
@@ -219,9 +215,9 @@ export default (controller, env) => env.sibling();`,
   );
 
   it('returns 404 when no job matches the requested schedule', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'crons'));
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'crons'));
+    await writeFile(
       join(root, 'crons', 'hourly.mjs'),
       `export const cron = '0 * * * *';
 export default (controller, env) => env.run();`,
@@ -240,9 +236,9 @@ export default (controller, env) => env.run();`,
   it.each(['success', 'throw', 'reject'] as const)(
     'preserves first queue decisions when the consumer can %s',
     async (outcome) => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'queues'));
-      writeFileSync(
+      const root = await createTempRoot();
+      await mkdir(join(root, 'queues'));
+      await writeFile(
         join(root, 'queues', 'emails.mjs'),
         'export default (batch, env) => env.consume(batch);',
       );
@@ -303,9 +299,9 @@ export default (controller, env) => env.run();`,
   );
 
   it('reports a failed queue consumer without adding decisions it never made', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'queues'));
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'queues'));
+    await writeFile(
       join(root, 'queues', 'emails.mjs'),
       'export default () => { throw new Error("before any decisions"); };',
     );
@@ -321,53 +317,59 @@ export default (controller, env) => env.run();`,
     expect(await response?.json()).toEqual({ ok: false });
   });
 
-  it('marks the dispatch module @ts-nocheck', () => {
-    const root = createTempRoot();
+  it('marks the dispatch module @ts-nocheck', async () => {
+    const root = await createTempRoot();
     callConfigResolved(frameworkTriggersPlugin(root, { devTriggerToken: 'dev-token-test' }));
 
-    expect(readFileSync(frameworkTriggersDispatchPath(root), 'utf8')).toContain('@ts-nocheck');
+    expect(await readFile(frameworkTriggersDispatchPath(root), 'utf8')).toContain('@ts-nocheck');
   });
 
   // The generated module embeds the dev trigger token, which is the whole
   // credential of the `/__void/inbox` routes — so it gets the same
   // owner-only mode as `.void/dev-trigger-token`. Windows has no
   // group/other bits, so there is nothing to assert there.
-  it.skipIf(process.platform === 'win32')('writes the dispatch module owner-only (0600)', () => {
-    const root = createTempRoot();
-    const plugin = frameworkTriggersPlugin(root, { devTriggerToken: 'dev-token-test' });
-    callConfigResolved(plugin);
+  it.skipIf(process.platform === 'win32')(
+    'writes the dispatch module owner-only (0600)',
+    async () => {
+      const root = await createTempRoot();
+      const plugin = frameworkTriggersPlugin(root, { devTriggerToken: 'dev-token-test' });
+      callConfigResolved(plugin);
 
-    expect(statSync(frameworkTriggersDispatchPath(root)).mode & 0o777).toBe(0o600);
-  });
+      expect((await stat(frameworkTriggersDispatchPath(root))).mode & 0o777).toBe(0o600);
+    },
+  );
 
   it.skipIf(process.platform === 'win32')(
     'tightens a dispatch module left at 0644 by an earlier release',
-    () => {
-      const root = createTempRoot();
+    async () => {
+      const root = await createTempRoot();
       const target = frameworkTriggersDispatchPath(root);
-      mkdirSync(join(root, '.void'), { recursive: true });
-      writeFileSync(target, '// stale\n', { mode: 0o644 });
+      await mkdir(join(root, '.void'), { recursive: true });
+      await writeFile(target, '// stale\n', { mode: 0o644 });
       // Seed the legacy permissions even under a restrictive developer umask.
-      chmodSync(target, 0o644);
-      expect(statSync(target).mode & 0o777).toBe(0o644);
+      await chmod(target, 0o644);
+      expect((await stat(target)).mode & 0o777).toBe(0o644);
 
       const plugin = frameworkTriggersPlugin(root, { devTriggerToken: 'dev-token-test' });
       callConfigResolved(plugin);
 
-      expect(statSync(target).mode & 0o777).toBe(0o600);
-      expect(readFileSync(target, 'utf8')).toContain(`__DEV_TRIGGER_TOKEN = "dev-token-test"`);
+      expect((await stat(target)).mode & 0o777).toBe(0o600);
+      expect(await readFile(target, 'utf8')).toContain(`__DEV_TRIGGER_TOKEN = "dev-token-test"`);
     },
   );
 
   it('returns null for other methods and paths without reading their bodies', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'crons'), { recursive: true });
-    mkdirSync(join(root, 'queues'), { recursive: true });
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'crons'), { recursive: true });
+    await mkdir(join(root, 'queues'), { recursive: true });
+    await writeFile(
       join(root, 'crons', 'hourly.mjs'),
       'export const cron = "0 * * * *"; export default (controller, env) => env.run();',
     );
-    writeFileSync(join(root, 'queues', 'emails.mjs'), 'export default (batch, env) => env.run();');
+    await writeFile(
+      join(root, 'queues', 'emails.mjs'),
+      'export default (batch, env) => env.run();',
+    );
     const handle = await loadDevTrigger(root);
     const env = { run: vi.fn() };
     for (const [method, path] of [
@@ -391,14 +393,14 @@ export default (controller, env) => env.run();`,
   it.each(['scheduled', 'queue'] as const)(
     'authenticates %s requests before parsing or invoking handlers',
     async (kind) => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'crons'));
-      mkdirSync(join(root, 'queues'));
-      writeFileSync(
+      const root = await createTempRoot();
+      await mkdir(join(root, 'crons'));
+      await mkdir(join(root, 'queues'));
+      await writeFile(
         join(root, 'crons', 'hourly.mjs'),
         'export const cron = "0 * * * *"; export default (controller, env) => env.run();',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'queues', 'emails.mjs'),
         'export default (batch, env) => env.run();',
       );
@@ -453,9 +455,9 @@ export default (controller, env) => env.run();`,
   );
 
   it('matches exact development queue names and preserves decisions across batch retries', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'queues'));
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'queues'));
+    await writeFile(
       join(root, 'queues', 'emails.mjs'),
       'export default (batch, env) => env.consume(batch);',
     );
@@ -490,8 +492,8 @@ export default (controller, env) => env.run();`,
   });
 
   it('logs a cron file that fails to scan during dev and picks it up once fixed', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'crons'));
+    const root = await createTempRoot();
+    await mkdir(join(root, 'crons'));
     const logger = createLogger('silent');
     const error = vi.spyOn(logger, 'error');
     const server = await createServer({
@@ -504,26 +506,26 @@ export default (controller, env) => env.run();`,
     });
     try {
       const dispatchPath = frameworkTriggersDispatchPath(root);
-      const before = readFileSync(dispatchPath, 'utf8');
+      const before = await readFile(dispatchPath, 'utf8');
       const job = join(root, 'crons', 'nightly.ts');
-      writeFileSync(job, '');
+      await writeFile(job, '');
       expect(() => server.watcher.emit('add', job)).not.toThrow();
       expect(error).toHaveBeenCalledWith(
         expect.stringContaining("cron: Invalid job file 'nightly.ts'"),
         expect.anything(),
       );
-      expect(readFileSync(dispatchPath, 'utf8')).toBe(before);
+      expect(await readFile(dispatchPath, 'utf8')).toBe(before);
 
-      writeFileSync(job, 'export const cron = "0 0 * * *";\nexport default async () => {};\n');
+      await writeFile(job, 'export const cron = "0 0 * * *";\nexport default async () => {};\n');
       server.watcher.emit('change', job);
-      expect(readFileSync(dispatchPath, 'utf8')).toContain('"0 0 * * *"');
+      expect(await readFile(dispatchPath, 'utf8')).toContain('"0 0 * * *"');
     } finally {
       await server.close();
     }
   });
 
   it('deletes Void credentials from every dev request the triggers do not answer', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const server = await createServer({
       root,
       configFile: false,
@@ -575,48 +577,48 @@ export default (controller, env) => env.run();`,
 });
 
 describe('nitroDevTriggerInjectPlugin', () => {
-  it('writes Nuxt middleware to <root>/server/middleware/', () => {
-    const root = createTempRoot();
+  it('writes Nuxt middleware to <root>/server/middleware/', async () => {
+    const root = await createTempRoot();
     const plugin = nitroDevTriggerInjectPlugin(root, { serverDir: 'server' });
     callConfigureServer(plugin);
 
     const middlewarePath = join(root, 'server', 'middleware', '__void-dev-trigger.ts');
-    expect(existsSync(middlewarePath)).toBe(true);
-    const code = readFileSync(middlewarePath, 'utf8');
+    expect(await pathExists(middlewarePath)).toBe(true);
+    const code = await readFile(middlewarePath, 'utf8');
     expect(code).toContain('@ts-nocheck');
     expect(code).toContain(`from "${frameworkTriggersDispatchPath(root)}"`);
     expect(code).toContain('event.context?.cloudflare');
     expect(code).toContain('event.node.req');
   });
 
-  it('writes Analog middleware to <root>/src/server/middleware/', () => {
-    const root = createTempRoot();
+  it('writes Analog middleware to <root>/src/server/middleware/', async () => {
+    const root = await createTempRoot();
     const plugin = nitroDevTriggerInjectPlugin(root, { serverDir: 'src/server' });
     callConfigureServer(plugin);
 
     const middlewarePath = join(root, 'src', 'server', 'middleware', '__void-dev-trigger.ts');
-    expect(existsSync(middlewarePath)).toBe(true);
+    expect(await pathExists(middlewarePath)).toBe(true);
   });
 
-  it('appends middleware path to .gitignore', () => {
-    const root = createTempRoot();
+  it('appends middleware path to .gitignore', async () => {
+    const root = await createTempRoot();
     const plugin = nitroDevTriggerInjectPlugin(root, { serverDir: 'server' });
     callConfigureServer(plugin);
 
-    const gitignore = readFileSync(join(root, '.gitignore'), 'utf8');
+    const gitignore = await readFile(join(root, '.gitignore'), 'utf8');
     expect(gitignore).toContain('server/middleware/__void-dev-trigger.ts');
   });
 
-  it('does not duplicate the .gitignore line on repeat invocations', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('does not duplicate the .gitignore line on repeat invocations', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, '.gitignore'),
       'node_modules\nserver/middleware/__void-dev-trigger.ts\n',
     );
     const plugin = nitroDevTriggerInjectPlugin(root, { serverDir: 'server' });
     callConfigureServer(plugin);
 
-    const gitignore = readFileSync(join(root, '.gitignore'), 'utf8');
+    const gitignore = await readFile(join(root, '.gitignore'), 'utf8');
     const occurrences = gitignore
       .split('\n')
       .filter((l) => l.trim() === 'server/middleware/__void-dev-trigger.ts').length;
@@ -625,14 +627,14 @@ describe('nitroDevTriggerInjectPlugin', () => {
 });
 
 describe('astroDevTriggerInjectPlugin', () => {
-  it('writes src/middleware.ts when no user middleware exists', () => {
-    const root = createTempRoot();
+  it('writes src/middleware.ts when no user middleware exists', async () => {
+    const root = await createTempRoot();
     const plugin = astroDevTriggerInjectPlugin(root);
     callConfigureServer(plugin);
 
     const middlewarePath = join(root, 'src', 'middleware.ts');
-    expect(existsSync(middlewarePath)).toBe(true);
-    const code = readFileSync(middlewarePath, 'utf8');
+    expect(await pathExists(middlewarePath)).toBe(true);
+    const code = await readFile(middlewarePath, 'utf8');
     expect(code).toContain("from 'cloudflare:workers'");
     expect(code).toContain(`from "${frameworkTriggersDispatchPath(root)}"`);
   });
@@ -665,20 +667,20 @@ describe('astroDevTriggerInjectPlugin', () => {
     ['an entry that cannot be read', OWN_ENTRY, undefined, true],
   ])(
     'skips an app with its own middleware and warns only for a Worker entry that skips the wrapper (main: %s)',
-    (_name, main, entry, warns) => {
-      const root = createTempRoot();
-      mkdirSync(join(root, 'src'), { recursive: true });
+    async (_name, main, entry, warns) => {
+      const root = await createTempRoot();
+      await mkdir(join(root, 'src'), { recursive: true });
       const existing = '// user middleware\nexport const onRequest = () => {};\n';
-      writeFileSync(join(root, 'src', 'middleware.ts'), existing);
-      writeFileSync(join(root, 'wrangler.jsonc'), JSON.stringify({ main }));
+      await writeFile(join(root, 'src', 'middleware.ts'), existing);
+      await writeFile(join(root, 'wrangler.jsonc'), JSON.stringify({ main }));
       if (entry) {
-        writeFileSync(join(root, 'src', 'worker.ts'), entry);
+        await writeFile(join(root, 'src', 'worker.ts'), entry);
       }
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
       callConfigureServer(astroDevTriggerInjectPlugin(root));
 
-      expect(readFileSync(join(root, 'src', 'middleware.ts'), 'utf8')).toBe(existing);
+      expect(await readFile(join(root, 'src', 'middleware.ts'), 'utf8')).toBe(existing);
       const output = log.mock.calls.map((call) => String(call[0])).join('\n');
       if (warns) {
         expect(output).toContain('its own Worker entry (./src/worker.ts)');
@@ -696,20 +698,20 @@ describe('astroDevTriggerInjectPlugin', () => {
     'src/middleware.mjs',
     'src/middleware/index.js',
     'src/middleware/index.mjs',
-  ])('leaves the app its own middleware at %s', (file) => {
-    const root = createTempRoot();
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), 'export const onRequest = (_context, next) => next();\n');
+  ])('leaves the app its own middleware at %s', async (file) => {
+    const root = await createTempRoot();
+    await mkdir(dirname(join(root, file)), { recursive: true });
+    await writeFile(join(root, file), 'export const onRequest = (_context, next) => next();\n');
     vi.spyOn(process, 'once').mockReturnValue(process);
 
     callConfigureServer(astroDevTriggerInjectPlugin(root));
 
     expect(hasOwnAstroMiddleware(root)).toBe(true);
-    expect(existsSync(join(root, 'src', 'middleware.ts'))).toBe(false);
+    expect(await pathExists(join(root, 'src', 'middleware.ts'))).toBe(false);
   });
 
-  it('treats only middleware that Void did not write as app middleware', () => {
-    const root = createTempRoot();
+  it('treats only middleware that Void did not write as app middleware', async () => {
+    const root = await createTempRoot();
     let onClose: (() => void) | undefined;
     vi.spyOn(process, 'once').mockReturnValue(process);
     expect(hasOwnAstroMiddleware(root)).toBe(false);
@@ -724,17 +726,17 @@ describe('astroDevTriggerInjectPlugin', () => {
     expect(hasOwnAstroMiddleware(root)).toBe(false);
 
     onClose!();
-    writeFileSync(join(root, 'src', 'middleware.ts'), 'export const onRequest = () => {};\n');
+    await writeFile(join(root, 'src', 'middleware.ts'), 'export const onRequest = () => {};\n');
     expect(hasOwnAstroMiddleware(root)).toBe(true);
-    rmSync(join(root, 'src', 'middleware.ts'));
-    mkdirSync(join(root, 'src', 'middleware'));
-    writeFileSync(join(root, 'src', 'middleware', 'index.ts'), '');
+    await rm(join(root, 'src', 'middleware.ts'));
+    await mkdir(join(root, 'src', 'middleware'));
+    await writeFile(join(root, 'src', 'middleware', 'index.ts'), '');
     expect(hasOwnAstroMiddleware(root)).toBe(true);
   });
 
-  it('stops ignoring src/middleware.ts after the dev server closes', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
+  it('stops ignoring src/middleware.ts after the dev server closes', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, '.gitignore'), 'node_modules/\n');
     let onClose: (() => void) | undefined;
     // The temp root is removed after each test, so skip the process exit cleanup hook.
     vi.spyOn(process, 'once').mockReturnValue(process);
@@ -746,12 +748,12 @@ describe('astroDevTriggerInjectPlugin', () => {
       },
     });
 
-    expect(existsSync(join(root, 'src', 'middleware.ts'))).toBe(true);
-    expect(readFileSync(join(root, '.gitignore'), 'utf8')).toContain('src/middleware.ts');
+    expect(await pathExists(join(root, 'src', 'middleware.ts'))).toBe(true);
+    expect(await readFile(join(root, '.gitignore'), 'utf8')).toContain('src/middleware.ts');
 
     onClose!();
-    expect(existsSync(join(root, 'src', 'middleware.ts'))).toBe(false);
-    expect(readFileSync(join(root, '.gitignore'), 'utf8')).toBe('node_modules/\n');
+    expect(await pathExists(join(root, 'src', 'middleware.ts'))).toBe(false);
+    expect(await readFile(join(root, '.gitignore'), 'utf8')).toBe('node_modules/\n');
   });
 
   // A restart sets up the new dev server, with a new plugin, before it closes the old one.
@@ -760,10 +762,10 @@ describe('astroDevTriggerInjectPlugin', () => {
     [' after it was deleted', true],
   ])(
     'keeps its middleware for the dev server that replaces it on a restart%s',
-    (_name, deleted) => {
-      const root = createTempRoot();
+    async (_name, deleted) => {
+      const root = await createTempRoot();
       const middlewarePath = join(root, 'src', 'middleware.ts');
-      writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
+      await writeFile(join(root, '.gitignore'), 'node_modules/\n');
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       vi.spyOn(process, 'once').mockReturnValue(process);
       const closeServer: Array<() => void> = [];
@@ -778,26 +780,26 @@ describe('astroDevTriggerInjectPlugin', () => {
 
       startServer();
       if (deleted) {
-        rmSync(middlewarePath);
+        await rm(middlewarePath);
       }
       startServer();
       closeServer[0]();
-      expect(existsSync(middlewarePath)).toBe(true);
-      expect(readFileSync(join(root, '.gitignore'), 'utf8')).toContain('src/middleware.ts');
+      expect(await pathExists(middlewarePath)).toBe(true);
+      expect(await readFile(join(root, '.gitignore'), 'utf8')).toContain('src/middleware.ts');
       expect(log).not.toHaveBeenCalled();
 
       closeServer[1]();
-      expect(existsSync(middlewarePath)).toBe(false);
-      expect(readFileSync(join(root, '.gitignore'), 'utf8')).toBe('node_modules/\n');
+      expect(await pathExists(middlewarePath)).toBe(false);
+      expect(await readFile(join(root, '.gitignore'), 'utf8')).toBe('node_modules/\n');
     },
   );
 
   // Vite restarts on an .env edit with the same plugins: it sets up this plugin for the new
   // server, then closes the old one.
-  it('removes its middleware when the last server closes after Vite restarts the same plugin', () => {
-    const root = createTempRoot();
+  it('removes its middleware when the last server closes after Vite restarts the same plugin', async () => {
+    const root = await createTempRoot();
     const middlewarePath = join(root, 'src', 'middleware.ts');
-    writeFileSync(join(root, '.gitignore'), 'node_modules/\n');
+    await writeFile(join(root, '.gitignore'), 'node_modules/\n');
     vi.spyOn(process, 'once').mockReturnValue(process);
     const plugin = astroDevTriggerInjectPlugin(root);
     const closeServer: Array<() => void> = [];
@@ -813,26 +815,26 @@ describe('astroDevTriggerInjectPlugin', () => {
     startServer();
     startServer();
     closeServer[0]();
-    expect(existsSync(middlewarePath)).toBe(true);
+    expect(await pathExists(middlewarePath)).toBe(true);
 
     closeServer[1]();
-    expect(existsSync(middlewarePath)).toBe(false);
-    expect(readFileSync(join(root, '.gitignore'), 'utf8')).toBe('node_modules/\n');
+    expect(await pathExists(middlewarePath)).toBe(false);
+    expect(await readFile(join(root, '.gitignore'), 'utf8')).toBe('node_modules/\n');
   });
 });
 
 describe('analogDevTriggerInjectPlugin', () => {
-  it('writes scheduled + queue route files under src/server/routes/api/__void/', () => {
-    const root = createTempRoot();
+  it('writes scheduled + queue route files under src/server/routes/api/__void/', async () => {
+    const root = await createTempRoot();
     const plugin = analogDevTriggerInjectPlugin(root);
     callConfigureServer(plugin);
 
     const cron = join(root, 'src', 'server', 'routes', 'api', '__void', 'cron-trigger.ts');
     const queue = join(root, 'src', 'server', 'routes', 'api', '__void', 'queue-trigger.ts');
-    expect(existsSync(cron)).toBe(true);
-    expect(existsSync(queue)).toBe(true);
+    expect(await pathExists(cron)).toBe(true);
+    expect(await pathExists(queue)).toBe(true);
 
-    const cronCode = readFileSync(cron, 'utf8');
+    const cronCode = await readFile(cron, 'utf8');
     expect(cronCode).toContain('@ts-nocheck');
     expect(cronCode).toContain(`from "${frameworkTriggersDispatchPath(root)}"`);
     expect(cronCode).toContain("from 'h3'");
@@ -840,18 +842,18 @@ describe('analogDevTriggerInjectPlugin', () => {
     expect(cronCode).toContain('event.context?.cloudflare');
   });
 
-  it('appends both route paths to .gitignore', () => {
-    const root = createTempRoot();
+  it('appends both route paths to .gitignore', async () => {
+    const root = await createTempRoot();
     const plugin = analogDevTriggerInjectPlugin(root);
     callConfigureServer(plugin);
 
-    const gitignore = readFileSync(join(root, '.gitignore'), 'utf8');
+    const gitignore = await readFile(join(root, '.gitignore'), 'utf8');
     expect(gitignore).toContain('src/server/routes/api/__void/cron-trigger.ts');
     expect(gitignore).toContain('src/server/routes/api/__void/queue-trigger.ts');
   });
 
   async function proxyTrigger(address: unknown) {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const plugin = analogDevTriggerInjectPlugin(root);
     let proxy: ((req: unknown, res: unknown, next: (err?: unknown) => void) => unknown) | undefined;
     // The temp root is removed after each test, so skip the process exit cleanup hook.
@@ -923,7 +925,7 @@ describe('Nitro and Analog dev trigger files', () => {
   it.each(['middleware shutdown', 'restart', 'failed restart'] as const)(
     'releases the files and exit listeners after %s',
     async (scenario) => {
-      const root = createTempRoot();
+      const root = await createTempRoot();
       const exitListeners = process.listenerCount('exit');
       const middlewareMode = scenario === 'middleware shutdown';
       const logger = createLogger('silent');
@@ -965,11 +967,13 @@ describe('Nitro and Analog dev trigger files', () => {
             );
           }
         }
-        expect(files.every((file) => existsSync(file))).toBe(true);
+        const existing = await Promise.all(files.map((file) => pathExists(file)));
+        expect(existing.every(Boolean)).toBe(true);
       } finally {
         await server.close();
       }
-      expect(files.filter((file) => existsSync(file))).toEqual([]);
+      const remaining = await Promise.all(files.map((file) => pathExists(file)));
+      expect(files.filter((_, index) => remaining[index])).toEqual([]);
       expect(process.listenerCount('exit')).toBe(exitListeners);
     },
   );

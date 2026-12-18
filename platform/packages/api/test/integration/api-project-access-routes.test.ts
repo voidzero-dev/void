@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { getPlatformCapabilities } from '../../src/capabilities.ts';
@@ -11,7 +12,7 @@ import {
   domains,
   platformSettings,
   projectAuditEvents,
-  projectDeployCredentials,
+  projectCredentials,
   projectInvitations,
   projectMembers,
   projectOwnershipPeriods,
@@ -21,14 +22,15 @@ import {
   resources,
   users,
 } from '../../src/schema.ts';
-import { verifyPrerenderToken } from '../helpers/project-token.ts';
 import {
-  JWT_SECRET,
   clearTables,
+  createTestCiCredential,
   createTestProject,
   createTestUser,
+  JWT_SECRET,
   mockCfApi,
   readBudgetNamespace,
+  readTestCredential,
   setupEnv,
   teardownEnv,
 } from './helpers.ts';
@@ -67,7 +69,7 @@ async function projectState() {
     env.db.select().from(projectMembers),
     env.db.select().from(projectInvitations),
     env.db.select().from(projectAuditEvents),
-    env.db.select().from(projectDeployCredentials),
+    env.db.select().from(projectCredentials),
     env.db.select().from(deployments),
     env.db.select().from(projectSecrets),
     env.db.select().from(domains),
@@ -222,12 +224,12 @@ describe('project route membership capabilities', () => {
           added_by_user_id: owner.id,
         });
       }
-      await env.db.insert(projectDeployCredentials).values({
+      await createTestCiCredential(env.db, {
         id: 'existing-credential',
-        project_id: project.id,
-        issued_by: owner.id,
+        projectId: project.id,
+        userId: owner.id,
         name: 'private-token-name',
-        expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        expiresAt: new Date(Date.now() + 86_400_000),
       });
       const before = await projectState();
       for (const [method, suffix] of [
@@ -266,7 +268,7 @@ describe('project route membership capabilities', () => {
     const missing = await app.fetch(authed('/projects/missing', stranger.jwt), env);
     expect(missing.status).toBe(404);
     expect(await missing.json()).toEqual({
-      error: 'project not found',
+      error: 'project_not_found',
       message:
         'This project could not be found. Check the project ID or refresh your project list.',
     });
@@ -291,7 +293,7 @@ describe('project route membership capabilities', () => {
     const response = await app.fetch(authed(`/projects/${project.id}`, reader.jwt), env);
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message:
         "This project's owner account is suspended. Ask the owner to contact the platform administrator to restore access.",
     });
@@ -380,7 +382,7 @@ describe('project route membership capabilities', () => {
     );
     expect(adminUpdate.status).toBe(409);
     expect(await adminUpdate.json()).toEqual({
-      error: 'Project Zero Trust is not ready on this platform.',
+      error: 'zero_trust_unavailable',
       message: expect.stringContaining('void project zero-trust status'),
     });
   });
@@ -566,12 +568,10 @@ describe('project route membership capabilities', () => {
     );
     expect(tokenResponse.status).toBe(200);
     const { token } = await tokenResponse.json<{ token: string }>();
-    const payload = await verifyPrerenderToken(token, JWT_SECRET);
-    expect(payload).toMatchObject({
-      sub: collaborator.id,
-      login: collaborator.login,
-      project: project.id,
-      aud: 'prerender',
+    expect(await readTestCredential(env.db, token)).toMatchObject({
+      kind: 'prerender',
+      issued_by: collaborator.id,
+      project_id: project.id,
     });
   });
 });
@@ -670,7 +670,10 @@ describe('ownership-period account usage', () => {
 
     const response = await app.fetch(authed('/usage', owner.jwt), env);
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'usage unavailable' });
+    expect(await response.json()).toEqual({
+      error: 'usage_unavailable',
+      message: 'Usage is unavailable right now. Try again in a minute.',
+    });
   });
 
   it('queries only the former owner interval that overlaps the billing window', async () => {
@@ -748,7 +751,9 @@ describe('ownership-period account usage', () => {
     expect(graphqlQueries).toHaveLength(1);
     expect(graphqlQueries[0]).toContain(
       `metadataRaw: ${JSON.stringify(
-        JSON.stringify({ projectId: await deriveAiUsageTag(JWT_SECRET, project.id) }),
+        JSON.stringify({
+          projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(JWT_SECRET), project.id),
+        }),
       )}`,
     );
     expect(graphqlQueries[0]).toContain(`datetime_geq: "${ownedFrom.toISOString()}"`);
@@ -848,7 +853,7 @@ describe('usage with the shared Cloudflare read budget', () => {
       );
       expect(response.status).toBe(503);
       expect(Number(response.headers.get('Retry-After'))).toBeGreaterThan(0);
-      expect(await response.json()).toMatchObject({ error: 'platform busy' });
+      expect(await response.json()).toMatchObject({ error: 'platform_busy' });
       expect(calls).toEqual([]);
     });
 
@@ -873,7 +878,7 @@ describe('usage with the shared Cloudflare read budget', () => {
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({
-        error: 'platform busy',
+        error: 'platform_busy',
         retryAfterSeconds: 300,
       });
       expect(budget.calls.rateLimit).toBe(1);
@@ -896,7 +901,7 @@ describe('usage with the shared Cloudflare read budget', () => {
         withBudget(budget),
       );
       expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({ error: 'platform busy' });
+      expect(await response.json()).toMatchObject({ error: 'platform_busy' });
       expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toMatchObject({
         status: 'refused',
       });
@@ -921,7 +926,7 @@ describe('usage with the shared Cloudflare read budget', () => {
       );
       expect(response.status).toBe(503);
       expect(await response.json()).toMatchObject({
-        error: 'platform busy',
+        error: 'platform_busy',
         retryAfterSeconds: 90,
       });
       expect(await readBudget(withBudget(budget)).begin(1, 'graphql')).toMatchObject({
@@ -950,7 +955,10 @@ describe('usage with the shared Cloudflare read budget', () => {
         withBudget(budget),
       );
       expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'usage unavailable' });
+      expect(await response.json()).toEqual({
+        error: 'usage_unavailable',
+        message: 'Usage is unavailable right now. Try again in a minute.',
+      });
       expect(budget.calls.rateLimit).toBe(0);
       expect(await readBudget(withBudget(budget)).begin(1, 'rest')).toEqual({ status: 'granted' });
     });
@@ -978,7 +986,10 @@ describe('usage with the shared Cloudflare read budget', () => {
         withBudget(budget),
       );
       expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ error: 'usage unavailable' });
+      expect(await response.json()).toEqual({
+        error: 'usage_unavailable',
+        message: 'Usage is unavailable right now. Try again in a minute.',
+      });
       expect(budget.calls.rateLimit).toBe(0);
       for (const kind of ['graphql', 'rest'] as const) {
         expect(await readBudget(withBudget(budget)).begin(1, kind)).toEqual({
@@ -1028,7 +1039,10 @@ describe('usage with the shared Cloudflare read budget', () => {
       withBudget(readBudgetNamespace()),
     );
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'usage unavailable' });
+    expect(await response.json()).toEqual({
+      error: 'usage_unavailable',
+      message: 'Usage is unavailable right now. Try again in a minute.',
+    });
   });
 
   it('keeps the GraphQL sub-cap for account usage', async () => {

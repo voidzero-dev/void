@@ -1,13 +1,13 @@
-import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 
 const script = resolve(import.meta.dirname, '../../../scripts/security-smoke-test.ts');
 const staging = 'https://api.staging.void.cloud';
 const scratch = 'https://api.platform.example.test';
 
-function run(env: Record<string, string>, preload: string) {
-  return spawnSync(
+async function run(env: Record<string, string>, preload: string) {
+  return await spawnAsync(
     process.execPath,
     ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, script],
     {
@@ -48,14 +48,14 @@ describe('security smoke target guards', () => {
       'SECURITY_SMOKE_CONFIRM',
     ],
     [{ SECURITY_SMOKE_API_URL: scratch, SECURITY_SMOKE_CONFIRM: scratch }, 'Set VOID_TOKEN'],
-  ])('refuses %j before any network call', (env, message) => {
-    const result = run(env, noNetwork);
+  ])('refuses %j before any network call', async (env, message) => {
+    const result = await run(env, noNetwork);
     expect(result.status).toBe(1);
     expect(result.stderr).toContain(message);
     expect(`${result.stdout}${result.stderr}`).not.toContain('NETWORK_USED');
   });
 
-  it('refuses a hosted platform that is not staging, logs out, and never prints a token', () => {
+  it('refuses a hosted platform that is not staging, logs out, and never prints a token', async () => {
     // Every body echoes the request, so a leaked token would show up in the output.
     const preload = `globalThis.fetch = async (url, init) => {
       const path = new URL(url).pathname;
@@ -65,7 +65,7 @@ describe('security smoke target guards', () => {
       if (path === '/operator/v1/session/logout') { console.log('LOGOUT ' + (init.headers.Authorization === 'Bearer op-SECRET-1')); return Response.json({ ok: true }); }
       return Response.json({ error: echo }, { status: 500 });
     };`;
-    const result = run(
+    const result = await run(
       {
         SECURITY_SMOKE_API_URL: scratch,
         SECURITY_SMOKE_CONFIRM: scratch,

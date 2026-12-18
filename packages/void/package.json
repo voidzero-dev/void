@@ -339,9 +339,9 @@
       "require": "./dist/pages/client.mjs"
     },
     "./pages-server": {
-      "types": "./dist/pages/serialize.d.mts",
-      "import": "./dist/pages/serialize.mjs",
-      "require": "./dist/pages/serialize.mjs"
+      "types": "./dist/pages/server.d.mts",
+      "import": "./dist/pages/server.mjs",
+      "require": "./dist/pages/server.mjs"
     },
     "./pages-islands-plugin": {
       "types": "./dist/pages/islands-plugin.d.mts",
@@ -435,7 +435,6 @@
     "better-auth": "catalog:",
     "better-sqlite3": "catalog:",
     "blake3-jit": "catalog:",
-    "cf": "catalog:",
     "devalue": "^6.0.4",
     "drizzle-arktype": "^0.1.3",
     "drizzle-kit": "^0.31.11",

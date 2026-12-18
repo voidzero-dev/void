@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -11,20 +11,22 @@ import {
 } from '../../src/cli/cloudflare-readiness.ts';
 
 const roots: Array<string> = [];
-function tempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-readiness-'));
+async function tempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-readiness-'));
   roots.push(root);
   return root;
 }
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('Cloudflare readiness state', () => {
-  it('prefers and normalizes the environment override', () => {
-    const root = tempRoot();
+  it('prefers and normalizes the environment override', async () => {
+    const root = await tempRoot();
     expect(
       resolveCloudflareWorkersDevSubdomain(root, 'account-a', {
         CLOUDFLARE_WORKERS_SUBDOMAIN: 'Developer-Platform-Experience.workers.dev',
@@ -32,8 +34,8 @@ describe('Cloudflare readiness state', () => {
     ).toBe('developer-platform-experience');
   });
 
-  it('rejects an invalid environment override', () => {
-    const root = tempRoot();
+  it('rejects an invalid environment override', async () => {
+    const root = await tempRoot();
     expect(() =>
       resolveCloudflareWorkersDevSubdomain(root, 'account-a', {
         CLOUDFLARE_WORKERS_SUBDOMAIN: 'https://example.com/path',
@@ -41,8 +43,8 @@ describe('Cloudflare readiness state', () => {
     ).toThrow('CLOUDFLARE_WORKERS_SUBDOMAIN');
   });
 
-  it('treats an unset GitHub Actions variable as absent', () => {
-    const root = tempRoot();
+  it('treats an unset GitHub Actions variable as absent', async () => {
+    const root = await tempRoot();
     expect(
       resolveCloudflareWorkersDevSubdomain(root, 'account-a', {
         CLOUDFLARE_WORKERS_SUBDOMAIN: '',
@@ -50,8 +52,8 @@ describe('Cloudflare readiness state', () => {
     ).toBeUndefined();
   });
 
-  it('caches a Wrangler-reported subdomain and preserves unrelated state', () => {
-    const root = tempRoot();
+  it('caches a Wrangler-reported subdomain and preserves unrelated state', async () => {
+    const root = await tempRoot();
     expect(
       rememberCloudflareWorkersDevSubdomain(
         root,
@@ -63,13 +65,13 @@ describe('Cloudflare readiness state', () => {
       'developer-platform-experience',
     );
     expect(resolveCloudflareWorkersDevSubdomain(root, 'account-b', {})).toBeUndefined();
-    expect(JSON.parse(readFileSync(join(root, '.void', 'cloudflare.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(root, '.void', 'cloudflare.json'), 'utf8'))).toEqual({
       workersDevSubdomains: { 'account-a': 'developer-platform-experience' },
     });
   });
 
-  it('keeps cached subdomains isolated when a project switches accounts', () => {
-    const root = tempRoot();
+  it('keeps cached subdomains isolated when a project switches accounts', async () => {
+    const root = await tempRoot();
     rememberCloudflareWorkersDevSubdomain(root, 'account-a', 'https://app.first-team.workers.dev');
     rememberCloudflareWorkersDevSubdomain(root, 'account-b', 'https://app.second-team.workers.dev');
 
@@ -77,8 +79,8 @@ describe('Cloudflare readiness state', () => {
     expect(resolveCloudflareWorkersDevSubdomain(root, 'account-b', {})).toBe('second-team');
   });
 
-  it('ignores URLs outside workers.dev', () => {
-    const root = tempRoot();
+  it('ignores URLs outside workers.dev', async () => {
+    const root = await tempRoot();
     expect(rememberCloudflareWorkersDevSubdomain(root, 'account-a', 'https://example.com')).toBe(
       false,
     );

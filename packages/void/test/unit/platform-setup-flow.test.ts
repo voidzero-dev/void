@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -14,7 +14,7 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { pc } from '../../src/cli/output.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as terminalOutput from '../../src/cli/output.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import {
   PlatformCloudflareApiError,
   PlatformCloudflareClient,
@@ -154,12 +154,12 @@ const environment = {
   VOID_PLATFORM_JWT_SECRET: 'a'.repeat(32),
   VOID_PLATFORM_PROJECT_SECRET_KEY: Buffer.alloc(32, 7).toString('base64'),
 };
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
   mocks.database.mockReset();
   mocks.operatorCredential.mockResolvedValue({ source: 'oauth', token: 'operator-token' });
   mocks.multiselect.mockResolvedValue(['github']);
-  directory = mkdtempSync(join(tmpdir(), 'void-credential-flow-'));
+  directory = await mkdtemp(join(tmpdir(), 'void-credential-flow-'));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
   vi.stubEnv('VOID_PLATFORM_RECOVERY_KEY', Buffer.alloc(32, 3).toString('base64'));
   vi.stubEnv('DATABASE_URL', '');
@@ -254,7 +254,7 @@ beforeEach(() => {
     throw new Error('Unexpected prompt: ' + message);
   });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
@@ -263,7 +263,7 @@ afterEach(() => {
   } else {
     Reflect.deleteProperty(process.stdin, 'isTTY');
   }
-  rmSync(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true });
 });
 
 async function savedSetup(name = 'test-setup') {
@@ -809,12 +809,14 @@ describe('platform credential onboarding', () => {
     );
     expect(secrets?.managementApiToken).toBe('management-secret');
     expect(mocks.install.mock.calls[0][1].managementApiToken).toBe('management-secret');
-    const savedFiles = readdirSync(directory, { recursive: true }).filter(
+    const savedFiles = (await readdir(directory, { recursive: true })).filter(
       (entry): entry is string => typeof entry === 'string' && /\.(json|enc)$/.test(entry),
     );
-    for (const file of savedFiles) {
-      expect(readFileSync(join(directory, file), 'utf8')).not.toContain('management-secret');
-    }
+    await Promise.all(
+      savedFiles.map(async (file) => {
+        expect(await readFile(join(directory, file), 'utf8')).not.toContain('management-secret');
+      }),
+    );
     expect(process.env.CLOUDFLARE_API_TOKEN).toBe('');
     expect(vi.mocked(console.log).mock.calls.flat().join(' ')).not.toContain('management-secret');
   });
@@ -1112,8 +1114,8 @@ describe('platform credential onboarding', () => {
     expect(listInstallationManifests()).toEqual([]);
     expect(mocks.install).not.toHaveBeenCalled();
     expect(listSavedPlatformInstallPlans()).toHaveLength(1);
-    const savedFile = readdirSync(directory).find((file) => file.startsWith('plan-'))!;
-    expect(readFileSync(join(directory, savedFile), 'utf8')).not.toContain('operator-token');
+    const savedFile = (await readdir(directory)).find((file) => file.startsWith('plan-'))!;
+    expect(await readFile(join(directory, savedFile), 'utf8')).not.toContain('operator-token');
   });
 
   it('requires a management environment token for headless DNS changes', async () => {
@@ -1865,10 +1867,12 @@ describe('platform credential onboarding', () => {
       ),
     );
 
-    const failure = await runPlatformLifecycleCommand(parsePlatformArgs(['install'])).then(
-      () => null,
-      (error: unknown) => error as Error,
-    );
+    let failure: Error | null = null;
+    try {
+      await runPlatformLifecycleCommand(parsePlatformArgs(['install']));
+    } catch (error) {
+      failure = error as Error;
+    }
 
     expect(failure?.message).toContain(
       'Cloudflare denied: Account → Email Routing Addresses → Edit (HTTP 403)',
@@ -2129,7 +2133,7 @@ describe('platform credential onboarding', () => {
         args: expect.objectContaining({ name: 'test-setup', account: 'account', workersDev: true }),
       }),
     ]);
-    expect(readdirSync(directory)).toHaveLength(1);
+    expect(await readdir(directory)).toHaveLength(1);
     expect(mocks.install).not.toHaveBeenCalled();
     expect(mocks.progress.start).not.toHaveBeenCalledWith('Installing the platform');
   });
@@ -2256,10 +2260,13 @@ describe('platform credential onboarding', () => {
     const saved = readPendingInstallationSecrets(first)!;
     expect(saved.cloudflareApiToken).toBe(environment.VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN);
     expect(saved.githubClientId).toBeUndefined();
-    const serialized = readdirSync(directory, { recursive: true })
-      .filter((entry): entry is string => typeof entry === 'string' && entry.endsWith('.enc'))
-      .map((entry) => readFileSync(join(directory, entry), 'utf8'))
-      .join('');
+    const serialized = (
+      await Promise.all(
+        (await readdir(directory, { recursive: true }))
+          .filter((entry): entry is string => typeof entry === 'string' && entry.endsWith('.enc'))
+          .map((entry) => readFile(join(directory, entry), 'utf8')),
+      )
+    ).join('');
     expect(serialized).not.toContain(environment.VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN);
     const initialApi = mocks.plan.mock.results[0].value;
     mocks.password.mockImplementation(normalPassword);
@@ -2441,7 +2448,7 @@ describe('platform credential onboarding', () => {
     const uploaded: Array<string> = [];
     mocks.cfRunner.mockImplementation(async (operation: { configPath: string }) => {
       events.push('review-upload');
-      uploaded.push(readFileSync(operation.configPath, 'utf8'));
+      uploaded.push(await readFile(operation.configPath, 'utf8'));
       return { status: 0, stdout: '', stderr: '' };
     });
     mocks.progress.pause.mockImplementation(() => events.push('progress-pause'));
@@ -2492,7 +2499,7 @@ describe('platform credential onboarding', () => {
     ]);
     expect(mocks.cfRunner.mock.calls[0][0]).toMatchObject({
       type: 'versions.upload',
-      interactive: true,
+      message: 'Void: replace changes made outside Void',
     });
     expect(uploaded).toHaveLength(1);
     expect(uploaded[0]).toContain(createdCacheId);

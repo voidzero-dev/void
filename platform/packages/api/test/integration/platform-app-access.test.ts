@@ -302,7 +302,11 @@ describe('uninstall before any platform user exists', () => {
     await createTestUser(env.db, 'first-user');
     const response = await app.fetch(turnOffRequest(), closed());
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ code: 'users_exist' });
+    expect(await response.json()).toEqual({
+      error: 'users_exist',
+      message: expect.stringContaining('void platform zero-trust disable'),
+      code: 'users_exist',
+    });
     expect((await readZeroTrustConfigurationStrict(env.db))?.enabled).toBe(true);
   });
 
@@ -454,7 +458,10 @@ describe('installer app access handoff', () => {
     await claim();
     const failed = await app.fetch(request(setup()), bindings());
     expect(failed.status).toBe(403);
-    expect(await failed.json()).toMatchObject({ code: 'app_access_credentials' });
+    expect(await failed.json()).toMatchObject({
+      error: 'app_access_credentials',
+      code: 'app_access_credentials',
+    });
     expect(await env.ROUTING.get(PLATFORM_DISABLED_KEY)).toBe('disabled');
     cf.controls.rejectToken = false;
     expect(

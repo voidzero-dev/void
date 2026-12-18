@@ -40,7 +40,7 @@ const available: Array<BrowserContext> = [];
 let signedInState: Awaited<ReturnType<BrowserContext['storageState']>>;
 
 beforeAll(async () => {
-  playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+  playground = await createIsolatedPlayground(ROOT, PLAYGROUND);
   server = await startServer(
     (port) =>
       spawnTestServer(
@@ -73,7 +73,7 @@ afterAll(async () => {
   if (server) {
     await killChild(server.child);
   }
-  playground?.cleanup();
+  await playground?.cleanup();
 });
 
 function browserTest(signedIn: boolean) {

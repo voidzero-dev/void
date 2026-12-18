@@ -86,7 +86,7 @@ describe('public gate bypass races', () => {
     expect(lost[0].reason).toBeInstanceOf(SecurityApiError);
     expect(lost[0].reason).toMatchObject({
       status: 409,
-      code: expect.stringMatching(/^(public request closed|no public request)$/),
+      code: expect.stringMatching(/^(public_request_closed|no_public_request)$/),
     });
     expect(await bypassRows(s)).toHaveLength(1);
     expect(await bypassEmails()).toHaveLength(1);
@@ -113,7 +113,7 @@ describe('public gate bypass races', () => {
       expect(request.state).toBe('canceled');
       expect(bypassed.reason).toMatchObject({
         status: 409,
-        code: expect.stringMatching(/^(public request closed|no public request)$/),
+        code: expect.stringMatching(/^(public_request_closed|no_public_request)$/),
       });
       expect(records).toHaveLength(0);
       expect(await bypassEmails()).toHaveLength(0);
@@ -130,7 +130,7 @@ describe('public gate bypass races', () => {
     await urgentFinding(s);
 
     await expect(bypass(s)).rejects.toMatchObject({
-      code: 'security public request has urgent findings',
+      code: 'security_public_request_has_urgent_findings',
     });
     expect(await bypassRows(s)).toHaveLength(0);
     expect(await bypassEmails()).toHaveLength(0);

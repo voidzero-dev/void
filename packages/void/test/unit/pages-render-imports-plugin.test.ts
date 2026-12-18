@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -18,19 +18,19 @@ let workspace: string;
 let root: string;
 let pagesDir: string;
 
-beforeAll(() => {
-  workspace = normalizePath(mkdtempSync(join(tmpdir(), 'void-render-imports-')));
+beforeAll(async () => {
+  workspace = normalizePath(await mkdtemp(join(tmpdir(), 'void-render-imports-')));
   root = `${workspace}/app`;
   pagesDir = `${root}/pages`;
-  mkdirSync(pagesDir, { recursive: true });
-  mkdirSync(`${workspace}/ui/src`, { recursive: true });
-  writeFileSync(`${workspace}/ui/package.json`, JSON.stringify({ name: '@acme/ui' }));
-  mkdirSync(`${workspace}/void-react/src`, { recursive: true });
-  writeFileSync(`${workspace}/void-react/package.json`, JSON.stringify({ name: '@void/react' }));
+  await mkdir(pagesDir, { recursive: true });
+  await mkdir(`${workspace}/ui/src`, { recursive: true });
+  await writeFile(`${workspace}/ui/package.json`, JSON.stringify({ name: '@acme/ui' }));
+  await mkdir(`${workspace}/void-react/src`, { recursive: true });
+  await writeFile(`${workspace}/void-react/package.json`, JSON.stringify({ name: '@void/react' }));
 });
 
-afterAll(() => {
-  rmSync(workspace, { recursive: true, force: true });
+afterAll(async () => {
+  await rm(workspace, { recursive: true, force: true });
 });
 
 function appliesTo(plugin: Plugin, consumer: 'client' | 'server'): boolean {

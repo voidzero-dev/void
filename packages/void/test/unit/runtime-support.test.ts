@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
 import {
@@ -11,8 +11,8 @@ import {
 const PACKAGES = join(import.meta.dirname, '..', '..', '..');
 const EXEC_PATH = '/usr/local/bin/node';
 
-function readEnginesNode(pkg: string): string {
-  const manifest = JSON.parse(readFileSync(join(PACKAGES, pkg, 'package.json'), 'utf8')) as {
+async function readEnginesNode(pkg: string): Promise<string> {
+  const manifest = JSON.parse(await readFile(join(PACKAGES, pkg, 'package.json'), 'utf8')) as {
     engines: { node: string };
   };
   return manifest.engines.node;
@@ -75,14 +75,14 @@ describe('runtime support check', () => {
     expect(parseVersion(BUN_MINIMUM)).toEqual([1, 4, 0]);
   });
 
-  it('keeps NODE_ENGINES equal to engines.node of void and create-void', () => {
-    expect(readEnginesNode('void')).toBe(NODE_ENGINES);
-    expect(readEnginesNode('create-void')).toBe(NODE_ENGINES);
+  it('keeps NODE_ENGINES equal to engines.node of void and create-void', async () => {
+    expect(await readEnginesNode('void')).toBe(NODE_ENGINES);
+    expect(await readEnginesNode('create-void')).toBe(NODE_ENGINES);
   });
 
-  it('keeps the create-void copy identical to the CLI copy', () => {
-    expect(readFileSync(join(PACKAGES, 'create-void', 'src', 'runtime-support.ts'), 'utf8')).toBe(
-      readFileSync(join(PACKAGES, 'void', 'src', 'cli', 'runtime-support.ts'), 'utf8'),
+  it('keeps the create-void copy identical to the CLI copy', async () => {
+    expect(await readFile(join(PACKAGES, 'create-void', 'src', 'runtime-support.ts'), 'utf8')).toBe(
+      await readFile(join(PACKAGES, 'void', 'src', 'cli', 'runtime-support.ts'), 'utf8'),
     );
   });
 });

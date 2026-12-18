@@ -1,34 +1,37 @@
-import { execFile, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { getLocalD1Target } from '../../src/cli/db.ts';
 import { openSqliteDatabase } from '../../src/migrations/runner.ts';
 
 const roots: Array<string> = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 const cli = fileURLToPath(new URL('../../dist/cli/cli.mjs', import.meta.url));
 
 it('keeps config and subprocess output off `void db execute --json` stdout', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-execute-json-stdout-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-execute-json-stdout-'));
   roots.push(root);
   const preload = join(root, 'preload.cjs');
-  writeFileSync(preload, 'globalThis.voidDbPreloaded = true;\n');
+  await writeFile(preload, 'globalThis.voidDbPreloaded = true;\n');
   const args = ['--require', preload, cli, 'db', 'execute', '--json'];
-  writeFileSync(join(root, 'fork.mjs'), "console.log('fork');\n");
+  await writeFile(join(root, 'fork.mjs'), "console.log('fork');\n");
   const { databasePath } = getLocalD1Target(root);
-  mkdirSync(dirname(databasePath), { recursive: true });
+  await mkdir(dirname(databasePath), { recursive: true });
   (await openSqliteDatabase(databasePath)).close();
   const configPath = join(root, 'void.config.ts');
-  writeFileSync(
+  await writeFile(
     configPath,
     `import { execFileSync, fork, spawn, spawnSync } from 'node:child_process';
 import { writeSync } from 'node:fs';
@@ -91,11 +94,11 @@ export default {};
     ]),
   );
   // The success case already exercised each subprocess stream. Keep just the config output on failure.
-  writeFileSync(
+  await writeFile(
     configPath,
     "import { writeSync } from 'node:fs'; writeSync(1, 'config fd\\n'); export default {};\n",
   );
-  const failure = spawnSync(process.execPath, [...args, 'SELECT * FROM missing'], {
+  const failure = await spawnAsync(process.execPath, [...args, 'SELECT * FROM missing'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 30_000,

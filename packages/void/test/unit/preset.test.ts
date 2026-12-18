@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { toSlash } from 'pathslash';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
+import { execAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { resolveCloudflareStaticPreset } from '../../src/cli/deploy-cloudflare-static.ts';
 import {
@@ -14,38 +14,42 @@ import {
 } from '../../src/cli/preset.ts';
 import type { VoidConfig } from '../../src/config.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-preset');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-preset');
 
-function setupProject(opts: {
+async function setupProject(opts: {
   pkg?: Record<string, unknown>;
   dirs?: Array<string>;
   files?: Record<string, string>;
-}): string {
-  mkdirSync(TMP, { recursive: true });
+}): Promise<string> {
+  await mkdir(TMP, { recursive: true });
   if (opts.pkg) {
-    writeFileSync(join(TMP, 'package.json'), JSON.stringify(opts.pkg));
+    await writeFile(join(TMP, 'package.json'), JSON.stringify(opts.pkg));
   }
-  for (const dir of opts.dirs ?? []) {
-    mkdirSync(join(TMP, dir), { recursive: true });
-  }
-  for (const [name, content] of Object.entries(opts.files ?? {})) {
-    mkdirSync(join(TMP, name, '..'), { recursive: true });
-    writeFileSync(join(TMP, name), content);
-  }
+  await Promise.all(
+    (opts.dirs ?? []).map(async (dir) => {
+      await mkdir(join(TMP, dir), { recursive: true });
+    }),
+  );
+  await Promise.all(
+    Object.entries(opts.files ?? {}).map(async ([name, content]) => {
+      await mkdir(join(TMP, name, '..'), { recursive: true });
+      await writeFile(join(TMP, name), content);
+    }),
+  );
   return TMP;
 }
 
-beforeEach(() => {
-  rmSync(TMP, { recursive: true, force: true });
+beforeEach(async () => {
+  await rm(TMP, { recursive: true, force: true });
 });
 
-afterEach(() => {
-  rmSync(TMP, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(TMP, { recursive: true, force: true });
 });
 
 describe('detectPreset', () => {
-  it('returns explicit dir preset with --dir flag', () => {
-    const root = setupProject({});
+  it('returns explicit dir preset with --dir flag', async () => {
+    const root = await setupProject({});
     const result = detectPreset(root, { dir: 'public' });
     expect(result).toEqual({
       buildCommand: null,
@@ -54,8 +58,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('returns SPA mode when --dir and --spa are combined', () => {
-    const root = setupProject({});
+  it('returns SPA mode when --dir and --spa are combined', async () => {
+    const root = await setupProject({});
     const result = detectPreset(root, { dir: 'build', spa: true });
     expect(result).toEqual({
       buildCommand: null,
@@ -64,8 +68,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('detects VitePress (root .vitepress)', () => {
-    const root = setupProject({
+  it('detects VitePress (root .vitepress)', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { vitepress: '^1.0.0' } },
       dirs: ['.vitepress'],
     });
@@ -77,8 +81,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('detects VitePress (docs/ subdir)', () => {
-    const root = setupProject({
+  it('detects VitePress (docs/ subdir)', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { vitepress: '^1.0.0' } },
       dirs: ['docs/.vitepress'],
     });
@@ -90,8 +94,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('detects Docusaurus', () => {
-    const root = setupProject({
+  it('detects Docusaurus', async () => {
+    const root = await setupProject({
       pkg: { dependencies: { '@docusaurus/core': '^3.0.0' } },
     });
     const result = detectPreset(root);
@@ -104,8 +108,8 @@ describe('detectPreset', () => {
 
   it.each(['routes', 'crons', 'middleware', 'pages', 'queues'])(
     'returns null when %s/ dir exists (backend files)',
-    (dir) => {
-      const root = setupProject({
+    async (dir) => {
+      const root = await setupProject({
         pkg: { dependencies: { vite: '^6.0.0' } },
         dirs: [dir],
       });
@@ -113,8 +117,8 @@ describe('detectPreset', () => {
     },
   );
 
-  it('detects plain Vite SPA (no backend files)', () => {
-    const root = setupProject({
+  it('detects plain Vite SPA (no backend files)', async () => {
+    const root = await setupProject({
       pkg: { dependencies: { vite: '^6.0.0' } },
     });
     const result = detectPreset(root);
@@ -125,8 +129,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('prefers the project build script for plain Vite SPAs', () => {
-    const root = setupProject({
+  it('prefers the project build script for plain Vite SPAs', async () => {
+    const root = await setupProject({
       pkg: {
         dependencies: { vite: '^6.0.0' },
         scripts: { build: 'vite build && node scripts/postbuild.js' },
@@ -141,8 +145,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('detects Vite+ SPA (no backend files)', () => {
-    const root = setupProject({
+  it('detects Vite+ SPA (no backend files)', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { 'vite-plus': '^1.0.0' } },
     });
     const result = detectPreset(root);
@@ -156,8 +160,8 @@ describe('detectPreset', () => {
   // voidPlugin() splits the build into dist/client and dist/ssr. Uploading dist
   // published the server bundle, its source map and wrangler.json, and left /
   // without an index.html.
-  it('uploads only dist/client for a Vite app built with void and no backend', () => {
-    const root = setupProject({
+  it('uploads only dist/client for a Vite app built with void and no backend', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { 'vite-plus': '^1.0.0', void: '^0.5.0' } },
       files: {
         'index.html': '<html></html>',
@@ -173,8 +177,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('uses the same config as Vite when both JavaScript and TypeScript configs exist', () => {
-    const root = setupProject({
+  it('uses the same config as Vite when both JavaScript and TypeScript configs exist', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { vite: '^6.0.0', void: '^0.5.0' } },
       files: {
         'index.html': '<html></html>',
@@ -187,12 +191,12 @@ describe('detectPreset', () => {
   });
 
   // `void` installed only for its CLI: the build is plain Vite and writes dist.
-  it('keeps dist for a Vite app that installs void without voidPlugin()', () => {
+  it('keeps dist for a Vite app that installs void without voidPlugin()', async () => {
     for (const config of [
       null,
       "import { defineConfig } from 'vite';\nexport default defineConfig({});\n",
     ]) {
-      const root = setupProject({
+      const root = await setupProject({
         pkg: { devDependencies: { vite: '^6.0.0', void: '^0.5.0' } },
         files: { 'index.html': '<html></html>', ...(config ? { 'vite.config.ts': config } : {}) },
       });
@@ -200,8 +204,8 @@ describe('detectPreset', () => {
     }
   });
 
-  it('uses dist/client for a configured static app built with void', () => {
-    const root = setupProject({
+  it('uses dist/client for a configured static app built with void', async () => {
+    const root = await setupProject({
       pkg: { dependencies: { vite: '^6.0.0', void: '^0.5.0' } },
       files: {
         'vite.config.ts':
@@ -214,8 +218,8 @@ describe('detectPreset', () => {
     );
   });
 
-  it('detects pre-built dist/index.html as static', () => {
-    const root = setupProject({
+  it('detects pre-built dist/index.html as static', async () => {
+    const root = await setupProject({
       files: { 'dist/index.html': '<html></html>' },
     });
     const result = detectPreset(root);
@@ -226,8 +230,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('detects root index.html as static', () => {
-    const root = setupProject({
+  it('detects root index.html as static', async () => {
+    const root = await setupProject({
       files: { 'index.html': '<html></html>' },
     });
     const result = detectPreset(root);
@@ -238,8 +242,8 @@ describe('detectPreset', () => {
     });
   });
 
-  it('returns null when no build tool and no output found', () => {
-    const root = setupProject({
+  it('returns null when no build tool and no output found', async () => {
+    const root = await setupProject({
       pkg: { name: 'empty' },
     });
     const result = detectPreset(root);
@@ -256,13 +260,13 @@ describe('detectPreset', () => {
 describe('detectPreset — strictBackend', () => {
   const vitepressPkg = { devDependencies: { vitepress: '^1.0.0' } };
 
-  it('throws when an SSG project also has routes/', () => {
-    const root = setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
+  it('throws when an SSG project also has routes/', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
     expect(() => detectPreset(root, { strictBackend: true })).toThrow('vitepress');
   });
 
-  it('names the backend directories it found', () => {
-    const root = setupProject({
+  it('names the backend directories it found', async () => {
+    const root = await setupProject({
       pkg: vitepressPkg,
       dirs: ['.vitepress', 'routes', 'middleware', 'crons'],
     });
@@ -281,8 +285,8 @@ describe('detectPreset — strictBackend', () => {
     expect(message).toContain('"build"');
   });
 
-  it('detects an SSR entry as a backend source too', () => {
-    const root = setupProject({
+  it('detects an SSR entry as a backend source too', async () => {
+    const root = await setupProject({
       pkg: vitepressPkg,
       dirs: ['.vitepress'],
       files: { 'src/main.ssr.ts': 'export default {};' },
@@ -290,8 +294,8 @@ describe('detectPreset — strictBackend', () => {
     expect(() => detectPreset(root, { strictBackend: true })).toThrow('main.ssr.ts');
   });
 
-  it('does NOT throw for an SSG project with no backend', () => {
-    const root = setupProject({ pkg: vitepressPkg, dirs: ['.vitepress'] });
+  it('does NOT throw for an SSG project with no backend', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress'] });
     expect(detectPreset(root, { strictBackend: true })).toEqual({
       buildCommand: 'vitepress build',
       outputDir: toSlash(resolve(root, '.vitepress/dist')),
@@ -299,8 +303,8 @@ describe('detectPreset — strictBackend', () => {
     });
   });
 
-  it('does NOT throw without the flag (auto-detect is opt-in)', () => {
-    const root = setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
+  it('does NOT throw without the flag (auto-detect is opt-in)', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
     expect(detectPreset(root)).toEqual({
       buildCommand: 'vitepress build',
       outputDir: toSlash(resolve(root, '.vitepress/dist')),
@@ -308,8 +312,8 @@ describe('detectPreset — strictBackend', () => {
     });
   });
 
-  it('does NOT throw for an explicit --dir (the user said what they want)', () => {
-    const root = setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
+  it('does NOT throw for an explicit --dir (the user said what they want)', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
     // `--dir` short-circuits at step 1, before SSG detection is even reached —
     // and `resolveStaticDeployPreset` never passes strictBackend on that path.
     expect(detectPreset(root, { dir: '.vitepress/dist', strictBackend: true })).toEqual({
@@ -319,9 +323,9 @@ describe('detectPreset — strictBackend', () => {
     });
   });
 
-  it('does NOT throw when a non-SSG project has backend files', () => {
+  it('does NOT throw when a non-SSG project has backend files', async () => {
     // Step 3 already returns null for these; the guard must not change that.
-    const root = setupProject({
+    const root = await setupProject({
       pkg: { dependencies: { vite: '^6.0.0' } },
       dirs: ['routes'],
     });
@@ -333,19 +337,19 @@ describe('resolveCloudflareStaticPreset — configured app type', () => {
   const vitepressPkg = { devDependencies: { vitepress: '^1.0.0' } };
 
   // The guide sends a VitePress site with `routes/` to `appType: "void"`, which this branch ignored.
-  it('returns null for a configured appType "void" with an SSG plus backend', () => {
-    const root = setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
+  it('returns null for a configured appType "void" with an SSG plus backend', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
     const voidConfig = { inference: { appType: 'void' } } as VoidConfig;
     expect(resolveCloudflareStaticPreset(root, voidConfig, {})).toBeNull();
   });
 
-  it('still refuses the unconfigured SSG plus backend case', () => {
-    const root = setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
+  it('still refuses the unconfigured SSG plus backend case', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
     expect(() => resolveCloudflareStaticPreset(root, {}, {})).toThrow('vitepress');
   });
 
-  it('keeps resolving a configured static app that also has backend sources', () => {
-    const root = setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
+  it('keeps resolving a configured static app that also has backend sources', async () => {
+    const root = await setupProject({ pkg: vitepressPkg, dirs: ['.vitepress', 'routes'] });
     const voidConfig = { inference: { appType: 'static' } } as VoidConfig;
     expect(resolveCloudflareStaticPreset(root, voidConfig, {})).toEqual({
       buildCommand: 'vitepress build',
@@ -356,8 +360,8 @@ describe('resolveCloudflareStaticPreset — configured app type', () => {
 });
 
 describe('findBackendSources', () => {
-  it('lists every backend source relative to the root', () => {
-    const root = setupProject({
+  it('lists every backend source relative to the root', async () => {
+    const root = await setupProject({
       dirs: ['routes', 'pages', 'middleware', 'crons', 'queues', 'email'],
       files: { 'src/main.ssr.tsx': 'export default {};' },
     });
@@ -372,8 +376,8 @@ describe('findBackendSources', () => {
     ]);
   });
 
-  it('deploys a Worker for an RPC-only app with a custom source directory', () => {
-    const root = setupProject({
+  it('deploys a Worker for an RPC-only app with a custom source directory', async () => {
+    const root = await setupProject({
       files: {
         'void.config.ts': 'export default { sourceDir: "src" }',
         'src/worker.exports.mts': 'export class Greeting {}',
@@ -385,22 +389,22 @@ describe('findBackendSources', () => {
 
   // `email/` compiles to the worker's `email()` export. A static deploy uploads
   // no worker, so leaving it out here drops every inbound handler silently.
-  it('counts email/ as a backend, and agrees with hasBackendFiles', () => {
-    const root = setupProject({ dirs: ['email'] });
+  it('counts email/ as a backend, and agrees with hasBackendFiles', async () => {
+    const root = await setupProject({ dirs: ['email'] });
     expect(findBackendSources(root)).toEqual(['email/']);
     expect(hasBackendFiles(root)).toBe(true);
   });
 
-  it('is empty for a project with no backend, and agrees with hasBackendFiles', () => {
-    const root = setupProject({ pkg: { devDependencies: { vitepress: '^1.0.0' } } });
+  it('is empty for a project with no backend, and agrees with hasBackendFiles', async () => {
+    const root = await setupProject({ pkg: { devDependencies: { vitepress: '^1.0.0' } } });
     expect(findBackendSources(root)).toEqual([]);
     expect(hasBackendFiles(root)).toBe(false);
   });
 });
 
 describe('project Vite commands', () => {
-  it('formats Vite commands with vp when Vite+ is installed', () => {
-    const root = setupProject({
+  it('formats Vite commands with vp when Vite+ is installed', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { 'vite-plus': '^1.0.0' } },
     });
 
@@ -409,8 +413,8 @@ describe('project Vite commands', () => {
     expect(formatProjectCommand(root, 'vite preview')).toBe('vp preview');
   });
 
-  it('resolves Vite+ commands to the local vp binary', () => {
-    const root = setupProject({
+  it('resolves Vite+ commands to the local vp binary', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { 'vite-plus': '^1.0.0' } },
       files: { 'node_modules/.bin/vp': '' },
     });
@@ -420,9 +424,9 @@ describe('project Vite commands', () => {
     );
   });
 
-  it.each(['pnpm', 'npm'])('detects Vite+ in a %s workspace root', (manager) => {
+  it.each(['pnpm', 'npm'])('detects Vite+ in a %s workspace root', async (manager) => {
     const workspaces = ['apps/*', '!apps/excluded'];
-    const workspace = setupProject({
+    const workspace = await setupProject({
       pkg: {
         devDependencies: { 'vite-plus': '^1.0.0' },
         ...(manager === 'npm' ? { workspaces } : {}),
@@ -454,8 +458,8 @@ describe('project Vite commands', () => {
     }
   });
 
-  it('uses only browser output for workspace apps configured with the Void plugin', () => {
-    const workspace = setupProject({
+  it('uses only browser output for workspace apps configured with the Void plugin', async () => {
+    const workspace = await setupProject({
       pkg: { workspaces: ['apps/*'], devDependencies: { 'vite-plus': '^1.0.0', void: '^1.0.0' } },
       files: {
         'apps/site/package.json': '{}',
@@ -473,8 +477,8 @@ describe('project Vite commands', () => {
     });
   });
 
-  it('preserves prebuilt static output for workspace apps with no build inputs', () => {
-    const workspace = setupProject({
+  it('preserves prebuilt static output for workspace apps with no build inputs', async () => {
+    const workspace = await setupProject({
       pkg: { workspaces: ['apps/*'], devDependencies: { 'vite-plus': '^1.0.0' } },
       files: {
         'apps/site/package.json': '{}',
@@ -490,8 +494,8 @@ describe('project Vite commands', () => {
     });
   });
 
-  it('respects workspace glob exclusions and optional local Vite', () => {
-    const workspace = setupProject({
+  it('respects workspace glob exclusions and optional local Vite', async () => {
+    const workspace = await setupProject({
       pkg: {
         workspaces: ['apps/*', '!apps/legacy-[0-9]'],
         devDependencies: { 'vite-plus': '^1.0.0' },
@@ -509,8 +513,8 @@ describe('project Vite commands', () => {
   it.each([
     ['pnpm', 'pnpm-lock.yaml'],
     ['yarn', 'yarn.lock'],
-  ])('runs an inherited Vite+ build script with the workspace’s %s', (manager, lockfile) => {
-    const workspace = setupProject({
+  ])('runs an inherited Vite+ build script with the workspace’s %s', async (manager, lockfile) => {
+    const workspace = await setupProject({
       pkg: { workspaces: ['apps/*'], devDependencies: { 'vite-plus': '^1.0.0' } },
       files: {
         [lockfile]: '',
@@ -520,8 +524,8 @@ describe('project Vite commands', () => {
     expect(detectPreset(join(workspace, 'apps/site'))?.buildCommand).toBe(manager + ' build');
   });
 
-  it('keeps plain Vite commands unchanged', () => {
-    const root = setupProject({
+  it('keeps plain Vite commands unchanged', async () => {
+    const root = await setupProject({
       pkg: { devDependencies: { vite: '^6.0.0' } },
     });
 
@@ -535,27 +539,27 @@ describe('resolveProjectCommand shell safety (project root with spaces)', () => 
   // shell-significant and must be quoted before the string reaches execSync.
   const SPACED_TMP = join(import.meta.dirname, ".tmp preset o'space");
 
-  beforeEach(() => {
-    rmSync(SPACED_TMP, { recursive: true, force: true });
+  beforeEach(async () => {
+    await rm(SPACED_TMP, { recursive: true, force: true });
   });
 
-  afterEach(() => {
-    rmSync(SPACED_TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(SPACED_TMP, { recursive: true, force: true });
   });
 
-  function setupSpacedProject(binName: string): { root: string; binPath: string } {
-    mkdirSync(join(SPACED_TMP, 'node_modules', '.bin'), { recursive: true });
-    writeFileSync(join(SPACED_TMP, 'package.json'), JSON.stringify({ dependencies: {} }));
+  async function setupSpacedProject(binName: string): Promise<{ root: string; binPath: string }> {
+    await mkdir(join(SPACED_TMP, 'node_modules', '.bin'), { recursive: true });
+    await writeFile(join(SPACED_TMP, 'package.json'), JSON.stringify({ dependencies: {} }));
     const binPath = join(SPACED_TMP, 'node_modules', '.bin', binName);
     // Executable that prints a sentinel + its args so we can confirm the shell
     // launched THIS binary (not a truncated `/…/.tmp` prefix from word-splitting).
-    writeFileSync(binPath, `#!/bin/sh\necho "VOID_BIN_OK args=$*"\n`);
-    chmodSync(binPath, 0o755);
+    await writeFile(binPath, `#!/bin/sh\necho "VOID_BIN_OK args=$*"\n`);
+    await chmod(binPath, 0o755);
     return { root: SPACED_TMP, binPath };
   }
 
-  it('quotes the resolved executable path so the shell does not word-split it', () => {
-    const { root, binPath } = setupSpacedProject('vitepress');
+  it('quotes the resolved executable path so the shell does not word-split it', async () => {
+    const { root, binPath } = await setupSpacedProject('vitepress');
     const cmd = resolveProjectCommand(root, 'vitepress build');
 
     // The bin path (which contains a space and a single quote) must be quoted
@@ -572,10 +576,10 @@ describe('resolveProjectCommand shell safety (project root with spaces)', () => 
 
   it.skipIf(process.platform === 'win32')(
     'executes the correct binary through a shell for a spaced root',
-    () => {
-      const { root } = setupSpacedProject('vitepress');
+    async () => {
+      const { root } = await setupSpacedProject('vitepress');
       const cmd = resolveProjectCommand(root, 'vitepress build docs');
-      const out = execSync(cmd, { encoding: 'utf8' });
+      const out = await execAsync(cmd, { encoding: 'utf8' });
       expect(out).toContain('VOID_BIN_OK');
       expect(out).toContain('args=build docs');
     },
@@ -583,16 +587,16 @@ describe('resolveProjectCommand shell safety (project root with spaces)', () => 
 
   it.skipIf(process.platform === 'win32')(
     'shell-quotes the vite build path for a spaced root',
-    () => {
-      const { binPath } = setupSpacedProject('vp');
+    async () => {
+      const { binPath } = await setupSpacedProject('vp');
       // vite-plus present → `vite build` resolves to the local `vp` binary.
-      writeFileSync(
+      await writeFile(
         join(SPACED_TMP, 'package.json'),
         JSON.stringify({ devDependencies: { 'vite-plus': '^1.0.0' } }),
       );
       const cmd = resolveProjectCommand(SPACED_TMP, 'vite build');
       expect(cmd).toBe(`'${binPath.replaceAll("'", String.raw`'\''`)}' build`);
-      const out = execSync(cmd, { encoding: 'utf8' });
+      const out = await execAsync(cmd, { encoding: 'utf8' });
       expect(out).toContain('VOID_BIN_OK');
       expect(out).toContain('args=build');
     },

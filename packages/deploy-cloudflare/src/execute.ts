@@ -7,7 +7,8 @@ export type CloudflareCommandResult = {
     | 'not-found'
     | 'durable-migration'
     | 'containers-unavailable'
-    | 'version-history-changed';
+    | 'version-history-changed'
+    | 'worker-exists';
   errors?: Array<CloudflareProviderError>;
   stdout: string;
   stderr: string;

@@ -7,7 +7,9 @@ outline: deep
 
 ## Adding a Domain
 
-To give deployed apps addresses such as `my-app.example.app`, choose an application domain. If Void needs to create the zone or DNS records, have your [management token](/guide/platform/installation/setup) ready.
+In the Void browser installer, choose **Existing zone** to use an active Cloudflare zone during setup. If you started with `workers.dev`, [restore your installation records](./maintenance.md#browser-installations) before using the CLI to add a domain.
+
+To give deployed apps addresses such as `my-app.example.app`, choose an application domain. If Void needs to create the zone or DNS records, have your [management token](./credentials.md#runtime-token-permissions) ready.
 
 Preview the DNS and routing changes, then apply them. Select the installation when prompted.
 
@@ -26,7 +28,9 @@ Choose an application domain whose wildcard leaves existing Worker Custom Domain
 
 Browser login sessions are specific to each origin. Apps using their own OAuth providers may need to register their new callback URLs. Void's built-in auth uses the request origin automatically unless the app overrides that configuration.
 
-Apps on one application domain can set cookies that the other apps there receive. With a nested domain such as `apps.example.com`, apps can also set cookies for `example.com` and its other subdomains. Apps on `workers.dev` testing URLs can set cookies that every Worker on your account's `workers.dev` subdomain receives. If people outside your team can deploy, use a domain that serves only Void apps. A platform that serves thousands of independent developers can also apply to list its application domain on the [Public Suffix List](https://github.com/publicsuffix/list/wiki/Guidelines).
+Apps on one application domain can set cookies that the other apps there receive. With a nested domain such as `apps.example.com`, apps can also set cookies for `example.com` and its other subdomains. Apps on `workers.dev` testing URLs can set cookies that every Worker on your account's `workers.dev` subdomain receives. If people outside your team can deploy, use a domain that serves only Void apps.
+
+Keep the platform API and dashboard off the domain your apps share. Void's own sign-in cookies use the `__Host-` prefix, so an app can't set them or sign visitors in to another account. After the upgrade that added the prefix, people sign in to the user dashboard once more. But an app can still set other cookies the platform receives, and browsers treat the platform and the apps as one site. Install, upgrade and `domain set` plans warn when the API or dashboard is on the application zone, or, while apps have `workers.dev` URLs, on your account's `workers.dev` subdomain. A platform that serves thousands of independent developers can also apply to list its application domain on the [Public Suffix List](https://github.com/publicsuffix/list/wiki/Guidelines).
 
 ### What Changes in Testing Mode?
 

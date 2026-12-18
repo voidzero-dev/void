@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -7,10 +7,12 @@ import { generateWrapper } from '../../src/cli/wrapper.ts';
 import { compileRouteTable } from '../../src/router/compile.ts';
 
 const roots: Array<string> = [];
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
   vi.restoreAllMocks();
 });
 const jobs = [
@@ -63,14 +65,14 @@ function compileNativeScheduled(jobsDir: string, load: LoadJob): Scheduled {
 }
 
 it('authenticates framework cron HTTP requests while leaving native events usable', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-cron-auth-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-cron-auth-'));
   roots.push(root);
-  mkdirSync(join(root, 'crons'));
-  writeFileSync(
+  await mkdir(join(root, 'crons'));
+  await writeFile(
     join(root, 'index.mjs'),
     'export default { fetch() { return new Response("app"); } };',
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'crons/job.mjs'),
     'export default (_controller, env) => { env.calls.push("ran"); };',
   );
@@ -144,23 +146,25 @@ it.each(['native', 'framework'])(
         },
       }));
     } else {
-      const root = mkdtempSync(join(tmpdir(), 'void-cron-fanout-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-cron-fanout-'));
       roots.push(root);
-      mkdirSync(join(root, 'crons'));
-      writeFileSync(
+      await mkdir(join(root, 'crons'));
+      await writeFile(
         join(root, 'index.mjs'),
         'export default { fetch() { return new Response("app"); } };',
       );
-      for (const job of jobs) {
-        writeFileSync(
-          join(root, 'crons', job.filePath),
-          `export default async function(_controller, env) {
+      await Promise.all(
+        jobs.map(async (job) => {
+          await writeFile(
+            join(root, 'crons', job.filePath),
+            `export default async function(_controller, env) {
         if (${JSON.stringify(job.name)} === 'second') await new Promise(resolve => setTimeout(resolve, 2));
         env.calls.push(${JSON.stringify(job.name)});
         if (${JSON.stringify(job.name)} === 'first' && env.fail) throw new Error('first failed');
       }`,
-        );
-      }
+          );
+        }),
+      );
       await generateWrapper(root, 'index.mjs', root, { queues: [], crons: jobs });
       scheduled = (await import(pathToFileURL(join(root, 'index.mjs')).href)).default.scheduled;
     }
@@ -291,15 +295,15 @@ it('native fails a job without a callable default export and still runs the othe
 
 // A missing default export already fails the framework build, so only a non-callable one reaches dispatch.
 it('framework fails a job without a callable default export and still runs the others', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-cron-callable-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-cron-callable-'));
   roots.push(root);
-  mkdirSync(join(root, 'crons'));
-  writeFileSync(
+  await mkdir(join(root, 'crons'));
+  await writeFile(
     join(root, 'index.mjs'),
     'export default { fetch() { return new Response("app"); } };',
   );
-  writeFileSync(join(root, 'crons/first.mjs'), 'export default {};');
-  writeFileSync(
+  await writeFile(join(root, 'crons/first.mjs'), 'export default {};');
+  await writeFile(
     join(root, 'crons/second.mjs'),
     'export default (_controller, env) => { env.calls.push("second"); };',
   );

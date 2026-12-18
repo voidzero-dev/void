@@ -1,5 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { deleteWorkerBundle } from './assets.ts';
+import { deleteDispatchScript } from './cf-api.ts';
+import { platformCloudflareApi } from './cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from './constants.ts';
 import {
   cancelDeployment,
@@ -11,6 +13,7 @@ import {
 import type { Db } from './db.ts';
 import { projectPublicUrls } from './deploy/shared.ts';
 import type { ApiEnv } from './env.ts';
+import type { DeploymentRunBudget } from './invocation-budget.ts';
 import { deleteSandboxController } from './provisioning/sandbox-controller.ts';
 import { settleDeploymentForSandboxDrain } from './routes/deploy.ts';
 import { deployments } from './schema.ts';
@@ -46,13 +49,13 @@ async function committedEvent(
  * Reconcile an execution only after its runner's hard lifetime has expired.
  * The caller owns a persisted recovery claim and keeps admission blocked until
  * this returns terminal. This never replays provisioning or application SQL.
- * `runDeadline` is the upload deadline of the queued run doing this.
+ * `budget` is what the queued run doing this has left.
  */
 export async function settleExpiredDeployment(
   env: ApiEnv['Bindings'],
   db: Db,
   deploymentId: string,
-  runDeadline?: number,
+  budget?: DeploymentRunBudget,
 ): Promise<Settlement> {
   const progress = (step: string) =>
     console.info('[deployment-execution] recovery progress', { deploymentId, step });
@@ -69,7 +72,7 @@ export async function settleExpiredDeployment(
     const protectedResult = await settleDeploymentForSandboxDrain(env, db, deploymentId, {
       expiredInvocation: true,
       reason: INTERRUPTED_MESSAGE,
-      runDeadline,
+      cutover: budget?.cutover,
     });
     if (protectedResult.state !== 'terminal') {
       return { terminal: false };
@@ -129,17 +132,17 @@ export async function settleExpiredDeployment(
         progress('deleting candidate worker');
         const namespace = env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
         const workerName = `user-${project.slug}-${deployment.id}`;
-        const response = await fetch(
-          `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${namespace}/scripts/${workerName}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
-            signal: AbortSignal.timeout(30_000),
-          },
-        );
-        if (!response.ok && response.status !== 404) {
-          throw new Error(`Interrupted deployment cleanup failed (HTTP ${response.status}).`);
-        }
+        await deleteDispatchScript(
+          platformCloudflareApi(env.CF_API_TOKEN),
+          env.CF_ACCOUNT_ID,
+          namespace,
+          workerName,
+        ).catch((error: unknown) => {
+          throw new Error(
+            `Interrupted deployment cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        });
       }
       // Remove the tenant service binding before deleting its controller.
       if (manifest?.sandbox) {

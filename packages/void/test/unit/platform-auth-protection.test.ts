@@ -5,6 +5,7 @@ import {
   platformProtectionProofMessage,
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
+import { PlatformKey } from '@void/platform/platform-key';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { platformAccessNonce } from '../../src/cli/platform-access-provision.ts';
 import {
@@ -12,9 +13,9 @@ import {
   verifyProtectionWorkerOrigins,
 } from '../../src/cli/platform-auth-protection.ts';
 import type { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
-import { parsePlatformConfigArgs } from '../../src/cli/platform-config-args.ts';
 import { writePendingInstallationSecrets } from '../../src/cli/platform-registry.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
+import { parsePlatformConfigArgs } from '../helpers/cli-args.ts';
 
 type OperatorRequest = import('../../src/cli/operator-client.ts').OperatorClient['request'];
 type PrepareAccess =
@@ -250,21 +251,28 @@ beforeEach(() => {
     state.events.push(
       `post:${String(body.lifecycleVersion)}:${body.dryRun === true ? 'dry-run' : 'apply'}`,
     );
-    const expectedSignature = createHmac('sha256', 'installation-recovery-secret')
-      .update(
-        platformProtectionProofMessage({
-          installationId: manifest.id,
-          origin: origins[0],
-          userId: 'human-user',
-          sessionId: 'human-session',
-          revision: body.revision as number,
-          lifecycleVersion: body.lifecycleVersion as string,
-          protection: body.protection as typeof protection,
-          expiresAt: body.expiresAt as string,
-        }),
-      )
-      .digest('base64url');
-    expect(body.signature).toBe(expectedSignature);
+    const proofMessage = platformProtectionProofMessage({
+      installationId: manifest.id,
+      origin: origins[0],
+      userId: 'human-user',
+      sessionId: 'human-session',
+      revision: body.revision as number,
+      lifecycleVersion: body.lifecycleVersion as string,
+      protection: body.protection as typeof protection,
+      expiresAt: body.expiresAt as string,
+    });
+    // The proof is signed with the protection-authority key derived from the root, never the root.
+    expect(
+      await PlatformKey.verify(
+        'installation-recovery-secret',
+        'protection-authority',
+        proofMessage,
+        String(body.signature),
+      ),
+    ).toBe(true);
+    expect(body.signature).not.toBe(
+      createHmac('sha256', 'installation-recovery-secret').update(proofMessage).digest('base64url'),
+    );
     if (body.revision !== state.revision) {
       throw new Error('revision_conflict: authentication settings changed');
     }

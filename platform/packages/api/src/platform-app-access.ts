@@ -2,14 +2,14 @@ import {
   parsePlatformAppAccessSetup,
   PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX,
   PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX,
-  PLATFORM_DISABLED_KEY,
-  PLATFORM_DISABLED_VALUE,
 } from '@void/platform';
 import type { PlatformAppAccessSetup } from '@void/platform';
 import { sql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { apiError } from './api-error.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { platformDisabled } from './platform-gate.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
 import { users } from './schema.ts';
@@ -215,13 +215,13 @@ async function verifyAppAccessProof(
 export async function platformAppAccess(context: Context<ApiEnv>): Promise<Response> {
   const body = await verifyAppAccessProof(context, PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX);
   if (body === null) {
-    return context.json({ error: 'not found' }, 404);
+    return apiError(context, 404, 'not_found', 'This platform endpoint does not exist.');
   }
   let setup: PlatformAppAccessSetup;
   try {
     setup = parsePlatformAppAccessSetup(JSON.parse(body));
   } catch {
-    return context.json({ error: 'Invalid app access setup.' }, 400);
+    return apiError(context, 400, 'invalid_app_access_setup', 'Invalid app access setup.');
   }
   try {
     // A completed receipt is harmless to replay; initialization itself happens behind the traffic gate.
@@ -229,9 +229,14 @@ export async function platformAppAccess(context: Context<ApiEnv>): Promise<Respo
     if (
       !receipt?.complete &&
       context.env.PLATFORM_TRAFFIC_STATE !== 'staging' &&
-      (await context.env.ROUTING.get(PLATFORM_DISABLED_KEY)) !== PLATFORM_DISABLED_VALUE
+      !(await platformDisabled(context.env))
     ) {
-      return context.json({ error: 'Close app traffic before initializing app access.' }, 409);
+      return apiError(
+        context,
+        409,
+        'app_traffic_open',
+        'Close app traffic before initializing app access.',
+      );
     }
     const result = await initializePlatformAppAccess(context.env, context.get('db'), setup);
     return context.json(
@@ -241,24 +246,22 @@ export async function platformAppAccess(context: Context<ApiEnv>): Promise<Respo
   } catch (error) {
     console.error('[platform] app access setup failed', error);
     if (error instanceof ZeroTrustCloudflareError && [401, 403].includes(error.status)) {
-      return context.json(
-        {
-          error:
-            'The app access token needs Access Apps and Policies Edit plus Organizations, Identity Providers, and Groups Read in the hosting account.',
-          code: 'app_access_credentials',
-        },
+      return apiError(
+        context,
         403,
+        'app_access_credentials',
+        'The app access token needs Access Apps and Policies Edit plus Organizations, Identity Providers, and Groups Read in the hosting account.',
+        { code: 'app_access_credentials' },
       );
     }
     if (error instanceof ZeroTrustUnavailableError) {
-      return context.json({ error: error.message }, 409);
+      return apiError(context, 409, 'zero_trust_unavailable', error.message);
     }
-    return context.json(
-      {
-        error:
-          'App access is not ready. Check the Access token, identity providers, and policy selections, then resume.',
-      },
+    return apiError(
+      context,
       503,
+      'app_access_not_ready',
+      'App access is not ready. Check the Access token, identity providers, and policy selections, then resume.',
     );
   }
 }
@@ -272,7 +275,7 @@ export async function platformAppAccess(context: Context<ApiEnv>): Promise<Respo
 export async function platformAppAccessTurnOff(context: Context<ApiEnv>): Promise<Response> {
   const body = await verifyAppAccessProof(context, PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX);
   if (body === null) {
-    return context.json({ error: 'not found' }, 404);
+    return apiError(context, 404, 'not_found', 'This platform endpoint does not exist.');
   }
   let input: unknown;
   try {
@@ -282,19 +285,18 @@ export async function platformAppAccessTurnOff(context: Context<ApiEnv>): Promis
     input = null;
   }
   if (!input || typeof input !== 'object' || (input as { version?: unknown }).version !== 1) {
-    return context.json({ error: 'Invalid app access request.' }, 400);
+    return apiError(context, 400, 'invalid_request', 'Invalid app access request.');
   }
   const db = context.get('db');
   try {
     const [user] = await db.select({ id: users.id }).from(users).limit(1);
     if (user) {
-      return context.json(
-        {
-          error:
-            'A platform user exists. An administrator turns off Zero Trust with `void platform zero-trust disable`.',
-          code: 'users_exist',
-        },
+      return apiError(
+        context,
         409,
+        'users_exist',
+        'A platform user exists. An administrator turns off Zero Trust with `void platform zero-trust disable`.',
+        { code: 'users_exist' },
       );
     }
     const configuration = await disablePlatformZeroTrust(context.env, db, 'uninstall');
@@ -310,20 +312,22 @@ export async function platformAppAccessTurnOff(context: Context<ApiEnv>): Promis
   } catch (error) {
     console.error('[platform] app access turn-off failed', error);
     if (error instanceof ZeroTrustCloudflareError && [401, 403].includes(error.status)) {
-      return context.json(
-        {
-          error: 'Cloudflare rejected the saved app access token.',
-          code: 'app_access_credentials',
-        },
+      return apiError(
+        context,
         403,
+        'app_access_credentials',
+        'Cloudflare rejected the saved app access token.',
+        { code: 'app_access_credentials' },
       );
     }
     if (error instanceof ZeroTrustUnavailableError) {
-      return context.json({ error: error.message }, 409);
+      return apiError(context, 409, 'zero_trust_unavailable', error.message);
     }
-    return context.json(
-      { error: 'Project Zero Trust could not be turned off. Retry the uninstall.' },
+    return apiError(
+      context,
       503,
+      'zero_trust_turn_off_failed',
+      'Project Zero Trust could not be turned off. Retry the uninstall.',
     );
   }
 }

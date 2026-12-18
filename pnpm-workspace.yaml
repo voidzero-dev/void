@@ -50,8 +50,8 @@ catalog:
   vite: npm:@voidzero-dev/vite-plus-core@8.4.4000
   vite-plus: 1.11.0
   wrangler: ^4.175.0
-  cf: 1.1.0
   oauth4webapi: ^3.8.9
+  openapi-typescript: ^7.13.0
   '@astryxdesign/core': 0.7.26
   '@astryxdesign/theme-neutral': 0.7.26
   '@stylexjs/stylex': 0.19.2
@@ -151,6 +151,10 @@ packageExtensions:
   '@analogjs/vite-plugin-angular@*':
     peerDependencies:
       typescript: '*'
+  # openapi-typescript drives TypeScript's JS compiler API, which TS 7 no longer has.
+  openapi-typescript:
+    dependencies:
+      typescript: '*'
   # Keep the declaration emitter's TS 6 separate from Vite's workspace peer.
   svelte2tsx:
     dependencies:
@@ -164,6 +168,8 @@ overrides:
   '@vitest/spy': 5.1.2
   '@vitest/utils': 5.1.2
   esbuild: ^0.28.2
+  'openapi-typescript>typescript:peer': '-'
+  'openapi-typescript>typescript:prod': 'catalog:sveltekit'
   react-server-dom-webpack: 19.3.1
   'svelte2tsx>typescript:peer': '-'
   'svelte2tsx>typescript:prod': 'catalog:sveltekit'
@@ -179,7 +185,6 @@ minimumReleaseAgeExclude:
   - 'miniflare'
   - 'workerd'
   - 'wrangler'
-  - cf
   - hono
   - react-fate
   # Vite+ 1.10.0 uses Yuku 0.30.1.

@@ -1,5 +1,5 @@
 <script>
-  import { setContext, onMount, untrack } from "svelte";
+  import { setContext, onDestroy, onMount, untrack } from "svelte";
   import PageErrorBoundary from "./PageErrorBoundary.svelte";
   import { pageBoundarySlots } from "void/pages-client";
   import { createLivePageQuery, createRouterFacade, idleNavigationState, readPageQuery } from "void/pages-client";
@@ -15,6 +15,7 @@
     pageProps: props.pageProps,
     shared: props.shared,
     params: props.params,
+    errors: props.errors,
     query: props.query,
     frontmatter: props.frontmatter,
     router: props.router,
@@ -22,6 +23,7 @@
     navigation: props.navigation,
     stores: props.stores,
     pageId: props.pageId,
+    pageKey: props.pageKey,
     boundaryManifest: props.boundaryManifest,
     components: props.components,
     server: props.server,
@@ -30,6 +32,8 @@
   // Local reactive state — initialized from props, updated by stores on client
   let currentPage = $state(init.page);
   let currentPageId = $state(init.pageId);
+  // A new key mounts a new page instance; the router sets it by the page-identity rule.
+  let pageKey = $state(init.pageKey ?? "");
   let generation = $state(0);
   let boundaries = $derived(
     pageBoundarySlots(init.boundaryManifest, currentPageId, init.components || {}),
@@ -38,6 +42,8 @@
   let currentPageProps = $state(init.pageProps);
   let shared = $state(init.shared);
   let params = $state(init.params || {});
+  // Page-level validation errors from the last page response, read by useForm().
+  let pageErrors = $state.raw(init.errors || {});
   let query = $state.raw(init.query ?? (init.router ? readPageQuery(init.router) : {}));
   const liveQuery = createLivePageQuery(() => query);
   let routeUrl = $state(init.routeUrl || "/");
@@ -65,6 +71,9 @@
   setContext("__void_params", {
     get value() { return params; },
   });
+  setContext("__void_errors", {
+    get value() { return pageErrors; },
+  });
   setContext("__void_router", router);
   setContext("__void_navigation", {
     get value() { return navigation; },
@@ -72,6 +81,11 @@
   // Island pages pass Markdown frontmatter so layouts can read it (useFrontmatter).
   if (init.frontmatter) {
     setContext("__void_frontmatter", init.frontmatter);
+  }
+
+  // Subscribe before the page mounts so its onMount can read the visitor's query.
+  if (init.stores) {
+    onDestroy(init.stores.route.subscribe((v) => { routeUrl = v; }));
   }
 
   // Client mode: subscribe to stores for live updates after hydration.
@@ -85,6 +99,9 @@
       ...(init.stores.pageId
         ? [init.stores.pageId.subscribe((v) => { currentPageId = v; })]
         : []),
+      ...(init.stores.pageKey
+        ? [init.stores.pageKey.subscribe((v) => { pageKey = v; })]
+        : []),
       init.stores.page.subscribe((v) => { currentPage = v; }),
       init.stores.props.subscribe((v) => { currentPageProps = v; }),
       init.stores.layouts.subscribe((v) => { currentLayouts = v; }),
@@ -93,7 +110,9 @@
       ...(init.stores.query
         ? [init.stores.query.subscribe((v) => { query = v || {}; })]
         : []),
-      init.stores.route.subscribe((v) => { routeUrl = v; }),
+      ...(init.stores.errors
+        ? [init.stores.errors.subscribe((v) => { pageErrors = v || {}; })]
+        : []),
       init.stores.navigation.subscribe((v) => { navigation = v; }),
     ];
     return () => unsubs.forEach((u) => u());
@@ -131,6 +150,8 @@
       {@render boundaryChain(index + 1, 0)}
     </Layout>
   {:else}
-    <Page {...currentPageProps} />
+    {#key pageKey}
+      <Page {...currentPageProps} />
+    {/key}
   {/if}
 {/snippet}

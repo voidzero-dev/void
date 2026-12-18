@@ -1,5 +1,6 @@
+import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vite-plus/test';
-import { CF_CUSTOMER_API_BASE, createCfCustomerClient } from '../../src/email/cf-customer.ts';
+import { createCfCustomerClient } from '../../src/email/cf-customer.ts';
 import { CloudflareApiError } from '../../src/provisioning/cloudflare-api.ts';
 
 // Dummy stand-ins — never real token material, per the no-secrets rule.
@@ -67,7 +68,7 @@ describe('cf-customer client', () => {
   });
 
   describe('response envelopes', () => {
-    it('reports an HTML 502 from the edge with its status, request and body', async () => {
+    it('reports an HTML 502 from the edge with its status, request and page title', async () => {
       fetchMock.mockResolvedValueOnce(
         new Response('<html><title>502 Bad Gateway</title></html>', {
           status: 502,
@@ -82,9 +83,7 @@ describe('cf-customer client', () => {
         status: 502,
         request: `POST /client/v4/zones/${ZONE}/email/sending/subdomains`,
       });
-      expect((error as Error).message).toBe(
-        'Cloudflare API error: HTTP 502: <html><title>502 Bad Gateway</title></html>',
-      );
+      expect((error as Error).message).toBe('Cloudflare API error: HTTP 502: 502 Bad Gateway');
     });
 
     it('reports a failed JSON body without an errors list as an API error', async () => {
@@ -108,11 +107,13 @@ describe('cf-customer client', () => {
       const result = await client.verifyToken(ACCOUNT);
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/user/tokens/verify`);
-      expect(init.method).toBeUndefined();
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/user/tokens/verify`);
+      expect(init.method).toBe('GET');
+      // A bodiless request carries no Content-Type.
       expect(Object.fromEntries(new Headers(init.headers))).toEqual({
         authorization: `Bearer ${CREDENTIAL}`,
-        'content-type': 'application/json',
+        'user-agent': 'cf-cli/1.1.0',
+        'x-cf-cli-mode': 'non-interactive',
       });
       expect(init.body).toBeUndefined();
       expect(result).toEqual({ id: 'tok_1', status: 'active', expires_on: '2027-01-01T00:00:00Z' });
@@ -138,7 +139,7 @@ describe('cf-customer client', () => {
         status: 'active',
       });
       expect(lastCall(fetchMock).url).toBe(
-        `${CF_CUSTOMER_API_BASE}/accounts/${ACCOUNT}/tokens/verify`,
+        `${CLOUDFLARE_API_BASE_URL}/accounts/${ACCOUNT}/tokens/verify`,
       );
     });
 
@@ -172,8 +173,8 @@ describe('cf-customer client', () => {
       const zone = await client.findZone('acme.com');
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones?name=acme.com`);
-      expect(init.method).toBeUndefined();
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones?name=acme.com`);
+      expect(init.method).toBe('GET');
       expect(zone).toEqual({ id: ZONE, name: 'acme.com', account: { id: ACCOUNT } });
     });
 
@@ -193,7 +194,7 @@ describe('cf-customer client', () => {
       await client.enableRouting(ZONE);
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing/dns`);
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/routing/dns`);
       expect(init.method).toBe('POST');
       expect(init.body).toBeUndefined();
     });
@@ -205,7 +206,7 @@ describe('cf-customer client', () => {
       await client.enableRouting(ZONE, 'mail.acme.com');
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing/dns`);
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/routing/dns`);
       expect(init.method).toBe('POST');
       expect(JSON.parse(init.body as string)).toEqual({ name: 'mail.acme.com' });
     });
@@ -219,7 +220,7 @@ describe('cf-customer client', () => {
       await client.onboardSending(ZONE, 'mail.acme.com');
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/sending/subdomains`);
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/sending/subdomains`);
       expect(init.method).toBe('POST');
       expect(JSON.parse(init.body as string)).toEqual({ name: 'mail.acme.com' });
     });
@@ -241,9 +242,9 @@ describe('cf-customer client', () => {
 
       const { url, init } = lastCall(fetchMock);
       expect(url).toBe(
-        `${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/sending/subdomains?page=1&per_page=50`,
+        `${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/sending/subdomains?page=1&per_page=50`,
       );
-      expect(init.method).toBeUndefined();
+      expect(init.method).toBe('GET');
       // A short page (<50 rows) is the last page — exactly one request.
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(result).toEqual([
@@ -265,10 +266,10 @@ describe('cf-customer client', () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
       expect(fetchMock.mock.calls[0][0]).toBe(
-        `${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/sending/subdomains?page=1&per_page=50`,
+        `${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/sending/subdomains?page=1&per_page=50`,
       );
       expect(fetchMock.mock.calls[1][0]).toBe(
-        `${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/sending/subdomains?page=2&per_page=50`,
+        `${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/sending/subdomains?page=2&per_page=50`,
       );
       expect(result).toHaveLength(51);
       expect(result[0]).toEqual({ name: 'sub-01.acme.com', enabled: true });
@@ -387,12 +388,14 @@ describe('cf-customer client', () => {
       });
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/accounts/${ACCOUNT}/workers/scripts/${RELAY}`);
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/accounts/${ACCOUNT}/workers/scripts/${RELAY}`);
       expect(init.method).toBe('PUT');
       // The multipart boundary belongs to fetch — the client must not pin a
       // Content-Type on a FormData body.
       expect(Object.fromEntries(new Headers(init.headers))).toEqual({
         authorization: `Bearer ${CREDENTIAL}`,
+        'user-agent': 'cf-cli/1.1.0',
+        'x-cf-cli-mode': 'non-interactive',
       });
 
       const formData = init.body as FormData;
@@ -428,7 +431,7 @@ describe('cf-customer client', () => {
 
       const { url, init } = lastCall(fetchMock);
       expect(url).toBe(
-        `${CF_CUSTOMER_API_BASE}/accounts/${ACCOUNT}/workers/scripts/${RELAY}/secrets`,
+        `${CLOUDFLARE_API_BASE_URL}/accounts/${ACCOUNT}/workers/scripts/${RELAY}/secrets`,
       );
       expect(init.method).toBe('PUT');
       expect(JSON.parse(init.body as string)).toEqual({
@@ -447,7 +450,7 @@ describe('cf-customer client', () => {
       await client.setCatchAll(ZONE, RELAY);
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing/rules/catch_all`);
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/routing/rules/catch_all`);
       expect(init.method).toBe('PUT');
       expect(JSON.parse(init.body as string)).toEqual({
         matchers: [{ type: 'all' }],
@@ -463,7 +466,7 @@ describe('cf-customer client', () => {
       await client.resetCatchAll(ZONE);
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing/rules/catch_all`);
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/routing/rules/catch_all`);
       expect(init.method).toBe('PUT');
       expect(JSON.parse(init.body as string)).toEqual({
         matchers: [{ type: 'all' }],
@@ -487,8 +490,8 @@ describe('cf-customer client', () => {
       const result = await client.getCatchAll(ZONE);
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing/rules/catch_all`);
-      expect(init.method).toBeUndefined();
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/routing/rules/catch_all`);
+      expect(init.method).toBe('GET');
       expect(result).toEqual({ enabled: true, workerName: RELAY });
     });
 
@@ -534,8 +537,8 @@ describe('cf-customer client', () => {
       const result = await client.getRoutingSettings(ZONE);
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/zones/${ZONE}/email/routing`);
-      expect(init.method).toBeUndefined();
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/zones/${ZONE}/email/routing`);
+      expect(init.method).toBe('GET');
       expect(result).toEqual(settings);
     });
   });
@@ -550,9 +553,13 @@ describe('cf-customer client', () => {
       await expect(client.relayScriptExists(ACCOUNT, RELAY)).resolves.toBe(true);
 
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/accounts/${ACCOUNT}/workers/scripts/${RELAY}`);
-      expect(init.method).toBeUndefined();
-      expect(init.headers).toEqual({ Authorization: `Bearer ${CREDENTIAL}` });
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/accounts/${ACCOUNT}/workers/scripts/${RELAY}`);
+      expect(init.method).toBe('GET');
+      expect(Object.fromEntries(new Headers(init.headers))).toEqual({
+        authorization: `Bearer ${CREDENTIAL}`,
+        'user-agent': 'cf-cli/1.1.0',
+        'x-cf-cli-mode': 'non-interactive',
+      });
     });
 
     it('throws CloudflareApiError on other statuses', async () => {
@@ -576,7 +583,7 @@ describe('cf-customer client', () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(2);
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(`${CF_CUSTOMER_API_BASE}/accounts/${ACCOUNT}/workers/scripts/${RELAY}`);
+      expect(url).toBe(`${CLOUDFLARE_API_BASE_URL}/accounts/${ACCOUNT}/workers/scripts/${RELAY}`);
       expect(init.method).toBe('DELETE');
     });
 
@@ -599,7 +606,7 @@ describe('cf-customer client', () => {
       fetchMock.mockResolvedValueOnce(cfSuccess({ support_subaddress: true }));
       await createCfCustomerClient(CREDENTIAL).enableSubaddressing(ZONE);
       const { url, init } = lastCall(fetchMock);
-      expect(url).toBe(CF_CUSTOMER_API_BASE + '/zones/' + ZONE + '/email/routing');
+      expect(url).toBe(CLOUDFLARE_API_BASE_URL + '/zones/' + ZONE + '/email/routing');
       expect(init.method).toBe('PATCH');
       expect(JSON.parse(init.body as string)).toEqual({ support_subaddress: true });
     });
@@ -621,7 +628,11 @@ describe('cf-customer client', () => {
         });
         const { url, init } = lastCall(fetchMock);
         expect(url).toBe(
-          CF_CUSTOMER_API_BASE + '/zones/' + ZONE + '/email/routing/rules' + (id ? '/' + id : ''),
+          CLOUDFLARE_API_BASE_URL +
+            '/zones/' +
+            ZONE +
+            '/email/routing/rules' +
+            (id ? '/' + id : ''),
         );
         expect(init.method).toBe(id ? 'PUT' : 'POST');
         expect(JSON.parse(init.body as string)).toEqual({

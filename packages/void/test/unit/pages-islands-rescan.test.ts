@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { ViteDevServer } from 'vite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -15,13 +15,13 @@ import {
 import { scanPages } from '../../src/pages/scan.ts';
 import type { PageScanResult } from '../../src/pages/types.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_islands_rescan__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_islands_rescan__');
 const PAGES_DIR = join(TMP, 'pages');
 
-function writePage(relativePath: string, source: string): string {
+async function writePage(relativePath: string, source: string): Promise<string> {
   const full = join(PAGES_DIR, relativePath);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, source);
+  await mkdir(join(full, '..'), { recursive: true });
+  await writeFile(full, source);
   return full;
 }
 
@@ -33,7 +33,11 @@ function fakeServer() {
     getModuleById: (id: string) => ({ id }),
     invalidateModule: (mod: { id: string }) => invalidated.push(mod.id),
   };
-  const server = { watcher, environments: { client: { moduleGraph } } } as unknown as ViteDevServer;
+  const server = {
+    watcher: Object.assign(watcher, { close: async () => {} }),
+    environments: { client: { moduleGraph } },
+    config: { root: TMP, server: { watch: null }, logger: { error: () => {} } },
+  } as unknown as ViteDevServer;
   return { server, watcher, invalidated };
 }
 
@@ -57,46 +61,48 @@ describe('watchPagesForRescan', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.useRealTimers();
-    rmSync(TMP, { recursive: true, force: true });
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('keeps the last scan when a rescan fails and recovers on the next change', async () => {
-    writePage('index.md', '# Home\n');
+    await writePage('index.md', '# Home\n');
     const onRescan = vi.fn();
     const { emitAdd } = setup(onRescan);
 
     await expect(
-      emitAdd(writePage('about.md', '---\nlayout: docs\n---\n# About\n')),
+      emitAdd(await writePage('about.md', '---\nlayout: docs\n---\n# About\n')),
     ).resolves.toBeUndefined();
     expect(onRescan).not.toHaveBeenCalled();
 
-    await emitAdd(writePage('_layouts/docs.vue', '<template><slot /></template>\n'));
+    await emitAdd(await writePage('_layouts/docs.vue', '<template><slot /></template>\n'));
     expect(onRescan).toHaveBeenCalledTimes(1);
   });
 
   it('surfaces an error thrown after a good scan', async () => {
-    writePage('index.md', '# Home\n');
+    await writePage('index.md', '# Home\n');
     const { emitAdd } = setup(() => {
       throw new Error('rescan failed');
     });
 
-    await expect(emitAdd(writePage('about.md', '# About\n'))).rejects.toThrow('rescan failed');
+    await expect(emitAdd(await writePage('about.md', '# About\n'))).rejects.toThrow(
+      'rescan failed',
+    );
   });
 
   it('keeps only dev pages', async () => {
-    writePage('x.dev.island.tsx', 'export default () => null;');
+    await writePage('x.dev.island.tsx', 'export default () => null;');
     const onRescan = vi.fn();
     const { emitAdd } = setup(onRescan);
 
-    await emitAdd(writePage('x.prod.island.tsx', 'export default () => null;'));
+    await emitAdd(await writePage('x.prod.island.tsx', 'export default () => null;'));
     const scan = onRescan.mock.calls[0][0] as PageScanResult;
     expect(scan.pages.map((page) => page.componentPath)).toEqual(['x.dev.island.tsx']);
   });
 
-  it('regenerates the renderer when a page or layout changes', () => {
-    const page = writePage('index.island.tsx', 'export default () => null;');
+  it('regenerates the renderer when a page or layout changes', async () => {
+    const page = await writePage('index.island.tsx', 'export default () => null;');
     const { watcher, invalidated } = setup(vi.fn());
 
     watcher.emit('change', join(TMP, 'components/Counter.tsx'));
@@ -109,12 +115,12 @@ describe('watchPagesForRescan', () => {
 });
 
 describe('createIslandManifest in dev', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
-  function setupManifest() {
-    const counter = writePage('../components/Counter.tsx', 'export default () => null;');
+  async function setupManifest() {
+    const counter = await writePage('../components/Counter.tsx', 'export default () => null;');
     const { server, watcher, invalidated } = fakeServer();
     const manifest = createIslandManifest(TMP, ['.tsx']);
     manifest.configureServer(server, PAGES_DIR);
@@ -130,8 +136,8 @@ describe('createIslandManifest in dev', () => {
     return { manifest, watcher, invalidated, counter, entry };
   }
 
-  it('regenerates the client entry only when an island is new', () => {
-    const { manifest, invalidated } = setupManifest();
+  it('regenerates the client entry only when an island is new', async () => {
+    const { manifest, invalidated } = await setupManifest();
 
     manifest.register('../components/Counter', PAGES_DIR, 'load');
     expect(invalidated).toEqual(['\0' + ISLANDS_CLIENT_ENTRY_ID]);
@@ -140,32 +146,32 @@ describe('createIslandManifest in dev', () => {
     expect(invalidated).toHaveLength(1);
   });
 
-  it('skips a deleted island and brings it back with its file', () => {
-    const { manifest, watcher, invalidated, counter, entry } = setupManifest();
+  it('skips a deleted island and brings it back with its file', async () => {
+    const { manifest, watcher, invalidated, counter, entry } = await setupManifest();
     manifest.register('../components/Counter', PAGES_DIR, 'load');
     invalidated.length = 0;
 
     watcher.emit('unlink', join(TMP, 'components/Other.tsx'));
     expect(invalidated).toEqual([]);
 
-    rmSync(counter);
+    await rm(counter);
     watcher.emit('unlink', counter);
     expect(invalidated).toEqual(['\0' + ISLANDS_CLIENT_ENTRY_ID]);
     expect(entry()).not.toContain('components/Counter');
 
-    writeFileSync(counter, 'export default () => null;');
+    await writeFile(counter, 'export default () => null;');
     watcher.emit('add', counter);
     expect(invalidated).toHaveLength(2);
     expect(entry()).toContain('components/Counter');
   });
 
-  it('records the islands of a Markdown page when it is saved', () => {
-    const { watcher, invalidated, entry } = setupManifest();
-    const page = writePage('index.md', '# Home\n');
+  it('records the islands of a Markdown page when it is saved', async () => {
+    const { watcher, invalidated, entry } = await setupManifest();
+    const page = await writePage('index.md', '# Home\n');
     watcher.emit('add', page);
     expect(invalidated).toEqual([]);
 
-    writePage(
+    await writePage(
       'index.md',
       '<script>\nimport Counter from "../components/Counter.tsx" with { island: "load" };\n</script>\n\n<Counter />\n',
     );
@@ -175,10 +181,10 @@ describe('createIslandManifest in dev', () => {
   });
 
   it('skips a page deleted before its islands are read', async () => {
-    const { manifest, watcher } = setupManifest();
-    const page = writePage('index.md', '# Home\n');
+    const { manifest, watcher } = await setupManifest();
+    const page = await writePage('index.md', '# Home\n');
     const scan = await scanPages(TMP, { pagesDir: PAGES_DIR, environment: 'dev' });
-    rmSync(page);
+    await rm(page);
 
     expect(() => manifest.registerPages(scan, PAGES_DIR)).not.toThrow();
     expect(() => watcher.emit('change', page)).not.toThrow();
@@ -186,16 +192,16 @@ describe('createIslandManifest in dev', () => {
 });
 
 describe('hasIslandPages', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('counts only the island pages a build keeps', async () => {
-    writePage('index.tsx', 'export default () => null;');
-    writePage('x.dev.island.tsx', 'export default () => null;');
+    await writePage('index.tsx', 'export default () => null;');
+    await writePage('x.dev.island.tsx', 'export default () => null;');
     expect(await hasIslandPages(TMP, PAGES_DIR)).toBe(false);
 
-    writePage('y.prod.island.tsx', 'export default () => null;');
+    await writePage('y.prod.island.tsx', 'export default () => null;');
     expect(await hasIslandPages(TMP, PAGES_DIR)).toBe(true);
   });
 });

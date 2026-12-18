@@ -1,3 +1,6 @@
+import { errorMessage } from '@void/deploy-core';
+import { isolateCache, readJson, readText, within } from '@void/deploy-core/async';
+import type { IsolateCache } from '@void/deploy-core/async';
 import {
   isClientManifest,
   isStaleBuildReload,
@@ -24,6 +27,7 @@ import {
   readPlatformApplication,
   resolvePlatformApplicationEnvironment,
 } from '@void/platform';
+import { platformDisabled } from '@voidcloud/api/platform-gate';
 import {
   domainRouteKey,
   previewRouteKey,
@@ -70,7 +74,6 @@ import { recordPlatformLog, recordRequest, sendUsageEvent } from './metering.ts'
 import type { FailureKind, RequestType } from './metering.ts';
 import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from './platform-lifecycle.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
@@ -82,10 +85,10 @@ import {
   hasUnlistedQueryParams,
 } from './variant-key.ts';
 import {
+  dispatchDeadline,
   DispatchTimeoutError,
   resolveTimeoutMs,
   withDelayedHedge,
-  withTimeout,
 } from './with-timeout.ts';
 
 // Written by the API (suspension.ts projectSuspensionKey) while an administrator
@@ -107,6 +110,11 @@ type QueueRelayHeaders = {
 const CLIENT_REVALIDATE_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const STATIC_ASSET_HEDGE_DELAY_MS = 1000;
 const RECENT_ASSET_LOOKUP_TIMEOUT_MS = 1000;
+// The recent-deployments list names at most RECENT_ASSET_DEPLOYMENT_LIMIT IDs.
+const RECENT_ASSET_DEPLOYMENTS_READ_LIMIT = 64 * 1024;
+// A deployment's .vite/manifest.json. KV's largest value, far above any real
+// client manifest.
+const BUILD_MANIFEST_READ_LIMIT = 25 * 1024 * 1024;
 // The recent-deployments list can name a deployment whose manifest write has
 // not reached this location. KV caches a miss like a hit, so these reads use a
 // short TTL: the routed deployment's own read of the same key must not inherit
@@ -162,7 +170,7 @@ function platformHealthExceptionPath(request: Request, url: URL): boolean {
   });
 }
 
-// Fast body-less response for an operation bounded by `withTimeout` that
+// Fast body-less response for an operation bounded by a `dispatchDeadline` that
 // stalled past the budget. `X-Void-Timeout` names the stalled operation for
 // observability; 503s advertise a short `Retry-After` so clients back off.
 function timeoutResponse(status: number, label: string): Response {
@@ -258,7 +266,7 @@ async function deleteSharedIsrEntry(env: Env, entry: SharedIsrEntry): Promise<vo
 
 async function applyWorkerFallbackRules(opts: {
   response: Response;
-  worker: { fetch(request: Request): Promise<Response> };
+  worker: Pick<Fetcher, 'fetch'>;
   dispatchReq: Request;
   routing: RoutingEntry;
   pathname: string;
@@ -305,10 +313,9 @@ async function applyWorkerFallbackRules(opts: {
     response:
       opts.deadline === undefined
         ? await opts.worker.fetch(fallbackRequest)
-        : await withTimeout(
-            opts.worker.fetch(fallbackRequest),
-            remainingTimeoutBudget(opts.deadline.startedAt, opts.deadline.timeoutMs, 'dispatch'),
-            'dispatch',
+        : await within(
+            dispatchDeadline(opts.deadline.timeoutMs, 'dispatch', opts.deadline.startedAt),
+            (signal) => opts.worker.fetch(fallbackRequest, { signal }),
           ),
     pathname: fallback.destination,
     originalUrlVariant,
@@ -356,6 +363,7 @@ function resolveCachedWfpFallbackPathname(
 // CF's error text for WC-4511 asset dedupe poisoning. Not guaranteed
 // stable — monitor fallback telemetry if CF's worker-runtime changes.
 const CF_ASSETS_STUB_MARKER = 'Assets have not yet been deployed to this script';
+const CF_ASSETS_STUB_MAX_LENGTH = 200;
 
 function isLikelyCfAssetStub(response: Response): boolean {
   if (response.status !== 200) {
@@ -370,20 +378,17 @@ function isLikelyCfAssetStub(response: Response): boolean {
     return false;
   }
   const contentLength = Number.parseInt(contentLengthRaw, 10);
-  return contentLength > 0 && contentLength < 200;
+  return contentLength > 0 && contentLength < CF_ASSETS_STUB_MAX_LENGTH;
 }
 
-function remainingTimeoutBudget(
-  startedAt: number,
-  timeoutMs: number,
-  label = 'static-asset',
-): number {
+// The ms left of a static-asset budget, for a hedged read that sets its own deadline.
+function remainingTimeoutBudget(startedAt: number, timeoutMs: number): number {
   if (!(timeoutMs > 0 && Number.isFinite(timeoutMs))) {
     return timeoutMs;
   }
   const remainingMs = timeoutMs - (Date.now() - startedAt);
   if (remainingMs <= 0) {
-    throw new DispatchTimeoutError(label);
+    throw new DispatchTimeoutError('static-asset');
   }
   return remainingMs;
 }
@@ -394,6 +399,20 @@ function staticAssetHedgeDelayMs(timeoutMs: number): number {
     : 0;
 }
 
+// Parsed serving manifests, by ROUTING binding (so each environment reads its
+// own) and deployment ID. The API writes a deployment's manifest before
+// routing points at it and does not change it after, except for an operator
+// asset migration that keeps the original files, so a cached manifest stays
+// correct; a day, the KV edge cache TTL of the same key, still bounds how long
+// an isolate keeps one. A parsed manifest takes about 1.7 bytes of heap per
+// character of JSON (around 100 bytes per asset), so the cache keeps at most
+// ASSET_MANIFEST_CACHE_CHARACTERS of JSON, about 28 MB of a 128 MB isolate:
+// a 50,000-asset manifest is 3.4M characters. A missing manifest may be a
+// write that has not reached this location yet, so it is never kept.
+const ASSET_MANIFEST_CACHE_CHARACTERS = 16 * 1024 * 1024;
+type CachedAssetManifest = Readonly<{ manifest: Record<string, string>; length: number }> | null;
+const assetManifestCaches = new WeakMap<KVNamespace, IsolateCache<string, CachedAssetManifest>>();
+
 async function fetchAssetManifest(
   env: Env,
   deploymentId: string,
@@ -401,6 +420,31 @@ async function fetchAssetManifest(
   timeoutMs: number,
   cacheTtl = 86_400,
 ): Promise<Record<string, string> | null> {
+  let assetManifests = assetManifestCaches.get(env.ROUTING);
+  if (!assetManifests) {
+    assetManifests = isolateCache({
+      max: 64,
+      ttlMs: 86_400_000,
+      weight: {
+        of: (read) => read?.length ?? Number.POSITIVE_INFINITY,
+        max: ASSET_MANIFEST_CACHE_CHARACTERS,
+      },
+    });
+    assetManifestCaches.set(env.ROUTING, assetManifests);
+  }
+  const read = await assetManifests.get(deploymentId, () =>
+    readAssetManifest(env, deploymentId, projectId, timeoutMs, cacheTtl),
+  );
+  return read?.manifest ?? null;
+}
+
+async function readAssetManifest(
+  env: Env,
+  deploymentId: string,
+  projectId: string,
+  timeoutMs: number,
+  cacheTtl: number,
+): Promise<Readonly<{ manifest: Record<string, string>; length: number }> | null> {
   const hedgeDelayMs = staticAssetHedgeDelayMs(timeoutMs);
   try {
     const raw = await withDelayedHedge(
@@ -429,7 +473,7 @@ async function fetchAssetManifest(
     if (!manifest) {
       throw new Error('Invalid persisted serving manifest');
     }
-    return manifest;
+    return { manifest, length: raw.length };
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -490,12 +534,12 @@ async function serveRecentDeploymentAsset(
   const routedId = routing.staticDeploymentId ?? routing.assetManifestId;
   const startedAt = Date.now();
   try {
-    const raw = await withTimeout(
-      env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId)).then((list) =>
-        list?.text(),
-      ),
-      remainingTimeoutBudget(startedAt, timeoutMs),
-      'static-asset',
+    const raw = await within(
+      dispatchDeadline(timeoutMs, 'static-asset', startedAt),
+      async (signal) => {
+        const list = await env.STATIC_ASSETS_R2.get(recentAssetDeploymentsKey(routing.projectId));
+        return list && readText(list.body, { limit: RECENT_ASSET_DEPLOYMENTS_READ_LIMIT, signal });
+      },
     );
     const deploymentIds = raw ? readRecentAssetDeployments(raw) : [];
     // Newest first, one at a time: the first other deployment usually has it.
@@ -527,13 +571,13 @@ async function serveRecentDeploymentAsset(
       );
       const metadata =
         build &&
-        (await withTimeout(
-          build.json<unknown>(),
-          remainingTimeoutBudget(startedAt, timeoutMs),
-          'static-asset',
+        (await within(dispatchDeadline(timeoutMs, 'static-asset', startedAt), (signal) =>
+          readJson(build, { limit: BUILD_MANIFEST_READ_LIMIT, signal }, (value) =>
+            isClientManifest(value) ? value : null,
+          ),
         ).catch(() => null));
       if (
-        !isClientManifest(metadata) ||
+        !metadata ||
         !Object.values(metadata).some((entry) => entry.immutableFiles?.includes(path.slice(1)))
       ) {
         continue;
@@ -673,10 +717,8 @@ async function maybeServeWfpAssetFallback(opts: {
   let stubConfirmed = false;
   let fallback: { response: Response; pathname: string } | null;
   try {
-    const body = await withTimeout(
-      opts.response.clone().text(),
-      remainingTimeoutBudget(startedAt, timeoutMs),
-      'static-asset',
+    const body = await within(dispatchDeadline(timeoutMs, 'static-asset', startedAt), (signal) =>
+      readText(opts.response.clone(), { limit: CF_ASSETS_STUB_MAX_LENGTH, signal }),
     );
     if (!body.includes(CF_ASSETS_STUB_MARKER)) {
       return { response: opts.response, pathname: opts.pathname };
@@ -826,8 +868,7 @@ const dispatcher = {
     if (
       env.PLATFORM_TRAFFIC_STATE === 'staging' ||
       env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-      (env.PLATFORM_INSTALLATION_ID &&
-        (await env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE)
+      (await platformDisabled(env))
     ) {
       return createMaintenanceResponse(request);
     }
@@ -1313,10 +1354,9 @@ const dispatcher = {
         try {
           const worker = getWorker(env, routing);
           const wfpAssetStartedAt = Date.now();
-          let response = await withTimeout(
-            worker.fetch(workerRequest),
-            remainingTimeoutBudget(wfpAssetStartedAt, timeoutMs),
-            'static-asset',
+          let response = await within(
+            dispatchDeadline(timeoutMs, 'static-asset', wfpAssetStartedAt),
+            (signal) => worker.fetch(workerRequest, { signal }),
           );
           // Safety net for CF asset dedupe poisoning (WC-4511). See
           // meta/design-docs/0066. Detection only triggers on the CF
@@ -1567,10 +1607,9 @@ const dispatcher = {
               : { startedAt: isrWorkerStartedAt, timeoutMs: workerTimeoutMs };
           let workerResponse: Response;
           try {
-            workerResponse = await withTimeout(
-              worker.fetch(workerRequest),
-              remainingTimeoutBudget(isrWorkerStartedAt, workerTimeoutMs, 'dispatch'),
-              'dispatch',
+            workerResponse = await within(
+              dispatchDeadline(workerTimeoutMs, 'dispatch', isrWorkerStartedAt),
+              (signal) => worker.fetch(workerRequest, { signal }),
             );
           } catch (error) {
             if (error instanceof DispatchTimeoutError) {
@@ -1975,10 +2014,9 @@ const dispatcher = {
         env.DISPATCH_TIMEOUT_MS === undefined
           ? undefined
           : { startedAt: workerDispatchStartedAt, timeoutMs: workerTimeoutMs };
-      let response = await withTimeout(
-        worker.fetch(dispatchReq),
-        remainingTimeoutBudget(workerDispatchStartedAt, workerTimeoutMs, 'dispatch'),
-        'dispatch',
+      let response = await within(
+        dispatchDeadline(workerTimeoutMs, 'dispatch', workerDispatchStartedAt),
+        (signal) => worker.fetch(dispatchReq, { signal }),
       );
       let isEventStream = isEventStreamResponse(response);
       let responseFailureKind: FailureKind | undefined;
@@ -2268,25 +2306,22 @@ const dispatcher = {
       batch.retryAll({ delaySeconds: PLATFORM_QUEUE_RETRY_DELAY_SECONDS });
       return;
     }
-    if (env.PLATFORM_INSTALLATION_ID) {
-      let disabled: string | null;
-      try {
-        disabled = await env.ROUTING.get(PLATFORM_DISABLED_KEY);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error(
-          `[queue-relay] platform traffic gate read failed; retrying queue="${batch.queue}" in ${PLATFORM_QUEUE_RETRY_DELAY_SECONDS}s error=${JSON.stringify(message)}`,
-        );
-        batch.retryAll({ delaySeconds: PLATFORM_QUEUE_RETRY_DELAY_SECONDS });
-        return;
-      }
-      if (disabled === PLATFORM_DISABLED_VALUE) {
-        console.warn(
-          `[queue-relay] platform traffic is disabled; retrying queue="${batch.queue}" in ${PLATFORM_QUEUE_RETRY_DELAY_SECONDS}s`,
-        );
-        batch.retryAll({ delaySeconds: PLATFORM_QUEUE_RETRY_DELAY_SECONDS });
-        return;
-      }
+    let disabled: boolean;
+    try {
+      disabled = await platformDisabled(env);
+    } catch (error) {
+      console.error(
+        `[queue-relay] platform traffic gate read failed; retrying queue="${batch.queue}" in ${PLATFORM_QUEUE_RETRY_DELAY_SECONDS}s error=${JSON.stringify(errorMessage(error))}`,
+      );
+      batch.retryAll({ delaySeconds: PLATFORM_QUEUE_RETRY_DELAY_SECONDS });
+      return;
+    }
+    if (disabled) {
+      console.warn(
+        `[queue-relay] platform traffic is disabled; retrying queue="${batch.queue}" in ${PLATFORM_QUEUE_RETRY_DELAY_SECONDS}s`,
+      );
+      batch.retryAll({ delaySeconds: PLATFORM_QUEUE_RETRY_DELAY_SECONDS });
+      return;
     }
 
     // Look up which user worker handles this queue
@@ -2638,10 +2673,9 @@ async function revalidateInBackground(
       headers.delete('X-VoidPages');
       headers.delete('X-VoidPages-Version');
     });
-    let response = await withTimeout(
-      worker.fetch(cleanRequest),
-      remainingTimeoutBudget(revalidationStartedAt, timeoutMs, 'dispatch'),
-      'dispatch',
+    let response = await within(
+      dispatchDeadline(timeoutMs, 'dispatch', revalidationStartedAt),
+      (signal) => worker.fetch(cleanRequest, { signal }),
     );
     if (isEventStreamResponse(response)) {
       return false;

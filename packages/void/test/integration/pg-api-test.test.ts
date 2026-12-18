@@ -1,12 +1,12 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { createServer } from 'pglite-server';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -30,7 +30,7 @@ describe('playground/pg-api-test', () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/pg-api-test');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/pg-api-test');
     pglite = new PGlite();
     await pglite.exec(
       'CREATE TABLE users (id SERIAL PRIMARY KEY, name TEXT NOT NULL, email TEXT NOT NULL UNIQUE);',
@@ -45,7 +45,7 @@ describe('playground/pg-api-test', () => {
     pgServer.listen(0);
     await once(pgServer, 'listening');
     const { port } = pgServer.address() as AddressInfo;
-    writeFileSync(
+    await writeFile(
       join(fixture.root, '.env'),
       `DATABASE_URL=postgresql://postgres@127.0.0.1:${port}/postgres\n`,
     );
@@ -60,7 +60,7 @@ describe('playground/pg-api-test', () => {
       await once(pgServer, 'close');
     }
     await pglite?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   function start(script: 'dev' | 'preview'): Promise<StartedServer> {
@@ -96,7 +96,7 @@ describe('playground/pg-api-test', () => {
   });
 
   it('queries PostgreSQL through void/db and createDb in the built Worker', async () => {
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
     const server = await start('preview');
     try {
       await expectUsers(server);

@@ -29,6 +29,10 @@
       "types": "./dist/email-protocol.d.mts",
       "import": "./dist/email-protocol.mjs"
     },
+    "./platform-key": {
+      "types": "./dist/platform-key.d.mts",
+      "import": "./dist/platform-key.mjs"
+    },
     "./plans": {
       "types": "./dist/plans.d.mts",
       "import": "./dist/plans.mjs"
@@ -40,6 +44,10 @@
     "./browser-page": {
       "types": "./dist/browser-page.d.mts",
       "import": "./dist/browser-page.mjs"
+    },
+    "./legacy-errors": {
+      "types": "./dist/legacy-errors.d.mts",
+      "import": "./dist/legacy-errors.mjs"
     },
     "./security-models": {
       "types": "./dist/security-models.d.mts",

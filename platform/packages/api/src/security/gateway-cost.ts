@@ -3,9 +3,10 @@
  * filtered on its signed `securityScan` tag, shown next to the metered spend. The caps
  * never use it (it arrives late). A failed query stops the hourly run; rows stay unknown.
  */
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { and, asc, eq, gte, isNull, lte, notInArray } from 'drizzle-orm';
 import type { Db } from '../db.ts';
-import { aiUsageGraphqlErrors } from '../routes/usage.ts';
+import { aiUsageGraphqlErrors, postCloudflareGraphql } from '../routes/usage.ts';
 import { NANO_USD_PER_USD } from './budget.ts';
 import { securityScans } from './schema.ts';
 
@@ -66,15 +67,21 @@ export async function queryAiGatewayTagCost(
     }
   }
 }`;
-  const response = await fetcher('https://api.cloudflare.com/client/v4/graphql', {
-    method: 'POST',
-    headers: { Authorization: `Bearer ${input.apiToken}`, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ query }),
-  });
-  if (!response.ok) {
-    throw new Error(`AI Gateway cost query failed with HTTP ${response.status}`);
+  let text: string;
+  try {
+    text = await postCloudflareGraphql(input.apiToken, query, { fetch: fetcher });
+  } catch (error) {
+    if (error instanceof CloudflareApiError) {
+      throw new Error(`AI Gateway cost query failed with HTTP ${error.status}`, { cause: error });
+    }
+    throw error;
   }
-  const result = await response.json<CostResponse | null>();
+  let result: CostResponse | null;
+  try {
+    result = JSON.parse(text) as CostResponse | null;
+  } catch {
+    throw fail('returned invalid JSON');
+  }
   if (result?.errors !== undefined && result.errors !== null) {
     if (!Array.isArray(result.errors)) {
       throw fail('returned invalid GraphQL errors');

@@ -1,4 +1,5 @@
 import { PLATFORM_APPLICATION_KEY, PLATFORM_SANDBOX_DRAIN_KEY } from '@void/platform';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { asc, eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -10,6 +11,7 @@ import {
   test,
   vi,
 } from 'vite-plus/test';
+import { hmacSignState } from '../../src/auth/hmac.ts';
 import { getDeployment } from '../../src/db.ts';
 import { app } from '../../src/index.ts';
 import { getProjectDeploymentWorkerName, getProjectQueueName } from '../../src/naming.ts';
@@ -74,12 +76,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function req(path: string, body?: Record<string, unknown>, extraEnv?: Record<string, unknown>) {
+function req(
+  path: string,
+  body?: Record<string, unknown>,
+  extraEnv?: Record<string, unknown>,
+  headers?: Record<string, string>,
+) {
   return app.fetch(
     new Request(`http://localhost/operator/v1${path}`, {
       method: body ? 'POST' : 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
+        ...headers,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -394,6 +402,22 @@ describe('operator deployment operations', () => {
     expect((await req(`/deployments/${deployment.id}/logs?cursor=garbage`)).status).toBe(400);
     expect((await req(`/deployments/${deployment.id}/logs?limit=-1`)).status).toBe(400);
     expect(fetch).toHaveBeenCalledTimes(2);
+  });
+  test('a log query answer that is not JSON is a 502, not an internal error', async () => {
+    const project = await createTestProject(env.db, ownerId);
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<html><title>Bad gateway</title></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    const response = await req(`/deployments/${deployment.id}/logs`);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: 'operator_error',
+      message: 'Log query returned an unreadable response.',
+    });
   });
   test('log pages carry runtimeLogs only when runtime logs are minimal', async () => {
     const project = await createTestProject(env.db, ownerId);
@@ -1613,7 +1637,11 @@ describe('operator installation-aware system and worker operations', () => {
 
 describe('proxy token rotation', () => {
   const rotationTarget = (projectId: string) => `proxy-token-rotation:${projectId}`;
-  const tok = (projectId: string, gen: number) => deriveProxyToken(JWT_SECRET, projectId, gen);
+  // Generation 0 is the legacy raw-root HMAC, which nothing derives any more.
+  const tok = (projectId: string, gen: number) =>
+    gen === 0
+      ? hmacSignState(projectId, JWT_SECRET)
+      : deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), projectId, gen);
 
   /** Cloudflare mock whose script bindings come from seeded scripts; a missing script is a 404. */
   function cloudflare() {
@@ -1975,17 +2003,31 @@ describe('proxy token rotation', () => {
 });
 
 describe('operator reads with the shared Cloudflare read budget', () => {
+  test('unversioned log requests keep codes for other 503s', async () => {
+    const response = await req('/deployments/example/logs', undefined, {
+      PLATFORM_TRAFFIC_STATE: 'staging',
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'platform_disabled',
+      reason: 'maintenance',
+    });
+  });
+
   test('deployment logs answer 503 platform busy with the wait in details when refused', async () => {
     const project = await createTestProject(env.db, ownerId);
     const deployment = await createTestDeployment(env.db, project.id, 'live');
     const fetch = vi.spyOn(globalThis, 'fetch');
 
-    const response = await req(`/deployments/${deployment.id}/logs`, undefined, {
-      SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
-    });
+    const response = await req(
+      `/deployments/${deployment.id}/logs`,
+      undefined,
+      { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace },
+      { 'X-Void-CLI-Version': '1.19.0' },
+    );
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
-      error: 'platform busy',
+      error: 'platform_busy',
       message: expect.stringContaining('The platform is busy right now.'),
       details: { retryAfterSeconds: expect.any(Number) },
     });
@@ -2006,6 +2048,7 @@ describe('operator reads with the shared Cloudflare read budget', () => {
     const response = await req(`/deployments/${deployment.id}/logs`, undefined, counter);
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('90');
+    // Void 1.18 sends no version header and only retries this sentence under --follow.
     expect(await response.json()).toMatchObject({
       error: 'platform busy',
       details: { retryAfterSeconds: 90 },

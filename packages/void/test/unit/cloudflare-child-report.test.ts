@@ -1,16 +1,14 @@
 import { cloudflareCommandDiagnostic } from '@void/deploy-cloudflare';
+import type { CloudflareCommandResult } from '@void/deploy-cloudflare';
 import { describe, expect, it } from 'vite-plus/test';
 import {
-  cfOperationName,
   createCloudflareChildReporter,
   createCredentialRedactor,
   describeCloudflareChildFailure,
   formatCloudflareChildFailure,
-  observeCfCommand,
   observeCloudflareRunner,
   scrubCloudflareResult,
 } from '../../src/cli/cloudflare-child-report.ts';
-import type { DeployWranglerRunResult } from '../../src/cli/deploy-types.ts';
 import type { CliLogger } from '../../src/cli/log-file.ts';
 
 const TOKEN = 'fake-cloudflare-api-token-0123456789';
@@ -95,7 +93,7 @@ describe('observeCloudflareRunner', () => {
   it('learns the auth.token bearer and never logs its stdout, data or input', async () => {
     const { log, calls } = recordingLog();
     const reporter = createCloudflareChildReporter(log, {});
-    const results: Record<string, DeployWranglerRunResult> = {
+    const results: Record<string, CloudflareCommandResult> = {
       'auth.token': {
         status: 0,
         stdout: `{"token":"${TOKEN}"}`,
@@ -143,18 +141,18 @@ describe('observeCloudflareRunner', () => {
     expect(calls[0][1]).toMatchObject({ ok: false, diagnostic: 'helper crashed' });
   });
 
-  it('logs a signal and names cf commands without their values or flags', async () => {
+  it('logs a signal under the operation type', async () => {
     const { log, calls } = recordingLog();
-    const run = observeCfCommand(
+    const run = observeCloudflareRunner(
       () => ({ status: 1, stdout: '', stderr: '', signal: 'SIGKILL' }),
       createCloudflareChildReporter(log, {}),
     );
-    await run(['workers', 'triggers', 'deploy', '--prebuilt'], { cwd: '/', capture: true });
+    await run({ type: 'triggers.deploy', workerName: 'app' }, { capture: true });
     expect(calls).toEqual([
       [
         'cloudflare_op',
         {
-          op: 'cf workers triggers deploy',
+          op: 'triggers.deploy',
           ok: false,
           status: 1,
           signal: 'SIGKILL',
@@ -162,35 +160,27 @@ describe('observeCloudflareRunner', () => {
         },
       ],
     ]);
-    expect(cfOperationName(['secret', '--name', 'X'])).toBe('cf secret');
-    expect(cfOperationName(['a', 'b', 'c', 'd'])).toBe('cf a b c');
   });
 });
 
 describe('describeCloudflareChildFailure', () => {
-  it('names the exit code, the signal or the spawn error', () => {
-    expect(describeCloudflareChildFailure({ status: 1 })).toBe(
-      'the Void CLI helper process exited with code 1',
-    );
-    expect(describeCloudflareChildFailure({ status: 1, signal: 'SIGKILL' })).toBe(
-      'the Void CLI helper process was stopped by SIGKILL',
-    );
-    expect(describeCloudflareChildFailure({ status: 1, error: 'spawn EACCES' })).toBe(
-      'the Void CLI helper process could not run: spawn EACCES',
+  it('names a refusal or what cut the operation off', () => {
+    expect(describeCloudflareChildFailure({})).toBe('the Cloudflare session lookup failed.');
+    expect(describeCloudflareChildFailure({ error: 'timed out' })).toBe(
+      'the Cloudflare session lookup could not finish: timed out.',
     );
     expect(
       formatCloudflareChildFailure({
         status: 1,
-        stderr:
-          "SyntaxError: The requested module 'node:http' does not provide an export named 'setGlobalProxyFromEnv'\n\nNode.js v22.23.4",
+        stderr: 'Request timed out.',
+        error: 'Request timed out.',
       }),
-    ).toBe(
-      [
-        'the Void CLI helper process exited with code 1.',
-        "SyntaxError: The requested module 'node:http' does not provide an export named 'setGlobalProxyFromEnv'",
-        '',
-        'Node.js v22.23.4',
-      ].join('\n'),
-    );
+    ).toBe('the Cloudflare session lookup could not finish: Request timed out.');
+    expect(
+      formatCloudflareChildFailure({
+        status: 1,
+        stderr: 'Authentication error [code: 10000]',
+      }),
+    ).toBe('the Cloudflare session lookup failed.\nAuthentication error [code: 10000]');
   });
 });

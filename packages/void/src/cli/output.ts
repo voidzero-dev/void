@@ -16,8 +16,9 @@ import { Buffer } from './node-buffer.ts';
 export { pc };
 
 /**
- * The prompt library's `log`, printed above a running spinner rather than over its line. Commands
- * import this one; lint rejects `log` from `@voidzero-dev/vite-plus-prompts` elsewhere.
+ * The prompt library's `log`, printed above a running spinner rather than over its line. Errors
+ * go to stderr unless a caller picks another output. Commands import this one; lint rejects
+ * `log` from `@voidzero-dev/vite-plus-prompts` elsewhere.
  */
 export const log: typeof promptsLog = {
   message: (...args) => printAboveSpinner(() => promptsLog.message(...args)),
@@ -26,7 +27,8 @@ export const log: typeof promptsLog = {
   step: (...args) => printAboveSpinner(() => promptsLog.step(...args)),
   warn: (...args) => printAboveSpinner(() => promptsLog.warn(...args)),
   warning: (...args) => printAboveSpinner(() => promptsLog.warning(...args)),
-  error: (...args) => printAboveSpinner(() => promptsLog.error(...args)),
+  error: (message, options) =>
+    printAboveSpinner(() => promptsLog.error(message, { output: process.stderr, ...options })),
 };
 
 /** Keep the destination visible when the terminal cannot render a named hyperlink. */
@@ -231,16 +233,17 @@ export function createSpinner(
         log.step(msg);
       }
     },
+    // A finished step stays on stdout with its step line, where a terminal spinner draws it.
     cancel(msg = '') {
       cancelled = true;
       if (msg) {
         // The red ■ that a cancelled spinner leaves in a terminal.
-        log.error(msg);
+        log.error(msg, { output: process.stdout });
       }
     },
     error(msg = '') {
       if (msg) {
-        log.error(msg);
+        log.error(msg, { output: process.stdout });
       }
     },
     pause() {},

@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -37,7 +38,7 @@ import {
   platformLoginIdentities,
   platformLoginRevisions,
   projectCleanupJobs,
-  projectDeployCredentials,
+  projectCredentials,
   projectInvitations,
   projectMembers,
   projectAuditEvents,
@@ -48,18 +49,19 @@ import {
 } from '../../src/schema.ts';
 import { getAllowlist } from '../../src/signup-allowlist.ts';
 import {
-  createTestBuild,
   clearTables,
   createOperatorToken,
+  createTestBuild,
+  createTestCiCredential,
   createTestDeployment,
   createTestPreviewProject,
   createTestProject,
   createTestUser,
+  limitSubrequests,
   mockCfApi,
   readBudgetNamespace,
   recordingBuildManager,
   setupEnv,
-  limitSubrequests,
   skipOrphanSweepDelay,
   teardownEnv,
 } from './helpers.ts';
@@ -141,7 +143,8 @@ test('operators can preview and change per-project AI logging without app author
     }),
     env,
   );
-  expect(denied.status).toBe(403);
+  // An operator session is valid only while its user is an administrator.
+  expect(denied.status).toBe(401);
 });
 
 test('AI policy readback requires a project- and purpose-bound proxy credential', async () => {
@@ -157,18 +160,22 @@ test('AI policy readback requires a project- and purpose-bound proxy credential'
     );
   expect((await read()).status).toBe(401);
   const wrongPurpose = await deriveProxyInternalAuth(
-    env.JWT_SECRET,
+    ProxyKeyring.fromRoot(env.JWT_SECRET),
     'resolve-resource',
     project.id,
   );
   expect((await read(wrongPurpose)).status).toBe(403);
   const wrongProject = await deriveProxyInternalAuth(
-    env.JWT_SECRET,
+    ProxyKeyring.fromRoot(env.JWT_SECRET),
     'ai-logging',
     'proj_000000000001',
   );
   expect((await read(wrongProject)).status).toBe(403);
-  const auth = await deriveProxyInternalAuth(env.JWT_SECRET, 'ai-logging', project.id);
+  const auth = await deriveProxyInternalAuth(
+    ProxyKeyring.fromRoot(env.JWT_SECRET),
+    'ai-logging',
+    project.id,
+  );
   const policy = await read(auth);
   expect(policy.status).toBe(200);
   expect(policy.headers.get('Cache-Control')).toContain('no-store');
@@ -527,12 +534,12 @@ describe('operator tenant mutations', () => {
       invited_by_user_id: owner.id,
       expires_at: new Date(Date.now() + 86_400_000).toISOString(),
     });
-    await env.db.insert(projectDeployCredentials).values({
+    await createTestCiCredential(env.db, {
       id: 'transfer-deploy-credential',
-      project_id: project.id,
-      issued_by: owner.id,
+      projectId: project.id,
+      userId: owner.id,
       name: 'transfer credential',
-      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+      expiresAt: new Date(Date.now() + 86_400_000),
     });
     await env.ROUTING.put(
       project.slug,
@@ -606,10 +613,10 @@ describe('operator tenant mutations', () => {
       .select({
         // Ownership periods use timestamp, credentials use timestamptz. Let
         // PostgreSQL interpret its own session timezone when comparing them.
-        sameTransferInstant: sql<boolean>`${projectDeployCredentials.revoked_at} = ${current.starts_at}::timestamp::timestamptz`,
+        sameTransferInstant: sql<boolean>`${projectCredentials.revoked_at} = ${current.starts_at}::timestamp::timestamptz`,
       })
-      .from(projectDeployCredentials)
-      .where(eq(projectDeployCredentials.id, 'transfer-deploy-credential'));
+      .from(projectCredentials)
+      .where(eq(projectCredentials.id, 'transfer-deploy-credential'));
     expect(revokedCredential.sameTransferInstant).toBe(true);
     expect(counterCalls).toEqual([
       {
@@ -1883,7 +1890,10 @@ describe('operator signup access and invitations', () => {
     const project = await createTestProject(env.db, admitted.id, 'identity-grant-project');
     await createTestDeployment(env.db, project.id, 'live');
     expect(await (await req('/signup')).json()).toMatchObject({
-      connections: [{ id: 'company', kind: 'oidc', label: 'Company SSO' }],
+      // Test sessions sign in through their own login connection, listed alongside.
+      connections: expect.arrayContaining([
+        expect.objectContaining({ id: 'company', kind: 'oidc', label: 'Company SSO' }),
+      ]),
       entries: [{ ...entry, accepted: true, deployed: true }],
     });
     expect((await req('/signup/disallow', entry)).status).toBe(200);

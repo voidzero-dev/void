@@ -1,20 +1,25 @@
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { cloudflareBearerAuth, createCloudflareApi } from '@void/deploy-cloudflare/api';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { d1ImportUploadTimeoutMs, importD1SqlFile } from '../../src/cli/cf-d1-import.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
-import { temporaryDirectory } from '../helpers/cloudflare-operation-process.ts';
+import { temporaryDirectory } from '../helpers/local-fixtures.ts';
 
 const sql = "INSERT INTO messages VALUES ('synthetic');\n";
 const etag = createHash('md5').update(sql).digest('hex');
-const headers = { Authorization: 'Bearer synthetic-token' };
-const endpoint = 'https://api.example.com/import';
+// No retry waits, so a refused or failed request fails at once.
+const api = createCloudflareApi({
+  auth: cloudflareBearerAuth('synthetic-token'),
+  baseUrl: 'https://api.example.com',
+  retry: { attempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+});
 
-function fixture() {
-  const file = join(temporaryDirectory('void-d1-import-'), 'input.sql');
-  writeFileSync(file, sql);
-  return { file, headers, endpoint, pollIntervalMs: 0 };
+async function fixture() {
+  const file = join(await temporaryDirectory('void-d1-import-'), 'input.sql');
+  await writeFile(file, sql);
+  return { file, api, path: '/import', pollIntervalMs: 0 };
 }
 function response(result: unknown) {
   return Response.json({ success: true, result });
@@ -28,7 +33,7 @@ it('resumes an already uploaded import without uploading or ingesting twice', as
     .mockResolvedValueOnce(response({ at_bookmark: 'current', success: true, status: 'active' }))
     .mockResolvedValueOnce(response({ status: 'complete', success: true }));
   vi.stubGlobal('fetch', fetch);
-  await importD1SqlFile(fixture());
+  await importD1SqlFile(await fixture());
   expect(fetch.mock.calls.map(([, init]): unknown => JSON.parse(String(init?.body)))).toEqual([
     { action: 'init', etag },
     { action: 'poll', current_bookmark: 'current' },
@@ -90,7 +95,7 @@ it.each([
     fetch.mockResolvedValueOnce(value);
   }
   vi.stubGlobal('fetch', fetch);
-  await expect(importD1SqlFile(fixture())).rejects.toThrow(error);
+  await expect(importD1SqlFile(await fixture())).rejects.toThrow(error);
   expect(fetch).toHaveBeenCalledTimes(responses.length);
 });
 
@@ -102,15 +107,18 @@ it('rejects non-HTTPS upload URLs without sending SQL or credentials', async () 
     }),
   );
   vi.stubGlobal('fetch', fetch);
-  await expect(importD1SqlFile(fixture())).rejects.toThrow('insecure');
+  await expect(importD1SqlFile(await fixture())).rejects.toThrow('insecure');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 async function importError(): Promise<Error> {
-  const error = await importD1SqlFile(fixture()).then(
-    () => undefined,
-    (reason: unknown) => reason,
-  );
+  const file = await fixture();
+  let error: unknown;
+  try {
+    await importD1SqlFile(file);
+  } catch (reason) {
+    error = reason;
+  }
   expect(error).toBeInstanceOf(Error);
   return error as Error;
 }
@@ -166,17 +174,18 @@ it('bounds each D1 request and the upload instead of the whole import', async ()
   }
   vi.stubGlobal('fetch', fetch);
   const timeout = vi.spyOn(AbortSignal, 'timeout');
-  await importD1SqlFile(fixture());
+  // The client bounds each API request with its own deadline timer, and the poll waits its
+  // interval (0 in the fixture) before asking again.
+  const deadline = vi.spyOn(globalThis, 'setTimeout');
+  await importD1SqlFile(await fixture());
   const signals = fetch.mock.calls.map(([, init]) => init?.signal);
   for (const signal of signals) {
     expect(signal).toBeInstanceOf(AbortSignal);
   }
   expect(new Set(signals).size).toBe(4);
+  expect(deadline.mock.calls.map(([, ms]) => ms)).toEqual([120_000, 120_000, 0, 120_000]);
   expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([
-    120_000,
     d1ImportUploadTimeoutMs(Buffer.byteLength(sql)),
-    120_000,
-    120_000,
   ]);
 });
 
@@ -225,7 +234,7 @@ it.each([
   {
     name: 'answers with something other than JSON',
     reply: () => Promise.resolve(new Response('<html>Bad gateway</html>', { status: 502 })),
-    cause: 'is not valid JSON',
+    cause: 'D1 import failed (HTTP 502).',
   },
 ])(
   'reports an unknown outcome when init $name, since init starts a cached upload',

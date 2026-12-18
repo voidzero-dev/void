@@ -2,10 +2,23 @@ import { cloudflareCommandDiagnostic } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { redactMessage } from '../shared/env-mask.ts';
 import { WRANGLER_AUTH_CREDENTIAL_ENV_VARS } from '../shared/untrusted-env.ts';
-import type { CfCommand } from './cf-version-api.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
-import type { DeployWranglerRun } from './deploy-types.ts';
+import type { CloudflareDeployRun } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
+
+/** True only for an operation that completed with status 0, without a signal or an error. */
+export function isCleanCloudflareExit(
+  result: Readonly<{
+    status: number | null;
+    signal?: NodeJS.Signals | null;
+    error?: string | null;
+  }>,
+): boolean {
+  return (
+    result.status === 0 &&
+    (result.signal === null || result.signal === undefined) &&
+    (result.error === null || result.error === undefined || result.error === '')
+  );
+}
 
 // Emails and the Access client id identify an account; they are not secrets, and
 // scrubbing them would mangle ordinary messages.
@@ -104,26 +117,24 @@ function scrubCloudflareError(error: unknown, redactor: CredentialRedactor): Err
   return error;
 }
 
-/** Why a child failed: its spawn error, the signal that stopped it, or its exit code. */
+/** Why an operation failed, as a sentence: what cut it off, or that Cloudflare refused it. */
 export function describeCloudflareChildFailure(
-  result: Pick<CloudflareCommandResult, 'status' | 'signal' | 'error'>,
-  subject = 'the Void CLI helper process',
+  result: Pick<CloudflareCommandResult, 'error'>,
+  subject = 'the Cloudflare session lookup',
 ): string {
-  if (result.error) {
-    return `${subject} could not run: ${result.error}`;
+  if (!result.error) {
+    return `${subject} failed.`;
   }
-  if (result.signal) {
-    return `${subject} was stopped by ${result.signal}`;
-  }
-  return `${subject} exited with code ${String(result.status)}`;
+  return `${subject} could not finish: ${result.error}${/[.!?]$/.test(result.error) ? '' : '.'}`;
 }
 
 /**
- * The cause sentence, then the child's bounded diagnostic. stdout is never shown: for
- * auth.token it is the credential envelope. The spawn error is already in the cause.
+ * The cause sentence, then the operation's bounded diagnostic. stdout is never shown: for
+ * auth.token it is the credential envelope. An operation that was cut off carries its reason
+ * in both `error` and stderr, so only the cause is shown.
  */
 export function formatCloudflareChildFailure(
-  result: Pick<CloudflareCommandResult, 'status' | 'signal' | 'error' | 'stderr'>,
+  result: Pick<CloudflareCommandResult, 'status' | 'error' | 'stderr'>,
   subject?: string,
 ): string {
   const diagnostic = cloudflareCommandDiagnostic({
@@ -131,20 +142,8 @@ export function formatCloudflareChildFailure(
     stdout: '',
     stderr: result.stderr,
   });
-  const cause = `${describeCloudflareChildFailure(result, subject)}.`;
-  return diagnostic ? `${cause}\n${diagnostic}` : cause;
-}
-
-/** `cf` plus up to three leading subcommand words, so values and flags stay out of the log. */
-export function cfOperationName(args: ReadonlyArray<string>): string {
-  const words: Array<string> = [];
-  for (const arg of args) {
-    if (words.length === 3 || arg.startsWith('-')) {
-      break;
-    }
-    words.push(arg);
-  }
-  return ['cf', ...words].join(' ');
+  const cause = describeCloudflareChildFailure(result, subject);
+  return diagnostic && !result.error ? `${cause}\n${diagnostic}` : cause;
 }
 
 function logCloudflareOp(
@@ -193,9 +192,9 @@ function logCloudflareOp(
  * Inputs (`opts.input` carries secret values) and result data are never logged.
  */
 export function observeCloudflareRunner(
-  run: DeployWranglerRun,
+  run: CloudflareDeployRun,
   reporter: CloudflareChildReporter,
-): DeployWranglerRun {
+): CloudflareDeployRun {
   return async (operation: CloudflareOperation, opts) => {
     const startedAt = Date.now();
     let result: CloudflareCommandResult;
@@ -212,25 +211,6 @@ export function observeCloudflareRunner(
     }
     const scrubbed = scrubCloudflareResult(result, reporter.redactor);
     logCloudflareOp(reporter, operation.type, startedAt, { result: scrubbed });
-    return scrubbed;
-  };
-}
-
-/** Observe the pinned cf CLI the same way. */
-export function observeCfCommand(run: CfCommand, reporter: CloudflareChildReporter): CfCommand {
-  return async (args, opts) => {
-    const op = cfOperationName(args);
-    const startedAt = Date.now();
-    let result: CloudflareCommandResult;
-    try {
-      result = await run(args, opts);
-    } catch (error) {
-      const thrown = scrubCloudflareError(error, reporter.redactor);
-      logCloudflareOp(reporter, op, startedAt, { thrown });
-      throw thrown;
-    }
-    const scrubbed = scrubCloudflareResult(result, reporter.redactor);
-    logCloudflareOp(reporter, op, startedAt, { result: scrubbed });
     return scrubbed;
   };
 }

@@ -1,15 +1,14 @@
 import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken, getSiteDomain } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import { dim, formatCount, formatUrl, pc, tablePrefix, log } from './output.ts';
+import { dim, formatCount, formatUrl, pc, tablePrefix } from './output.ts';
 
 export async function runProjectsCommand(root: string): Promise<void> {
   console.log();
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });

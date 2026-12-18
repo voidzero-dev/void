@@ -177,6 +177,7 @@ beforeEach(() => {
   clearDevBuffer();
 });
 afterEach(() => {
+  vi.useRealTimers();
   clearDevBuffer();
 });
 
@@ -562,6 +563,24 @@ describe('dev inbox auth (dev-trigger token on every route)', () => {
     }
   });
 
+  it('names what a refusal says even when its body runs past the excerpt read', async () => {
+    const refusing = {
+      async fetch() {
+        return new Response(`capture refused: inbox is full\n${'x'.repeat(70_000)}`, {
+          status: 503,
+        });
+      },
+    };
+    const result = await withRuntimeEnv(devEnv(refusing), () =>
+      sendEmail({ from: 'a@x.dev', to: 'b@y.dev', subject: 'long', text: 't' }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok && 'error' in result) {
+      expect(result.error.message).toContain('dev server responded 503');
+      expect(result.error.message).toContain('capture refused: inbox is full');
+    }
+  });
+
   it('never hangs on a refusal whose body stalls — the excerpt read has its own deadline', async () => {
     vi.useFakeTimers();
     try {
@@ -584,6 +603,28 @@ describe('dev inbox auth (dev-trigger token on every route)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('cancels a capture POST the dev server never answers', async () => {
+    vi.useFakeTimers();
+    const seen: { signal?: AbortSignal | null } = {};
+    const wedged = {
+      fetch(_input: Request | string, init?: RequestInit) {
+        seen.signal = init?.signal;
+        return new Promise<Response>(() => {});
+      },
+    };
+    const pending = withRuntimeEnv(devEnv(wedged), () =>
+      sendEmail({ from: 'a@x.dev', to: 'b@y.dev', subject: 'wedged', text: 't' }),
+    );
+    await vi.advanceTimersByTimeAsync(5000);
+    const result = await pending;
+    expect(result.ok).toBe(false);
+    if (!result.ok && 'error' in result) {
+      expect(result.error.code).toBe('UPSTREAM_ERROR');
+      expect(result.error.message).toContain('no response within 5000ms');
+    }
+    expect(seen.signal?.aborted).toBe(true);
   });
 
   it('prints the inbox URL with the token once the dev server is listening', async () => {

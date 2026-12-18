@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import {
   afterAll,
@@ -143,6 +144,35 @@ async function uploadedBindings(provider: ReturnType<typeof mockCfApi>) {
 }
 
 describe('managed feature flag deployments', () => {
+  it('reports each deploy capability from the installation capabilities', async () => {
+    const test = await fixture();
+    const capabilities = async (installed: Record<string, boolean>) => {
+      const response = await request('/capabilities', test.jwt, 'GET', undefined, {
+        ...env,
+        PLATFORM_CAPABILITIES: JSON.stringify({ ...BASE_CAPABILITIES, ...installed }),
+      });
+      const body = await response.json<Record<string, unknown>>();
+      return {
+        artifacts: body.artifacts,
+        flagship: body.flagship,
+        images: body.images,
+        workersAi: body.workersAi,
+      };
+    };
+    expect(await capabilities({ ai: false, images: true, artifacts: true })).toEqual({
+      artifacts: true,
+      flagship: false,
+      images: true,
+      workersAi: false,
+    });
+    expect(await capabilities({ flagship: true })).toEqual({
+      artifacts: false,
+      flagship: true,
+      images: false,
+      workersAi: true,
+    });
+  });
+
   it('manifest v8 advertises explicit readiness and rejects unset readiness, missing modules and reserved names', async () => {
     const test = await fixture();
     const provider = mockCfApi();
@@ -240,7 +270,7 @@ describe('managed feature flag deployments', () => {
     const provider = mockCfApi();
     const res = await deploy(test, FLAGS_MANIFEST);
     expect(res.status).toBe(400);
-    expect(await res.text()).toContain('project secrets use binding names: FLAGS');
+    expect(await res.text()).toContain('Project secrets use binding names: FLAGS');
     expect(provider).not.toHaveBeenCalled();
   });
 
@@ -439,7 +469,11 @@ it.each([false, true])(
 it('the flag resource resolver distinguishes no app from unknown or unauthorized bindings', async () => {
   const { project } = await fixture();
   const { project: other } = await fixture();
-  const auth = await deriveProxyInternalAuth(env.JWT_SECRET, 'resolve-resource', project.id);
+  const auth = await deriveProxyInternalAuth(
+    ProxyKeyring.fromRoot(env.JWT_SECRET),
+    'resolve-resource',
+    project.id,
+  );
   const resolve = (type: string, binding: string, projectId = project.id) =>
     app.fetch(
       new Request('http://localhost/internal/resolve-resource/' + projectId, {
@@ -515,6 +549,31 @@ describe('flag names and write authorization', () => {
     expect(provider).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['no body', 'probe', undefined],
+    ['a non-object body', 'probe', ['value', true]],
+    ['a missing value', 'probe', {}],
+    ['a null value', 'probe', { value: null }],
+    ['an invalid key', 'bad.key', { value: true }],
+  ])('refuses %s as invalid_flag before contacting the provider', async (_, key, body) => {
+    const { project, jwt } = await fixture();
+    await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
+    const provider = mockCfApi();
+    const response = await request(
+      `/projects/${project.id}/flags/${key}`,
+      jwt,
+      'PUT',
+      body,
+      withFlagsEnabled(),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_flag',
+      message: 'A valid flag key and flag value are required.',
+    });
+    expect(provider).not.toHaveBeenCalled();
+  });
+
   it('setting a flag updates only the stored project app after the deployment fence clears', async () => {
     const { project, jwt } = await fixture();
     await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
@@ -522,11 +581,11 @@ describe('flag names and write authorization', () => {
     const path = '/projects/' + project.id + '/flags/probe';
     const provider = mockFlagship((url, init) => {
       expect(url).toContain('/flagship/apps/' + APP_ID + '/flags');
-      if (!init?.method) {
+      if ((init?.method ?? 'GET') === 'GET') {
         return cfError('Flag not found', 404);
       }
-      expect(init.method).toBe('POST');
-      const body = JSON.parse(String(init.body));
+      expect(init?.method).toBe('POST');
+      const body = JSON.parse(String(init?.body));
       return cfSuccess({ ...body, type: 'boolean' });
     });
 

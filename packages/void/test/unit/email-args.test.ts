@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseEmailArgs } from '../../src/cli/email-args.ts';
+import { parseEmailArgs } from '../helpers/cli-args.ts';
 
 describe('parseEmailArgs', () => {
   it('parses usage', () => {
@@ -48,7 +48,9 @@ describe('parseEmailArgs', () => {
   });
 
   it('errors on missing subcommand', () => {
-    expect(() => parseEmailArgs([])).toThrow(/email: Usage: void email .*domain/);
+    expect(() => parseEmailArgs([])).toThrow(
+      'email: Usage: void email <usage|logs|destinations|allow|disallow|alias|domain|status|setup>.',
+    );
   });
 
   it('errors on unknown subcommand', () => {
@@ -57,7 +59,9 @@ describe('parseEmailArgs', () => {
   });
 
   it('errors when allow is missing the address', () => {
-    expect(() => parseEmailArgs(['allow'])).toThrow(/void email allow <address>/);
+    expect(() => parseEmailArgs(['allow'])).toThrow(
+      'email: Usage: void email allow <address> [--project <name>].',
+    );
   });
 
   it('errors when disallow is missing the address', () => {
@@ -76,15 +80,24 @@ describe('parseEmailArgs', () => {
     );
   });
 
-  it('errors when allow receives more than one positional argument', () => {
-    expect(() => parseEmailArgs(['allow', 'a@x.dev', 'b@y.dev'])).toThrow(
-      /takes exactly one positional argument/,
-    );
+  it('errors when allow or disallow receives more than one positional argument', () => {
+    for (const sub of ['allow', 'disallow']) {
+      expect(() => parseEmailArgs([sub, 'a@x.dev', 'b@y.dev'])).toThrow(
+        "email: Unexpected argument 'b@y.dev'.",
+      );
+    }
   });
 
-  it('errors when disallow receives more than one positional argument', () => {
-    expect(() => parseEmailArgs(['disallow', 'a@x.dev', 'b@y.dev'])).toThrow(
-      /takes exactly one positional argument/,
+  // The old parser read any unknown word or flag as the address, which the read-only
+  // subcommands then ignored.
+  it('rejects arguments and options a subcommand does not take', () => {
+    expect(() => parseEmailArgs(['usage', 'extra'])).toThrow("email: Unexpected argument 'extra'.");
+    expect(() => parseEmailArgs(['logs', '--follow'])).toThrow("email: Unknown option '--follow'.");
+    expect(() => parseEmailArgs(['usage', '--limit', '5'])).toThrow(
+      "email: Unknown option '--limit'.",
+    );
+    expect(() => parseEmailArgs(['setup', '--project', 'my-app'])).toThrow(
+      "email: Unknown option '--project'.",
     );
   });
 
@@ -126,34 +139,30 @@ describe('parseEmailArgs', () => {
   it('parses status and setup without a platform (the platform shape)', () => {
     expect(parseEmailArgs(['status'])).toMatchObject({ subcommand: 'status' });
     expect(parseEmailArgs(['status']).platform).toBeUndefined();
-    expect(parseEmailArgs(['setup', '--project', 'my-app'])).toMatchObject({
-      subcommand: 'setup',
-      projectSlug: 'my-app',
-    });
   });
 
   it('errors on --platform without a value or with another value', () => {
     expect(() => parseEmailArgs(['setup', '--platform'])).toThrow(
-      "email: --platform requires a value ('cloudflare' or 'void').",
+      'email: --platform requires a value.',
     );
     expect(() => parseEmailArgs(['setup', '--platform', '--limit', '3'])).toThrow(
       /--platform requires a value/,
     );
     expect(() => parseEmailArgs(['setup', '--platform=', 'cloudflare'])).toThrow(
-      "email: --platform must be 'cloudflare' or 'void'.",
+      'email: --platform requires a value.',
     );
     expect(() => parseEmailArgs(['setup', '--platform', 'vercel'])).toThrow(
-      "email: --platform must be 'cloudflare' or 'void'.",
+      'email: --platform must be cloudflare or void.',
     );
   });
 
   it('errors on --project without a value', () => {
     expect(() => parseEmailArgs(['usage', '--project'])).toThrow(
-      'email: --project requires a value (a project name).',
+      'email: --project requires a value.',
     );
     // A value that starts with `-` is the next flag, not a project name.
     expect(() => parseEmailArgs(['usage', '--project', '--limit', '5'])).toThrow(
-      'email: --project requires a value (a project name).',
+      'email: --project requires a value.',
     );
     expect(() => parseEmailArgs(['destinations', '--project'])).toThrow(
       /--project requires a value/,
@@ -161,7 +170,7 @@ describe('parseEmailArgs', () => {
   });
 
   it('errors on --project with an empty or whitespace-only value, same message as a bare flag', () => {
-    const message = 'email: --project requires a value (a project name).';
+    const message = 'email: --project requires a value.';
     expect(() => parseEmailArgs(['disallow', 'a@x.dev', '--project='])).toThrow(message);
     expect(() => parseEmailArgs(['disallow', 'a@x.dev', '--project', ''])).toThrow(message);
     expect(() => parseEmailArgs(['disallow', 'a@x.dev', '--project', '   '])).toThrow(message);
@@ -184,11 +193,9 @@ describe('parseEmailArgs', () => {
   });
 
   it('errors on --limit without a value', () => {
-    expect(() => parseEmailArgs(['logs', '--limit'])).toThrow(
-      'email: --limit requires a value (a positive integer).',
-    );
+    expect(() => parseEmailArgs(['logs', '--limit'])).toThrow('email: --limit requires a value.');
     expect(() => parseEmailArgs(['logs', '--limit', '--project', 'my-app'])).toThrow(
-      'email: --limit requires a value (a positive integer).',
+      'email: --limit requires a value.',
     );
     // The value check still applies once a value is present.
     expect(() => parseEmailArgs(['logs', '--limit=abc'])).toThrow(
@@ -217,7 +224,7 @@ describe('parseEmailArgs', () => {
     expect(() =>
       parseEmailArgs(['setup', '--platform', 'cloudflare', '--platform', 'cloudflare']),
     ).toThrow('email: --platform can only be specified once.');
-    expect(() => parseEmailArgs(['setup', '--platform', 'other', '--platform', 'void'])).toThrow(
+    expect(() => parseEmailArgs(['setup', '--platform', 'void', '--platform', 'void'])).toThrow(
       'email: --platform can only be specified once.',
     );
   });
@@ -233,12 +240,12 @@ describe('parseEmailArgs', () => {
     );
   });
 
-  it('rejects --project and a positional argument with --platform cloudflare', () => {
+  it('rejects --project and a positional argument on status and setup', () => {
     expect(() => parseEmailArgs(['setup', '--platform', 'cloudflare', '--project', 'x'])).toThrow(
-      /--project cannot be combined with --platform cloudflare/,
+      "email: Unknown option '--project'.",
     );
     expect(() => parseEmailArgs(['status', 'acme.com', '--platform', 'cloudflare'])).toThrow(
-      /`void email status --platform cloudflare` takes no argument/,
+      "email: Unexpected argument 'acme.com'.",
     );
   });
 
@@ -281,7 +288,7 @@ describe('parseEmailArgs', () => {
 
   it('errors when alias receives more than one name', () => {
     expect(() => parseEmailArgs(['alias', 'one', 'two'])).toThrow(
-      'email: `void email alias` takes exactly one positional argument (got 2: "one", "two").',
+      "email: Unexpected argument 'two'.",
     );
   });
 
@@ -291,18 +298,14 @@ describe('parseEmailArgs', () => {
     );
   });
 
-  // `--yes` is an alias-only flag: elsewhere it is not read as a flag at all, so it
-  // never sets `yes` and counts as a positional like any other unknown word.
-  it('does not accept --yes on the other subcommands', () => {
-    expect(() => parseEmailArgs(['allow', 'a@x.dev', '--yes'])).toThrow(
-      'email: `void email allow` takes exactly one positional argument (got 2: "a@x.dev", "--yes").',
-    );
-    expect(() => parseEmailArgs(['disallow', 'a@x.dev', '--yes'])).toThrow(
-      /takes exactly one positional argument/,
-    );
-    const usage = parseEmailArgs(['usage', '--yes']);
-    expect(usage.yes).toBeUndefined();
-    expect(usage.address).toBe('--yes');
+  it('accepts --yes on alias only', () => {
+    for (const args of [
+      ['allow', 'a@x.dev', '--yes'],
+      ['disallow', 'a@x.dev', '--yes'],
+      ['usage', '--yes'],
+    ]) {
+      expect(() => parseEmailArgs(args)).toThrow("email: Unknown option '--yes'.");
+    }
   });
 
   it('rejects --backend', () => {

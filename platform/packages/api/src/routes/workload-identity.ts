@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import type { ApiEnv } from '../env.ts';
 import {
   parseWorkloadIdentityKeys,
@@ -20,10 +21,20 @@ function configured(
     keys = parseWorkloadIdentityKeys(context.env);
   } catch (error) {
     console.error('[workload-identity] invalid key configuration:', error);
-    return context.json({ error: 'workload_identity_unavailable' }, 503);
+    return apiError(
+      context,
+      503,
+      'workload_identity_unavailable',
+      'Workload identity keys are misconfigured.',
+    );
   }
   if (!keys || !issuer) {
-    return context.json({ error: 'not_found' }, 404);
+    return apiError(
+      context,
+      404,
+      'not_found',
+      'This Void platform does not enable workload identity.',
+    );
   }
   return { issuer, keys };
 }

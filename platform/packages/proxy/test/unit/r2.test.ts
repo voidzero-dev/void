@@ -1,31 +1,11 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
+import { deriveProxyToken } from '@voidcloud/api/proxy-token';
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite-plus/test';
 import worker from '../../src/index.ts';
 import { clearProxyTokenStateCache } from '../../src/proxy-token.ts';
 
-const JWT_SECRET = 'test-secret-key';
-
-// --- HMAC helper ---
-
-function base64urlEncode(data: Uint8Array): string {
-  let binary = '';
-  for (const byte of data) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-}
-
-async function signAiToken(projectId: string, secret: string): Promise<string> {
-  const encoder = new TextEncoder();
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(projectId)));
-  return base64urlEncode(sig);
-}
+const ROOT = 'test-secret-key';
+const PLATFORM_PROXY_KEY = await ProxyKeyring.serialize(ROOT);
 
 // --- Mock factories ---
 
@@ -59,7 +39,7 @@ function createMockDispatch() {
 function createEnv(apiResources: Record<string, string> = {}) {
   return {
     AI: { run: vi.fn(), models: vi.fn(), toMarkdown: vi.fn() },
-    JWT_SECRET,
+    PLATFORM_PROXY_KEY,
     ROUTING: { get: vi.fn(async () => null), put: vi.fn(), delete: vi.fn() },
     API: createMockApi(apiResources),
     CF_ACCOUNT_ID: 'test-account',
@@ -87,7 +67,7 @@ describe('R2 proxy endpoints', () => {
   const originalFetch = globalThis.fetch;
 
   beforeAll(async () => {
-    token = await signAiToken('proj_000000000001', JWT_SECRET);
+    token = await deriveProxyToken(ProxyKeyring.fromRoot(ROOT), 'proj_000000000001', 1);
   });
 
   beforeEach(clearProxyTokenStateCache);
@@ -128,12 +108,11 @@ describe('R2 proxy endpoints', () => {
       expect(res.headers.get('etag')).toBe('"abc123"');
       expect(await res.text()).toBe('file-content');
 
-      expect(globalThis.fetch).toHaveBeenCalledWith(
+      const [url, init] = vi.mocked(globalThis.fetch).mock.calls[0];
+      expect(url).toBe(
         'https://api.cloudflare.com/client/v4/accounts/test-account/r2/buckets/my-bucket/objects/avatar.png',
-        expect.objectContaining({
-          headers: { Authorization: 'Bearer test-token' },
-        }),
       );
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-token');
     });
 
     it('returns null for missing object (404)', async () => {
@@ -184,7 +163,7 @@ describe('R2 proxy endpoints', () => {
     it('does not replay a conditional write through REST when an old worker returns 404', async () => {
       const env = createEnv();
       env.API.fetch = vi.fn(async () =>
-        Response.json({ workerName: 'old-worker', deploymentId: 'old' }),
+        Response.json({ workerName: 'old-worker', deploymentId: 'old', proxyTokenGen: 1 }),
       );
       const dispatchFetch = vi.fn(async () => new Response('Not Found', { status: 404 }));
       env.DISPATCH.get = vi.fn(() => ({ fetch: dispatchFetch })) as never;

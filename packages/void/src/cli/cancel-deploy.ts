@@ -12,14 +12,12 @@ export async function runCancelDeployCommand(root: string, deployId?: string): P
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const linked = readProjectConfig(root);
   if (!linked) {
-    log.error('No linked project found. Run `void project link` first.');
-    process.exit(1);
+    throw new Error('No linked project found. Run `void project link` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -30,8 +28,7 @@ export async function runCancelDeployCommand(root: string, deployId?: string): P
 
   if (!target) {
     if (deployId) {
-      log.error(`project: Deployment '${deployId}' was not found.`);
-      process.exit(1);
+      throw new Error(`project: Deployment '${deployId}' was not found.`);
     }
     log.warn('No active deploy found.');
     outro('Nothing canceled.');
@@ -40,8 +37,7 @@ export async function runCancelDeployCommand(root: string, deployId?: string): P
 
   if (!ACTIVE_STATUSES.has(target.status)) {
     if (deployId) {
-      log.error(`project: Deployment '${target.id}' is already '${target.status}'.`);
-      process.exit(1);
+      throw new Error(`project: Deployment '${target.id}' is already '${target.status}'.`);
     }
     log.warn(`project: Deployment '${target.id}' is already '${target.status}'.`);
     outro('Nothing canceled.');

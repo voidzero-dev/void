@@ -14,6 +14,8 @@
  * left, so Engine B keeps room to verify, and `x-void-scan-wrap-up` when the next call or
  * two could meet a cap, so it asks for the report while it still fits.
  */
+import { apiPath } from '@void/deploy-cloudflare/api';
+import { BodyTooLarge, readText, readTextPrefix, sleep } from '@void/deploy-core/async';
 import {
   currentSecurityModelId,
   getSecurityModel,
@@ -32,10 +34,10 @@ import type {
 import { SECURITY_ERRORS } from '@void/platform/security-policy';
 import type { SecurityPlanCap, SecurityPolicy } from '@void/platform/security-policy';
 import { eq } from 'drizzle-orm';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { createDb } from '../db.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { CF_API_BASE } from '../provisioning/cloudflare-api.ts';
 import { deriveSecurityScanTag } from '../proxy-token.ts';
 import { projects } from '../schema.ts';
 import { errorMessage } from '../zero-trust/errors.ts';
@@ -198,10 +200,7 @@ export function securityModelProxyDeps(env: ApiEnv['Bindings']): SecurityModelPr
   const scheduler = () => securityScheduler(env);
   return {
     now: () => Date.now(),
-    sleep: (ms) =>
-      new Promise((resolve) => {
-        setTimeout(resolve, ms);
-      }),
+    sleep,
     loadScan: (scanId) => loadSecurityModelScan(db, scanId),
     readPolicy: () => readSecurityPolicyLenient(db),
     admit: (input) => scheduler().admitModelCall(input),
@@ -944,6 +943,16 @@ async function callWorkersAi(
   }
 }
 
+/** The model API answered with an error status; `detail` is the start of its body. */
+class ModelCallRefused extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string,
+  ) {
+    super(`The model call failed (HTTP ${status}).`);
+  }
+}
+
 async function callGateway(
   deps: SecurityModelProxyDeps,
   plan: CallPlan,
@@ -951,7 +960,6 @@ async function callGateway(
 ): Promise<Upstream> {
   // Built from nothing: the caller's credentials and `cf-aig-*` headers never pass.
   const headers = new Headers({
-    authorization: `Bearer ${deps.apiToken}`,
     'content-type': 'application/json',
     accept: plan.stream ? 'text/event-stream' : 'application/json',
     'cf-aig-gateway-id': deps.gatewayId,
@@ -979,7 +987,6 @@ async function callGateway(
   try {
     if (plan.ownKey) {
       // The provider-native route on the saved key: no Cloudflare token goes upstream.
-      headers.delete('authorization');
       headers.delete('cf-aig-gateway-id');
       response = await callWithSecurityProviderKey(deps.ai, deps.gatewayId, {
         key: plan.ownKey,
@@ -987,13 +994,33 @@ async function callGateway(
         headers: Object.fromEntries(headers),
       });
     } else {
-      response = await deps.fetch(`${CF_API_BASE}/${deps.accountId}/ai/v1/${path}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(plan.body),
+      // The client adds the Cloudflare token. A model call has no deadline of its own: the scan's
+      // limits bound it, and a streamed answer passes on as it arrives.
+      headers.delete('content-type');
+      response = await platformCloudflareApi(deps.apiToken, {
+        fetch: deps.fetch,
+        deadlineMs: Number.POSITIVE_INFINITY,
+      }).requestResponse('POST', apiPath`/accounts/${deps.accountId}/ai/v1/${path}`, {
+        json: plan.body,
+        headers: Object.fromEntries(headers),
+        inspectResponse: async (answer, _request, signal) => {
+          if (answer.ok) {
+            return answer;
+          }
+          const detail = (await readTextPrefix(answer, { limit: 8000, signal })).slice(0, 8000);
+          throw new ModelCallRefused(answer.status, detail);
+        },
       });
     }
   } catch (error) {
+    if (error instanceof ModelCallRefused) {
+      return {
+        kind: 'failed',
+        status: error.status,
+        credits: error.status === 402,
+        detail: error.detail,
+      };
+    }
     // Lost on the way: the provider may have answered and billed it.
     return { kind: 'paid_unreadable', detail: errorMessage(error) };
   }
@@ -1012,30 +1039,6 @@ async function callGateway(
 }
 
 // --- The call ---
-
-/** The body as text, or `null` past `limit` bytes. */
-async function readLimited(request: Request, limit: number): Promise<string | null> {
-  if (!request.body) {
-    return '';
-  }
-  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
-  const decoder = new TextDecoder();
-  let text = '';
-  let total = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    total += value.byteLength;
-    if (total > limit) {
-      await reader.cancel().catch(() => undefined);
-      return null;
-    }
-    text += decoder.decode(value, { stream: true });
-  }
-  return text + decoder.decode();
-}
 
 function parseObject(text: string): Record<string, unknown> | null {
   try {
@@ -1072,9 +1075,14 @@ export async function handleSecurityModelRequest(
   if (session === 'invalid') {
     return refuse(400, 'invalid_request', `${SECURITY_SESSION_HEADER} must be 0–63.`);
   }
-  const text = await readLimited(request, SECURITY_MODEL_MAX_REQUEST_BYTES);
-  if (text === null) {
-    return refuse(413, 'request_too_large', 'The model request is too large.');
+  let text: string;
+  try {
+    text = await readText(request, { limit: SECURITY_MODEL_MAX_REQUEST_BYTES });
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      return refuse(413, 'request_too_large', 'The model request is too large.');
+    }
+    throw error;
   }
   const body = parseObject(text);
   if (!body) {

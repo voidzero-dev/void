@@ -41,18 +41,20 @@ describe('workload identity signing keys in the installer', () => {
     expect(key.type).toBe('private');
   });
 
-  it('generates keys for a fresh install and gives them to the API and proxy only', () => {
+  it('generates keys for a fresh install and gives them to the API and proxy only', async () => {
     const secrets = createPlatformInstallationSecrets({ ...BASE, workloadIdentityEnabled: true });
     expect(secrets.workloadIdentityActiveKid).toMatch(/^wi-/);
     expect(secrets.workerSecretUpdates).toEqual({});
     for (const worker of ['api', 'proxy'] as const) {
-      expect(platformWorkerSecretPayload(worker, secrets, 'account', 'zone', false)).toMatchObject({
+      expect(
+        await platformWorkerSecretPayload(worker, secrets, 'account', 'zone', false),
+      ).toMatchObject({
         WORKLOAD_IDENTITY_ACTIVE_KID: secrets.workloadIdentityActiveKid,
         WORKLOAD_IDENTITY_KEYS_JSON: secrets.workloadIdentityKeysJson,
       });
     }
     expect(
-      platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', false) ?? {},
+      (await platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', false)) ?? {},
     ).not.toHaveProperty('WORKLOAD_IDENTITY_KEYS_JSON');
     expect(secretCheckpoint(secrets)).toMatchObject({
       workloadIdentityActiveKid: secrets.workloadIdentityActiveKid,
@@ -60,16 +62,16 @@ describe('workload identity signing keys in the installer', () => {
     });
   });
 
-  it('sets nothing while the feature is off', () => {
+  it('sets nothing while the feature is off', async () => {
     const secrets = createPlatformInstallationSecrets(BASE);
     expect(secrets.workloadIdentityKeysJson).toBe('');
     expect(
-      platformWorkerSecretPayload('api', secrets, 'account', 'zone', false),
+      await platformWorkerSecretPayload('api', secrets, 'account', 'zone', false),
     ).not.toHaveProperty('WORKLOAD_IDENTITY_KEYS_JSON');
     expect(secretCheckpoint(secrets)).not.toHaveProperty('workloadIdentityKeysJson');
   });
 
-  it('sends new keys to existing Workers when an upgrade turns the feature on', () => {
+  it('sends new keys to existing Workers when an upgrade turns the feature on', async () => {
     const secrets = createPlatformInstallationSecrets({
       ...EXISTING,
       workloadIdentityEnabled: true,
@@ -80,15 +82,15 @@ describe('workload identity signing keys in the installer', () => {
       WORKLOAD_IDENTITY_KEYS_JSON: secrets.workloadIdentityKeysJson,
     };
     expect(secrets.workerSecretUpdates).toMatchObject(updates);
-    expect(platformWorkerSecretPayload('proxy', secrets, 'account', 'zone', true)).toMatchObject(
-      updates,
-    );
-    expect(platformWorkerSecretPayload('api', secrets, 'account', 'zone', true)).toMatchObject(
-      updates,
-    );
+    expect(
+      await platformWorkerSecretPayload('proxy', secrets, 'account', 'zone', true),
+    ).toMatchObject(updates);
+    expect(
+      await platformWorkerSecretPayload('api', secrets, 'account', 'zone', true),
+    ).toMatchObject(updates);
   });
 
-  it('keeps the recovered keys on later upgrades without resending them', () => {
+  it('keeps the recovered keys on later upgrades without resending them', async () => {
     const { activeKid, keysJson } = generateWorkloadIdentityKeyring();
     const secrets = createPlatformInstallationSecrets({
       ...EXISTING,
@@ -101,7 +103,7 @@ describe('workload identity signing keys in the installer', () => {
     expect(secrets.workerSecretUpdates).not.toHaveProperty('WORKLOAD_IDENTITY_KEYS_JSON');
   });
 
-  it('rotates to an explicit key set, which replaces the recovered one', () => {
+  it('rotates to an explicit key set, which replaces the recovered one', async () => {
     const old = generateWorkloadIdentityKeyring();
     const next = generateWorkloadIdentityKeyring();
     const both = JSON.stringify({ ...JSON.parse(old.keysJson), ...JSON.parse(next.keysJson) });
@@ -128,7 +130,7 @@ describe('workload identity signing keys in the installer', () => {
     );
   });
 
-  it('rejects incomplete or invalid explicit keys', () => {
+  it('rejects incomplete or invalid explicit keys', async () => {
     const { activeKid, keysJson } = generateWorkloadIdentityKeyring();
     const enabled = { ...EXISTING, workloadIdentityEnabled: true };
     expect(() =>
@@ -160,7 +162,7 @@ describe('workload identity signing keys in the installer', () => {
     ).toThrow('Add --workload-identity');
   });
 
-  it('refuses to generate replacement keys for an enabled installation without recovery state', () => {
+  it('refuses to generate replacement keys for an enabled installation without recovery state', async () => {
     expect(() =>
       createPlatformInstallationSecrets({
         ...EXISTING,
@@ -170,7 +172,7 @@ describe('workload identity signing keys in the installer', () => {
     ).toThrow('required to maintain a workload identity installation');
   });
 
-  it('requires the keys to recreate the API or proxy Worker while the feature is on', () => {
+  it('requires the keys to recreate the API or proxy Worker while the feature is on', async () => {
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       capabilities: { workloadIdentity: true },

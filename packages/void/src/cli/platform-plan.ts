@@ -4,12 +4,14 @@ import {
   createApplicationRoutes,
   createPlatformResourceOwnershipMarker,
   createPlatformResourceNames,
+  isPlatformLoginCapability,
   normalizeApplicationDomain,
   normalizePlatformDashboardUrl,
   normalizeInstallationSlug,
   platformDashboardUrl,
   parsePlatformInstallationManifest,
   parsePlatformResourceOwnershipMarker,
+  PLATFORM_FEATURES,
   PLATFORM_REMOTE_INSTALLATION_MANIFEST_KEY,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
 } from '@void/platform';
@@ -41,6 +43,8 @@ import {
   formatPlatformCredentialDenials,
 } from './platform-credential-label.ts';
 import type { PlatformCredentialLabel } from './platform-credential-label.ts';
+import { enabledPlatformCapabilities } from './platform-features.ts';
+import type { PlatformFeatureRequests } from './platform-features.ts';
 import type { PlatformStorageLocation } from './platform-storage.ts';
 
 export type PlatformInstallPlanAction = Readonly<{
@@ -80,15 +84,8 @@ type PlatformInstallPlanInput = Readonly<{
   applicationDomain: string;
   controlPlaneDomain: string;
   dashboardUrl?: string;
-  customDomains?: boolean;
-  /** Turns the security audits capability on; omitted keeps the recorded value. */
-  securityAudits?: boolean;
-  /** Turns Cloudflare Images on; omitted keeps the recorded value. */
-  images?: boolean;
-  /** Turns Cloudflare Artifacts on; omitted keeps the recorded value. */
-  artifacts?: boolean;
-  /** Turns project workload identity on; omitted keeps the recorded value. */
-  workloadIdentity?: boolean;
+  /** Capabilities whose CLI flag was passed; omitted ones keep the recorded value. */
+  features?: PlatformFeatureRequests;
   dedicatedZone: boolean;
   displayName: string;
   externalHyperdrive?: PlatformExternalHyperdrive;
@@ -261,11 +258,7 @@ export async function createPlatformInstallPlan(
         }
       : {}),
     ...(enableEmail ? { email: true } : {}),
-    ...(input.customDomains ? { customDomains: true } : {}),
-    ...(input.securityAudits ? { securityAudits: true } : {}),
-    ...(input.images ? { images: true } : {}),
-    ...(input.artifacts ? { artifacts: true } : {}),
-    ...(input.workloadIdentity ? { workloadIdentity: true } : {}),
+    ...input.features,
   };
   // Custom hostnames reach dispatch through the dedicated zone's catch-all routes.
   if (capabilities.customDomains && (testing || !input.dedicatedZone)) {
@@ -350,24 +343,17 @@ export async function createPlatformInstallPlan(
     emailSenderDomain: recordedSenderDomain,
     ...existingWithoutEmailZone
   } = existing?.deployment ?? deployment;
-  const existingWithSandbox =
-    existing && options?.enableSandbox
-      ? {
-          ...existingWithoutEmailZone,
-          capabilities: { ...existingWithoutEmailZone.capabilities, sandbox: true },
-        }
-      : existingWithoutEmailZone;
   const addingApiHostname =
     options?.allowFirstApiHostname &&
     existing &&
     !existing.deployment.controlPlane.apiHostname &&
     !!deployment.controlPlane.apiHostname;
   const existingWithDashboard = {
-    ...existingWithSandbox,
+    ...existingWithoutEmailZone,
     // The dashboard is separately deployed. Only the explicit option or the
     // normalized recorded origin can update this configuration during maintenance.
     controlPlane: {
-      ...existingWithSandbox.controlPlane,
+      ...existingWithoutEmailZone.controlPlane,
       ...(addingApiHostname ? { apiHostname: deployment.controlPlane.apiHostname } : {}),
       dashboardHostname: deployment.controlPlane.dashboardHostname,
       ...(deployment.controlPlane.dashboardUrl
@@ -375,63 +361,28 @@ export async function createPlatformInstallPlan(
         : {}),
     },
   };
-  const existingWithCustomDomains =
-    existing &&
-    deployment.capabilities.customDomains &&
-    !existing.deployment.capabilities.customDomains
-      ? {
+  // A resumed or maintenance plan may turn capabilities on: a feature flag, email or Sandbox.
+  // Login capabilities follow authentication and, like every other setting, must match.
+  const turnedOn = existing
+    ? enabledPlatformCapabilities(existing.deployment.capabilities, deployment.capabilities).filter(
+        (name) => !isPlatformLoginCapability(name),
+      )
+    : [];
+  const existingWithTurnedOn =
+    turnedOn.length === 0
+      ? existingWithDashboard
+      : {
           ...existingWithDashboard,
-          capabilities: { ...existingWithDashboard.capabilities, customDomains: true },
-        }
-      : existingWithDashboard;
-  const existingWithEmail =
-    existing && deployment.capabilities.email && !existing.deployment.capabilities.email
-      ? {
-          ...existingWithCustomDomains,
-          capabilities: { ...existingWithCustomDomains.capabilities, email: true },
-        }
-      : existingWithCustomDomains;
-  // Turning security audits on is the one change here that also moves the schema
-  // version (7), so an older CLI refuses the document instead of dropping the flag.
-  const existingWithSecurityAudits =
-    existing &&
-    deployment.capabilities.securityAudits &&
-    !existing.deployment.capabilities.securityAudits
-      ? {
-          ...existingWithEmail,
-          capabilities: { ...existingWithEmail.capabilities, securityAudits: true },
-          schemaVersion: deployment.schemaVersion,
-        }
-      : existingWithEmail;
-  // Images moves the schema version to 9 the same way.
-  const existingWithImages =
-    existing && deployment.capabilities.images && !existing.deployment.capabilities.images
-      ? {
-          ...existingWithSecurityAudits,
-          capabilities: { ...existingWithSecurityAudits.capabilities, images: true },
-          schemaVersion: deployment.schemaVersion,
-        }
-      : existingWithSecurityAudits;
-  // Artifacts moves the schema version to 11 the same way.
-  const existingWithArtifacts =
-    existing && deployment.capabilities.artifacts && !existing.deployment.capabilities.artifacts
-      ? {
-          ...existingWithImages,
-          capabilities: { ...existingWithImages.capabilities, artifacts: true },
-          schemaVersion: deployment.schemaVersion,
-        }
-      : existingWithImages;
-  // Workload identity moves the schema version to 12 the same way.
-  const existingWithWorkloadIdentity =
-    existing &&
-    deployment.capabilities.workloadIdentity &&
-    !existing.deployment.capabilities.workloadIdentity
-      ? {
-          ...existingWithArtifacts,
-          capabilities: { ...existingWithArtifacts.capabilities, workloadIdentity: true },
-          schemaVersion: deployment.schemaVersion,
-        }
-      : existingWithArtifacts;
+          capabilities: {
+            ...existingWithDashboard.capabilities,
+            ...Object.fromEntries(turnedOn.map((name) => [name, true])),
+          },
+          // A feature with its own schema version moves it, so an older CLI refuses the
+          // document instead of dropping the feature.
+          ...(turnedOn.some((name) => PLATFORM_FEATURES[name].schemaVersion > 1)
+            ? { schemaVersion: deployment.schemaVersion }
+            : {}),
+        };
   // Upgrade may change runtime logs. The setting also moves the schema version,
   // so leave both out of the comparison.
   const comparable = (
@@ -459,7 +410,7 @@ export async function createPlatformInstallPlan(
   };
   if (
     existing &&
-    (comparable(existingWithWorkloadIdentity) !== comparable(deploymentWithoutEmailZone) ||
+    (comparable(existingWithTurnedOn) !== comparable(deploymentWithoutEmailZone) ||
       (recordedEmailZone !== undefined && recordedEmailZone !== configuredEmailZone) ||
       (recordedSenderDomain !== undefined && recordedSenderDomain !== configuredSenderDomain))
   ) {
@@ -1663,6 +1614,36 @@ function workloadIdentityPlanLines(
   ];
 }
 
+/**
+ * Apps can set cookies for their zone and, while their workers.dev URLs exist, for the account's
+ * workers.dev subdomain. Browsers treat every host there as the same site. Warn when the API or
+ * dashboard is one. Pass the new settings so a plan warns before it moves apps onto the platform's site.
+ */
+export function platformSharedSiteWarning(
+  plan: Pick<PlatformInstallPlan, 'apiUrl' | 'deployment'>,
+): string | undefined {
+  const { zoneName, baseDomain, workersDev } = plan.deployment.application;
+  const appSites = [
+    zoneName || baseDomain,
+    ...(workersDev ? [`${workersDev.subdomain}.workers.dev`] : []),
+  ].map((site) => site.toLowerCase());
+  const shared = [
+    ['API', plan.apiUrl],
+    ['dashboard', platformDashboardUrl(plan.deployment)],
+  ].flatMap(([label, url]) => {
+    const host = url ? new URL(url).hostname.toLowerCase() : '';
+    const site = host && appSites.find((site) => host === site || host.endsWith(`.${site}`));
+    return site ? [{ text: `${label} at ${host}`, site }] : [];
+  });
+  if (!shared.length) {
+    return undefined;
+  }
+  const where = shared.every(({ site }) => site === shared[0].site)
+    ? `${shared.map(({ text }) => text).join(' and ')} ${shared.length > 1 ? 'share' : 'shares'} ${shared[0].site}`
+    : shared.map(({ text, site }) => `${text} shares ${site}`).join(' and the ');
+  return `The ${where} with your apps. Apps can set cookies the platform receives, and browsers treat them as the same site. Move the platform to a domain apps don't use.`;
+}
+
 /** `previous` is the installed deployment, so a changed setting shows what it was. */
 export function formatPlatformInstallPlan(
   plan: PlatformInstallPlan,
@@ -1670,6 +1651,7 @@ export function formatPlatformInstallPlan(
 ): string {
   const runtimeLogs = plan.deployment.runtimeLogs ?? 'full';
   const previousRuntimeLogs = previous ? (previous.runtimeLogs ?? 'full') : runtimeLogs;
+  const sharedSite = platformSharedSiteWarning(plan);
   const lines = [
     `${pc.bold(`${plan.deployment.displayName} in ${plan.account.name}`)}`,
     `${pc.bold('Account:')} ${plan.account.id}`,
@@ -1720,6 +1702,7 @@ export function formatPlatformInstallPlan(
       : []),
     `${pc.bold('Login callback:')} ${plan.apiUrl}/auth/callback`,
     `${pc.bold('Database:')} ${plan.externalHyperdrive?.database || 'PostgreSQL'} via Hyperdrive ${plan.deployment.resources.hyperdrive}`,
+    ...(sharedSite ? [`${pc.yellow(pc.bold('Warning:'))} ${sharedSite}`] : []),
     '',
   ];
   for (const action of plan.actions) {

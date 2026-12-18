@@ -32,7 +32,6 @@ import {
   platformEvents,
   invitations,
   githubConnections,
-  operatorSessions,
   platformHumanSessions,
   platformLoginConnections,
   platformLoginIdentities,
@@ -253,14 +252,13 @@ export function changeUserRole(
           .set({ role, admin_session_generation: crypto.randomUUID() })
           .where(eq(users.id, id));
         if (role === 'user') {
-          await tx.delete(operatorSessions).where(eq(operatorSessions.user_id, id));
           await tx
             .update(platformHumanSessions)
             .set({ revoked_at: sql`now()` })
             .where(
               and(
                 eq(platformHumanSessions.user_id, id),
-                eq(platformHumanSessions.audience, 'admin'),
+                inArray(platformHumanSessions.audience, ['admin', 'operator']),
                 isNull(platformHumanSessions.revoked_at),
               ),
             );

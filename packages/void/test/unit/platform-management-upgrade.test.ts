@@ -46,7 +46,7 @@ const state = vi.hoisted(() => ({
   events: [] as Array<string>,
   manifest: undefined as PlatformInstallationManifest | undefined,
   prepareDatabase: vi.fn(),
-  assertWorkflowRollbackSafe: vi.fn(),
+  assertRollbackSafe: vi.fn(),
   preflightDatabaseUpgrade: vi.fn(),
   publishAiLogging: vi.fn(),
   readAdministratorSetup: vi.fn(),
@@ -195,7 +195,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
           authoritativeManifest: state.manifest,
           checkpoint: vi.fn(),
           prepareDatabase: state.prepareDatabase,
-          assertWorkflowRollbackSafe: state.assertWorkflowRollbackSafe,
+          assertRollbackSafe: state.assertRollbackSafe,
           preflightDatabaseUpgrade: state.preflightDatabaseUpgrade,
           publishAiLogging: state.publishAiLogging,
           readAdministratorSetup: state.readAdministratorSetup,
@@ -217,7 +217,7 @@ vi.mock('../../src/cli/platform-installer.ts', async (importOriginal) => {
         existing!.ownershipNonce,
       );
       expect(borrowed.prepareDatabase).toBe(state.prepareDatabase);
-      expect(borrowed.assertWorkflowRollbackSafe).toBe(state.assertWorkflowRollbackSafe);
+      expect(borrowed.assertRollbackSafe).toBe(state.assertRollbackSafe);
       // Every upgrade and repair republishes AI logging settings on the held connection.
       expect(borrowed.publishAiLogging).toBe(state.publishAiLogging);
       expect(borrowed.readAuthenticationState).toBe(state.readAuthenticationState);
@@ -1584,7 +1584,7 @@ describe('installed platform upgrade', () => {
             ...plan.deployment,
             capabilities: {
               ...plan.deployment.capabilities,
-              ...(args[1].customDomains ? { customDomains: true } : {}),
+              ...(args[1].features?.customDomains ? { customDomains: true } : {}),
             },
           }),
           zone: { id: 'zone', name: 'example.com', nameServers: [], status: 'active' },
@@ -1782,10 +1782,12 @@ describe('installed platform upgrade', () => {
         cloudflareApiToken: 'replacement-token',
         workerSecretUpdates: { CF_API_TOKEN: 'replacement-token' },
       });
-      const explicit = await upgrade().then(
-        () => null,
-        (failure: unknown) => failure as Error,
-      );
+      let explicit: Error | null = null;
+      try {
+        await upgrade();
+      } catch (failure) {
+        explicit = failure as Error;
+      }
       expect(explicit?.message).toContain(
         'platform: The runtime token from VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN cannot use platform email. Cloudflare denied: Zone → Zone Settings → Edit, Zone → Email Routing Rules → Edit, Account → Email Routing Addresses → Edit (HTTP 403). Check that the token is valid',
       );
@@ -1966,10 +1968,12 @@ describe('installed platform upgrade', () => {
       withApiWorker();
       state.getWorkerLastDeployedFrom.mockResolvedValue('dash');
 
-      const error = await upgrade().then(
-        () => null,
-        (failure: unknown) => failure as Error,
-      );
+      let error: Error | null = null;
+      try {
+        await upgrade();
+      } catch (failure) {
+        error = failure as Error;
+      }
       expect(error).toBeInstanceOf(Error);
       expect(error?.message).toContain(
         `These platform Workers need your approval before this command replaces their configuration:\n${apiWorker()}: changed in the Cloudflare dashboard\nNo platform Worker changed. This command did not pause application traffic.`,
@@ -2081,10 +2085,12 @@ describe('installed platform upgrade', () => {
         withApiWorker();
         fail();
 
-        const error = await upgrade().then(
-          () => null,
-          (failure: unknown) => failure as Error,
-        );
+        let error: Error | null = null;
+        try {
+          await upgrade();
+        } catch (failure) {
+          error = failure as Error;
+        }
 
         expect(error?.message).toContain(apiWorker());
         expect(error?.message).toContain(expected.message);
@@ -2174,10 +2180,12 @@ describe('installed platform upgrade', () => {
       it('stops before any change when the run restores an earlier version without a Void record', async () => {
         stoppedRun(false);
 
-        const error = await upgrade().then(
-          () => null,
-          (failure: unknown) => failure as Error,
-        );
+        let error: Error | null = null;
+        try {
+          await upgrade();
+        } catch (failure) {
+          error = failure as Error;
+        }
 
         expect(error?.message).toContain(
           `${apiWorker()}: has an active version without a Void deployment record\nNo platform Worker changed.`,
@@ -2279,10 +2287,10 @@ describe('installed platform upgrade', () => {
         Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });
         Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });
         try {
-          return await upgrade({ yes: false }).then(
-            () => null,
-            (failure: unknown) => failure as Error,
-          );
+          await upgrade({ yes: false });
+          return null;
+        } catch (failure) {
+          return failure as Error;
         } finally {
           vi.mocked(installPlatform).mockImplementation(installer);
           Object.defineProperty(process.stdin, 'isTTY', { value: tty.stdin, configurable: true });
@@ -2308,7 +2316,7 @@ describe('installed platform upgrade', () => {
         expect(state.cfRunner).toHaveBeenCalledOnce();
         expect(state.cfRunner.mock.calls[0][0]).toMatchObject({
           type: 'versions.upload',
-          interactive: true,
+          message: 'Void: replace changes made outside Void',
         });
         expect(state.events).toEqual([
           'installer-start',

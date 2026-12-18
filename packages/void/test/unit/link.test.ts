@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import type { PlatformClient } from '../../src/cli/client.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 
@@ -78,9 +79,9 @@ vi.mock('picocolors', () => {
 describe('runLink', () => {
   let root: string;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'void-link-'));
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'viteconf-void' }));
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'void-link-'));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'viteconf-void' }));
     process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'registry');
     savePlatformConnection({
       accountId: null,
@@ -101,10 +102,10 @@ describe('runLink', () => {
     mockSelect.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.VOID_PLATFORM_REGISTRY_DIR;
     vi.restoreAllMocks();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
 
   it('confirms before interactively linking an existing project', async () => {
@@ -120,7 +121,7 @@ describe('runLink', () => {
       message:
         'Linking to an existing project. Running `void deploy` will overwrite the current deployment of existing-app.void.app. Continue?',
     });
-    expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
       applicationDomain: 'void.app',
       platform: 'void',
       platformUrl: 'https://api.void.cloud',
@@ -146,7 +147,7 @@ describe('runLink', () => {
     await expect(runLink(root)).rejects.toThrow('exit 0');
 
     expect(mockCancel).toHaveBeenCalledWith('Project link cancelled.');
-    expect(existsSync(join(root, '.void', 'project.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void', 'project.json'))).toBe(false);
   });
 
   it('finishes creating and linking a project with one separated checkmarked success', async () => {
@@ -164,7 +165,7 @@ describe('runLink', () => {
       '\n✓ Created and linked to viteconf-void.void.app',
       { withGuide: false },
     );
-    expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8')).projectId).toBe(
+    expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8')).projectId).toBe(
       'proj_new',
     );
   });
@@ -192,6 +193,6 @@ describe('runLink', () => {
 
     await expect(runLink(root)).rejects.toThrow('Connection lost');
     expect(mockOutro).not.toHaveBeenCalled();
-    expect(existsSync(join(root, '.void', 'project.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void', 'project.json'))).toBe(false);
   });
 });

@@ -1,3 +1,4 @@
+import { mapPool, sleep } from '@void/deploy-core/async';
 import {
   sql as drizzleSql,
   and,
@@ -14,6 +15,8 @@ import {
 import { Context } from 'hono';
 import { aiLoggingKey } from '../ai-logging-policy.ts';
 import { deleteProjectAssets, deleteWorkerBundle } from '../assets.ts';
+import { deleteDispatchScript, dispatchScriptCleanupJob } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { clearCronScheduler } from '../cron-scheduler-client.ts';
 import {
@@ -65,12 +68,7 @@ import { cleanupProjectZeroTrust } from '../zero-trust/project.ts';
 import {
   deleteArtifactsNamespaceStep,
   deleteCustomHostname,
-  deleteD1Database,
-  deleteFlagshipApp,
   deleteHyperdrive,
-  deleteKVNamespace,
-  deleteQueue,
-  deleteR2Bucket,
   ignoreMissingCloudflareObject,
   revokeArtifactsTokensStep,
 } from './cloudflare-api.ts';
@@ -82,6 +80,7 @@ import {
 } from './containers.ts';
 import { deleteManagedDurableObject } from './durable-objects.ts';
 import { runEmailDestinationCleanup } from './email-destination-cleanup.ts';
+import { RESOURCE_DRIVERS } from './resource-drivers.ts';
 import { deleteSandboxController, isManagedSandbox } from './sandbox-controller.ts';
 import { deleteManagedWorkflow } from './workflows.ts';
 
@@ -93,16 +92,6 @@ function deleteCloudflareResource(
   const resourceType = resource.type;
 
   switch (resourceType) {
-    case 'd1':
-      return deleteD1Database(accountId, apiToken, resource.cf_id);
-    case 'kv':
-      return deleteKVNamespace(accountId, apiToken, resource.cf_id);
-    case 'flagship':
-      return deleteFlagshipApp(accountId, apiToken, resource.cf_id);
-    case 'r2':
-      return deleteR2Bucket(accountId, apiToken, resource.cf_id);
-    case 'queue':
-      return deleteQueue(accountId, apiToken, resource.cf_id);
     case 'hyperdrive':
       return deleteHyperdrive(accountId, apiToken, resource.cf_id);
     case 'workflow':
@@ -110,11 +99,8 @@ function deleteCloudflareResource(
       throw new Error('Custom Durable Object deletion requires project ownership verification.');
     case 'container':
       return deleteContainerApplicationIdempotent(accountId, apiToken, resource.cf_id);
-    case 'artifacts':
-      throw new Error('Artifacts namespaces are deleted by artifacts-namespace cleanup jobs.');
     default:
-      resourceType satisfies never;
-      throw new Error(`Unsupported resource type: ${resourceType}`);
+      return RESOURCE_DRIVERS[resourceType].delete({ accountId, apiToken }, resource.cf_id);
   }
 }
 
@@ -218,19 +204,14 @@ async function executeCleanupJob(
         }),
       );
       return;
-    case 'worker': {
-      const namespace = jobValue(job, 'namespace');
-      const name = jobValue(job, 'name');
-      const response = await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${namespace}/scripts/${name}`,
-        { method: 'DELETE', headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` } },
+    case 'worker':
+      await deleteDispatchScript(
+        platformCloudflareApi(env.CF_API_TOKEN),
+        env.CF_ACCOUNT_ID,
+        jobValue(job, 'namespace'),
+        jobValue(job, 'name'),
       );
-      if (!response.ok && response.status !== 404) {
-        throw new Error(`Worker delete returned HTTP ${response.status}: ${await response.text()}`);
-      }
-      void response.body?.cancel().catch(() => {});
       return;
-    }
     case 'worker-bundle':
       await deleteWorkerBundle(
         env.STATIC_ASSETS_R2,
@@ -292,31 +273,32 @@ async function executeCleanupJob(
   }
 }
 
+/** Cleanup jobs run at once, by a deletion and by the scheduled retry runner. */
+const CLEANUP_JOBS_AT_ONCE = 5;
+
 async function runCleanupBatch(
   env: ApiEnv['Bindings'],
   jobs: ReadonlyArray<ProjectCleanupJobInput>,
 ): Promise<{ warnings: Array<string>; failed: Array<ProjectCleanupJobInput> }> {
   const warnings: Array<string> = [];
   const failed: Array<ProjectCleanupJobInput> = [];
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(5, jobs.length) }, async () => {
-      while (next < jobs.length) {
-        const job = jobs[next++];
-        // Left for the scheduled runner, which the caller's job record hands it to.
-        if (steppedCleanupJobKinds.has(job.kind)) {
-          failed.push(job);
-          continue;
-        }
-        try {
-          await executeCleanupJob(env, job);
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          warnings.push(`Failed to delete ${job.target}: ${message}`);
-          failed.push(job);
-        }
+  await mapPool(
+    jobs,
+    async (job) => {
+      // Left for the scheduled runner, which the caller's job record hands it to.
+      if (steppedCleanupJobKinds.has(job.kind)) {
+        failed.push(job);
+        return;
       }
-    }),
+      try {
+        await executeCleanupJob(env, job);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        warnings.push(`Failed to delete ${job.target}: ${message}`);
+        failed.push(job);
+      }
+    },
+    { concurrency: CLEANUP_JOBS_AT_ONCE },
   );
   return { warnings, failed };
 }
@@ -393,9 +375,7 @@ async function cleanupCriticalResources(
   if (inFlightDeploymentIds.length === 0) {
     return;
   }
-  await new Promise((resolve) => {
-    setTimeout(resolve, 2000);
-  });
+  await sleep(2000);
   await sweepSandboxDeployments(context, projectId, alreadyDeletedCfIds, {
     inFlightDeploymentIds,
     onlyInFlight: true,
@@ -574,11 +554,7 @@ async function cleanupBestEffortResources(
   ]);
 
   const dispatchNamespace = context.env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
-  const workerJob = (name: string) =>
-    cleanupJob(projectId, 'worker', `${dispatchNamespace}:${name}`, {
-      namespace: dispatchNamespace,
-      name,
-    });
+  const workerJob = (name: string) => dispatchScriptCleanupJob(projectId, dispatchNamespace, name);
 
   // Names another project can claim go first, before any work that grows with
   // the project's history, so that work can never starve them. The legacy
@@ -943,8 +919,9 @@ async function detachProjectUsage(
   }
 }
 
+/** A teardown step is still running. Every message is a sentence ending in its retry step. */
 export class ProjectOperationInProgressError extends Error {
-  constructor(message = 'project operation in progress') {
+  constructor(message = 'Project operation in progress. Retry when it finishes.') {
     super(message);
     this.name = 'ProjectOperationInProgressError';
   }
@@ -1028,57 +1005,55 @@ export async function reconcileProjectCleanupJobs(
     .limit(1);
   due.push(...steps);
   let continues = false;
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(5, due.length) }, async () => {
-      while (next < due.length) {
-        const job = due[next++];
-        // A later invocation can observe the same due snapshot. Claim without
-        // holding a database transaction open across provider I/O.
-        const claimed = await db
-          .update(projectCleanupJobs)
-          .set({
-            attempts: drizzleSql`${projectCleanupJobs.attempts} + 1`,
-            next_attempt_at: new Date(Date.now() + 15 * 60_000).toISOString(),
-          })
-          .where(
-            and(
-              eq(projectCleanupJobs.target, job.target),
-              lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
-            ),
-          )
-          .returning({ target: projectCleanupJobs.target });
-        if (claimed.length === 0) {
-          continue;
-        }
-        try {
-          const unfinished = await executeCleanupJob(env, job);
-          if (unfinished) {
-            await db
-              .update(projectCleanupJobs)
-              .set({
-                payload: unfinished.payload,
-                last_error: null,
-                // The database clock, as the due query compares against.
-                next_attempt_at: drizzleSql`now() + make_interval(secs => ${unfinished.retryInSeconds})`,
-              })
-              .where(eq(projectCleanupJobs.target, job.target));
-            continues ||= unfinished.retryInSeconds === 0;
-            continue;
-          }
-          await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
-        } catch (error) {
-          const message = (error instanceof Error ? error.message : String(error))
-            .replaceAll(env.CF_API_TOKEN, '[redacted]')
-            .slice(0, 500);
+  await mapPool(
+    due,
+    async (job) => {
+      // A later invocation can observe the same due snapshot. Claim without
+      // holding a database transaction open across provider I/O.
+      const claimed = await db
+        .update(projectCleanupJobs)
+        .set({
+          attempts: drizzleSql`${projectCleanupJobs.attempts} + 1`,
+          next_attempt_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+        })
+        .where(
+          and(
+            eq(projectCleanupJobs.target, job.target),
+            lte(projectCleanupJobs.next_attempt_at, drizzleSql`now()`),
+          ),
+        )
+        .returning({ target: projectCleanupJobs.target });
+      if (claimed.length === 0) {
+        return;
+      }
+      try {
+        const unfinished = await executeCleanupJob(env, job);
+        if (unfinished) {
           await db
             .update(projectCleanupJobs)
-            .set({ last_error: message })
+            .set({
+              payload: unfinished.payload,
+              last_error: null,
+              // The database clock, as the due query compares against.
+              next_attempt_at: drizzleSql`now() + make_interval(secs => ${unfinished.retryInSeconds})`,
+            })
             .where(eq(projectCleanupJobs.target, job.target));
-          console.warn(`[project-cleanup] retry failed for ${job.target}: ${message}`);
+          continues ||= unfinished.retryInSeconds === 0;
+          return;
         }
+        await db.delete(projectCleanupJobs).where(eq(projectCleanupJobs.target, job.target));
+      } catch (error) {
+        const message = (error instanceof Error ? error.message : String(error))
+          .replaceAll(env.CF_API_TOKEN, '[redacted]')
+          .slice(0, 500);
+        await db
+          .update(projectCleanupJobs)
+          .set({ last_error: message })
+          .where(eq(projectCleanupJobs.target, job.target));
+        console.warn(`[project-cleanup] retry failed for ${job.target}: ${message}`);
       }
-    }),
+    },
+    { concurrency: CLEANUP_JOBS_AT_ONCE },
   );
   return continues;
 }
@@ -1153,7 +1128,9 @@ export async function teardownProject(
   const emailDrain = await drainProjectEmailAdmissions(context.get('db'), projectId);
   if (emailDrain.inFlight > 0) {
     throw new ProjectOperationInProgressError(
-      `${emailDrain.inFlight} email provider attempt(s) have unresolved outcomes`,
+      emailDrain.inFlight === 1
+        ? 'Project deletion is waiting on 1 email provider attempt with an unresolved outcome. Retry when it settles.'
+        : `Project deletion is waiting on ${emailDrain.inFlight} email provider attempts with unresolved outcomes. Retry when they settle.`,
     );
   }
 

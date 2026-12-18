@@ -23,7 +23,7 @@ import {
   Terminal,
   Users,
 } from 'lucide-react';
-import { useContext, useEffect, useState } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { formatPlatformPageTitle } from '../../../platform-identity.ts';
 import type { SecurityChrome } from '../../security-data.ts';
@@ -53,6 +53,7 @@ export function Layout({
   const securityChrome = useSecurityChrome();
   const path = useNavigation().location?.pathname ?? routerPath;
   const [collapsed, setCollapsed] = useState(isSideNavCollapsed);
+  const logoutForm = useRef<HTMLFormElement>(null);
   useEffect(() => {
     document.title = formatPlatformPageTitle(title, platformName);
   }, [title, platformName]);
@@ -89,17 +90,22 @@ export function Layout({
             />
           }
           endContent={
-            <DropdownMenu
-              button={{ label: username ?? 'Account', variant: 'ghost' }}
-              alignment="end"
-              items={[
-                {
-                  label: 'Log out',
-                  icon: LogOut,
-                  onClick: () => window.location.assign('/admin/logout'),
-                },
-              ]}
-            />
+            <>
+              <DropdownMenu
+                button={{ label: username ?? 'Account', variant: 'ghost' }}
+                alignment="end"
+                items={[
+                  {
+                    label: 'Log out',
+                    icon: LogOut,
+                    onClick: () => logoutForm.current?.requestSubmit(),
+                  },
+                ]}
+              />
+              {/* Menu items can't be form buttons, so the item submits this form. Logout is a
+                  POST so another site can't sign an administrator out with a link. */}
+              <form ref={logoutForm} method="post" action="/admin/logout" hidden />
+            </>
           }
         />
       }

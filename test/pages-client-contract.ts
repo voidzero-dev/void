@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Locator, Page, Request } from 'playwright';
 import type { Manifest } from 'vite';
@@ -10,15 +10,15 @@ import {
   serializePageData,
 } from '../packages/void/src/pages/serialize.ts';
 
-export function assertPagesClientBuild(root: string): void {
-  function readManifest(output: string): Manifest {
+export async function assertPagesClientBuild(root: string): Promise<void> {
+  async function readManifest(output: string): Promise<Manifest> {
     const path = join(root, 'dist', output, '.vite/manifest.json');
-    return JSON.parse(readFileSync(path, 'utf8')) as Manifest;
+    return JSON.parse(await readFile(path, 'utf8')) as Manifest;
   }
 
   const entry = 'virtual:void-pages-client';
-  expect(readManifest('client')[entry]).toMatchObject({ isEntry: true });
-  expect(readManifest('ssr')[entry]).toBeUndefined();
+  expect((await readManifest('client'))[entry]).toMatchObject({ isEntry: true });
+  expect((await readManifest('ssr'))[entry]).toBeUndefined();
 }
 
 async function readJsonText(locator: Locator): Promise<unknown> {
@@ -34,6 +34,10 @@ type TestWindow = Window & {
   __userPrefetches?: Array<{ id: string; path: string; appName: string; dataClient: string }>;
   /** The path whose next page prefetch rejects. */
   __failUserPrefetch?: string;
+  /** The signal each users/[id] prefetch received, by path. */
+  __userPrefetchSignals?: Record<string, AbortSignal>;
+  /** The `router.prefetchSignal` the users/[id] page read while it rendered. */
+  __userRenderSignal?: AbortSignal;
   /** The router of the users/[id] page. */
   __userRouter?: {
     refresh(): Promise<unknown>;
@@ -440,6 +444,29 @@ export function registerSharedClientTests({
 
         expect(await userPrefetches(page)).toEqual([alice]);
         expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('gives the page the signal of its own prefetch while it renders', async () => {
+      const page = await openUsers();
+      try {
+        await page.click('a[href="/~1"]');
+        await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+        // The page can render while the prefetch context loads, before `prefetch` is called
+        // with the same signal.
+        await waitForPrefetches(page, 1);
+        expect(
+          await page.evaluate(() => {
+            const test = window as TestWindow;
+            const rendered = test.__userRenderSignal;
+            return {
+              rendered: rendered !== undefined,
+              own: rendered === test.__userPrefetchSignals?.['/~1'],
+            };
+          }),
+        ).toEqual({ rendered: true, own: true });
       } finally {
         await page.context().close();
       }
@@ -2152,19 +2179,27 @@ export default function Layout(props: { children: JSX.Element }) {
  * Write the `/head-override` and `/head-prefix` pages that {@link registerSharedClientTests}
  * uses for `useHead` and title templates.
  */
-export function writeHeadOverrideFixture(root: string, framework: PagesFramework): void {
-  const write = (dir: string, files: Record<string, string>) => {
-    mkdirSync(join(root, dir), { recursive: true });
-    for (const [file, source] of Object.entries(files)) {
-      writeFileSync(join(root, dir, file), source);
-    }
+export async function writeHeadOverrideFixture(
+  root: string,
+  framework: PagesFramework,
+): Promise<void> {
+  const write = async (dir: string, files: Record<string, string>) => {
+    await mkdir(join(root, dir), { recursive: true });
+    await Promise.all(
+      Object.entries(files).map(async ([file, source]) => {
+        await writeFile(join(root, dir, file), source);
+      }),
+    );
   };
-  write('pages/head-override', { ...HEAD_OVERRIDE_SERVER, ...HEAD_OVERRIDE_PAGES[framework] });
-  write('pages/head-prefix', {
+  await write('pages/head-override', {
+    ...HEAD_OVERRIDE_SERVER,
+    ...HEAD_OVERRIDE_PAGES[framework],
+  });
+  await write('pages/head-prefix', {
     'index.server.ts': `import { defineHead } from 'void';
 export const head = defineHead(() => ({ title: 'Inbox' }));
 `,
     ...HEAD_PREFIX_PAGES[framework],
   });
-  write('middleware', { '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE });
+  await write('middleware', { '03.head-prefix.ts': HEAD_PREFIX_MIDDLEWARE });
 }

@@ -9,8 +9,7 @@ export async function runPurgeCacheCommand(root: string, projectSlug?: string): 
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const requestedSlug = getRequestedProjectSlug({ projectSlug });
@@ -21,15 +20,13 @@ export async function runPurgeCacheCommand(root: string, projectSlug?: string): 
     const projects = await client.listProjects();
     const config = resolveProjectBySlug(projects, requestedSlug);
     if (!config) {
-      log.error(`project: No project found with slug '${requestedSlug}'.`);
-      process.exit(1);
+      throw new Error(`project: No project found with slug '${requestedSlug}'.`);
     }
     projectId = config.projectId;
   } else {
     const linked = readProjectConfig(root);
     if (!linked) {
-      log.error('No linked project. Run `void project link` first.');
-      process.exit(1);
+      throw new Error('No linked project. Run `void project link` first.');
     }
     projectId = linked.projectId;
     client = new PlatformClient(token, { root });
@@ -45,7 +42,6 @@ export async function runPurgeCacheCommand(root: string, projectSlug?: string): 
     printSuccess(`Purged ${formatCount(result.purged, 'cached page')}.`);
   } catch (err) {
     s.stop('Cache purge failed.');
-    log.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    throw err;
   }
 }

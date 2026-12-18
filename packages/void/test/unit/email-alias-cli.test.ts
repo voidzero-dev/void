@@ -71,12 +71,10 @@ type LogSpy = ReturnType<typeof vi.spyOn>;
 
 let successSpy: LogSpy;
 let infoSpy: LogSpy;
-let errorSpy: LogSpy;
 
 beforeEach(() => {
   successSpy = vi.spyOn(output, 'printSuccess').mockImplementation(() => {});
   infoSpy = vi.spyOn(log, 'info').mockImplementation(() => {});
-  errorSpy = vi.spyOn(log, 'error').mockImplementation(() => {});
   vi.mocked(note).mockClear();
   vi.mocked(confirm).mockReset();
 });
@@ -230,18 +228,13 @@ describe('void email alias <name>', () => {
     );
   });
 
-  it('exits 1 without a prompt or a request when not interactive and --yes is missing', async () => {
+  it('fails without a prompt or a request when not interactive and --yes is missing', async () => {
     const api = client();
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-      throw new Error('process.exit');
-    });
 
     await expect(
       emailAlias(api, 'prj_1', 'short', { yes: false, isInteractive: false }),
-    ).rejects.toThrow('process.exit');
+    ).rejects.toThrow('email: the alias is permanent. Pass --yes to set it without a prompt.');
 
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(printed(errorSpy)).toContain('Pass --yes');
     expect(confirm).not.toHaveBeenCalled();
     expect(api.setEmailAlias).not.toHaveBeenCalled();
   });

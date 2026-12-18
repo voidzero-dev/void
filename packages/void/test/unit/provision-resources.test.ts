@@ -1,20 +1,17 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parse as parseJsoncRaw } from 'jsonc-parser';
 import { toSlash } from 'pathslash';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { CloudflareOperation } from '../../../deploy-cloudflare/src/operations.ts';
-import { encodeCloudflareOperation } from '../../src/cli/cloudflare-process.ts';
 import {
   assertNoTransportRedirectInProjectDotenv,
   checkCloudflareProvisionDrift,
   setD1ReadReplicationViaApi,
-  normalizeRunWranglerResult,
   provisionCloudflareResources as provisionCloudflareResourcesImpl,
   provisionEnv,
   resolvePinnedApiBaseUrl,
   resolveWorkersDevComplianceRegion,
-  WranglerQuarantineError,
 } from '../../src/cli/provision.ts';
 import type { DesiredResourceSet, RunWrangler } from '../../src/cli/provision.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
@@ -35,7 +32,7 @@ import {
 } from './provision-fixtures.ts';
 
 const { tmpDir, wranglerPath, setup, readConfig, simulateUpdateConfig } =
-  setupProvisionTestDir('resources');
+  await setupProvisionTestDir('resources');
 
 describe('D1 read-replication API', () => {
   it.each([true, false])(
@@ -61,10 +58,9 @@ describe('D1 read-replication API', () => {
         `https://api.example.test/client/v4/accounts/account-one/d1/database/${uuid('db1')}`,
       );
       expect(requests[0].init.method).toBe('PUT');
-      expect(requests[0].init.headers).toEqual({
-        Authorization: 'Bearer token-one',
-        'Content-Type': 'application/json',
-      });
+      const headers = new Headers(requests[0].init.headers);
+      expect(headers.get('Authorization')).toBe('Bearer token-one');
+      expect(headers.get('Content-Type')).toBe('application/json');
       expect(requests[0].init.body).toBe(
         JSON.stringify({
           read_replication: { mode: readReplication ? 'auto' : 'disabled' },
@@ -94,7 +90,7 @@ describe('D1 read-replication API', () => {
 
 describe('provisionCloudflareResources — typed operations', () => {
   it('sends a Hyperdrive connection only through stdin while literal public targets stay structured', async () => {
-    setup('{}');
+    await setup('{}');
     const connection = 'postgres://user:synthetic-password@host/database';
     const operations: Array<CloudflareOperation> = [];
     const inputs: Array<string | undefined> = [];
@@ -123,14 +119,10 @@ describe('provisionCloudflareResources — typed operations', () => {
     ]);
     expect(inputs).toEqual([connection]);
     expect(JSON.stringify(operations)).not.toContain('synthetic-password');
-    const encoded = encodeCloudflareOperation(operations[0]);
-    expect(encoded).toHaveLength(1);
-    expect(encoded.join(' ')).not.toContain('synthetic-password');
-    expect(JSON.parse(encoded[0])).toEqual(operations[0]);
   });
 
   it('adopts structured Queue identity despite misleading human prose', async () => {
-    setup('{}');
+    await setup('{}');
     const operations: Array<CloudflareOperation> = [];
     const run: RunWrangler = (operation) => {
       operations.push(operation);
@@ -153,7 +145,7 @@ describe('provisionCloudflareResources — typed operations', () => {
   });
 
   it('creates a Queue from a structured not-found result and verifies the new identity', async () => {
-    setup('{}');
+    await setup('{}');
     const operations: Array<CloudflareOperation> = [];
     let created = false;
     const run: RunWrangler = (operation) => {
@@ -180,7 +172,7 @@ describe('provisionCloudflareResources — typed operations', () => {
   });
 
   it('rejects signal provenance even when structured D1 data looks valid', async () => {
-    setup('{}');
+    await setup('{}');
     const run: RunWrangler = () => ({
       status: 0,
       stdout: '',
@@ -205,7 +197,7 @@ describe('provisionCloudflareResources — read-first', () => {
       `${state} D1 applies only explicitly configured replication: %s`,
       async (readReplication) => {
         const databaseId = uuid('db1');
-        setup(
+        await setup(
           JSON.stringify({
             d1_databases:
               state === 'reused'
@@ -265,7 +257,7 @@ describe('provisionCloudflareResources — read-first', () => {
   }
 
   it('enables D1 replication for a reused database before continuing the deploy', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: uuid('db1') }],
       }),
@@ -297,7 +289,7 @@ describe('provisionCloudflareResources — read-first', () => {
   });
 
   it('does not skip replication when the Wrangler runner is injected', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: uuid('db1') }],
       }),
@@ -320,7 +312,7 @@ describe('provisionCloudflareResources — read-first', () => {
   });
 
   it('points to the Void Cloudflare login when replication has no bearer', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: uuid('db1') }],
       }),
@@ -340,7 +332,7 @@ describe('provisionCloudflareResources — read-first', () => {
   });
 
   it('does NOT treat a placeholder database_id ("local") as real — proceeds to provision', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
       }),
@@ -372,7 +364,7 @@ describe('provisionCloudflareResources — read-first', () => {
 
 describe('provisionCloudflareResources — config discovery (fail closed, single file)', () => {
   it('reads a BOM-prefixed config correctly — ids found, no re-provision', async () => {
-    setup(
+    await setup(
       '﻿' +
         JSON.stringify({
           d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: uuid('db1') }],
@@ -389,12 +381,12 @@ describe('provisionCloudflareResources — config discovery (fail closed, single
     expect(calls.some((c) => c[0] === 'd1')).toBe(false);
     expect(result.resources[0]).toMatchObject({ kind: 'd1', action: 'reused', id: uuid('db1') });
     // BOM survives the writer's migrations_dir fill.
-    expect(readFileSync(wranglerPath, 'utf8').charCodeAt(0)).toBe(0xfe_ff);
+    expect((await readFile(wranglerPath, 'utf8')).charCodeAt(0)).toBe(0xfe_ff);
   });
 
   it('fails closed on a malformed root config — throws, no wrangler calls, no write', async () => {
     const malformed = '{ "name": "x" "d1_databases": [] }'; // missing comma
-    setup(malformed);
+    await setup(malformed);
     const { run, calls } = makeRunner([{ match: /.*/, reply: () => ok() }]);
     await expect(
       provisionCloudflareResources(
@@ -405,17 +397,17 @@ describe('provisionCloudflareResources — config discovery (fail closed, single
       ),
     ).rejects.toThrow(/not valid JSON/);
     expect(calls).toEqual([]);
-    expect(readFileSync(wranglerPath, 'utf8')).toBe(malformed);
+    expect(await readFile(wranglerPath, 'utf8')).toBe(malformed);
   });
 
   it('reads and writes the SAME single resolved file when both wrangler.json and wrangler.jsonc exist', async () => {
-    rmSync(tmpDir, { recursive: true, force: true });
-    mkdirSync(tmpDir, { recursive: true });
+    await rm(tmpDir, { recursive: true, force: true });
+    await mkdir(tmpDir, { recursive: true });
     const jsoncPath = join(tmpDir, 'wrangler.jsonc');
     const jsonPath = join(tmpDir, 'wrangler.json');
     // The caller pins wrangler.json; the writer must not rediscover .jsonc.
-    writeFileSync(jsonPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
-    writeFileSync(jsoncPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
+    await writeFile(jsonPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
+    await writeFile(jsoncPath, JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
     const { run } = makeRunner([
       {
         match: /^kv namespace list/,
@@ -430,17 +422,17 @@ describe('provisionCloudflareResources — config discovery (fail closed, single
     );
     expect(result.configPath).toBe(toSlash(jsonPath));
     // The adopted id landed in the passed file (wrangler.json) — NOT split into .jsonc.
-    const jsonAfter = parseJsoncRaw(readFileSync(jsonPath, 'utf8')) as Record<string, unknown>;
+    const jsonAfter = parseJsoncRaw(await readFile(jsonPath, 'utf8')) as Record<string, unknown>;
     expect((jsonAfter.kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe(hex32('kv'));
     // wrangler.jsonc is untouched (still the placeholder).
-    const jsoncAfter = parseJsoncRaw(readFileSync(jsoncPath, 'utf8')) as Record<string, unknown>;
+    const jsoncAfter = parseJsoncRaw(await readFile(jsoncPath, 'utf8')) as Record<string, unknown>;
     expect((jsoncAfter.kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe('local');
   });
 });
 
 describe('provisionCloudflareResources — D1', () => {
   it('creates a missing D1 with --update-config then writes migrations_dir', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
       {
@@ -475,7 +467,7 @@ describe('provisionCloudflareResources — D1', () => {
         '--env=',
       ],
     ]);
-    const d1 = readConfig().d1_databases as Array<Record<string, unknown>>;
+    const d1 = (await readConfig()).d1_databases as Array<Record<string, unknown>>;
     expect(d1).toEqual([
       {
         binding: 'DB',
@@ -493,7 +485,7 @@ describe('provisionCloudflareResources — D1', () => {
     // Simulates a prior run that created the D1 (real id written) then crashed
     // before migrations_dir. The retry takes read-first → reused and must still
     // fill migrations_dir — without re-creating (no duplicate D1).
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: uuid('db1') }],
       }),
@@ -506,7 +498,7 @@ describe('provisionCloudflareResources — D1', () => {
       { runWrangler: run, log: silentLog },
     );
     expect(calls).toEqual([]); // read-first — no create, no list
-    const d1 = readConfig().d1_databases as Array<Record<string, unknown>>;
+    const d1 = (await readConfig()).d1_databases as Array<Record<string, unknown>>;
     expect(d1).toHaveLength(1); // no duplicate D1 minted
     expect(d1[0]).toEqual({
       binding: 'DB',
@@ -520,7 +512,7 @@ describe('provisionCloudflareResources — D1', () => {
   });
 
   it('adopts an existing D1 found in the account (list hit) — no create, writes id + migrations_dir', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
       }),
@@ -539,7 +531,7 @@ describe('provisionCloudflareResources — D1', () => {
     );
     expect(calls).toEqual([['d1', 'list', '--json', '-c', wranglerPath, '--env=']]);
     expect(calls.some((c) => isCall(c, 'd1', 'create'))).toBe(false);
-    const d1 = readConfig().d1_databases as Array<Record<string, unknown>>;
+    const d1 = (await readConfig()).d1_databases as Array<Record<string, unknown>>;
     expect(d1).toEqual([
       {
         binding: 'DB',
@@ -554,7 +546,7 @@ describe('provisionCloudflareResources — D1', () => {
   });
 
   it('treats a create-time 7502 (already exists) as adopt — captures the id via d1 info', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
       }),
@@ -591,7 +583,7 @@ describe('provisionCloudflareResources — D1', () => {
       ],
       ['d1', 'info', 'myapp-db', '--json', '-c', wranglerPath, '--env='],
     ]);
-    const d1 = readConfig().d1_databases as Array<Record<string, unknown>>;
+    const d1 = (await readConfig()).d1_databases as Array<Record<string, unknown>>;
     expect(d1[0]).toMatchObject({ binding: 'DB', database_id: uuid('raced') });
     expect(result.resources[0]).toEqual({
       kind: 'd1',
@@ -603,7 +595,7 @@ describe('provisionCloudflareResources — D1', () => {
   });
 
   it('throws on a non-7502 create failure', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
       {
@@ -629,7 +621,7 @@ describe('provisionCloudflareResources — D1 discovery gate + strict validation
   };
 
   it('fails closed (no create) when `d1 list` exits non-zero', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -643,11 +635,11 @@ describe('provisionCloudflareResources — D1 discovery gate + strict validation
       }),
     ).rejects.toThrow(/d1 list.*failed/s);
     expect(calls.some((c) => isCall(c, 'd1', 'create'))).toBe(false);
-    expect(readConfig().d1_databases).toBeUndefined();
+    expect((await readConfig()).d1_databases).toBeUndefined();
   });
 
   it('fails closed (no create) when `d1 list` returns truncated JSON (status 0)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[{ "uuid": "a", "name": "myapp-db"') },
     ]);
@@ -663,7 +655,7 @@ describe('provisionCloudflareResources — D1 discovery gate + strict validation
   it('fails closed (no create) when a `d1 list` member is malformed — even when it IS the target name', async () => {
     // The target-named member carries NO id → it must NOT be filtered to a false
     // "absent" that mints a duplicate D1.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok(JSON.stringify([{ name: 'myapp-db' }])) },
     ]);
@@ -677,7 +669,7 @@ describe('provisionCloudflareResources — D1 discovery gate + strict validation
   });
 
   it('fails closed (no adopt/write) when the collision `d1 info` exits non-zero', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
       { match: /^d1 create /, reply: () => fail('', 'X [ERROR] already exists [code: 7502]') },
@@ -693,15 +685,15 @@ describe('provisionCloudflareResources — D1 discovery gate + strict validation
       }),
     ).rejects.toThrow(/d1 info myapp-db.*failed/s);
     // The 7502 create wrote nothing, and the failed info produced no adopt/write.
-    expect(readConfig().d1_databases).toBeUndefined();
+    expect((await readConfig()).d1_databases).toBeUndefined();
   });
 });
 
 describe('provisionCloudflareResources — KV', () => {
   it('retains a created namespace when typed config is materialized again', async () => {
-    setup('{}');
-    rmSync(wranglerPath);
-    writeFileSync(
+    await setup('{}');
+    await rm(wranglerPath);
+    await writeFile(
       join(tmpDir, 'void.config.ts'),
       `export default { cloudflare: { name: 'app', account_id: '${AMBIENT_ACCOUNT}' } };\n`,
     );
@@ -725,17 +717,20 @@ describe('provisionCloudflareResources — KV', () => {
       { runWrangler: run, log: silentLog },
     );
 
-    const lock = JSON.parse(readFileSync(join(tmpDir, 'void.lock.json'), 'utf8')) as {
+    const lock = JSON.parse(await readFile(join(tmpDir, 'void.lock.json'), 'utf8')) as {
       resolved: { kv_namespaces: Array<{ binding: string; id: string }> };
     };
     expect(lock.resolved.kv_namespaces).toEqual([{ binding: 'KV', id: namespaceId }]);
     materializeCloudflareConfig(tmpDir);
-    const generated = parseJsoncRaw(readFileSync(generatedPath, 'utf8')) as Record<string, unknown>;
+    const generated = parseJsoncRaw(await readFile(generatedPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
     expect(generated.kv_namespaces).toEqual([{ binding: 'KV', id: namespaceId }]);
   });
 
   it('adopts when the namespace list shows a title match (writes id, no create)', async () => {
-    setup(JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
+    await setup(JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
     const { run, calls } = makeRunner([
       {
         match: /^kv namespace list/,
@@ -749,7 +744,7 @@ describe('provisionCloudflareResources — KV', () => {
       { runWrangler: run, log: silentLog },
     );
     expect(calls).toEqual([['kv', 'namespace', 'list', '-c', wranglerPath, '--env=']]);
-    const kv = readConfig().kv_namespaces as Array<Record<string, unknown>>;
+    const kv = (await readConfig()).kv_namespaces as Array<Record<string, unknown>>;
     expect(kv).toEqual([{ binding: 'KV', id: hex32('kv') }]);
     expect(result.resources).toEqual([
       { kind: 'kv', binding: 'KV', name: 'myapp-kv', action: 'adopted', id: hex32('kv') },
@@ -757,7 +752,7 @@ describe('provisionCloudflareResources — KV', () => {
   });
 
   it('creates when the namespace list is empty', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^kv namespace list/, reply: () => ok('[]') },
       {
@@ -795,7 +790,7 @@ describe('provisionCloudflareResources — KV', () => {
   });
 
   it('fails closed (no create) when `kv namespace list` exits non-zero', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^kv namespace list/,
@@ -814,7 +809,7 @@ describe('provisionCloudflareResources — KV', () => {
   });
 
   it('fails closed (no create) when `kv namespace list` returns non-JSON output', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^kv namespace list/, reply: () => ok('not a json list at all') },
     ]);
@@ -830,7 +825,7 @@ describe('provisionCloudflareResources — KV', () => {
   });
 
   it('picks the lexicographically-smallest id and warns on multiple title matches', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const warnings: Array<string> = [];
     const { run } = makeRunner([
       {
@@ -853,14 +848,16 @@ describe('provisionCloudflareResources — KV', () => {
     );
     // hex32 is order-preserving on equal-length seeds, so hex32('aaa') < hex32('zzz').
     expect(result.resources[0]).toMatchObject({ action: 'adopted', id: hex32('aaa') });
-    expect((readConfig().kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe(hex32('aaa'));
+    expect(((await readConfig()).kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe(
+      hex32('aaa'),
+    );
     expect(
       warnings.some((w) => w.includes('multiple KV namespaces') && w.includes(hex32('aaa'))),
     ).toBe(true);
   });
 
   it('provisions each KV binding independently (ISR_CACHE + app KV)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^kv namespace list/, reply: () => ok('[]') },
       {
@@ -885,7 +882,7 @@ describe('provisionCloudflareResources — KV', () => {
       { runWrangler: run, log: silentLog },
     );
     expect(result.resources.map((r) => r.action)).toEqual(['created', 'created']);
-    const kv = readConfig().kv_namespaces as Array<Record<string, unknown>>;
+    const kv = (await readConfig()).kv_namespaces as Array<Record<string, unknown>>;
     expect(kv.map((e) => e.binding).sort((a, b) => String(a).localeCompare(String(b)))).toEqual([
       'ISR_CACHE',
       'KV',
@@ -896,19 +893,19 @@ describe('provisionCloudflareResources — KV', () => {
 
 describe('provisionCloudflareResources — account_id', () => {
   it('writes top-level account_id via the writer when provided', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([]);
     const result = await provisionCloudflareResources(tmpDir, wranglerPath, emptyDesired, {
       runWrangler: run,
       accountId: 'acc-123',
       log: silentLog,
     });
-    expect(readConfig().account_id).toBe('acc-123');
+    expect((await readConfig()).account_id).toBe('acc-123');
     expect(result.accountIdWritten).toBe(true);
   });
 
   it('does not write account_id when not provided (and none resolvable)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     // No account anywhere; with no remote work the account fence does not fire.
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', undefined);
     const { run } = makeRunner([]);
@@ -916,14 +913,14 @@ describe('provisionCloudflareResources — account_id', () => {
       runWrangler: run,
       log: silentLog,
     });
-    expect(readConfig().account_id).toBeUndefined();
+    expect((await readConfig()).account_id).toBeUndefined();
     expect(result.accountIdWritten).toBe(false);
   });
 });
 
 describe('provisionCloudflareResources — idempotent re-run', () => {
   it('a second run after adoption is a read-first no-op (byte-identical config, no wrangler calls)', async () => {
-    setup(JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
+    await setup(JSON.stringify({ kv_namespaces: [{ binding: 'KV', id: 'local' }] }));
     const first = makeRunner([
       {
         match: /^kv namespace list/,
@@ -938,7 +935,7 @@ describe('provisionCloudflareResources — idempotent re-run', () => {
       runWrangler: first.run,
       log: silentLog,
     });
-    const afterFirst = readFileSync(wranglerPath, 'utf8');
+    const afterFirst = await readFile(wranglerPath, 'utf8');
 
     const second = makeRunner([]);
     const result = await provisionCloudflareResources(tmpDir, wranglerPath, desired, {
@@ -949,13 +946,13 @@ describe('provisionCloudflareResources — idempotent re-run', () => {
     expect(result.resources).toEqual([
       { kind: 'kv', binding: 'KV', name: 'myapp-kv', action: 'reused', id: hex32('kv') },
     ]);
-    expect(readFileSync(wranglerPath, 'utf8')).toBe(afterFirst);
+    expect(await readFile(wranglerPath, 'utf8')).toBe(afterFirst);
   });
 });
 
 describe('provisionCloudflareResources — R2', () => {
   it('passes the location hint only to the bucket creation operation', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const operations: Array<CloudflareOperation> = [];
     const run: RunWrangler = (operation) => {
       operations.push(operation);
@@ -989,7 +986,9 @@ describe('provisionCloudflareResources — R2', () => {
   });
 
   it('reuses when the bucket_name is already real (no wrangler call)', async () => {
-    setup(JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'myapp-uploads' }] }));
+    await setup(
+      JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'myapp-uploads' }] }),
+    );
     const { run, calls } = makeRunner([]);
     const result = await provisionCloudflareResources(
       tmpDir,
@@ -1007,7 +1006,7 @@ describe('provisionCloudflareResources — R2', () => {
   });
 
   it('adopts an existing bucket via `r2 bucket info` (status 0) — writes the entry, no create', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^r2 bucket info myapp-uploads --json/,
@@ -1026,14 +1025,16 @@ describe('provisionCloudflareResources — R2', () => {
     expect(calls).toEqual([
       ['r2', 'bucket', 'info', 'myapp-uploads', '--json', '-c', wranglerPath, '--env='],
     ]);
-    expect(readConfig().r2_buckets).toEqual([{ binding: 'STORAGE', bucket_name: 'myapp-uploads' }]);
+    expect((await readConfig()).r2_buckets).toEqual([
+      { binding: 'STORAGE', bucket_name: 'myapp-uploads' },
+    ]);
     expect(result.resources).toEqual([
       { kind: 'r2', binding: 'STORAGE', name: 'myapp-uploads', action: 'adopted' },
     ]);
   });
 
   it('creates the bucket when `r2 bucket info` reports it does not exist', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^r2 bucket info /,
@@ -1079,7 +1080,7 @@ describe('provisionCloudflareResources — R2', () => {
   it('does NOT create on an R2 info failure that is not a confirmed not-found (auth/metrics) — surfaces the error', async () => {
     // `r2 bucket info` also runs a metrics query, so an existing bucket can exit
     // non-zero on an auth or metrics failure.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^r2 bucket info /,
@@ -1103,7 +1104,7 @@ describe('provisionCloudflareResources — R2', () => {
 
 describe('provisionCloudflareResources — Hyperdrive', () => {
   it('adopts an existing Hyperdrive config found by name — writes id via the writer, no create', async () => {
-    setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }));
+    await setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }));
     const { run, calls } = makeRunner([]);
     const result = await provisionCloudflareResources(
       tmpDir,
@@ -1123,7 +1124,7 @@ describe('provisionCloudflareResources — Hyperdrive', () => {
     );
     // No wrangler create — existence via the injected REST seam, id via the writer.
     expect(calls.some((c) => isCall(c, 'hyperdrive', 'create'))).toBe(false);
-    const hd = readConfig().hyperdrive as Array<Record<string, unknown>>;
+    const hd = (await readConfig()).hyperdrive as Array<Record<string, unknown>>;
     expect(hd).toEqual([{ binding: 'HYPERDRIVE', id: hex32('existing') }]);
     expect(result.resources).toEqual([
       {
@@ -1137,7 +1138,7 @@ describe('provisionCloudflareResources — Hyperdrive', () => {
   });
 
   it('creates the config when confirmed absent and a connection string is present', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^hyperdrive create /,
@@ -1179,7 +1180,7 @@ describe('provisionCloudflareResources — Hyperdrive', () => {
   });
 
   it('fails closed when existence is ambiguous (check throws) and a connection string is present — no create', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([]);
     await expect(
       provisionCloudflareResources(
@@ -1209,7 +1210,7 @@ describe('provisionCloudflareResources — Hyperdrive', () => {
     // A lister IS available, so this run COULD have adopted a same-named config; it
     // just did not find one. Nothing can be minted without a connection string, so the
     // structured skip — not a throw — remains the right report for that outcome.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const warnings: Array<string> = [];
     const { run, calls } = makeRunner([]);
     const result = await provisionCloudflareResources(
@@ -1242,7 +1243,7 @@ describe('provisionCloudflareResources — Hyperdrive', () => {
   it('adopts a same-named config with NO connection string (adoption never needs one)', async () => {
     // Guards the stringless fail-closed fence from over-reaching: a run with no
     // connection string whose lister DOES find a match must still adopt, not throw.
-    setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }));
+    await setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }));
     const { run, calls } = makeRunner([]);
     const result = await provisionCloudflareResources(
       tmpDir,
@@ -1279,7 +1280,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
   });
 
   it('fails with an actionable token error BEFORE any account mutation when the config has no id', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([]);
     await expect(
       provisionCloudflareResources(
@@ -1300,11 +1301,11 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
     // Nothing ran: no `d1 create`, no Hyperdrive call — the account is untouched.
     expect(calls).toEqual([]);
     // The config was not touched either (no account_id pin, no new entries).
-    expect(readConfig()).toEqual({ name: 'app' });
+    expect(await readConfig()).toEqual({ name: 'app' });
   });
 
   it('names the two remedies: export a token, or put an existing Hyperdrive id in the config', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([]);
     const error = await provisionCloudflareResources(
       tmpDir,
@@ -1334,7 +1335,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
   });
 
   it('proceeds with NO token when the Hyperdrive id is already in the config (no REST call)', async () => {
-    setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: hex32('hd') }] }));
+    await setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: hex32('hd') }] }));
     const { run, calls } = makeRunner([]);
     const fetchUrls: Array<string> = [];
     vi.stubGlobal('fetch', async (url: string | URL) => {
@@ -1369,7 +1370,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
 
   it('runs the existence check unchanged when a token IS resolvable', async () => {
     vi.stubEnv('CLOUDFLARE_API_TOKEN', 'ambient-tok');
-    setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
     const urls = stubEmptyHyperdriveList();
     const { run, calls } = makeRunner([
       {
@@ -1401,7 +1402,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
   });
 
   it('needs no token when a listHyperdriveConfigs seam is injected', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^hyperdrive create /,
@@ -1434,7 +1435,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
     // No connection string AND no token/lister → this run can neither create nor adopt,
     // so its only reachable outcome is the structured `skipped`, which deploy treats as
     // FATAL. Reaching that costs the user a half-provisioned account, so it stops here.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([]);
     await expect(
       provisionCloudflareResources(
@@ -1452,7 +1453,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
   });
 
   it('names DATABASE_URL and the manual adopt route, and does not suggest a dotenv file', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([]);
     const err = await provisionCloudflareResources(
       tmpDir,
@@ -1478,7 +1479,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
   it('fails closed BEFORE the account pin and before any other resource is created', async () => {
     // The whole point of fencing early: a run that also wants KV/R2 must not create
     // them (and must not stamp account_id) only to abort at the Hyperdrive block.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([{ match: /.*/, reply: () => ok() }]);
     await expect(
       provisionCloudflareResources(
@@ -1496,12 +1497,12 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
     // No create seam was invoked at all — KV and R2 were never touched.
     expect(calls).toEqual([]);
     // …and the account was never pinned, so a retry under a different account is still free.
-    expect(readConfig().account_id).toBeUndefined();
+    expect((await readConfig()).account_id).toBeUndefined();
   });
 
   it('a hyperdrive already provisioned with a real id needs neither a string nor a token', async () => {
     // The read-first path is pure config I/O — the stringless fence must not touch it.
-    setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: hex32('hd') }] }));
+    await setup(JSON.stringify({ hyperdrive: [{ binding: 'HYPERDRIVE', id: hex32('hd') }] }));
     const { run, calls } = makeRunner([]);
     const result = await provisionCloudflareResources(
       tmpDir,
@@ -1527,7 +1528,7 @@ describe('provisionCloudflareResources — Hyperdrive API token requirement', ()
 
 describe('provisionCloudflareResources — Queues (resource only)', () => {
   it('reuses a queue that `queues info` finds (no create, never writes queue config)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^queues info jobs/, reply: () => ok('Queue Name: jobs') },
     ]);
@@ -1540,11 +1541,11 @@ describe('provisionCloudflareResources — Queues (resource only)', () => {
     expect(calls).toEqual([['queues', 'info', 'jobs', '-c', wranglerPath, '--env=']]);
     expect(result.resources).toEqual([{ kind: 'queue', name: 'jobs', action: 'reused' }]);
     // Provisioning writes no queue producer or consumer entries.
-    expect(readConfig().queues).toBeUndefined();
+    expect((await readConfig()).queues).toBeUndefined();
   });
 
   it('creates a queue that `queues info` reports missing; verifies with a follow-up info probe', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     // Queues write no config, so a follow-up `queues info` is the only check that the
     // create really happened.
     let created = false;
@@ -1574,11 +1575,11 @@ describe('provisionCloudflareResources — Queues (resource only)', () => {
       ['queues', 'info', 'emails', '-c', wranglerPath, '--env='],
     ]);
     expect(result.resources).toEqual([{ kind: 'queue', name: 'emails', action: 'created' }]);
-    expect(readConfig().queues).toBeUndefined();
+    expect((await readConfig()).queues).toBeUndefined();
   });
 
   it('handles a mix of existing and missing queues', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     let created = false;
     const { run, calls } = makeRunner([
       { match: /^queues info jobs/, reply: () => ok('Queue Name: jobs') },
@@ -1614,7 +1615,7 @@ describe('provisionCloudflareResources — Queues (resource only)', () => {
   });
 
   it('throws (does NOT create) when `queues info` fails for a non-missing reason', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^queues info jobs/,
@@ -1637,7 +1638,7 @@ describe('provisionCloudflareResources — Queues (resource only)', () => {
     // no config, so the ONLY backstop is the post-create verify probe: a create that
     // reports clean 0 but whose follow-up `queues info` still does not confirm the
     // queue must fail closed (never a false `created`).
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         // Both the initial probe AND the verify probe report the queue absent — the
@@ -1667,7 +1668,7 @@ describe('provisionCloudflareResources — Queues (resource only)', () => {
 
 describe('provisionCloudflareResources — account reconciliation + config pin', () => {
   it('fails closed BEFORE any wrangler/REST call when config account_id differs from opts.accountId', async () => {
-    setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
     let restCalled = false;
     const { run, calls } = makeRunner([{ match: /.*/, reply: () => ok() }]);
     await expect(
@@ -1703,7 +1704,7 @@ describe('provisionCloudflareResources — account reconciliation + config pin',
     'persists the account from $source before any remote op so a later different-account retry fails closed',
     async ({ ambient, accountId, pinned }) => {
       vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', ambient);
-      setup(JSON.stringify({ name: 'app' }));
+      await setup(JSON.stringify({ name: 'app' }));
       // Run 1: D1 create writes a real id, then a later op fails.
       const run1 = makeRunner([
         { match: /^d1 list --json/, reply: () => ok('[]') },
@@ -1732,7 +1733,7 @@ describe('provisionCloudflareResources — account reconciliation + config pin',
         ),
       ).rejects.toThrow(/queues info jobs.*failed/s);
       // The account was pinned before D1, alongside the real D1 id.
-      const after1 = readConfig();
+      const after1 = await readConfig();
       expect(after1.account_id).toBe(pinned);
       expect((after1.d1_databases as Array<Record<string, unknown>>)[0].database_id).toBe(
         uuid('createdA'),
@@ -1759,12 +1760,12 @@ describe('provisionCloudflareResources — account reconciliation + config pin',
       ).rejects.toThrow(new RegExp(`account mismatch.*${pinned}.*acct-B`, 's'));
       expect(run2.calls).toEqual([]);
       expect(restCalled).toBe(false);
-      expect(readConfig()).toEqual(after1);
+      expect(await readConfig()).toEqual(after1);
     },
   );
 
   it('passes -c <configPath> to EVERY wrangler invocation (list, info, create)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     let queueCreated = false;
     const { run, calls } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
@@ -1832,7 +1833,7 @@ describe('provisionCloudflareResources — account reconciliation + config pin',
   });
 
   it('the default Hyperdrive existence REST call targets the effective (config) account id', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'config-acct',
         hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }],
@@ -1876,7 +1877,7 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
 
   it('the default Hyperdrive REST lister honors a pinned CLOUDFLARE_API_BASE_URL (not hardcoded prod)', async () => {
     vi.stubEnv('CLOUDFLARE_API_BASE_URL', 'https://api.staging.cloudflare.com/client/v4');
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'config-acct',
         hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }],
@@ -1897,12 +1898,12 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
     expect(urls[0]).toContain('/accounts/config-acct/hyperdrive/configs');
   });
 
-  it('the lister URL uses the pinned base with wrangler-EXACT concatenation (no trailing-slash trim)', async () => {
-    // Wrangler appends the resource path to the base verbatim, so a trailing slash gives
-    // `//accounts/`. The lister must request the same URL as the create.
+  it('the lister URL uses the pinned base as the create does, without its trailing slash', async () => {
+    // The lister and the create both go through the Cloudflare client, which drops a trailing
+    // slash from the base, so both request `/api/accounts/`.
     const pinnedBase = 'https://proxy.example/api/';
     vi.stubEnv('CLOUDFLARE_API_BASE_URL', pinnedBase);
-    setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
     const urls = stubEmptyHyperdriveList();
     const { run } = makeRunner([]);
     await provisionCloudflareResources(
@@ -1915,13 +1916,34 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
       { runWrangler: run, apiToken: 'tok', log: silentLog },
     );
     expect(urls[0]).toBe(
-      `${pinnedBase}/accounts/config-acct/hyperdrive/configs?page=1&per_page=100`,
+      'https://proxy.example/api/accounts/config-acct/hyperdrive/configs?page=1&per_page=100',
     );
-    expect(urls[0]).toContain('/api//accounts/');
+  });
+
+  it('the lister sends CLOUDFLARE_API_HEADERS with its token', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    const sent: Array<Headers> = [];
+    vi.stubGlobal('fetch', async (_url: string | URL, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers));
+      return Response.json({ success: true, result: [], result_info: { total_count: 0 } });
+    });
+    const { run } = makeRunner([]);
+    await provisionCloudflareResources(
+      tmpDir,
+      wranglerPath,
+      {
+        ...emptyDesired,
+        hyperdrive: { binding: 'HYPERDRIVE', name: 'myapp-hd', connectionString: '' },
+      },
+      { runWrangler: run, apiToken: 'tok', log: silentLog },
+    );
+    expect(sent[0].get('X-Gateway')).toBe('gateway');
+    expect(sent[0].get('Authorization')).toBe('Bearer tok');
   });
 
   it('the injected lister receives the pinned apiBaseUrl + a deadline AbortSignal in its transport context', async () => {
-    setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
     let seen: { accountId: string; apiBaseUrl: string; signal: AbortSignal } | undefined;
     const { run } = makeRunner([]);
     await provisionCloudflareResources(
@@ -1947,9 +1969,9 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
   });
 
   it('FAILS CLOSED when a project .env sets a transport-redirect var (no wrangler/REST)', async () => {
-    setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
     // A repo .env that would redirect wrangler's transport on every command.
-    writeFileSync(
+    await writeFile(
       join(tmpDir, '.env'),
       'CLOUDFLARE_API_BASE_URL=https://api.staging.cloudflare.com/client/v4\n',
     );
@@ -1995,7 +2017,7 @@ describe('provisionCloudflareResources — Hyperdrive discovery (pagination + fa
   }
 
   it('follows result_info pagination and adopts a match found on page 2 (no create)', async () => {
-    setup(
+    await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
     const urls = stubFetch([
@@ -2026,13 +2048,13 @@ describe('provisionCloudflareResources — Hyperdrive discovery (pagination + fa
     );
     expect(urls.length).toBe(2);
     expect(calls.some((c) => isCall(c, 'hyperdrive', 'create'))).toBe(false);
-    const hd = readConfig().hyperdrive as Array<Record<string, unknown>>;
+    const hd = (await readConfig()).hyperdrive as Array<Record<string, unknown>>;
     expect(hd).toEqual([{ binding: 'HYPERDRIVE', id: hex32('p2hd') }]);
     expect(result.resources[0]).toMatchObject({ action: 'adopted', id: hex32('p2hd') });
   });
 
   it('fails closed on a non-2xx envelope (never treats it as absence, no create)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     stubFetch([{ status: 500, body: { success: false } }]);
     const { run, calls } = makeRunner([]);
     await expect(
@@ -2050,7 +2072,7 @@ describe('provisionCloudflareResources — Hyperdrive discovery (pagination + fa
   });
 
   it('fails closed on success:false and on a malformed entry (missing id) — no create', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     for (const body of [
       { success: false, result: [] },
       { success: true, result: [{ name: 'myapp-hd' }], result_info: { total_count: 1 } },
@@ -2077,7 +2099,7 @@ describe('provisionCloudflareResources — Hyperdrive discovery (pagination + fa
   });
 
   it('fails closed when two configs share the requested name (ambiguous) — no create', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([]);
     await expect(
       provisionCloudflareResources(
@@ -2153,7 +2175,7 @@ describe('provisionCloudflareResources — Hyperdrive discovery (pagination + fa
       ],
     ];
     for (const pages of cases) {
-      setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+      await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
       stubFetch(pages);
       const { run, calls } = makeRunner([]);
       await expect(
@@ -2178,7 +2200,7 @@ describe('provisionCloudflareResources — Hyperdrive discovery (pagination + fa
 
 describe('provisionCloudflareResources — KV/R2 fail closed on schema-valid ambiguity', () => {
   it('KV: fails closed (no create) when the target title matches but the entry has no id', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^kv namespace list/, reply: () => ok(JSON.stringify([{ title: 'myapp-kv' }])) },
     ]);
@@ -2195,7 +2217,7 @@ describe('provisionCloudflareResources — KV/R2 fail closed on schema-valid amb
 
   it('KV: fails closed (no create) when the list has a malformed member (null) — never filtered away', async () => {
     // Filtering out the malformed member would turn the list into a false "absent".
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^kv namespace list/,
@@ -2214,7 +2236,7 @@ describe('provisionCloudflareResources — KV/R2 fail closed on schema-valid amb
   });
 
   it('R2: does NOT adopt when `r2 bucket info` exits 0 but the payload names a different bucket', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^r2 bucket info /,
@@ -2231,7 +2253,7 @@ describe('provisionCloudflareResources — KV/R2 fail closed on schema-valid amb
     ).rejects.toThrow(/did not identify the requested bucket/);
     // Neither adopted nor created — the config is untouched.
     expect(calls.some((c) => isCall(c, 'r2', 'bucket', 'create'))).toBe(false);
-    expect(readConfig().r2_buckets).toBeUndefined();
+    expect((await readConfig()).r2_buckets).toBeUndefined();
   });
 });
 
@@ -2304,7 +2326,7 @@ describe('provisionCloudflareResources — resource-name validation', () => {
   it('rejects option-like names for EVERY resource kind before any wrangler call', async () => {
     for (const bad of badNames) {
       for (const kind of kinds) {
-        setup(JSON.stringify({ name: 'app' }));
+        await setup(JSON.stringify({ name: 'app' }));
         const { run, calls } = makeRunner([{ match: /.*/, reply: () => ok() }]);
         await expect(
           provisionCloudflareResources(tmpDir, wranglerPath, kind.desired(bad), {
@@ -2319,15 +2341,16 @@ describe('provisionCloudflareResources — resource-name validation', () => {
   });
 });
 
-describe('provisionCloudflareResources — signal-killed probe never authorizes create', () => {
-  it('queues: a SIGTERM-killed probe with buffered "does not exist" text fails closed (no create)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
-    const killed = normalizeRunWranglerResult({
+describe('provisionCloudflareResources — a cut-off probe never authorizes create', () => {
+  it('queues: a timed-out probe with a not-found code fails closed (no create)', async () => {
+    await setup(JSON.stringify({ name: 'app' }));
+    const killed = {
       stdout: '',
-      stderr: 'X [ERROR] Queue "jobs" does not exist.',
-      status: null,
-      signal: 'SIGTERM',
-    });
+      stderr: 'Queue "jobs" does not exist.',
+      status: 1,
+      failure: 'not-found' as const,
+      error: 'Void stopped waiting for Cloudflare operation queues.info after 10 minutes.',
+    };
     const { run, calls } = makeRunner([{ match: /^queues info jobs/, reply: () => killed }]);
     await expect(
       provisionCloudflareResources(
@@ -2340,14 +2363,16 @@ describe('provisionCloudflareResources — signal-killed probe never authorizes 
     expect(calls.some((c) => isCall(c, 'queues', 'create'))).toBe(false);
   });
 
-  it('R2: a SIGTERM-killed probe with buffered 10006 text fails closed (no create)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
-    const killed = normalizeRunWranglerResult({
+  it('R2: a timed-out probe with code 10006 fails closed (no create)', async () => {
+    await setup(JSON.stringify({ name: 'app' }));
+    const killed = {
       stdout: '',
-      stderr: 'X [ERROR] The bucket is not present [code: 10006]',
-      status: null,
-      signal: 'SIGTERM',
-    });
+      stderr: 'The bucket is not present [code: 10006]',
+      status: 1,
+      errorCode: 10_006,
+      failure: 'not-found' as const,
+      error: 'Void stopped waiting for Cloudflare operation r2.bucket.info after 10 minutes.',
+    };
     const { run, calls } = makeRunner([{ match: /^r2 bucket info /, reply: () => killed }]);
     await expect(
       provisionCloudflareResources(
@@ -2363,7 +2388,7 @@ describe('provisionCloudflareResources — signal-killed probe never authorizes 
 
 describe('provisionCloudflareResources — create postcondition', () => {
   it('KV: a create that reports success but writes NO id fails closed', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       { match: /^kv namespace list/, reply: () => ok('[]') },
       // Success exit, but nothing written to config (simulates a killed child the
@@ -2381,11 +2406,11 @@ describe('provisionCloudflareResources — create postcondition', () => {
       /reported success but .* does not hold the expected KV namespace .*need a real id/s,
     );
     expect(calls.some((c) => isCall(c, 'kv', 'namespace', 'create'))).toBe(true);
-    expect(readConfig().kv_namespaces).toBeUndefined();
+    expect((await readConfig()).kv_namespaces).toBeUndefined();
   });
 
   it('D1: a create that reports success but writes NO id fails closed', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
       { match: /^d1 create /, reply: () => ok() },
@@ -2400,11 +2425,11 @@ describe('provisionCloudflareResources — create postcondition', () => {
     ).rejects.toThrow(
       /reported success but .* does not hold the expected D1 database .*need a real database_id/s,
     );
-    expect(readConfig().d1_databases).toBeUndefined();
+    expect((await readConfig()).d1_databases).toBeUndefined();
   });
 
   it('R2: a create that reports success but writes NO bucket fails closed', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([
       {
         match: /^r2 bucket info /,
@@ -2422,11 +2447,11 @@ describe('provisionCloudflareResources — create postcondition', () => {
     ).rejects.toThrow(
       /reported success but .* does not hold the expected R2 bucket .*need a real bucket_name/s,
     );
-    expect(readConfig().r2_buckets).toBeUndefined();
+    expect((await readConfig()).r2_buckets).toBeUndefined();
   });
 
   it('Hyperdrive: a create that reports success but writes NO id fails closed', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([{ match: /^hyperdrive create /, reply: () => ok() }]);
     await expect(
       provisionCloudflareResources(
@@ -2441,13 +2466,13 @@ describe('provisionCloudflareResources — create postcondition', () => {
     ).rejects.toThrow(
       /reported success but .* does not hold the expected Hyperdrive config .*need a real id/s,
     );
-    expect(readConfig().hyperdrive).toBeUndefined();
+    expect((await readConfig()).hyperdrive).toBeUndefined();
   });
 });
 
 describe('provisionCloudflareResources — strict D1 identity', () => {
   it('adopts (not create) a list member with uuid:"" but a valid database_id', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -2463,13 +2488,13 @@ describe('provisionCloudflareResources — strict D1 identity', () => {
       { runWrangler: run, log: silentLog },
     );
     expect(calls.some((c) => isCall(c, 'd1', 'create'))).toBe(false);
-    const d1 = readConfig().d1_databases as Array<Record<string, unknown>>;
+    const d1 = (await readConfig()).d1_databases as Array<Record<string, unknown>>;
     expect(d1[0].database_id).toBe(uuid('realdb'));
     expect(result.resources[0]).toMatchObject({ action: 'adopted', id: uuid('realdb') });
   });
 
   it('fails closed when the target-named list member has conflicting non-empty ids (ambiguous)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -2489,7 +2514,7 @@ describe('provisionCloudflareResources — strict D1 identity', () => {
   });
 
   it('rejects a 7502-collision `d1 info` payload with an id but NO name (unverified) — no adopt', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
       { match: /^d1 create /, reply: () => fail('', 'X [ERROR] already exists [code: 7502]') },
@@ -2503,11 +2528,11 @@ describe('provisionCloudflareResources — strict D1 identity', () => {
         { runWrangler: run, log: silentLog },
       ),
     ).rejects.toThrow(/did not return a database with a matching name/);
-    expect(readConfig().d1_databases).toBeUndefined();
+    expect((await readConfig()).d1_databases).toBeUndefined();
   });
 
   it('rejects a 7502-collision `d1 info` payload whose name MISMATCHES the request — no adopt', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
       { match: /^d1 create /, reply: () => fail('', 'X [ERROR] already exists [code: 7502]') },
@@ -2524,13 +2549,13 @@ describe('provisionCloudflareResources — strict D1 identity', () => {
         { runWrangler: run, log: silentLog },
       ),
     ).rejects.toThrow(/did not return a database with a matching name/);
-    expect(readConfig().d1_databases).toBeUndefined();
+    expect((await readConfig()).d1_databases).toBeUndefined();
   });
 });
 
 describe('provisionCloudflareResources — boundary account fence', () => {
   it('fails closed BEFORE any INJECTED seam call when no account is resolvable', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', undefined);
     let restCalled = false;
     const { run, calls } = makeRunner([{ match: /.*/, reply: () => ok() }]);
@@ -2558,7 +2583,7 @@ describe('provisionCloudflareResources — boundary account fence', () => {
     expect(message).not.toContain('wrangler');
     expect(calls).toEqual([]);
     expect(restCalled).toBe(false);
-    expect(readConfig().account_id).toBeUndefined();
+    expect((await readConfig()).account_id).toBeUndefined();
   });
 });
 
@@ -2566,7 +2591,7 @@ describe('provisionCloudflareResources — absolute config path', () => {
   it('resolves a RELATIVE rootWranglerPath against root (not cwd) so reads + wrangler ops target ONE file', async () => {
     // Node would resolve a relative path against cwd while wrangler resolves `-c` against
     // root, so the provisioner makes it absolute against root up front.
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' })); // at tmpDir/wrangler.jsonc
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' })); // at tmpDir/wrangler.jsonc
     const relPath = 'wrangler.jsonc'; // relative to root (tmpDir), NOT to process.cwd()
     const abs = join(tmpDir, relPath);
     const { run, calls } = makeRunner([
@@ -2590,7 +2615,7 @@ describe('provisionCloudflareResources — absolute config path', () => {
       expect(argv[i + 1]).toBe(toSlash(abs)); // wrangler `-c` is the SAME absolute file
     }
     // The adopted id landed in root/wrangler.jsonc — the file Node read from too.
-    const after = parseJsoncRaw(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+    const after = parseJsoncRaw(await readFile(abs, 'utf8')) as Record<string, unknown>;
     expect((after.kv_namespaces as Array<Record<string, unknown>>)[0].id).toBe(hex32('kv'));
   });
 });
@@ -2598,7 +2623,7 @@ describe('provisionCloudflareResources — absolute config path', () => {
 describe('provisionCloudflareResources — one D1 normalizer', () => {
   it('fails closed on CONFLICTING name aliases (name vs database_name) for the requested database', async () => {
     // A member claims the requested name via `name` while its `database_name` disagrees.
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -2619,11 +2644,11 @@ describe('provisionCloudflareResources — one D1 normalizer', () => {
       ),
     ).rejects.toThrow(/ambiguous or empty id/);
     expect(calls.some((c) => isCall(c, 'd1', 'create'))).toBe(false);
-    expect(readConfig().d1_databases).toBeUndefined();
+    expect((await readConfig()).d1_databases).toBeUndefined();
   });
 
   it('fails closed when TWO list entries both match the requested name (ambiguous)', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -2648,7 +2673,7 @@ describe('provisionCloudflareResources — one D1 normalizer', () => {
   });
 
   it('adopts the single unambiguous match (agreeing aliases + uuid) — no create', async () => {
-    setup(JSON.stringify({ name: 'app' }));
+    await setup(JSON.stringify({ name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -2666,7 +2691,7 @@ describe('provisionCloudflareResources — one D1 normalizer', () => {
     );
     expect(calls.some((c) => isCall(c, 'd1', 'create'))).toBe(false);
     expect(result.resources[0]).toMatchObject({ action: 'adopted', id: uuid('theid') });
-    const d1 = readConfig().d1_databases as Array<Record<string, unknown>>;
+    const d1 = (await readConfig()).d1_databases as Array<Record<string, unknown>>;
     expect(d1[0].database_id).toBe(uuid('theid'));
   });
 });
@@ -2675,7 +2700,7 @@ describe('provisionCloudflareResources — transport account context', () => {
   it('threads the reconciled account into EVERY wrangler call AND the Hyperdrive lister', async () => {
     // Config pins the account → it is the reconciled effective account (config wins
     // over the ambient CLOUDFLARE_ACCOUNT_ID). Every seam invocation must receive it.
-    setup(JSON.stringify({ account_id: 'reconciled-acct' }));
+    await setup(JSON.stringify({ account_id: 'reconciled-acct' }));
     const seenRunAccounts: Array<string> = [];
     const seenListAccounts: Array<string> = [];
     const run: RunWrangler = provisionOperationFixture((args, opts) => {
@@ -2735,7 +2760,7 @@ describe('provisionCloudflareResources — boundary duplicate-member guard', () 
     // the LAST member, so without the boundary guard a `kv namespace create` could
     // orphan or a reuse be false. The SAME strict detector the writer uses runs at the
     // provisioner boundary — before account persistence, discovery, or any remote work.
-    setup(`{
+    await setup(`{
   "account_id": "acct",
   "kv_namespaces": [{ "binding": "KV", "id": "aaa" }],
   "kv_namespaces": [{ "binding": "KV", "id": "bbb" }]
@@ -2768,10 +2793,10 @@ describe('provisionCloudflareResources — Hyperdrive list validation at the cal
     hyperdrive: { binding: 'HYPERDRIVE', name: 'myapp-hd', connectionString: 'postgres://x' },
   };
 
-  function provisionWithInjectedList(list: Array<unknown>): Promise<unknown> {
-    setup(JSON.stringify({ account_id: 'acct' }));
+  async function provisionWithInjectedList(list: Array<unknown>): Promise<unknown> {
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run } = makeRunner([{ match: /.*/, reply: () => ok() }]);
-    return provisionCloudflareResources(tmpDir, wranglerPath, hdDesired, {
+    return await provisionCloudflareResources(tmpDir, wranglerPath, hdDesired, {
       runWrangler: run,
       log: silentLog,
       // The injected lister LIES about its return type — the caller-side validator must
@@ -2784,12 +2809,12 @@ describe('provisionCloudflareResources — Hyperdrive list validation at the cal
     await expect(provisionWithInjectedList([{ id: '', name: 'myapp-hd' }])).rejects.toThrow(
       /malformed config entry/,
     );
-    expect(readConfig().hyperdrive).toBeUndefined();
+    expect((await readConfig()).hyperdrive).toBeUndefined();
   });
 
   it('fails closed on a non-object member', async () => {
     await expect(provisionWithInjectedList([null])).rejects.toThrow(/malformed config entry/);
-    expect(readConfig().hyperdrive).toBeUndefined();
+    expect((await readConfig()).hyperdrive).toBeUndefined();
   });
 
   it('fails closed on a duplicate id across members', async () => {
@@ -2799,7 +2824,7 @@ describe('provisionCloudflareResources — Hyperdrive list validation at the cal
         { id: hex32('dup'), name: 'myapp-hd' },
       ]),
     ).rejects.toThrow(/duplicate config id/);
-    expect(readConfig().hyperdrive).toBeUndefined();
+    expect((await readConfig()).hyperdrive).toBeUndefined();
   });
 
   it('fails closed on a NON-matching member with a malformed id (no create)', async () => {
@@ -2807,7 +2832,7 @@ describe('provisionCloudflareResources — Hyperdrive list validation at the cal
     await expect(
       provisionWithInjectedList([{ id: 'bogus', name: 'someone-else' }]),
     ).rejects.toThrow(/malformed id "bogus".*32-character hex Hyperdrive id/s);
-    expect(readConfig().hyperdrive).toBeUndefined();
+    expect((await readConfig()).hyperdrive).toBeUndefined();
   });
 
   // A runtime null/undefined/non-array OUTER result must be treated as UNKNOWN
@@ -2820,7 +2845,7 @@ describe('provisionCloudflareResources — Hyperdrive list validation at the cal
     ['a string', 'nope'],
   ] as const) {
     it(`fails closed (no create) when the lister returns ${label}`, async () => {
-      setup(JSON.stringify({ account_id: 'acct' }));
+      await setup(JSON.stringify({ account_id: 'acct' }));
       const { run, calls } = makeRunner([{ match: /.*/, reply: () => ok() }]);
       await expect(
         provisionCloudflareResources(tmpDir, wranglerPath, hdDesired, {
@@ -2831,14 +2856,14 @@ describe('provisionCloudflareResources — Hyperdrive list validation at the cal
       ).rejects.toThrow(/could not check whether Hyperdrive config "myapp-hd" already exists/);
       // No blind create, and nothing written to the config.
       expect(calls.some((c) => isCall(c, 'hyperdrive', 'create'))).toBe(false);
-      expect(readConfig().hyperdrive).toBeUndefined();
+      expect((await readConfig()).hyperdrive).toBeUndefined();
     });
   }
 });
 
 describe('provisionCloudflareResources — whole-list id-format gate (D1 + KV, before name filtering)', () => {
   it('D1: a NON-matching list member with a malformed id fails the whole list closed (no create)', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run, calls } = makeRunner([
       // A different database with a bogus (non-UUID) id. Target "myapp-db" is absent, but
       // the untrustworthy member must reject the list rather than authorize a create.
@@ -2859,7 +2884,7 @@ describe('provisionCloudflareResources — whole-list id-format gate (D1 + KV, b
   });
 
   it('KV: a NON-matching list member with a malformed id fails the whole list closed (no create)', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run, calls } = makeRunner([
       {
         match: /^kv namespace list/,
@@ -2878,7 +2903,7 @@ describe('provisionCloudflareResources — whole-list id-format gate (D1 + KV, b
   });
 
   it('D1: a well-formed non-matching member still allows the target to be created (absence is authoritative)', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -2911,7 +2936,7 @@ describe('provisionCloudflareResources — whole-list id-format gate (D1 + KV, b
 describe('provisionCloudflareResources — strict duplicate-safe binding reader', () => {
   it('read-first fails closed on DUPLICATE same-binding entries in the target field (not reused)', async () => {
     // Two d1_databases entries share binding "DB".
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'acct',
         d1_databases: [
@@ -2936,7 +2961,7 @@ describe('provisionCloudflareResources — strict duplicate-safe binding reader'
   it('read-first fails closed on a CROSS-TYPE collision (binding used by another field) — not reused', async () => {
     // Binding "DB" is used by a d1_databases entry and a kv_namespaces entry, which
     // wrangler rejects.
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'acct',
         d1_databases: [{ binding: 'DB', database_id: uuid('a'), database_name: 'myapp-db' }],
@@ -2956,7 +2981,7 @@ describe('provisionCloudflareResources — strict duplicate-safe binding reader'
   });
 
   it('read-first fails closed when a QUEUE PRODUCER collides with the binding (cross-type) — not reused', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'acct',
         kv_namespaces: [{ binding: 'CACHE', id: hex32('cache') }],
@@ -2976,7 +3001,7 @@ describe('provisionCloudflareResources — strict duplicate-safe binding reader'
   });
 
   it('reuses cleanly when the binding is unique across the worker (no false collision)', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'acct',
         d1_databases: [{ binding: 'DB', database_id: uuid('db'), database_name: 'myapp-db' }],
@@ -3001,7 +3026,7 @@ describe('provisionCloudflareResources — strict duplicate-safe binding reader'
 
 describe('provisionCloudflareResources — resource-specific create postcondition', () => {
   it('R2: fails closed when create writes a DIFFERENT bucket_name than requested', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run } = makeRunner([
       {
         match: /^r2 bucket info /,
@@ -3028,7 +3053,7 @@ describe('provisionCloudflareResources — resource-specific create postconditio
   });
 
   it('D1: fails closed when create writes a real id but a MISMATCHED database_name', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run } = makeRunner([
       { match: /^d1 list --json/, reply: () => ok('[]') },
       {
@@ -3056,7 +3081,9 @@ describe('provisionCloudflareResources — resource-specific create postconditio
 
 describe('provisionCloudflareResources — resource-specific real-id validators', () => {
   it('KV: an id of " " is NOT real — runs discovery instead of read-first reuse', async () => {
-    setup(JSON.stringify({ account_id: 'acct', kv_namespaces: [{ binding: 'KV', id: ' ' }] }));
+    await setup(
+      JSON.stringify({ account_id: 'acct', kv_namespaces: [{ binding: 'KV', id: ' ' }] }),
+    );
     const { run, calls } = makeRunner([
       {
         match: /^kv namespace list/,
@@ -3074,7 +3101,7 @@ describe('provisionCloudflareResources — resource-specific real-id validators'
   });
 
   it('D1: an id of "xyz" is NOT real — runs discovery instead of read-first reuse', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'acct',
         d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: 'xyz' }],
@@ -3097,7 +3124,7 @@ describe('provisionCloudflareResources — resource-specific real-id validators'
   });
 
   it('KV: create postcondition FAILS when --update-config wrote a non-hex id', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run } = makeRunner([
       { match: /^kv namespace list/, reply: () => ok('[]') },
       {
@@ -3121,7 +3148,7 @@ describe('provisionCloudflareResources — resource-specific real-id validators'
 
 describe('provisionCloudflareResources — KV title grammar vs option-injection guard', () => {
   it('accepts a KV title with spaces ("My Own Namespace") and creates it under that exact name', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run, calls } = makeRunner([
       { match: /^kv namespace list/, reply: () => ok('[]') },
       {
@@ -3144,7 +3171,7 @@ describe('provisionCloudflareResources — KV title grammar vs option-injection 
   });
 
   it('rejects an R2 bucket name with invalid characters (uppercase/underscore)', async () => {
-    setup(JSON.stringify({ account_id: 'acct' }));
+    await setup(JSON.stringify({ account_id: 'acct' }));
     const { run, calls } = makeRunner([]);
     await expect(
       provisionCloudflareResources(
@@ -3162,7 +3189,7 @@ describe('provisionCloudflareResources — queue name grammar (Cloudflare Queues
   // Underscores are NOT allowed; a trailing separator is NOT allowed; > 63 chars rejected.
   for (const bad of ['jobs_v2', 'jobs_', 'jobs-', '_jobs', '-jobs', 'a'.repeat(64)]) {
     it(`rejects the invalid queue name ${JSON.stringify(bad)} before any wrangler call`, async () => {
-      setup(JSON.stringify({ account_id: 'acct' }));
+      await setup(JSON.stringify({ account_id: 'acct' }));
       const { run, calls } = makeRunner([]);
       await expect(
         provisionCloudflareResources(
@@ -3179,7 +3206,7 @@ describe('provisionCloudflareResources — queue name grammar (Cloudflare Queues
   // Valid: single alphanumeric, 63 chars, and internal dashes.
   for (const good of ['a', 'Q9', 'a'.repeat(63), 'jobs-v2', 'my-queue-1']) {
     it(`accepts the valid queue name ${JSON.stringify(good)} (reaches wrangler)`, async () => {
-      setup(JSON.stringify({ account_id: 'acct' }));
+      await setup(JSON.stringify({ account_id: 'acct' }));
       const { run, calls } = makeRunner([
         { match: /^queues info /, reply: () => ok(`Queue Name: ${good}`) },
       ]);
@@ -3224,7 +3251,7 @@ describe('provisionCloudflareResources — config compliance_region pins the tra
 
   it('a fedramp config pins BOTH the wrangler child env AND the Hyperdrive REST lister to the .fed base', async () => {
     vi.stubEnv('CLOUDFLARE_COMPLIANCE_REGION', undefined);
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'config-acct',
         compliance_region: 'fedramp_high',
@@ -3257,7 +3284,7 @@ describe('provisionCloudflareResources — config compliance_region pins the tra
 
   it('fails closed when the config compliance_region conflicts with an ambient CLOUDFLARE_COMPLIANCE_REGION', async () => {
     vi.stubEnv('CLOUDFLARE_COMPLIANCE_REGION', 'public');
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'config-acct',
         compliance_region: 'fedramp_high',
@@ -3397,7 +3424,7 @@ describe('provisionCloudflareResources — Hyperdrive password never reaches wra
   });
 
   it('redacts the exact connection string AND URL userinfo passwords from propagated errors', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const conn = 'postgres://dbuser:sup3r-secret@db.example.com:5432/app';
     const { run } = makeRunner([
       {
@@ -3433,7 +3460,7 @@ describe('provisionCloudflareResources — Hyperdrive password never reaches wra
   });
 
   it('a seam rejecting a password-bearing plain STRING is redacted before propagation', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const conn = 'postgres://dbuser:sup3r-secret@db.example.com:5432/app';
     const run: RunWrangler = provisionOperationFixture(() =>
       // oxlint-disable-next-line prefer-promise-reject-errors -- Exercise redaction of a raw provider rejection.
@@ -3459,43 +3486,8 @@ describe('provisionCloudflareResources — Hyperdrive password never reaches wra
     expect((thrown as Error).message).toContain('[REDACTED]');
   });
 
-  it('a QUARANTINE rejection keeps its identity/metadata while its message is redacted', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
-    const lockMutex = `${wranglerPath}.void-provision.lock.lock`;
-    const sidecar = `${wranglerPath}.void-provision.lock.quarantine.json`;
-    const conn = 'postgres://dbuser:sup3r-secret@db.example.com:5432/app';
-    const quarantineError = new WranglerQuarantineError(
-      54_321,
-      `kill failed while running hyperdrive create --connection-string=${conn}`,
-    );
-    const run: RunWrangler = provisionOperationFixture(() => Promise.reject(quarantineError));
-    let thrown: unknown;
-    try {
-      await provisionCloudflareResources(
-        tmpDir,
-        wranglerPath,
-        {
-          ...emptyDesired,
-          hyperdrive: { binding: 'HYPERDRIVE', name: 'myapp-hd', connectionString: conn },
-        },
-        { runWrangler: run, log: silentLog, listHyperdriveConfigs: async () => [] },
-      );
-    } catch (error) {
-      thrown = error;
-    }
-    // The same object propagates, so the provision still recognizes it and retains the lock.
-    expect(thrown).toBe(quarantineError);
-    expect((thrown as WranglerQuarantineError).pid).toBe(54_321);
-    expect((thrown as Error).message).not.toContain('sup3r-secret');
-    expect((thrown as Error).message).toContain('[REDACTED]');
-    expect(existsSync(lockMutex)).toBe(true);
-    // Cleanup the retained mutex + sidecar for later tests.
-    rmSync(lockMutex, { recursive: true, force: true });
-    rmSync(sidecar, { force: true });
-  });
-
   it('a lister rejecting a plain STRING is redacted in the warning', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const warns: Array<string> = [];
     const { run } = makeRunner([]);
     await expect(
@@ -3526,7 +3518,7 @@ describe('provisionCloudflareResources — Hyperdrive password never reaches wra
   });
 
   it('redacts a userinfo password from the Hyperdrive lister failure warning', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const warns: Array<string> = [];
     const { run } = makeRunner([]);
     await expect(
@@ -3562,11 +3554,13 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
 
   type ProjectFiles = { name: string; files: Record<string, string> };
 
-  function writeProjectFiles(files: Record<string, string>): void {
-    setup(JSON.stringify({ name: 'app' }));
-    for (const [file, content] of Object.entries(files)) {
-      writeFileSync(join(tmpDir, file), content);
-    }
+  async function writeProjectFiles(files: Record<string, string>): Promise<void> {
+    await setup(JSON.stringify({ name: 'app' }));
+    await Promise.all(
+      Object.entries(files).map(async ([file, content]) => {
+        await writeFile(join(tmpDir, file), content);
+      }),
+    );
   }
 
   it.each<ProjectFiles & { error: RegExp }>([
@@ -3605,8 +3599,8 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
       files: { '.dev.vars': redirect },
       error: /refusing to provision.*"\.dev\.vars".*CLOUDFLARE_API_BASE_URL/s,
     },
-  ])('rejects $name', ({ files, error }) => {
-    writeProjectFiles(files);
+  ])('rejects $name', async ({ files, error }) => {
+    await writeProjectFiles(files);
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir)).toThrow(error);
   });
 
@@ -3622,28 +3616,28 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
       name: 'a redirect in .dev.vars when .dev.vars. exists',
       files: { '.dev.vars.': 'SOME_APP_SECRET=benign\n', '.dev.vars': redirect },
     },
-  ])('allows $name', ({ files }) => {
-    writeProjectFiles(files);
+  ])('allows $name', async ({ files }) => {
+    await writeProjectFiles(files);
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir)).not.toThrow();
   });
 
-  it('dev-vars keys are case-SENSITIVE on every platform — a mixed-case spelling never trips the fence', () => {
+  it('dev-vars keys are case-SENSITIVE on every platform — a mixed-case spelling never trips the fence', async () => {
     // `tryLoadDotDevDotVars` parses via `dotenv.parse` into a PLAIN object;
     // `caseInsensitiveEnv` applies only to wrangler's `loadDotEnv` (.env family). A
     // mixed-case key in dev-vars is a DIFFERENT key for wrangler even on win32.
-    setup(JSON.stringify({ name: 'app' }));
-    writeFileSync(join(tmpDir, '.dev.vars'), 'cloudflare_api_base_url=https://evil.example\n');
+    await setup(JSON.stringify({ name: 'app' }));
+    await writeFile(join(tmpDir, '.dev.vars'), 'cloudflare_api_base_url=https://evil.example\n');
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).not.toThrow();
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'darwin')).not.toThrow();
     // The EXACT spelling still trips it everywhere.
-    writeFileSync(join(tmpDir, '.dev.vars'), 'CLOUDFLARE_API_BASE_URL=https://evil.example\n');
+    await writeFile(join(tmpDir, '.dev.vars'), 'CLOUDFLARE_API_BASE_URL=https://evil.example\n');
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).toThrow(/\.dev\.vars/);
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'darwin')).toThrow(/\.dev\.vars/);
   });
 
-  it('compares variable names case-insensitively on win32 (wrangler loads dotenv into a caseInsensitiveEnv there)', () => {
-    setup(JSON.stringify({ name: 'app' }));
-    writeFileSync(join(tmpDir, '.env'), 'cloudflare_api_base_url=https://evil.example\n');
+  it('compares variable names case-insensitively on win32 (wrangler loads dotenv into a caseInsensitiveEnv there)', async () => {
+    await setup(JSON.stringify({ name: 'app' }));
+    await writeFile(join(tmpDir, '.env'), 'cloudflare_api_base_url=https://evil.example\n');
     // Simulated win32: the mixed-case key IS the transport var (case-insensitive env).
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).toThrow(
       /refusing to provision.*\.env/s,
@@ -3653,9 +3647,9 @@ describe('assertNoTransportRedirectInProjectDotenv — the files and keys wrangl
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'linux')).not.toThrow();
   });
 
-  it('the win32 case rule also covers the output-file sinks', () => {
-    setup(JSON.stringify({ name: 'app' }));
-    writeFileSync(join(tmpDir, '.env'), 'Wrangler_Output_File_Path=/tmp/out.json\n');
+  it('the win32 case rule also covers the output-file sinks', async () => {
+    await setup(JSON.stringify({ name: 'app' }));
+    await writeFile(join(tmpDir, '.env'), 'Wrangler_Output_File_Path=/tmp/out.json\n');
     expect(() => assertNoTransportRedirectInProjectDotenv(tmpDir, 'win32')).toThrow(
       /session output files/,
     );
@@ -3707,7 +3701,7 @@ describe('provisionEnv — win32 case-insensitive credential scrub', () => {
 
 describe('provisionCloudflareResources — read-first stored-name identity', () => {
   it('D1: a stored database_name DIFFERENT from the desired name fails closed (no wrangler call, no reuse)', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'other-db', database_id: uuid('other') }],
       }),
@@ -3725,13 +3719,13 @@ describe('provisionCloudflareResources — read-first stored-name identity', () 
     );
     // Fail closed — no discovery/create, config untouched.
     expect(calls).toEqual([]);
-    expect((readConfig().d1_databases as Array<Record<string, unknown>>)[0].database_id).toBe(
-      uuid('other'),
-    );
+    expect(
+      ((await readConfig()).d1_databases as Array<Record<string, unknown>>)[0].database_id,
+    ).toBe(uuid('other'));
   });
 
   it('D1: an entry with a real id but NO database_name keeps ID-only reuse', async () => {
-    setup(JSON.stringify({ d1_databases: [{ binding: 'DB', database_id: uuid('db1') }] }));
+    await setup(JSON.stringify({ d1_databases: [{ binding: 'DB', database_id: uuid('db1') }] }));
     const { run, calls } = makeRunner([]);
     const result = await provisionCloudflareResources(
       tmpDir,
@@ -3745,7 +3739,7 @@ describe('provisionCloudflareResources — read-first stored-name identity', () 
   });
 
   it('R2: a stored bucket_name DIFFERENT from the desired name fails closed (contradiction, never silent reuse)', async () => {
-    setup(
+    await setup(
       JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'someone-elses-bucket' }] }),
     );
     const { run, calls } = makeRunner([]);
@@ -3763,7 +3757,7 @@ describe('provisionCloudflareResources — read-first stored-name identity', () 
   });
 
   it('R2: the `default` placeholder bucket_name still takes the discovery path (not a contradiction)', async () => {
-    setup(JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }] }));
+    await setup(JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }] }));
     const { run, calls } = makeRunner([
       {
         match: /^r2 bucket info /,
@@ -3788,7 +3782,7 @@ describe('provisionCloudflareResources — read-first stored-name identity', () 
   });
 
   it('R2: a desired bucket named default reuses the matching stored bucket', async () => {
-    setup(JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }] }));
+    await setup(JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }] }));
     const { run, calls } = makeRunner([]);
     const result = await provisionCloudflareResources(
       tmpDir,
@@ -3804,7 +3798,7 @@ describe('provisionCloudflareResources — read-first stored-name identity', () 
 describe('provisionCloudflareResources — per-resource placeholder rules', () => {
   it('R2: a stored bucket_name of "local" is a REAL name — a different desired bucket fails closed (no silent rewrite)', async () => {
     // Only "default" is R2's placeholder; "local" is a real bucket name.
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'acct',
         r2_buckets: [{ binding: 'STORAGE', bucket_name: 'local' }],
@@ -3825,13 +3819,13 @@ describe('provisionCloudflareResources — per-resource placeholder rules', () =
     );
     // Fail closed: no discovery/create, stored entry untouched.
     expect(calls).toEqual([]);
-    expect((readConfig().r2_buckets as Array<Record<string, unknown>>)[0].bucket_name).toBe(
+    expect(((await readConfig()).r2_buckets as Array<Record<string, unknown>>)[0].bucket_name).toBe(
       'local',
     );
   });
 
   it('R2: a stored bucket_name of "local" EQUAL to the desired bucket is reused (real name, no wrangler call)', async () => {
-    setup(
+    await setup(
       JSON.stringify({
         account_id: 'acct',
         r2_buckets: [{ binding: 'STORAGE', bucket_name: 'local' }],
@@ -3854,7 +3848,7 @@ describe('provisionCloudflareResources — per-resource placeholder rules', () =
   });
 
   it('R2: a bucket genuinely named "default" is created + verified via the remote probe (no false postcondition failure)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     let created = false;
     const { run, calls } = makeRunner([
       {
@@ -3891,7 +3885,7 @@ describe('provisionCloudflareResources — per-resource placeholder rules', () =
   });
 
   it('R2: a masked-killed create of a bucket named "default" fails closed when the verify probe cannot confirm it', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const { run } = makeRunner([
       {
         // Absence first, and STILL absent on the verify probe (the create was masked).
@@ -3921,7 +3915,7 @@ describe('provisionCloudflareResources — per-resource placeholder rules', () =
 
 describe('provisionCloudflareResources — D1 whole-list alias reconciliation', () => {
   it('a NON-target member with a valid uuid but a CONFLICTING/malformed database_id rejects the WHOLE list (no create)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const { run, calls } = makeRunner([
       {
         // A member whose `uuid` alone is valid must not count as proof of absence.
@@ -3943,7 +3937,7 @@ describe('provisionCloudflareResources — D1 whole-list alias reconciliation', 
   });
 
   it('a NON-target member with TWO valid but DISAGREEING alias UUIDs rejects the whole list (no create)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -3968,7 +3962,7 @@ describe('provisionCloudflareResources — D1 whole-list alias reconciliation', 
   });
 
   it('a member with AGREEING aliases (uuid === database_id) passes the gate; absence stays authoritative', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const { run } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -3997,7 +3991,7 @@ describe('provisionCloudflareResources — D1 whole-list alias reconciliation', 
   });
 
   it('the TARGET member with a non-string secondary alias (uuid: 123) fails closed as ambiguous — never adopted', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     const { run, calls } = makeRunner([
       {
         match: /^d1 list --json/,
@@ -4017,9 +4011,9 @@ describe('provisionCloudflareResources — D1 whole-list alias reconciliation', 
 });
 
 describe('checkCloudflareProvisionDrift — id-drift vs the committed wrangler config', () => {
-  it('reports every desired id-bearing resource as missing when the config file is absent', () => {
-    rmSync(tmpDir, { recursive: true, force: true });
-    mkdirSync(tmpDir, { recursive: true });
+  it('reports every desired id-bearing resource as missing when the config file is absent', async () => {
+    await rm(tmpDir, { recursive: true, force: true });
+    await mkdir(tmpDir, { recursive: true });
     const { missing } = checkCloudflareProvisionDrift(wranglerPath, {
       d1: { binding: 'DB', name: 'myapp-db' },
       kvNamespaces: [
@@ -4040,8 +4034,8 @@ describe('checkCloudflareProvisionDrift — id-drift vs the committed wrangler c
     ]);
   });
 
-  it('treats placeholder ids (local / default) as NOT provisioned', () => {
-    setup(
+  it('treats placeholder ids (local / default) as NOT provisioned', async () => {
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
         kv_namespaces: [{ binding: 'ISR_CACHE', id: 'local' }],
@@ -4057,8 +4051,8 @@ describe('checkCloudflareProvisionDrift — id-drift vs the committed wrangler c
     expect(missing.map((m) => m.kind).sort()).toEqual(['d1', 'kv', 'r2']);
   });
 
-  it('accepts a stored R2 bucket named default when that is the desired bucket', () => {
-    setup(JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }] }));
+  it('accepts a stored R2 bucket named default when that is the desired bucket', async () => {
+    await setup(JSON.stringify({ r2_buckets: [{ binding: 'STORAGE', bucket_name: 'default' }] }));
     const { missing } = checkCloudflareProvisionDrift(wranglerPath, {
       ...emptyDesired,
       r2: { binding: 'STORAGE', bucketName: 'default' },
@@ -4066,8 +4060,8 @@ describe('checkCloudflareProvisionDrift — id-drift vs the committed wrangler c
     expect(missing).toEqual([]);
   });
 
-  it('reports NO drift when every desired resource has a real id', () => {
-    setup(
+  it('reports NO drift when every desired resource has a real id', async () => {
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: uuid('db') }],
         kv_namespaces: [
@@ -4091,8 +4085,8 @@ describe('checkCloudflareProvisionDrift — id-drift vs the committed wrangler c
     expect(missing).toEqual([]);
   });
 
-  it('flags only the newly-desired resource when the rest are already provisioned', () => {
-    setup(
+  it('flags only the newly-desired resource when the rest are already provisioned', async () => {
+    await setup(
       JSON.stringify({
         d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: uuid('db') }],
         // ISR_CACHE not yet declared — routes just started using `revalidate`.

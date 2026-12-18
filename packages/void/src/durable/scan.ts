@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'pathslash';
+import { listDirectoryFiles } from '../project/source-tree.ts';
 import { isDeclarationFile, MODULE_EXTENSIONS } from '../shared/file-extensions.ts';
 import { readResourceDefinition } from '../shared/resource-definition.ts';
 import { resourceNameWords } from '../shared/resource-name.ts';
@@ -35,28 +35,16 @@ export function deriveDurableResourceIdentity(name: string): DurableResourceIden
 
 export function scanDurableObjectModules(root: string): Array<DurableObjectModule> {
   const directory = join(root, 'durable-objects');
-  if (!existsSync(directory)) {
-    return [];
-  }
-
-  const modules = readdirSync(directory, { withFileTypes: true })
-    .filter(
-      (entry) =>
-        entry.isFile() && MODULE_PATTERN.test(entry.name) && !isDeclarationFile(entry.name),
-    )
-    .sort((a, b) => a.name.localeCompare(b.name))
-    .map((entry) => {
-      const filePath = join(directory, entry.name);
-      const definition = readResourceDefinition(
-        filePath,
-        readFileSync(filePath, 'utf8'),
-        'void/durable',
-        DURABLE_HELPERS,
-      );
+  const modules = listDirectoryFiles(directory)
+    .filter((fileName) => MODULE_PATTERN.test(fileName) && !isDeclarationFile(fileName))
+    .sort((a, b) => a.localeCompare(b))
+    .map((fileName) => {
+      const filePath = join(directory, fileName);
+      const definition = readResourceDefinition(filePath, 'void/durable', DURABLE_HELPERS);
       const name = definition?.name;
-      const resourceName = name ?? inferDurableResourceName(entry.name);
+      const resourceName = name ?? inferDurableResourceName(fileName);
       if (resourceNameWords(resourceName).length === 0) {
-        throw new Error(`durable: cannot derive a name from durable-objects/${entry.name}.`);
+        throw new Error(`durable: cannot derive a name from durable-objects/${fileName}.`);
       }
       return {
         filePath,

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { normalizePath } from 'vite';
@@ -40,15 +40,15 @@ describe('shared Pages plugin scan lifecycle', () => {
   let root: string;
   let pagesDir: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     vi.mocked(scanPages).mockReset();
-    root = normalizePath(mkdtempSync(join(tmpdir(), 'void-pages-plugin-')));
+    root = normalizePath(await mkdtemp(join(tmpdir(), 'void-pages-plugin-')));
     pagesDir = join(root, 'pages');
-    mkdirSync(pagesDir);
+    await mkdir(pagesDir);
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
   });
 
   function setup() {
@@ -57,9 +57,7 @@ describe('shared Pages plugin scan lifecycle', () => {
       generateRenderer(scan) {
         return JSON.stringify(scan.layouts);
       },
-      generateClient(scan) {
-        return JSON.stringify(scan.layouts);
-      },
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config() {},
     }) as unknown as PagesPluginHooks;
   }
@@ -73,7 +71,10 @@ describe('shared Pages plugin scan lifecycle', () => {
     const build = handler(plugin.buildStart)();
     const renderer = handler(plugin.load)('\0virtual:void-pages-renderer');
     const client = handler(plugin.load)('\0virtual:void-pages-client');
-    expect(scanPages).toHaveBeenCalledExactlyOnceWith(root, { pagesDir, environment: 'dev' });
+    expect(scanPages).toHaveBeenCalledExactlyOnceWith(root, {
+      pagesDir: normalizePath(pagesDir),
+      environment: 'dev',
+    });
 
     pending.resolve(scanWithLayout('layout.tsx'));
     await build;
@@ -94,9 +95,10 @@ describe('shared Pages plugin scan lifecycle', () => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: {},
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
     const pending = pendingScan();
     vi.mocked(scanPages).mockReturnValueOnce(pending.promise);
@@ -133,13 +135,14 @@ describe('shared Pages plugin scan lifecycle', () => {
         on(event: string, callback: (path: string) => Promise<void>) {
           return events.set(event, callback);
         },
+        close: async () => {},
       },
       environments: { client: { hot: { send }, moduleGraph: { getModuleById: () => undefined } } },
-      config: { logger: { error: vi.fn() } },
+      config: { root, server: { watch: null }, logger: { error: vi.fn() } },
     });
     const file = join(pagesDir, 'index.tsx');
-    const save = (source: string) => {
-      writeFileSync(file, source);
+    const save = async (source: string) => {
+      await writeFile(file, source);
       return events.get('change')!(file);
     };
 
@@ -172,7 +175,10 @@ describe('shared Pages plugin scan lifecycle', () => {
     await expect(handler(plugin.load)('\0virtual:void-pages-renderer')).resolves.toContain(
       'recovered.tsx',
     );
-    expect(scanPages).toHaveBeenLastCalledWith(root, { pagesDir, environment: 'prod' });
+    expect(scanPages).toHaveBeenLastCalledWith(root, {
+      pagesDir: normalizePath(pagesDir),
+      environment: 'prod',
+    });
     expect(scanPages).toHaveBeenCalledTimes(2);
   });
 
@@ -180,7 +186,7 @@ describe('shared Pages plugin scan lifecycle', () => {
     vi.mocked(scanPages).mockResolvedValueOnce(scanWithLayout('removed.tsx'));
     const plugin = setup();
     await handler(plugin.buildStart)();
-    rmSync(pagesDir, { recursive: true });
+    await rm(pagesDir, { recursive: true });
     await handler(plugin.buildStart)();
 
     await expect(handler(plugin.load)('\0virtual:void-pages-client')).resolves.toBe('');
@@ -207,12 +213,12 @@ describe('shared Pages plugin scan lifecycle', () => {
     ],
     ['no rules without rewrites', `{ redirects: { '/old': '/new' } }`, []],
   ])('sends the client entry and renderer %s', async (_case, routing, expected) => {
-    writeFileSync(join(root, 'void.config.ts'), `export default { routing: ${routing} };\n`);
+    await writeFile(join(root, 'void.config.ts'), `export default { routing: ${routing} };\n`);
     vi.mocked(scanPages).mockResolvedValueOnce(scanWithLayout('layout.tsx'));
     const plugin = createPagesPlugin(pagesDir, {
       name: 'test:pages',
       generateRenderer: () => 'renderer',
-      generateClient: (_scan, _staticPageData, routingRules) => JSON.stringify(routingRules),
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config() {},
     }) as unknown as PagesPluginHooks;
     plugin.config({}, { command: 'serve' });
@@ -225,28 +231,68 @@ describe('shared Pages plugin scan lifecycle', () => {
       'import { registerPageMatcher as __voidRegisterPageMatcher } from "void/pages-client";',
       `__voidRegisterPageMatcher(__voidMatchRoute, ${JSON.stringify(expected)});`,
     ].join('\n');
-    expect(client).toBe(`${registration}\n${JSON.stringify(expected)}`);
+    expect(client?.startsWith(`${registration}\n`)).toBe(true);
+    expect(client).toContain(`  routingRules: ${JSON.stringify(expected)},`);
     expect(renderer).toBe(`${registration}\nrenderer`);
+  });
+
+  it("starts the adapter's runtime with the router options of its plugin", async () => {
+    vi.mocked(scanPages).mockResolvedValueOnce(scanWithLayout('layout.tsx'));
+    const plugin = createPagesPlugin(pagesDir, {
+      name: 'test:pages',
+      generateRenderer: () => 'renderer',
+      client: {
+        runtime: '@void/test/pages-client',
+        start: 'startTestPages',
+        options: {
+          viewTransitions: true,
+          scrollRestoration: false,
+          prefetch: { defaultStrategy: 'hover', hoverDelay: 10, cacheFor: '5s' },
+        },
+        imports: 'import setupApp from "/src/app.ts";',
+        config: 'appSetup: setupApp,',
+      },
+      config() {},
+    }) as unknown as PagesPluginHooks;
+    plugin.config({}, { command: 'serve' });
+
+    const client = await handler(plugin.load)('\0virtual:void-pages-client');
+
+    expect(client).toContain('import { startTestPages } from "@void/test/pages-client";');
+    expect(client).toContain('import setupApp from "/src/app.ts";');
+    expect(client).toContain('const { router } = await startTestPages({');
+    for (const line of [
+      'staticPageData: false,',
+      'viewTransitions: true,',
+      'scrollRestoration: false,',
+      'prefetchHoverDelay: 10,',
+      'prefetchDefaultCacheFor: parseCacheFor("5s"),',
+      'prefetchDefaultStrategy: "hover",',
+      'appSetup: setupApp,',
+    ]) {
+      expect(client).toContain(`\n  ${line}\n`);
+    }
+    expect(client).toContain('export { router };');
   });
 });
 
 describe('shared Pages plugin dev dependencies', () => {
   let root: string;
 
-  beforeEach(() => {
-    root = normalizePath(mkdtempSync(join(tmpdir(), 'void-pages-plugin-')));
-    mkdirSync(join(root, 'pages'));
+  beforeEach(async () => {
+    root = normalizePath(await mkdtemp(join(tmpdir(), 'void-pages-plugin-')));
+    await mkdir(join(root, 'pages'));
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
   });
 
   function setup(adapterConfig: () => import('vite').UserConfig | void) {
     return createPagesPlugin(join(root, 'pages'), {
       name: 'test:pages',
       generateRenderer: () => '',
-      generateClient: () => '',
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config: adapterConfig,
     }) as unknown as PagesPluginHooks;
   }

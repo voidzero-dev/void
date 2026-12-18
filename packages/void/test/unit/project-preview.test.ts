@@ -1,24 +1,26 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { runCli } from '../../src/cli/cli-run.ts';
 import { runCloudflarePreviewDelete } from '../../src/cli/cloudflare-preview.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 
 const output = await import('../../src/cli/output.ts');
 
 let root: string;
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-project-preview-'));
-  writeFileSync(
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-project-preview-'));
+  await writeFile(
     join(root, 'wrangler.json'),
     JSON.stringify({ name: 'my-app', account_id: 'acc123' }),
   );
 });
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
 
@@ -88,6 +90,7 @@ it('shows the preview help page when no action is given', async () => {
     printed += String(chunk);
     return true;
   });
-  await runProjectCommand(root, { subcommand: 'preview', action: '' });
-  expect(printed).toContain('void project preview delete <name>');
+  await runCli(voidCommand, ['project', 'preview']);
+  expect(printed).toContain('void project preview <command>');
+  expect(printed).toContain('delete <name>');
 });

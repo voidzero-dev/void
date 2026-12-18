@@ -1,13 +1,13 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseOperatorArgs } from '../../src/cli/operator-args.ts';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { OPERATOR_KEYRING_SERVICE, removeOperatorToken } from '../../src/cli/operator-auth.ts';
 import { runOperatorCommand } from '../../src/cli/operator-cmd.ts';
 import { platformCredentialAccount } from '../../src/cli/platform-registry.ts';
+import { parseOperatorArgs } from '../helpers/cli-args.ts';
 
 const keychain = vi.hoisted(() => ({
   failure: null as 'read' | 'delete' | 'unavailable' | null,
@@ -41,20 +41,22 @@ vi.mock('@napi-rs/keyring', () => ({
 const cli = fileURLToPath(new URL('../../dist/cli/cli.mjs', import.meta.url));
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   keychain.failure = null;
   keychain.passwords.clear();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
-it('reports an unreadable keychain to `void platform --json` as keychain_unavailable', () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-operator-keychain-'));
+it('reports an unreadable keychain to `void platform --json` as keychain_unavailable', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'void-operator-keychain-'));
   roots.push(root);
-  mkdirSync(join(root, 'home'));
+  await mkdir(join(root, 'home'));
   // Replace the native keychain binding with one whose store can't be used.
-  writeFileSync(
+  await writeFile(
     join(root, 'keyring.mjs'),
     `export class Entry {
   getPassword() { throw new Error('Platform secure storage failure: no keychain'); }
@@ -66,14 +68,14 @@ it('reports an unreadable keychain to `void platform --json` as keychain_unavail
     ? { url: ${JSON.stringify(pathToFileURL(join(root, 'keyring.mjs')).href)}, shortCircuit: true }
     : next(specifier, context);
 }`;
-  writeFileSync(
+  await writeFile(
     join(root, 'register.mjs'),
     `import { register } from 'node:module';
 register(${JSON.stringify(`data:text/javascript,${encodeURIComponent(resolve)}`)});
 `,
   );
 
-  const result = spawnSync(
+  const result = await spawnAsync(
     process.execPath,
     [
       '--import',

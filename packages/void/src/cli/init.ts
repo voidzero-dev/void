@@ -1,7 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { parseArgs } from 'node:util';
 import astroCloudflare from '@astrojs/cloudflare/package.json' with { type: 'json' };
 import { isRecord } from '@void/deploy-core';
 import type { PlatformDiscoveryDocument } from '@void/platform';
@@ -11,6 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslas
 import {
   MATERIALIZED_CLOUDFLARE_FILE,
   materializeCloudflareConfig,
+  readCloudflareConfig,
   VOID_LOCK_FILE,
 } from '../cloudflare-config.ts';
 import { createProjectTsconfig, ensureProjectTsconfig } from '../codegen/project-tsconfig.ts';
@@ -57,6 +57,7 @@ import {
   getVoidPeerDependencyRange,
 } from './agents.ts';
 import { ASTRO_CONFIG, patchAstroConfig } from './astro-config-patch.ts';
+import type { CliInput } from './cli-command.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
 import { maybeScaffoldEnvTs } from './env-scaffold.ts';
@@ -113,20 +114,6 @@ const SCAFFOLD_STARTER_MODES: ReadonlyArray<ScaffoldStarterMode> = [
 ];
 const DEPLOYMENT_PLATFORMS: ReadonlyArray<DeploymentPlatform> = ['cloudflare', 'void', 'none'];
 
-function parseChoice<T extends string>(
-  flag: string,
-  value: unknown,
-  choices: ReadonlyArray<T>,
-): T | undefined {
-  if (value === undefined) {
-    return undefined;
-  }
-  if (typeof value !== 'string' || !choices.includes(value as T)) {
-    throw new Error(`init: --${flag} must be one of ${choices.join(', ')}.`);
-  }
-  return value as T;
-}
-
 function readDelegatedPackageManager(): PackageManager | undefined {
   const packageManager = process.env.VOID_PACKAGE_MANAGER;
   if (!packageManager) {
@@ -140,45 +127,33 @@ function readDelegatedPackageManager(): PackageManager | undefined {
   return packageManager;
 }
 
-export function parseInitArgs(args: Array<string>): InitArgs {
-  let parsed: ReturnType<typeof parseArgs>;
-  try {
-    parsed = parseArgs({
-      args,
-      options: {
-        tsconfig: { type: 'boolean' },
-        github: { type: 'boolean' },
-        install: { type: 'boolean' },
-        git: { type: 'boolean' },
-        toolchain: { type: 'string' },
-        framework: { type: 'string' },
-        starter: { type: 'string' },
-        deploy: { type: 'string' },
-      },
-      allowNegative: true,
-      strict: true,
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new Error(`init: ${message}.`, { cause: error });
-  }
+export function toInitArgs(input: CliInput): InitArgs {
+  const values = input.values as {
+    framework?: ScaffoldFramework;
+    starter?: ScaffoldStarterMode;
+    deploy?: DeploymentPlatform;
+    toolchain?: string;
+  };
   // `--toolchain vite-plus` is accepted without effect so existing scripts keep working.
-  if (parsed.values.toolchain !== undefined && parsed.values.toolchain !== 'vite-plus') {
+  if (values.toolchain !== undefined && values.toolchain !== 'vite-plus') {
     throw new Error('init: --toolchain is no longer supported. New apps use Vite+.');
   }
-
+  // A wrapper may supply defaults before the user's flags. The last spelling wins.
+  const end = input.argv.includes('--') ? input.argv.indexOf('--') : input.argv.length;
+  const flags = input.argv.slice(0, end);
+  function toggle(name: string): boolean | undefined {
+    const on = flags.lastIndexOf(`--${name}`);
+    const off = flags.lastIndexOf(`--no-${name}`);
+    return on === off ? undefined : on > off;
+  }
   return {
-    tsconfig: parsed.values.tsconfig === true,
-    github: parsed.values.github === true,
-    install: parsed.values.install as boolean | undefined,
-    git: parsed.values.git as boolean | undefined,
-    framework: parseChoice(
-      'framework',
-      parsed.values.framework,
-      SCAFFOLD_FRAMEWORK_OPTIONS.map((option) => option.value),
-    ),
-    starter: parseChoice('starter', parsed.values.starter, SCAFFOLD_STARTER_MODES),
-    deploy: parseChoice('deploy', parsed.values.deploy, DEPLOYMENT_PLATFORMS),
+    tsconfig: toggle('tsconfig') === true,
+    github: toggle('github') === true,
+    install: toggle('install') === false ? false : undefined,
+    git: toggle('git'),
+    framework: values.framework,
+    starter: values.starter,
+    deploy: values.deploy,
   };
 }
 
@@ -1085,22 +1060,9 @@ function setupTsconfig(
   }
 }
 
-/** The project's Cloudflare config, or null when it is missing, unreadable or invalid. */
-function readProjectWranglerConfig(root: string): JsonObject | null {
-  const configPath = materializeCloudflareConfig(root);
-  if (!existsSync(configPath)) {
-    return null;
-  }
-  try {
-    return parseJsoncFile(configPath);
-  } catch {
-    // Unreadable. Callers fall back to their defaults.
-    return null;
-  }
-}
-
 function readProjectWranglerCompatDate(root: string): string | undefined {
-  const date = readProjectWranglerConfig(root)?.compatibility_date;
+  // Read without materializing: the Vite plugin generates .void-wrangler.jsonc when needed.
+  const date = readCloudflareConfig(root)?.compatibility_date;
   return typeof date === 'string' ? date : undefined;
 }
 
@@ -1116,7 +1078,7 @@ function setupWranglerConfig(root: string, framework: DetectedFramework, report:
   // Without void.config.ts, this is the root Wrangler config, which may not exist yet.
   const configExisted = existsSync(materializeCloudflareConfig(root));
   const lockExisted = existsSync(join(root, VOID_LOCK_FILE));
-  const before = readProjectWranglerConfig(root);
+  const before = readCloudflareConfig(root);
   const result = writeProvisionedWranglerConfig(root, {
     compatibilityDate: LATEST_KNOWN_COMPAT_DATE,
     compatibilityFlags: ['nodejs_als'],
@@ -1159,11 +1121,12 @@ export function ensureVoidWorkerCompatibilityDate(root: string, report: InitRepo
     }
     return;
   }
-  config.worker = {
-    ...worker,
-    compatibility_date: compatibilityDate,
-  };
-  writeConfigFile(root, config, report, 'pinned compatibility_date');
+  writeConfigFile(
+    root,
+    { ...config, worker: { ...worker, compatibility_date: compatibilityDate } },
+    report,
+    'pinned compatibility_date',
+  );
 }
 
 /** Write `void.config.ts` and record it with `detail`. */

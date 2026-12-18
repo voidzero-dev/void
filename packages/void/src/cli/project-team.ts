@@ -8,7 +8,7 @@ import type { ProjectArgs } from './project-args.ts';
 import { readProjectConfig } from './project.ts';
 import { getRequestedProjectSlug, requireProjectBySlug } from './resolve-project.ts';
 
-type ProjectTeamArgs = Exclude<Extract<ProjectArgs, { subcommand: 'team' }>, { action: '' }>;
+type ProjectTeamArgs = Extract<ProjectArgs, { subcommand: 'team' }>;
 
 function clean(value: string | null | undefined): string {
   // Tenant text must not execute terminal control sequences.
@@ -76,14 +76,14 @@ function invitationResponseError<Failure>(error: Failure, apiUrl: string): Failu
     return error;
   }
   let message: string;
-  if (error.code === 'project invitation not found') {
+  if (error.code === 'project_invitation_not_found') {
     message = `Invitation not found on ${apiUrl}. Check VOID_API_URL if set, connect to the platform in your invitation with \`void connect <url>\`, then run \`void project team pending\` to check the invitation ID. If it is missing, ask a project administrator for a new invitation.`;
   } else if (error.code === 'forbidden') {
     message = `Your account cannot respond to this invitation on ${apiUrl}. Sign in with the account whose registered email received the invitation. To switch accounts, set VOID_API_URL to ${apiUrl}, unset VOID_TOKEN if present, then run \`void account logout\` and \`void account login\`. Run \`void project team pending\` to see that account's invitations.`;
-  } else if (error.code === 'project invitation has expired') {
+  } else if (error.code === 'project_invitation_expired') {
     message =
       'This invitation has expired. Ask a project administrator to invite you again, then run `void project team pending`.';
-  } else if (error.code === 'project invitation is no longer pending') {
+  } else if (error.code === 'project_invitation_not_pending') {
     message =
       'This invitation has already been answered or revoked. Run `void project team pending` to see invitations awaiting your response, or ask a project administrator to check your access.';
   } else {
@@ -105,12 +105,11 @@ export async function runProjectTeamCommand(root: string, args: ProjectTeamArgs)
     log.info(`Platform: ${formatUrl(apiUrl)}`);
   }
   if (!token) {
-    log.error(
+    throw new Error(
       apiUrl
         ? `Not logged in to ${apiUrl}. Run \`void connect ${apiUrl}\` to sign in.`
         : 'Not logged in. Run `void account login` first.',
     );
-    process.exit(1);
   }
   const client = new PlatformClient(token, apiUrl ? { apiUrl } : { root });
 

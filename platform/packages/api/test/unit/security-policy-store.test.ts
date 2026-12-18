@@ -53,7 +53,7 @@ describe('proposeSecurityPolicyChange', () => {
         refused(() =>
           proposeSecurityPolicyChange(stored({ entitlement }), { mode: 'all' }, context),
         ),
-      ).toMatchObject({ status: 409, code: 'security entitlement missing' });
+      ).toMatchObject({ status: 409, code: 'security_entitlement_missing' });
     }
   });
 
@@ -62,13 +62,13 @@ describe('proposeSecurityPolicyChange', () => {
       proposeSecurityPolicyChange(stored(policy), { publicGate: true }, { ...context, zeroTrust });
     expect(gateOn({ mode: 'all' }, 'enabled').next.publicGate).toBe(true);
     expect(refused(() => gateOn({ mode: 'disabled' }, 'enabled')).code).toBe(
-      'security public gate needs policy',
+      'security_public_gate_needs_policy',
     );
     expect(refused(() => gateOn({ mode: 'all' }, 'off')).code).toBe(
-      'security public gate needs zero trust',
+      'security_public_gate_needs_zero_trust',
     );
     expect(refused(() => gateOn({ mode: 'all' })).code).toBe(
-      'security public gate needs zero trust',
+      'security_public_gate_needs_zero_trust',
     );
     const off = proposeSecurityPolicyChange(
       stored({ mode: 'all', publicGate: true }),
@@ -86,7 +86,7 @@ describe('proposeSecurityPolicyChange', () => {
     const stale = probe({ checkedAt: new Date(NOW - 25 * 60 * 60 * 1000).toISOString() });
     expect(refused(() => turnOn(stale))).toMatchObject({
       status: 409,
-      code: 'security entitlement missing',
+      code: 'security_entitlement_missing',
     });
     // Between on modes no probe is needed.
     expect(
@@ -106,7 +106,7 @@ describe('proposeSecurityPolicyChange', () => {
         { ...context, zeroTrust },
       );
     expect(gateOn('enabled').next).toMatchObject({ mode: 'selected', publicGate: true });
-    expect(refused(() => gateOn('off')).code).toBe('security public gate needs zero trust');
+    expect(refused(() => gateOn('off')).code).toBe('security_public_gate_needs_zero_trust');
     const off = proposeSecurityPolicyChange(
       stored({ mode: 'selected', publicGate: true }),
       { mode: 'disabled' },
@@ -128,13 +128,13 @@ describe('proposeSecurityPolicyChange', () => {
           context,
         ),
       ).code,
-    ).toBe('security model not allowed');
+    ).toBe('security_model_not_allowed');
     expect(
       refused(() => proposeSecurityPolicyChange(stored(), { defaultModel }, context)).code,
-    ).toBe('provider notice not accepted');
+    ).toBe('provider_notice_not_accepted');
     const stale = { defaultModel, acceptProviderNoticeVersion: accept + 1 };
     expect(refused(() => proposeSecurityPolicyChange(stored(), stale, context)).code).toBe(
-      'provider notice not accepted',
+      'provider_notice_not_accepted',
     );
     const accepted = proposeSecurityPolicyChange(
       stored(),

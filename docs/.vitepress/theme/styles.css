@@ -2,6 +2,144 @@
 
 @source "./**/*.vue";
 
+/* The gradient has three stops wide enough to fill the whole button. Moving from
+   100% to 50% to 0% sweeps the label, logo and border left to right both ways. */
+a.cloudflare-deploy {
+  --ink: #09090b;
+  --ink-glint: #656570;
+  --orange: #ff5e1f;
+  --surface: var(--color-white);
+  --wave: linear-gradient(
+    109deg,
+    var(--ink) 25%,
+    var(--ink-glint) 30%,
+    var(--ink) 32%,
+    var(--orange) 35% 64%,
+    #ff9911 68%,
+    #ffe8aa 70%,
+    var(--orange) 72%,
+    var(--ink) 77%
+  );
+  --sweep: linear(
+    0,
+    0.035 4%,
+    0.121 10%,
+    0.169 15.625%,
+    0.207 25%,
+    0.316 38%,
+    0.5,
+    0.684 62%,
+    0.793 75%,
+    0.831 84.375%,
+    0.879 90%,
+    0.965 96%,
+    1
+  );
+
+  position: relative;
+  display: inline-block;
+  padding: 10px 16px 10px 58px;
+  border: 2px solid transparent;
+  border-radius: 11px;
+  font-size: 16px;
+  font-weight: 520;
+  line-height: 20px;
+  letter-spacing: -0.018em;
+  text-decoration: none;
+  white-space: nowrap;
+  background-image: var(--wave), linear-gradient(var(--surface) 0 0), var(--wave);
+  background-origin: border-box;
+  background-clip: text, padding-box, border-box;
+  background-size: 500% 100%;
+  background-position: 0% center;
+  -webkit-text-fill-color: transparent;
+  transition: none;
+}
+
+.dark .vp-doc a.cloudflare-deploy {
+  --ink: #fff;
+  --ink-glint: #d0d1d7;
+  --surface: var(--vp-c-bg);
+}
+
+a.cloudflare-deploy::before {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  background-image: var(--wave);
+  background-position: inherit;
+  background-size: inherit;
+  mask: url('../../guide/cloudflare.svg') 18px center / 32px auto no-repeat;
+}
+
+a.cloudflare-deploy:focus-visible {
+  outline: 2px solid var(--orange);
+  outline-offset: 4px;
+}
+
+@media (hover: hover) {
+  a.cloudflare-deploy:is(:hover, :focus-visible, .is-sweeping) {
+    background-position: 50% center;
+  }
+}
+
+@media (hover: hover) and (prefers-reduced-motion: no-preference) {
+  a.cloudflare-deploy:is(:hover, :focus-visible, .is-sweeping) {
+    animation: cloudflare-enter 1.3s var(--sweep) both;
+  }
+
+  a.cloudflare-deploy.is-orange:not(:hover, :focus-visible) {
+    animation: cloudflare-exit 1.3s var(--sweep) both;
+  }
+}
+
+@keyframes cloudflare-enter {
+  from {
+    background-position: 100% center;
+  }
+  to {
+    background-position: 50% center;
+  }
+}
+
+@keyframes cloudflare-exit {
+  from {
+    background-position: 50% center;
+  }
+  to {
+    background-position: 0% center;
+  }
+}
+
+@media (hover: none) and (prefers-reduced-motion: no-preference) {
+  a.cloudflare-deploy {
+    animation: cloudflare-pulse 5s var(--sweep) infinite;
+  }
+}
+
+@keyframes cloudflare-pulse {
+  0%,
+  6% {
+    background-position: 100% center;
+  }
+  38%,
+  56% {
+    background-position: 50% center;
+  }
+  88%,
+  100% {
+    background-position: 0% center;
+  }
+}
+
+@media (forced-colors: active) {
+  a.cloudflare-deploy {
+    -webkit-text-fill-color: currentColor;
+    border-color: currentColor;
+    padding-left: 16px;
+  }
+}
+
 .home-feature-link {
   transition-property: color, border-color, background-color;
   transition-duration: var(--default-transition-duration);
@@ -64,6 +202,7 @@
     }
 
     .rounded-full,
+    .cloudflare-deploy,
     .void-terminal-dots i,
     .VPSwitch .check,
     .VPSwitch::before {

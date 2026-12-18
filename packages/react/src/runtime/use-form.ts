@@ -1,63 +1,22 @@
+import { useActionState, useContext, useLayoutEffect, useMemo } from 'react';
 import {
-  useActionState,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import {
-  changedFormErrorKeys,
   cloneFormValue,
-  formErrorKeysWithin,
-  getValidationErrors,
+  formHasChanges,
+  formReplyFromAction,
   interpolateRouteParams,
-  isAbortError,
-  isCallSiteActionError,
-  isEqualFormValue,
-  omitFormErrors,
-  parseFormResetArgs,
   submitAction,
 } from 'void/pages-client';
-import type { FormResetOptions, FormState, VoidActionError } from 'void/pages-client';
+import type { FormReply, FormState, VoidActionError } from 'void/pages-client';
 import type {
   ActionFormOptions,
   ActionUrl,
   ResolveActionBody,
   ResolveActionResult,
 } from 'void/routes';
-import { RouterContext } from './context.ts';
+import { ErrorsContext, RouterContext } from './context.ts';
+import { useFormController } from './form-binding.ts';
 
-type SubmitPayload = {
-  method: string;
-  snapshot: Record<string, unknown>;
-  dispatchData: Record<string, unknown>;
-};
-
-type SubmissionOutcome =
-  | { status: 'idle'; defaults: Record<string, unknown> }
-  | { status: 'success'; defaults: Record<string, unknown>; result?: unknown }
-  | { status: 'validation'; defaults: Record<string, unknown>; errors: Record<string, string> }
-  | { status: 'error'; defaults: Record<string, unknown>; error: VoidActionError };
-
-type ErrorEdits = {
-  source: SubmissionOutcome;
-  errors?: Record<string, string>;
-  dismissActionError?: boolean;
-};
-
-const EMPTY_ERRORS: Record<string, string> = {};
-
-function resolveOutcomeErrors(
-  outcome: SubmissionOutcome,
-  edits: ErrorEdits | null,
-): Record<string, string> {
-  if (edits?.source === outcome && edits.errors !== undefined) {
-    return edits.errors;
-  }
-  return outcome.status === 'validation' ? outcome.errors : EMPTY_ERRORS;
-}
+const NO_ERRORS: Record<string, string> = {};
 
 // Submit methods are native form actions that take FormData.
 type FormReturn<TData, TResult = undefined> = FormState<TData, 'setters', TResult> &
@@ -102,247 +61,101 @@ export function useForm(
   options?: FormOptions,
 ): FormReturn<Record<string, unknown>, unknown> {
   const router = useContext(RouterContext);
-  const [data, setDataState] = useState<Record<string, unknown>>(() => cloneFormValue(defaults));
-  const [initialDefaults] = useState<Record<string, unknown>>(() => cloneFormValue(defaults));
-  const [errorEdits, setErrorEdits] = useState<ErrorEdits | null>(null);
-  const [expiredOutcome, setExpiredOutcome] = useState<SubmissionOutcome | null>(null);
+  const pageErrors = useContext(ErrorsContext);
+  const { controller, snapshot, data, readData, setData } = useFormController(defaults, pageErrors);
+  useLayoutEffect(() => controller.syncPageErrors(pageErrors), [controller, pageErrors]);
 
-  const dataRef = useRef(data);
-  const callbackOutcomeRef = useRef<SubmissionOutcome | null>(null);
-
-  const runErrorCallback = async (
-    nextOutcome: SubmissionOutcome,
-    errorArg: Record<string, string> | VoidActionError,
-  ): Promise<SubmissionOutcome> => {
-    callbackOutcomeRef.current = nextOutcome;
-    try {
-      await options?.onError?.(errorArg);
-    } finally {
-      if (callbackOutcomeRef.current === nextOutcome) {
-        callbackOutcomeRef.current = null;
-      }
-    }
-    return nextOutcome;
-  };
-
-  const [outcome, dispatchAction, pending] = useActionState<SubmissionOutcome, SubmitPayload>(
-    async (previousOutcome, payload) => {
-      if (!router) {
-        throw new Error('useForm(): requires the Void Router.');
-      }
-
-      let result;
-      try {
-        // Params are filled in on submit, so a param that would change the
-        // request path (such as "..") fails this submit, not the page render.
-        result = await submitAction(
-          router,
-          interpolateRouteParams(url, options?.params),
-          {
-            method: payload.method,
-            data: payload.snapshot,
-            preserveScroll: options?.preserveScroll,
-            _resolveOnShell: true,
-          },
-          options,
-        );
-      } catch (submitError) {
-        if (isAbortError(submitError)) {
-          return { status: 'idle', defaults: previousOutcome.defaults };
-        }
-        throw submitError;
-      }
-
-      if (!result.ok) {
-        const validationErrors = isCallSiteActionError(result.error)
-          ? getValidationErrors(result.error.body)
-          : null;
-        if (validationErrors) {
-          return runErrorCallback(
+  // The submission's state commits with the page it renders, so it shows once pending ends.
+  const [, dispatch, pending] = useActionState(
+    async (
+      _: null,
+      submitted: {
+        method: string;
+        data: Record<string, unknown>;
+        dataAtDispatch: Record<string, unknown>;
+      },
+    ) => {
+      await controller.submit(
+        async (body) => {
+          if (!router) {
+            throw new Error('useForm(): requires the Void Router.');
+          }
+          // Params are filled in on submit, so a param that would change the
+          // request path (such as "..") fails this submit, not the page render.
+          const reply = await submitAction(
+            router,
+            interpolateRouteParams(url, options?.params),
             {
-              status: 'validation',
-              defaults: previousOutcome.defaults,
-              errors: validationErrors,
+              method: submitted.method,
+              data: body,
+              preserveScroll: options?.preserveScroll,
+              _resolveOnShell: true,
             },
-            validationErrors,
+            options,
           );
-        }
-        return runErrorCallback(
-          {
-            status: 'error',
-            defaults: previousOutcome.defaults,
-            error: result.error,
-          },
-          result.error,
-        );
-      }
-
-      const nextDefaults = options?.resetOnSuccess
-        ? cloneFormValue(initialDefaults)
-        : cloneFormValue(payload.snapshot);
-      const nextOutcome: SubmissionOutcome = {
-        status: 'success',
-        defaults: nextDefaults,
-        result: result.result,
-      };
-      // Helpers called after an await still belong to this successful submission.
-      callbackOutcomeRef.current = nextOutcome;
-      // An action that answered with a page published no result, such as a redirect or an
-      // older server. The callback then runs the way it did before actions had results.
-      try {
-        await ('result' in result ? options?.onSuccess?.(result.result) : options?.onSuccess?.());
-      } finally {
-        if (callbackOutcomeRef.current === nextOutcome) {
-          callbackOutcomeRef.current = null;
-        }
-      }
-      if (options?.resetOnSuccess && dataRef.current === payload.dispatchData) {
-        dataRef.current = cloneFormValue(initialDefaults);
-        setDataState(dataRef.current);
-      }
-      return nextOutcome;
+          return formReplyFromAction(reply);
+        },
+        {
+          data: submitted.data,
+          dataAtDispatch: submitted.dataAtDispatch,
+          resetOnSuccess: options?.resetOnSuccess,
+          settled: (reply) => runFormCallback(reply, options),
+          showsSuccessOnCommit: true,
+        },
+      );
+      return null;
     },
-    { status: 'idle', defaults: initialDefaults },
+    null,
   );
 
-  const defaultsState = outcome.defaults;
-  const hasChanges = useMemo(() => {
-    return Object.keys(defaultsState).some(
-      (key) => !isEqualFormValue(data[key], defaultsState[key]),
-    );
-  }, [data, defaultsState]);
+  // Each submit sends the data from when it was dispatched, even while an earlier one runs.
+  const methods = useMemo(() => {
+    const submit = (method: string) => (_formData: FormData) => {
+      const dataAtDispatch = readData();
+      dispatch({ method, data: cloneFormValue(dataAtDispatch), dataAtDispatch });
+    };
+    return {
+      post: submit('POST'),
+      put: submit('PUT'),
+      patch: submit('PATCH'),
+      delete: submit('DELETE'),
+    };
+  }, [dispatch, readData]);
 
-  const setData = useCallback(
-    (field: string, value: unknown) => {
-      const previous = dataRef.current;
-      const next = { ...previous, [field]: value };
-      dataRef.current = next;
-      setDataState(next);
-      const target = callbackOutcomeRef.current ?? outcome;
-      setErrorEdits((prev) => {
-        const current = resolveOutcomeErrors(target, prev);
-        const affected = changedFormErrorKeys(current, previous, next);
-        if (affected.length === 0) {
-          return prev;
-        }
-        return {
-          ...(prev?.source === target ? prev : { source: target }),
-          errors: omitFormErrors(current, affected),
-        };
-      });
-    },
-    [outcome],
-  );
-
-  const reset = useCallback(
-    (...args: ReadonlyArray<string | FormResetOptions>) => {
-      const { initial, fields } = parseFormResetArgs(args);
-      const target = callbackOutcomeRef.current ?? outcome;
-      const source = initial ? initialDefaults : target.defaults;
-      if (fields.length === 0) {
-        dataRef.current = cloneFormValue(source);
-      } else {
-        const next = { ...dataRef.current };
-        for (const field of fields) {
-          next[field] = cloneFormValue(source[field]);
-        }
-        dataRef.current = next;
-      }
-      setDataState(dataRef.current);
-    },
-    [initialDefaults, outcome],
-  );
-
-  const clearErrors = useCallback(
-    (...fields: ReadonlyArray<string>) => {
-      const target = callbackOutcomeRef.current ?? outcome;
-      const data = dataRef.current;
-      setErrorEdits((prev) => {
-        const base = prev?.source === target ? prev : { source: target };
-        if (fields.length === 0) {
-          return { ...base, errors: EMPTY_ERRORS };
-        }
-        const current = resolveOutcomeErrors(target, prev);
-        const next = omitFormErrors(current, formErrorKeysWithin(current, fields, data));
-        return { ...base, errors: next };
-      });
-    },
-    [outcome],
-  );
-
-  const setError = useCallback(
-    (field: string, message: string) => {
-      const target = callbackOutcomeRef.current ?? outcome;
-      setErrorEdits((prev) => ({
-        ...(prev?.source === target ? prev : { source: target }),
-        errors: { ...resolveOutcomeErrors(target, prev), [field]: message },
-      }));
-    },
-    [outcome],
-  );
-
-  const clearError = useCallback(() => {
-    const target = callbackOutcomeRef.current ?? outcome;
-    setErrorEdits((prev) => ({
-      ...(prev?.source === target ? prev : { source: target }),
-      dismissActionError: true,
-    }));
-  }, [outcome]);
-
-  const errors = pending ? EMPTY_ERRORS : resolveOutcomeErrors(outcome, errorEdits);
-  const error: VoidActionError | null =
-    pending ||
-    outcome.status !== 'error' ||
-    (errorEdits?.source === outcome && errorEdits.dismissActionError)
-      ? null
-      : outcome.error;
-  const wasSuccessful = !pending && outcome.status === 'success';
-  const recentlySuccessful = wasSuccessful && expiredOutcome !== outcome;
-  const result = pending || outcome.status !== 'success' ? undefined : outcome.result;
-
-  useEffect(() => {
-    if (outcome.status !== 'success') {
-      return;
+  const recentlySuccessful = !pending && snapshot.recentlySuccessful;
+  // The success shows once the transition commits, which can be well after the reply.
+  useLayoutEffect(() => {
+    if (recentlySuccessful) {
+      controller.successShown();
     }
-    const timer = setTimeout(() => {
-      setExpiredOutcome(outcome);
-    }, 2000);
-    return () => clearTimeout(timer);
-  }, [outcome]);
-
-  const dispatchMethodAction = useCallback(
-    (method: string) => (_formData: FormData) => {
-      dispatchAction({
-        method,
-        snapshot: cloneFormValue(dataRef.current),
-        dispatchData: dataRef.current,
-      });
-    },
-    [dispatchAction],
-  );
-
-  const post = useMemo(() => dispatchMethodAction('POST'), [dispatchMethodAction]);
-  const put = useMemo(() => dispatchMethodAction('PUT'), [dispatchMethodAction]);
-  const patch = useMemo(() => dispatchMethodAction('PATCH'), [dispatchMethodAction]);
-  const deleteAction = useMemo(() => dispatchMethodAction('DELETE'), [dispatchMethodAction]);
+  }, [controller, recentlySuccessful]);
 
   return {
     data,
     setData,
-    errors,
-    error,
+    errors: pending ? NO_ERRORS : snapshot.errors,
+    error: pending ? null : snapshot.error,
     pending,
-    hasChanges,
-    wasSuccessful,
+    hasChanges: formHasChanges(data, snapshot.defaults),
+    wasSuccessful: !pending && snapshot.wasSuccessful,
     recentlySuccessful,
-    result,
-    post,
-    put,
-    patch,
-    delete: deleteAction,
-    reset,
-    setError,
-    clearErrors,
-    clearError,
+    result: pending ? undefined : snapshot.result,
+    ...methods,
+    reset: controller.reset,
+    setError: controller.setError,
+    clearErrors: controller.clearErrors,
+    clearError: controller.clearError,
   };
+}
+
+function runFormCallback(reply: FormReply, options: FormOptions | undefined) {
+  if (reply.kind === 'validation') {
+    return options?.onError?.(reply.errors);
+  }
+  if (reply.kind === 'error') {
+    return options?.onError?.(reply.error);
+  }
+  // An action that answered with a page published no result, such as a redirect or an
+  // older server. The callback then runs the way it did before actions had results.
+  return 'result' in reply ? options?.onSuccess?.(reply.result) : options?.onSuccess?.();
 }

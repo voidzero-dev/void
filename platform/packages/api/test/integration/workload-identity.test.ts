@@ -99,7 +99,7 @@ describe('workload identity issuer', () => {
       WORKLOAD_IDENTITY_ACTIVE_KID: 'missing',
     });
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'workload_identity_unavailable' });
+    expect(await response.json()).toMatchObject({ error: 'workload_identity_unavailable' });
   });
 
   it('stays reachable without an Access assertion when company protection is on', async () => {

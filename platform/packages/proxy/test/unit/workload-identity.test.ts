@@ -1,6 +1,6 @@
+import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import { clearWorkloadIdentityKeyCache } from '@voidcloud/api/workload-identity';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '../../src/platform-lifecycle.ts';
 import type { Env } from '../../src/types.ts';
 import {
   mintWorkloadToken,

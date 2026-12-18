@@ -16,7 +16,7 @@
     "@void/react": "../../../packages/react/src/runtime/index.ts",
     "void/pages-client": "../../../packages/void/src/pages/client.ts",
     "void/pages-head": "../../../packages/void/src/pages/head.ts",
-    "void/pages-server": "../../../packages/void/src/pages/serialize.ts",
+    "void/pages-server": "../../../packages/void/src/pages/server.ts",
   },
   "assets": { "directory": "./dist/admin-assets" },
   "compatibility_date": "2026-02-12",

@@ -1,4 +1,5 @@
-import { assert, describe, expect, it } from 'vite-plus/test';
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
+import { assert, describe, expect, it, vi } from 'vite-plus/test';
 import { formatCloudflareUserMessage } from '../../src/cli/cloudflare-user-output.ts';
 import {
   hyperdriveOriginConfigHash,
@@ -16,6 +17,28 @@ import {
 const expectedRejection = (): never => {
   throw new Error('expected a rejection');
 };
+
+/**
+ * Run work whose reads the client retries after a 429, a 5xx or a dropped
+ * connection, without waiting out the backoff between attempts.
+ */
+async function withoutRetryBackoff<T>(work: () => Promise<T>): Promise<T> {
+  vi.useFakeTimers();
+  try {
+    const settled = work().then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+    await vi.runAllTimersAsync();
+    const outcome = await settled;
+    if ('error' in outcome) {
+      throw outcome.error;
+    }
+    return outcome.value;
+  } finally {
+    vi.useRealTimers();
+  }
+}
 
 describe('platform Cloudflare client', () => {
   it.each([
@@ -157,11 +180,67 @@ describe('platform Cloudflare client', () => {
           { status },
         ),
     });
-    await expect(client.request(path)).rejects.toMatchObject({
+    await expect(withoutRetryBackoff(() => client.request(path))).rejects.toMatchObject({
       status,
       requestPath: path,
       message: `Cloudflare API error: Please enable R2 (code ${code}) (HTTP ${status}; GET ${path}).`,
     });
+  });
+
+  it('keeps the provider codes on an error the shared client recognizes', async () => {
+    const client = new PlatformCloudflareClient('token', {
+      fetcher: async () =>
+        Response.json(
+          { success: false, errors: [{ code: 10_006, message: 'bucket not found' }] },
+          { status: 404 },
+        ),
+    });
+    const error = await client
+      .request('/accounts/account/r2/buckets/assets')
+      .catch((error: unknown) => error);
+    assert(error instanceof PlatformCloudflareApiError);
+    expect(error).toBeInstanceOf(CloudflareApiError);
+    expect(error.codes).toEqual([10_006]);
+    expect(error.isNotFound()).toBe(true);
+    expect(error.request).toBe('GET /client/v4/accounts/account/r2/buckets/assets');
+  });
+
+  it('retries a rate-limited write and a failed read, but not a failed write', async () => {
+    const answers: Array<Response> = [];
+    const requests: Array<string> = [];
+    const client = new PlatformCloudflareClient('token', {
+      fetcher: async (input, init) => {
+        requests.push(`${init?.method ?? 'GET'} ${new URL(String(input)).pathname}`);
+        return (
+          answers.shift() ??
+          Response.json({
+            success: true,
+            result: init?.method === 'POST' ? { queue_id: 'queue' } : [],
+          })
+        );
+      },
+    });
+    const failure = (status: number) =>
+      Response.json({ success: false, errors: [{ code: 1, message: 'busy' }] }, { status });
+
+    answers.push(failure(429));
+    await expect(withoutRetryBackoff(() => client.createQueue('account', 'q'))).resolves.toEqual({
+      id: 'queue',
+      name: 'q',
+    });
+    answers.push(failure(503));
+    await expect(withoutRetryBackoff(() => client.listQueues('account', 'q'))).resolves.toEqual([]);
+    answers.push(failure(503));
+    await expect(withoutRetryBackoff(() => client.createQueue('account', 'q'))).rejects.toThrow(
+      'HTTP 503; POST /accounts/account/queues',
+    );
+    expect(requests).toEqual([
+      'POST /client/v4/accounts/account/queues',
+      'POST /client/v4/accounts/account/queues',
+      'GET /client/v4/accounts/account/queues',
+      'GET /client/v4/accounts/account/queues',
+      'POST /client/v4/accounts/account/queues',
+    ]);
   });
 
   it.each([401, 403, 429, 500, 503])(
@@ -171,9 +250,9 @@ describe('platform Cloudflare client', () => {
         fetcher: async () =>
           Response.json({ success: false, errors: [{ message: 'provider failure' }] }, { status }),
       });
-      const error = await client
-        .getWorkersSubdomain('account')
-        .catch((error: unknown) => error as Error);
+      const error = await withoutRetryBackoff(() => client.getWorkersSubdomain('account')).catch(
+        (error: unknown) => error as Error,
+      );
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toContain(`HTTP ${status}`);
       expect((error as Error).message).not.toContain('finish Workers onboarding');
@@ -184,16 +263,54 @@ describe('platform Cloudflare client', () => {
     },
   );
 
+  it.each([
+    ['KV value', (client: PlatformCloudflareClient) => client.getKvValue('account', 'kv', 'key')],
+    ['R2 object', (client: PlatformCloudflareClient) => client.getR2Object('account', 'r2', 'key')],
+  ])('stops reading a %s whose body stalls after its first byte', async (_kind, read) => {
+    let cancelled = false;
+    const client = new PlatformCloudflareClient('token', {
+      fetcher: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([0x7b]));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+    });
+    vi.useFakeTimers();
+    try {
+      const settled = read(client).then(
+        () => expectedRejection(),
+        (error: unknown) => error as Error,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      const error = await Promise.race([settled, Promise.resolve('still reading')]);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('Cloudflare API request timed out');
+      expect(cancelled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not infer missing onboarding from a failed network request', async () => {
+    let attempts = 0;
     const client = new PlatformCloudflareClient('token', {
       fetcher: async () => {
+        attempts++;
         throw new TypeError('fetch failed');
       },
     });
-    await expect(client.getWorkersSubdomain('account')).rejects.toThrow('the request failed');
-    await expect(client.getWorkersSubdomain('account')).rejects.toThrow(
-      'no Workers onboarding change is needed',
-    );
+    const failure = withoutRetryBackoff(() => client.getWorkersSubdomain('account'));
+    await expect(failure).rejects.toThrow('the request failed');
+    await expect(failure).rejects.toThrow('no Workers onboarding change is needed');
+    // A read is retried after a dropped connection.
+    expect(attempts).toBe(4);
   });
 
   it('accepts an existing subdomain and handles an empty result without a property access error', async () => {
@@ -625,12 +742,12 @@ describe('platform Cloudflare client', () => {
     });
     let message = '';
     try {
-      await client.listAccounts();
+      await withoutRetryBackoff(() => client.listAccounts());
     } catch (error) {
       message = String(error);
     }
     expect(message).not.toContain(token);
-    expect(message).toContain('non-JSON');
+    expect(message).toContain('HTTP 500: not json');
   });
 
   it('preflights core runtime-token access with a nonexistent cache URL', async () => {
@@ -740,12 +857,14 @@ describe('platform Cloudflare client', () => {
             { status },
           ),
       });
-      const failure = await verifyPlatformRuntimeTokenPermissions(client, {
-        accountId: 'account',
-        applicationDomain: '',
-        customDomains: false,
-        zoneId: null,
-      }).catch((error: unknown) => error);
+      const failure = await withoutRetryBackoff(() =>
+        verifyPlatformRuntimeTokenPermissions(client, {
+          accountId: 'account',
+          applicationDomain: '',
+          customDomains: false,
+          zoneId: null,
+        }),
+      ).catch((error: unknown) => error);
       expect(failure).toBeInstanceOf(Error);
       const message = String(failure);
       expect(message).toContain(`HTTP ${status}`);
@@ -829,7 +948,7 @@ describe('platform Cloudflare client', () => {
       await verifyEmail(client);
 
       expect(requests).toEqual([
-        'GET /client/v4/accounts/account/hyperdrive/configs?page=1&per_page=50',
+        'GET /client/v4/accounts/account/hyperdrive/configs?per_page=50&page=1',
         'GET /client/v4/zones/mail-zone',
         'GET /client/v4/zones/mail-zone/email/routing',
         'GET /client/v4/zones/mail-zone/email/routing/rules?per_page=5',
@@ -943,8 +1062,9 @@ describe('platform Cloudflare client', () => {
             : Response.json({ success: false, errors: [] }, { status }),
         );
 
-        await expect(verifyEmail(client)).resolves.toBeUndefined();
-        expect(requests).toHaveLength(5);
+        await expect(withoutRetryBackoff(() => verifyEmail(client))).resolves.toBeUndefined();
+        // Each of the four email reads is tried four times before it counts as inconclusive.
+        expect(requests).toHaveLength(1 + 4 * 4);
       },
     );
 
@@ -956,7 +1076,7 @@ describe('platform Cloudflare client', () => {
         throw new Error('network failure');
       });
 
-      await expect(verifyEmail(client)).resolves.toBeUndefined();
+      await expect(withoutRetryBackoff(() => verifyEmail(client))).resolves.toBeUndefined();
       expect(requests).toHaveLength(5);
     });
   });
@@ -1554,8 +1674,8 @@ describe('platform Cloudflare client', () => {
     await client.resetEmailRoutingCatchAll('zone');
 
     expect(requests).toEqual([
-      'GET /client/v4/zones/zone/email/routing/rules?page=1&per_page=50',
-      'GET /client/v4/zones/zone/email/routing/rules?page=2&per_page=50',
+      'GET /client/v4/zones/zone/email/routing/rules?per_page=50&page=1',
+      'GET /client/v4/zones/zone/email/routing/rules?per_page=50&page=2',
       'GET /client/v4/zones/zone/email/routing/rules/catch_all',
       'GET /client/v4/zones/empty-zone/email/routing/rules/catch_all',
       'DELETE /client/v4/zones/zone/email/routing/rules/r1',
@@ -2017,13 +2137,14 @@ describe('naming the Cloudflare credential in errors', () => {
           )
         : Response.json({ success: true, result: [] });
     };
-  const failure = (promise: Promise<unknown>) =>
-    promise.then(
-      () => {
-        throw new Error('expected a failure');
-      },
-      (error: unknown) => error as PlatformCloudflareApiError,
-    );
+  const failure = async (promise: Promise<unknown>) => {
+    try {
+      await promise;
+    } catch (error) {
+      return error as PlatformCloudflareApiError;
+    }
+    throw new Error('expected a failure');
+  };
 
   it.each([
     [

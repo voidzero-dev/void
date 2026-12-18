@@ -1,20 +1,21 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
 describe('explicit ISR policy in real builds', () => {
-  it.each(['server', 'static'])('disables ISR while preserving %s output', (output) => {
-    const playground = createIsolatedPlayground(ROOT, 'playground/markdown-blog');
+  it.each(['server', 'static'])('disables ISR while preserving %s output', async (output) => {
+    const playground = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
     try {
       const configPath = join(playground.root, 'void.config.ts');
       const config = readConfig(playground.root);
-      writeFileSync(
+      await writeFile(
         configPath,
         renderVoidConfig({
           ...config,
@@ -34,10 +35,10 @@ describe('explicit ISR policy in real builds', () => {
         timeout: 60_000,
       });
       expect(build.status, `${build.stdout ?? ''}${build.stderr ?? ''}`).toBe(0);
-      const entry = readFileSync(join(playground.root, '.void/entry.ts'), 'utf8');
+      const entry = await readFile(join(playground.root, '.void/entry.ts'), 'utf8');
       expect(entry).not.toContain('handleIsr');
       const generated = JSON.parse(
-        readFileSync(join(playground.root, 'dist/ssr/wrangler.json'), 'utf8'),
+        await readFile(join(playground.root, 'dist/ssr/wrangler.json'), 'utf8'),
       ) as { kv_namespaces?: Array<{ binding: string }> };
       expect(
         (generated.kv_namespaces ?? []).some(
@@ -45,10 +46,10 @@ describe('explicit ISR policy in real builds', () => {
         ),
       ).toBe(false);
       if (output === 'static') {
-        expect(existsSync(join(playground.root, 'dist/client/index.html'))).toBe(true);
+        expect(await pathExists(join(playground.root, 'dist/client/index.html'))).toBe(true);
       }
     } finally {
-      playground.cleanup();
+      await playground.cleanup();
     }
   });
 });

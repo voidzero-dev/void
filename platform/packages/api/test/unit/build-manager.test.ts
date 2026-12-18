@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { isRecord } from '@void/deploy-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -271,28 +271,12 @@ vi.mock('../../src/db.ts', () => ({
   ),
 }));
 
-// Token mints — deterministic fakes so startBuild can be exercised offline.
+// Credential issue — a deterministic fake so startBuild can be exercised offline.
 // The mock is declared inline in the factory (vi.mock is hoisted, so it can't
-// close over an outer variable); its call args (incl. the optional opts) are
-// inspected later via `vi.mocked(signDeployToken)` for the TTL sizing.
-vi.mock('../../src/auth/deploy-token.ts', () => ({
-  signDeployToken: vi.fn(
-    async (
-      _ident: { projectId: string; userId: string; login: string; buildId?: string },
-      _secret: string,
-      _opts?: { ttlSeconds?: number },
-    ) => 'deploy-token',
-  ),
-  // Hard ceiling on the build's wall-clock timeout (and deploy-token life) —
-  // mirrors the real constant so the always-armed timeout cap holds.
-  DEPLOY_TOKEN_HARD_MAX_MINUTES: 60,
-  // Real (pure) TTL formula — the manager calls this to size the token. Mirror
-  // the implementation in deploy-token.ts so the sizing assertions hold.
-  deployTokenTtlSecondsForBuildMinutes: (timeoutMinutes: number) => {
-    const buildMinutes = timeoutMinutes > 0 ? timeoutMinutes : Infinity;
-    const cappedMinutes = Math.min(buildMinutes, 60);
-    return cappedMinutes * 60 + 5 * 60;
-  },
+// close over an outer variable); its call args are inspected later via
+// `vi.mocked(issueProjectCredential)` for the binding and TTL sizing.
+vi.mock('../../src/auth/project-credentials.ts', () => ({
+  issueProjectCredential: vi.fn(async () => ({ token: 'deploy-token', credential: {} })),
 }));
 vi.mock('../../src/github/installation-token.ts', () => ({
   // Real constants (the module is mocked wholesale): the log-tail suite routes
@@ -363,7 +347,8 @@ import {
   startControlServer,
   waitForLogDrain,
 } from '../../container/build-agent.mjs';
-import { signDeployToken } from '../../src/auth/deploy-token.ts';
+import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
+import type { ProjectCredential } from '../../src/auth/project-credentials.ts';
 import {
   BuildManager,
   CHECK_RUN_LOG_TAIL_LINES,
@@ -763,6 +748,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+/** The lifetime, in whole seconds, of the build credential the manager issued first. */
+function issuedTtlSeconds(): number {
+  const expiresAt = vi.mocked(issueProjectCredential).mock.calls[0]?.[1].expiresAt;
+  return Math.round(((expiresAt?.getTime() ?? 0) - Date.now()) / 1000);
+}
+
 describe('BuildManager.startBuild', () => {
   it('persists config, sets env vars, starts the container, arms timeout — and does NOT write starting', async () => {
     const ctx = makeStubCtx();
@@ -806,9 +797,9 @@ describe('BuildManager.startBuild', () => {
     ]);
     // The deploy token is bound to THIS build so the deploy endpoint can reject
     // it once the build is no longer active (superseded/cancelled by a newer push).
-    const ident = vi.mocked(signDeployToken).mock.calls[0]?.[0];
-    expect(ident?.buildId).toBe('b1');
-    expect(ident?.projectId).toBe('p1');
+    const issued = vi.mocked(issueProjectCredential).mock.calls[0]?.[1];
+    expect(issued?.binding).toEqual({ kind: 'build', buildId: 'b1' });
+    expect(issued?.projectId).toBe('p1');
     // startBuild must NOT write `starting` to Postgres: the scheduler's claim
     // (`claimBuildForStartWithinLimit`) already set it. A redundant post-start
     // `starting` write could downgrade a row a fast onStart/onStop already moved
@@ -938,10 +929,10 @@ describe('BuildManager.startBuild', () => {
     // sponsored plan: 20-min build timeout. Token must outlive it.
     await m.startBuild(makeConfig({ timeoutMinutes: 20 }));
 
-    const opts = vi.mocked(signDeployToken).mock.calls[0]?.[2];
-    expect(opts?.ttlSeconds).toBe(20 * 60 + 5 * 60); // 25 min
+    const ttlSeconds = issuedTtlSeconds();
+    expect(ttlSeconds).toBe(20 * 60 + 5 * 60); // 25 min
     // Strictly longer than a fixed 15-min TTL.
-    expect(opts?.ttlSeconds).toBeGreaterThan(15 * 60);
+    expect(ttlSeconds).toBeGreaterThan(15 * 60);
   });
 
   // The plan budget bounds build EXECUTION. The agent's exit-time drain barrier runs
@@ -977,7 +968,7 @@ describe('BuildManager.startBuild', () => {
     // importing DEPLOY_TOKEN_MARGIN_SECONDS, which the deploy-token mock does not
     // re-export (it would be undefined).
     const armed = scheduledTasks(m).find((t) => t.callback === 'enforceTimeout');
-    const ttlSeconds = vi.mocked(signDeployToken).mock.calls[0]?.[2]?.ttlSeconds;
+    const ttlSeconds = issuedTtlSeconds();
     expect(ttlSeconds).toBeGreaterThan(0);
     expect(armed?.whenSeconds).toBeLessThan(ttlSeconds ?? 0);
   });
@@ -1016,9 +1007,8 @@ describe('BuildManager.startBuild', () => {
     // custom plan: 0 = unlimited wall-clock. The token must still be bounded.
     await m.startBuild(makeConfig({ timeoutMinutes: 0 }));
 
-    const opts = vi.mocked(signDeployToken).mock.calls[0]?.[2];
     // HARD_MAX (60 min) + margin (5 min) = 65 min, and never unbounded.
-    expect(opts?.ttlSeconds).toBe(60 * 60 + 5 * 60);
+    expect(issuedTtlSeconds()).toBe(60 * 60 + 5 * 60);
   });
 
   it('fails the build (freeing the concurrency slot) when start-up throws before the timeout alarm is armed', async () => {
@@ -1344,7 +1334,7 @@ describe('BuildManager.startBuild', () => {
     await m.startBuild(makeConfig());
 
     // NO deploy token minted and NO container started.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     expect(containerCalls.stopped).toBe(0);
     // The row was NOT re-terminalized (the canceller already wrote it); status
@@ -1388,12 +1378,13 @@ describe('BuildManager.startBuild', () => {
     expect(env.BUILD_SCHEDULER.get).toHaveBeenCalled();
   });
 
-  it('does not mint a source token when cancellation finishes during deploy-token signing', async () => {
+  it('does not mint a source token when cancellation finishes during credential issue', async () => {
     const signing = createDeferred<void>();
     const releaseToken = createDeferred<string>();
-    vi.mocked(signDeployToken).mockImplementationOnce(async () => {
+    vi.mocked(issueProjectCredential).mockImplementationOnce(async () => {
       signing.resolve(undefined);
-      return releaseToken.promise;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The manager reads only the token.
+      return { token: await releaseToken.promise, credential: {} as ProjectCredential };
     });
     const ctx = makeStubCtx();
     const m = makeManager(ctx, makeEnv());
@@ -1700,7 +1691,7 @@ describe('BuildManager.startBuild freshness recheck', () => {
       expect(cancelled?.opts?.error).toMatch(/no longer the branch head/);
       expect(dbState.status.get('b1')).toBe('cancelled');
       // NO deploy token was minted and NO container was started.
-      expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+      expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
       expect(containerCalls.started).toBe(0);
       expect(containerCalls.stopped).toBe(0);
       // The scheduler was poked so the freed slot is reclaimed.
@@ -1725,7 +1716,7 @@ describe('BuildManager.startBuild freshness recheck', () => {
     expect(lastWrite('failed')).toBeUndefined();
     expect(lastWrite('cancelled')).toBeUndefined();
     // NO mint, NO start.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     // Scheduler poked so the alarm retries.
     expect(env.BUILD_SCHEDULER.get).toHaveBeenCalled();
@@ -1751,7 +1742,7 @@ describe('BuildManager.startBuild freshness recheck', () => {
     // Not requeued — it was terminalized instead.
     expect(dbState.requeued).toEqual([]);
     // NO mint, NO start.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     expect(env.BUILD_SCHEDULER.get).toHaveBeenCalled();
   });
@@ -1783,7 +1774,7 @@ describe('BuildManager.startBuild installation coverage recheck (TOCTOU)', () =>
     expect(cancelled?.opts?.error).toMatch(/reconnect the repository/i);
     expect(dbState.status.get('b1')).toBe('cancelled');
     // NO deploy token minted and NO container started.
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
     expect(containerCalls.stopped).toBe(0);
     // The coverage helper was consulted with this build's installation + repo id.
@@ -1810,7 +1801,7 @@ describe('BuildManager.startBuild installation coverage recheck (TOCTOU)', () =>
 
     expect(dbState.status.get('b1')).toBe('cancelled');
     expect(lastWrite('cancelled')?.opts?.error).toMatch(/reconnect the repository/i);
-    expect(vi.mocked(signDeployToken)).not.toHaveBeenCalled();
+    expect(vi.mocked(issueProjectCredential)).not.toHaveBeenCalled();
     expect(containerCalls.started).toBe(0);
   });
 
@@ -1829,7 +1820,7 @@ describe('BuildManager.startBuild installation coverage recheck (TOCTOU)', () =>
       'inst1',
       'repo1',
     );
-    expect(vi.mocked(signDeployToken)).toHaveBeenCalledOnce();
+    expect(vi.mocked(issueProjectCredential)).toHaveBeenCalledOnce();
     expect(containerCalls.started).toBe(1);
     expect(scheduledTasks(m)).toContainEqual({
       whenSeconds: 10 * 60 + LOG_DRAIN_GRACE_SECONDS,
@@ -4523,7 +4514,7 @@ describe('BuildManager.pollLogs (DO log pull-loop)', () => {
   });
 
   it('finalizes the check run when the terminal write commits after its deadline', async () => {
-    // `withDeadline` rejects at TERMINAL_WRITE_TIMEOUT_MS but cannot cancel the query,
+    // The terminal write rejects at TERMINAL_WRITE_TIMEOUT_MS but cannot cancel the query,
     // so a slow write can still commit afterwards. That rejection leaves `terminal`
     // null, so nothing finalizes — and once the late write lands the row IS terminal,
     // so retries and `onStop` early-out and the stale reaper (ACTIVE rows only) skips
@@ -4580,7 +4571,7 @@ describe('BuildManager.pollLogs (DO log pull-loop)', () => {
     expect(vi.mocked(completeCheckRun)).not.toHaveBeenCalled();
     expect(scheduledTasks(m).some((t) => t.callback === 'reconcileTerminalWrite')).toBe(true);
 
-    // The in-flight UPDATE now commits, exactly as `withDeadline` allows.
+    // The in-flight UPDATE now commits, exactly as the terminal write timeout allows.
     dbState.status.set('b1', 'failed');
     await runDueSchedules(m);
 
@@ -7298,9 +7289,9 @@ describe('build-agent install + deploy resolution', () => {
   const REQUIRED_ENV = ['VOID_TOKEN', 'VOID_API_URL', 'VOID_PROJECT'] as const;
   let savedEnv: Record<string, string | undefined>;
 
-  function resetWorkDir(): void {
-    rmSync(WORK_DIR, { recursive: true, force: true });
-    mkdirSync(WORK_DIR, { recursive: true });
+  async function resetWorkDir(): Promise<void> {
+    await rm(WORK_DIR, { recursive: true, force: true });
+    await mkdir(WORK_DIR, { recursive: true });
   }
 
   /** Run the real install + deploy resolution, capturing every spawned command. */
@@ -7322,7 +7313,7 @@ describe('build-agent install + deploy resolution', () => {
     return seen;
   }
 
-  beforeEach(() => {
+  beforeEach(async () => {
     savedEnv = {};
     for (const key of REQUIRED_ENV) {
       savedEnv[key] = process.env[key];
@@ -7330,10 +7321,10 @@ describe('build-agent install + deploy resolution', () => {
     process.env.VOID_TOKEN = 'deploy-jwt';
     process.env.VOID_API_URL = 'https://api.void.cloud';
     process.env.VOID_PROJECT = 'my-app';
-    resetWorkDir();
+    await resetWorkDir();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const key of REQUIRED_ENV) {
       if (savedEnv[key] === undefined) {
         delete process.env[key];
@@ -7341,15 +7332,15 @@ describe('build-agent install + deploy resolution', () => {
         process.env[key] = savedEnv[key];
       }
     }
-    rmSync(WORK_DIR, { recursive: true, force: true });
+    await rm(WORK_DIR, { recursive: true, force: true });
   });
 
   // a yarn.lock repo pinned to Yarn CLASSIC (1.x via Corepack) must install
   // with `--frozen-lockfile` — Yarn 1 does NOT recognize Berry's `--immutable`
   // and would SILENTLY run a mutable install, losing the frozen-lockfile guard.
   it('yarn.lock + packageManager yarn@1.x → install with --frozen-lockfile', async () => {
-    writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@1.22.19' }));
+    await writeFile(`${WORK_DIR}/yarn.lock`, '');
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@1.22.19' }));
 
     const seen = await runAndCapture(() => true);
 
@@ -7360,8 +7351,8 @@ describe('build-agent install + deploy resolution', () => {
 
   // a yarn.lock repo pinned to Yarn Berry (4.x) installs with `--immutable`.
   it('yarn.lock + packageManager yarn@4.x → install with --immutable', async () => {
-    writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+    await writeFile(`${WORK_DIR}/yarn.lock`, '');
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
 
     const seen = await runAndCapture(() => true);
 
@@ -7374,11 +7365,11 @@ describe('build-agent install + deploy resolution', () => {
   // carries a `# yarn lockfile v1` header → must install `--frozen-lockfile`
   // (Yarn 1 silently ignores Berry's `--immutable` → mutable install).
   it('yarn.lock (v1 header) + NO pin → install with --frozen-lockfile', async () => {
-    writeFileSync(
+    await writeFile(
       `${WORK_DIR}/yarn.lock`,
       '# THIS IS AN AUTOGENERATED FILE. DO NOT EDIT THIS FILE DIRECTLY.\n# yarn lockfile v1\n',
     );
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
 
     const seen = await runAndCapture(() => true);
 
@@ -7391,11 +7382,11 @@ describe('build-agent install + deploy resolution', () => {
   // Classic 1.22 ignores `--immutable` and can't parse a Berry lock. resolveInstall
   // FAILS FAST with actionable guidance rather than breaking mid-install.
   it('yarn.lock (Berry __metadata) + NO pin + no yarnrc → fails fast, no install spawned', async () => {
-    writeFileSync(
+    await writeFile(
       `${WORK_DIR}/yarn.lock`,
       '# This file is generated by running "yarn install".\n\n__metadata:\n  version: 8\n',
     );
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
 
     const seen: Array<{ cmd: string; args: ReadonlyArray<string> }> = [];
     const code = await runBuild({
@@ -7414,12 +7405,12 @@ describe('build-agent install + deploy resolution', () => {
   // a Berry lockfile with no pin but a `.yarnrc.yml` yarnPath WORKS: corepack's
   // default Yarn 1.22 re-execs the bundled Berry release, which honors `--immutable`.
   it('yarn.lock (Berry __metadata) + NO pin + .yarnrc.yml yarnPath → install with --immutable', async () => {
-    writeFileSync(
+    await writeFile(
       `${WORK_DIR}/yarn.lock`,
       '# This file is generated by running "yarn install".\n\n__metadata:\n  version: 8\n',
     );
-    writeFileSync(`${WORK_DIR}/.yarnrc.yml`, 'yarnPath: .yarn/releases/yarn-4.3.1.cjs\n');
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
+    await writeFile(`${WORK_DIR}/.yarnrc.yml`, 'yarnPath: .yarn/releases/yarn-4.3.1.cjs\n');
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
 
     const seen = await runAndCapture(() => true);
 
@@ -7431,7 +7422,7 @@ describe('build-agent install + deploy resolution', () => {
   // `npm install` would break a pnpm `workspace:*` repo / install a different
   // graph. No lockfile means no frozen flag.
   it('no lockfile + packageManager pnpm@9 → corepack pnpm install (no frozen flag)', async () => {
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'pnpm@9.1.0' }));
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'pnpm@9.1.0' }));
 
     const seen = await runAndCapture(() => true);
 
@@ -7443,7 +7434,7 @@ describe('build-agent install + deploy resolution', () => {
   });
 
   it('no lockfile + packageManager yarn@4 → corepack yarn install --no-immutable (CI=true would otherwise forbid creating the lockfile)', async () => {
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
 
     const seen = await runAndCapture(() => true);
 
@@ -7458,8 +7449,8 @@ describe('build-agent install + deploy resolution', () => {
   it('keeps the LOCKFILE yarn plans immutable — the escape hatch is scoped to the no-lockfile plan', async () => {
     // Relaxing these would let a build mutate a committed lockfile and deploy
     // resolutions the repo never pinned.
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
-    writeFileSync(`${WORK_DIR}/yarn.lock`, '__metadata:\n  version: 8\n');
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+    await writeFile(`${WORK_DIR}/yarn.lock`, '__metadata:\n  version: 8\n');
 
     const seen = await runAndCapture(() => true);
 
@@ -7469,7 +7460,7 @@ describe('build-agent install + deploy resolution', () => {
   });
 
   it('no lockfile + NO packageManager pin → npm install (default preserved)', async () => {
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ name: 'app' }));
 
     const seen = await runAndCapture(() => true);
 
@@ -7481,9 +7472,9 @@ describe('build-agent install + deploy resolution', () => {
   // deploy THROUGH the package manager so PnP is active and the build children
   // `void deploy` spawns inherit it — `corepack yarn ... deploy`, NOT bare npx.
   it('PnP repo (.pnp.cjs present) runs deploy via corepack yarn, not bare npx', async () => {
-    writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-    writeFileSync(`${WORK_DIR}/.pnp.cjs`, '');
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+    await writeFile(`${WORK_DIR}/yarn.lock`, '');
+    await writeFile(`${WORK_DIR}/.pnp.cjs`, '');
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
 
     // void resolves in the PnP graph → `yarn void deploy`.
     const seen = await runAndCapture(() => true);
@@ -7496,9 +7487,9 @@ describe('build-agent install + deploy resolution', () => {
   });
 
   it('PnP repo without resolvable void falls back to yarn dlx', async () => {
-    writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-    writeFileSync(`${WORK_DIR}/.pnp.cjs`, '');
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+    await writeFile(`${WORK_DIR}/yarn.lock`, '');
+    await writeFile(`${WORK_DIR}/.pnp.cjs`, '');
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
 
     // void does NOT resolve → `yarn dlx void@<ver> deploy`.
     const seen = await runAndCapture(() => false);
@@ -7515,9 +7506,9 @@ describe('build-agent install + deploy resolution', () => {
   // `yarn void deploy`; one that does not → the `yarn dlx void@<ver>` fetch
   // fallback.
   it('default hasLocalVoid: PnP repo that DECLARES void → corepack yarn void deploy', async () => {
-    writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-    writeFileSync(`${WORK_DIR}/.pnp.cjs`, '');
-    writeFileSync(
+    await writeFile(`${WORK_DIR}/yarn.lock`, '');
+    await writeFile(`${WORK_DIR}/.pnp.cjs`, '');
+    await writeFile(
       `${WORK_DIR}/package.json`,
       JSON.stringify({ packageManager: 'yarn@4.3.1', dependencies: { void: '^0.9.0' } }),
     );
@@ -7540,9 +7531,9 @@ describe('build-agent install + deploy resolution', () => {
   });
 
   it('default hasLocalVoid: PnP repo that does NOT declare void → corepack yarn dlx', async () => {
-    writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-    writeFileSync(`${WORK_DIR}/.pnp.cjs`, '');
-    writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+    await writeFile(`${WORK_DIR}/yarn.lock`, '');
+    await writeFile(`${WORK_DIR}/.pnp.cjs`, '');
+    await writeFile(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
 
     const seen: Array<{ cmd: string; args: ReadonlyArray<string> }> = [];
     const code = await runBuild({
@@ -7574,9 +7565,12 @@ describe('build-agent install + deploy resolution', () => {
       // WORK_DIR starts clean (beforeEach); the source — including `.pnp.cjs` —
       // only materializes once download() runs, like a real build.
       downloadSource: vi.fn(async () => {
-        writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-        writeFileSync(`${WORK_DIR}/.pnp.cjs`, '');
-        writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+        await writeFile(`${WORK_DIR}/yarn.lock`, '');
+        await writeFile(`${WORK_DIR}/.pnp.cjs`, '');
+        await writeFile(
+          `${WORK_DIR}/package.json`,
+          JSON.stringify({ packageManager: 'yarn@4.3.1' }),
+        );
       }),
       runChild: vi.fn(async (cmd: string, args: ReadonlyArray<string>) => {
         seen.push({ cmd, args });
@@ -7604,15 +7598,18 @@ describe('build-agent install + deploy resolution', () => {
     const code = await runBuild({
       downloadSource: vi.fn(async () => {
         // Berry repo that does NOT commit `.pnp.cjs` — only yarn.lock + pin.
-        writeFileSync(`${WORK_DIR}/yarn.lock`, '');
-        writeFileSync(`${WORK_DIR}/package.json`, JSON.stringify({ packageManager: 'yarn@4.3.1' }));
+        await writeFile(`${WORK_DIR}/yarn.lock`, '');
+        await writeFile(
+          `${WORK_DIR}/package.json`,
+          JSON.stringify({ packageManager: 'yarn@4.3.1' }),
+        );
       }),
       runChild: vi.fn(async (cmd: string, args: ReadonlyArray<string>) => {
         seen.push({ cmd, args });
         // `yarn install` generates the PnP loader (the case committed `.pnp.cjs`
         // tests above don't cover).
         if (cmd === 'corepack' && args[0] === 'yarn' && args[1] === 'install') {
-          writeFileSync(`${WORK_DIR}/.pnp.cjs`, '');
+          await writeFile(`${WORK_DIR}/.pnp.cjs`, '');
         }
         return 0;
       }),

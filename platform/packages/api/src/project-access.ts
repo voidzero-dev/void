@@ -1,5 +1,7 @@
 import { and, eq } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import type { Context } from 'hono';
+import { apiError } from './api-error.ts';
 import type { Db } from './db.ts';
 import { projectMembers, projects, users } from './schema.ts';
 import { isAdminSuspended } from './suspension.ts';
@@ -101,6 +103,7 @@ export async function projectRoleForUser(
 
 export class ProjectNotFoundError extends Error {
   readonly status = 404 as const;
+  readonly code = 'project_not_found';
   readonly userMessage = PROJECT_PERMISSION_MESSAGES['not-found'];
 
   constructor() {
@@ -109,34 +112,36 @@ export class ProjectNotFoundError extends Error {
   }
 }
 
+type ProjectAccessDeniedCode =
+  | 'forbidden'
+  | 'project_owner_suspended'
+  | 'platform_administrator_required';
+
 export class ProjectAccessDeniedError extends Error {
   readonly status = 403 as const;
 
   constructor(
-    message = 'forbidden',
+    readonly code: ProjectAccessDeniedCode = 'forbidden',
     readonly userMessage: string = PROJECT_PERMISSION_MESSAGES.read,
   ) {
-    super(message);
+    super(userMessage);
     this.name = 'ProjectAccessDeniedError';
   }
 }
 
 export class ProjectOwnerSuspendedError extends ProjectAccessDeniedError {
   constructor() {
-    super('project owner suspended', PROJECT_PERMISSION_MESSAGES['owner-suspended']);
+    super('project_owner_suspended', PROJECT_PERMISSION_MESSAGES['owner-suspended']);
     this.name = 'ProjectOwnerSuspendedError';
   }
 }
 
-type ProjectAccessErrorBody = {
-  error: string;
-  message: string;
-};
-
-export function projectAccessErrorBody(
+/** The `404 project_not_found` or `403` answer for a failed project access check. */
+export function projectAccessErrorResponse(
+  context: Context,
   error: ProjectNotFoundError | ProjectAccessDeniedError,
-): ProjectAccessErrorBody {
-  return { error: error.message, message: error.userMessage };
+) {
+  return apiError(context, error.status, error.code, error.userMessage);
 }
 
 /**

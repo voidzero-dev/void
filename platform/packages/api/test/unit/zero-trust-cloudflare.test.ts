@@ -28,11 +28,11 @@ function applicationFixture() {
   const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const path = new URL(input.toString()).pathname;
     const policyId = path.match(/\/apps\/([^/]+)\/policies$/)?.[1];
-    if (policyId && !init?.method) {
+    if (policyId && init?.method === 'GET') {
       return envelope(applications.get(policyId)?.policies ?? []);
     }
     const id = path.match(/\/apps\/([^/]+)$/)?.[1];
-    if (path.endsWith('/apps') && !init?.method) {
+    if (path.endsWith('/apps') && init?.method === 'GET') {
       return envelope([...applications.values()]);
     }
     if (id && init?.method === 'DELETE') {
@@ -48,7 +48,7 @@ function applicationFixture() {
       applications.set(appId, application);
       return envelope(application);
     }
-    if (id && !init?.method) {
+    if (id && init?.method === 'GET') {
       const application = applications.get(id);
       return application ? envelope(application) : envelope(null, 404);
     }
@@ -233,7 +233,8 @@ describe('ZeroTrustCloudflareClient', () => {
     expect(applications.size).toBe(0);
     expect(
       fetcher.mock.calls.filter(
-        ([input, init]) => new URL(input.toString()).pathname.endsWith('/apps') && !init?.method,
+        ([input, init]) =>
+          new URL(input.toString()).pathname.endsWith('/apps') && init?.method === 'GET',
       ),
     ).toHaveLength(1);
   });
@@ -362,7 +363,7 @@ describe('ZeroTrustCloudflareClient', () => {
     };
     const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const path = new URL(input.toString()).pathname;
-      if (path.endsWith('/apps') && !init?.method) {
+      if (path.endsWith('/apps') && init?.method === 'GET') {
         return envelope([application]);
       }
       if (path.endsWith(`/apps/${application.id}`) && init?.method === 'PUT') {
@@ -395,7 +396,7 @@ describe('ZeroTrustCloudflareClient', () => {
   it('rejects a mutation response that retains a stale protection policy', async () => {
     const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const path = new URL(input.toString()).pathname;
-      if (path.endsWith('/apps') && !init?.method) {
+      if (path.endsWith('/apps') && init?.method === 'GET') {
         return envelope([]);
       }
       if (path.endsWith('/apps') && init?.method === 'POST') {
@@ -423,7 +424,7 @@ describe('ZeroTrustCloudflareClient', () => {
   it('does not adopt or mutate an unrecorded same-name application', async () => {
     const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const path = new URL(input.toString()).pathname;
-      if (path.endsWith('/apps') && !init?.method) {
+      if (path.endsWith('/apps') && init?.method === 'GET') {
         return envelope([
           {
             id: 'unowned-app',
@@ -572,7 +573,7 @@ describe('ZeroTrustCloudflareClient', () => {
             : client.deleteApplication(created.id, spec.name);
         await expect(result).rejects.toThrow('no longer has its Void-owned name');
         expect(fetcher).toHaveBeenCalledTimes(1);
-        expect(fetcher.mock.calls[0][1]?.method).toBeUndefined();
+        expect(fetcher.mock.calls[0][1]?.method).toBe('GET');
       });
 
       it("recovers the replacement holding a missing recorded ID's name", async () => {
@@ -620,7 +621,7 @@ describe('ZeroTrustCloudflareClient', () => {
             ? client.ensureApplication(spec, created)
             : client.deleteApplication(created.id, spec.name);
         await expect(result).rejects.toThrow('Multiple Cloudflare Access applications');
-        expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+        expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
         expect(applications.size).toBe(2);
       });
 
@@ -691,7 +692,7 @@ describe('ZeroTrustCloudflareClient', () => {
   function pagedInventoryFetcher(pageOf: (page: number, perPage: number) => Array<unknown>) {
     return vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input.toString());
-      if (url.pathname.endsWith('/apps') && !init?.method) {
+      if (url.pathname.endsWith('/apps') && init?.method === 'GET') {
         return envelope(
           pageOf(Number(url.searchParams.get('page')), Number(url.searchParams.get('per_page'))),
         );
@@ -757,6 +758,6 @@ describe('ZeroTrustCloudflareClient', () => {
       client.deleteApplication(null, 'void-installation-public-project'),
     ).rejects.toThrow('cannot read a complete inventory');
     expect(fetcher).toHaveBeenCalledTimes(21);
-    expect(fetcher.mock.calls.every(([, init]) => !init?.method)).toBe(true);
+    expect(fetcher.mock.calls.every(([, init]) => init?.method === 'GET')).toBe(true);
   });
 });

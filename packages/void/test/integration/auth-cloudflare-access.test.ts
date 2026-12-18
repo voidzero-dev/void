@@ -1,6 +1,5 @@
-import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile, realpath } from 'node:fs/promises';
 import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -8,6 +7,7 @@ import { dirname, join } from 'node:path';
 import { SignJWT, exportJWK, generateKeyPair } from 'jose';
 import type { JWTPayload } from 'jose';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { killChild, spawnTestServer, startServer } from '../../../../test/integration-helpers.ts';
 import type { StartedServer } from '../../../../test/integration-helpers.ts';
 
@@ -37,8 +37,38 @@ async function certsServer(up: boolean) {
 
 const certs = await certsServer(true);
 const team = certs.team;
-// The fixture app uses this team for requests to `/outage/*`.
+// The fixture app uses this team for its `outage.localhost` origin.
 const outage = await certsServer(false);
+
+/**
+ * `fetch` with a `Host` header naming another origin on the same server. Fetch won't set
+ * `Host`, so this goes through node:http.
+ */
+function fetchWithHost(
+  host: string,
+  url: string,
+  init: { method: string; headers: Record<string, string> },
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method: init.method, headers: { ...init.headers, host } });
+    req.on('response', (incoming) => {
+      let body = '';
+      incoming.setEncoding('utf8');
+      incoming.on('data', (chunk: string) => (body += chunk));
+      incoming.on('end', () => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+            headers.append(name, item);
+          }
+        }
+        resolve(new Response(body, { status: incoming.statusCode, headers }));
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
 
 function sign(claims: JWTPayload = {}): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
@@ -62,21 +92,24 @@ function sign(claims: JWTPayload = {}): Promise<string> {
  */
 const VOID_DEV_ACCESS_EMAIL = 'developer@example.test';
 
-function createApp({ platform = false }: { platform?: boolean } = {}): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-cloudflare-access-')));
-  const write = (path: string, source: string) => {
+async function createApp({ platform = false }: { platform?: boolean } = {}): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cloudflare-access-')));
+  const write = async (path: string, source: string) => {
     const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(packageRoot, join(root, 'node_modules/void'), 'junction');
-  write('package.json', JSON.stringify({ type: 'module', name: 'cloudflare-access-fixture' }));
-  write(
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await write(
+    'package.json',
+    JSON.stringify({ type: 'module', name: 'cloudflare-access-fixture' }),
+  );
+  await write(
     'vite.config.mjs',
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  write(
+  await write(
     'void.config.ts',
     `export default ${JSON.stringify({
       worker: {
@@ -92,12 +125,14 @@ function createApp({ platform = false }: { platform?: boolean } = {}): string {
       },
     })};`,
   );
-  write(
+  await write(
     'auth.ts',
     `import { defineAuth } from 'void/auth';
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
 
-export default defineAuth(({ defaults, env, request }) => ({
+// One config per origin: outage.localhost uses a team whose certs are down, and
+// no-audience.localhost an empty audience.
+export default defineAuth(({ defaults, env, origin }) => ({
   ...defaults,
   user: {
     additionalFields: {
@@ -107,12 +142,12 @@ export default defineAuth(({ defaults, env, request }) => ({
   plugins: [
     cloudflareAccess({
       teamDomain: String(
-        new URL(request.url).pathname.startsWith('/outage/')
+        new URL(origin).hostname === 'outage.localhost'
           ? env.ACCESS_OUTAGE_TEAM_DOMAIN
           : env.ACCESS_TEAM_DOMAIN,
       ),
       // An empty audience is a disabled config: nobody signs in, not even devUser.
-      audience: new URL(request.url).pathname.startsWith('/no-audience/') ? '' : String(env.ACCESS_AUD),
+      audience: new URL(origin).hostname === 'no-audience.localhost' ? '' : String(env.ACCESS_AUD),
       devUser: { email: ${JSON.stringify(DEV_EMAIL)}, name: 'Dev User' },
     }),
   ],
@@ -123,16 +158,16 @@ export default defineAuth(({ defaults, env, request }) => ({
 export const GET = () => Response.json({ email: getUser()?.email ?? null, name: getUser()?.name ?? null });
 export const POST = GET;
 `;
-  write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
-  write('routes/me.ts', route);
-  write(
+  await write('routes/index.ts', 'export const GET = () => new Response("ok");\n');
+  await write('routes/me.ts', route);
+  await write(
     'routes/identity.ts',
     `import { defineHandler, getAccessIdentity } from 'void';
 export const GET = defineHandler((c) => Response.json(getAccessIdentity(c.req.raw)));
 `,
   );
   // Calls Better Auth directly with the request's own headers, as an app handler may.
-  write(
+  await write(
     'routes/handler-session.ts',
     `import { defineHandler } from 'void';
 import { getAuth } from 'void/auth';
@@ -142,12 +177,10 @@ export const GET = defineHandler(async (c) => {
 });
 `,
   );
-  write('routes/outage/me.ts', route);
-  write('routes/no-audience/me.ts', route);
   // Accepts any message, so the fixture needs no schema library.
   const anything =
     "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
-  write(
+  await write(
     'routes/socket.ws.ts',
     `import { getSession } from 'void/auth';
 import { defineWebSocket } from 'void/ws';
@@ -167,7 +200,7 @@ export default defineWebSocket({
 `,
   );
   // Adds the Worker's user to a `?whoami` answer from a room.
-  write(
+  await write(
     'middleware/02.whoami.ts',
     `import { defineMiddleware } from 'void';
 import { getUser } from 'void/auth';
@@ -182,7 +215,7 @@ export default defineMiddleware(async (c, next) => {
 });
 `,
   );
-  write(
+  await write(
     'middleware/01.rewrite.ts',
     `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
@@ -199,15 +232,15 @@ export default defineMiddleware(async (c, next) => {
 });
 `,
   );
-  write(
+  await write(
     'routes/user-fields.ts',
     "import { getUser } from 'void/auth';\nexport const GET = () => Response.json(Object.keys(getUser() ?? {}).sort());\n",
   );
-  write(
+  await write(
     'routes/session-count.ts',
     "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from session').first('count'));\n",
   );
-  write(
+  await write(
     'routes/user-count.ts',
     "import { env } from 'cloudflare:workers';\nexport const GET = async () => Response.json(await env.DB.prepare('select count(*) as count from user').first('count'));\n",
   );
@@ -251,8 +284,13 @@ class CookieJar {
 
 type Me = { email: string | null; name: string | null };
 
-function run(cwd: string, entry: string, args: Array<string>, env: NodeJS.ProcessEnv = {}): void {
-  const result = spawnSync(process.execPath, [entry, ...args], {
+async function run(
+  cwd: string,
+  entry: string,
+  args: Array<string>,
+  env: NodeJS.ProcessEnv = {},
+): Promise<void> {
+  const result = await spawnAsync(process.execPath, [entry, ...args], {
     cwd,
     encoding: 'utf8',
     timeout: 90_000,
@@ -267,12 +305,12 @@ function describeApp(mode: 'dev' | 'production') {
     let server: StartedServer;
 
     beforeAll(async () => {
-      root = createApp();
+      root = await createApp();
       if (mode === 'production') {
         // The preview reads the local D1 database, which needs the auth tables first.
-        run(root, cli, ['db', 'push']);
+        await run(root, cli, ['db', 'push']);
         // Set for the build too: a production build must ignore it.
-        run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+        await run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
       }
       server = await startServer(
         (port) =>
@@ -302,7 +340,7 @@ function describeApp(mode: 'dev' | 'production') {
         await killChild(server.child);
       }
       if (root) {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     });
 
@@ -313,17 +351,32 @@ function describeApp(mode: 'dev' | 'production') {
         path = '/me',
         method = 'GET',
         headers = {},
-      }: { token?: string; path?: string; method?: string; headers?: Record<string, string> } = {},
+        site,
+      }: {
+        token?: string;
+        path?: string;
+        method?: string;
+        headers?: Record<string, string>;
+        /** Sends the request to `<site>.localhost`, an origin with its own auth config. */
+        site?: 'outage' | 'no-audience';
+      } = {},
     ): Promise<{ response: Response; body: Me }> {
       const cookie = jar.header();
-      const response = await fetch(server.base + path, {
+      const init = {
         method,
         headers: {
           ...headers,
           ...(token ? { 'cf-access-jwt-assertion': token } : {}),
           ...(cookie ? { cookie } : {}),
         },
-      });
+      };
+      const response = site
+        ? await fetchWithHost(
+            `${site}.localhost:${new URL(server.base).port}`,
+            server.base + path,
+            init,
+          )
+        : await fetch(server.base + path, init);
       jar.apply(response);
       const text = await response.text();
       expect(response.status, `${text}\n${server.output().slice(-3000)}`).toBe(200);
@@ -391,7 +444,7 @@ function describeApp(mode: 'dev' | 'production') {
       const jar = await signIn();
       const session = jar.sessionToken();
       const signedOut = await me(jar, {
-        path: '/outage/me',
+        site: 'outage',
         token: await sign({ iss: outage.team }),
       });
       expect(signedOut.body.email).toBeNull();
@@ -667,9 +720,9 @@ function describeApp(mode: 'dev' | 'production') {
     });
 
     it('signs nobody in when the audience is empty, devUser included', async () => {
-      const withToken = await me(new CookieJar(), { path: '/no-audience/me', token: await sign() });
+      const withToken = await me(new CookieJar(), { site: 'no-audience', token: await sign() });
       expect(withToken.body.email).toBeNull();
-      const withoutToken = await me(new CookieJar(), { path: '/no-audience/me' });
+      const withoutToken = await me(new CookieJar(), { site: 'no-audience' });
       expect(withoutToken.body.email).toBeNull();
     });
 
@@ -776,9 +829,9 @@ describe('a production build behind Void platform dispatch', () => {
       'void-access-project': 'project-a',
       'void-access-audience': AUDIENCE,
     };
-    root = createApp({ platform: true });
-    run(root, cli, ['db', 'push']);
-    run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
+    root = await createApp({ platform: true });
+    await run(root, cli, ['db', 'push']);
+    await run(root, vp, ['build'], { NODE_ENV: 'production', VOID_DEV_ACCESS_EMAIL });
     server = await startServer(
       (port) =>
         spawnTestServer(
@@ -796,7 +849,7 @@ describe('a production build behind Void platform dispatch', () => {
       await killChild(server.child);
     }
     if (root) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

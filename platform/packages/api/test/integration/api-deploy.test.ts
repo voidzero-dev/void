@@ -1,3 +1,4 @@
+import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import {
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   createDeployArtifact,
@@ -5,6 +6,7 @@ import {
 } from '@void/deploy-core';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
 import {
   describe,
@@ -305,11 +307,18 @@ function requireEvent<T extends DeployEvent>(events: Array<unknown>, name: strin
   return event!;
 }
 
+/** Skips retry backoff. Run time limits keep their real length, so they never fire early. */
 function mockSetTimeout() {
   vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
     fn: TimerHandler,
+    delay?: number,
     ...args: Array<unknown>
-  ) => nativeSetTimeout(fn, 0, ...args)) as typeof setTimeout);
+  ) =>
+    nativeSetTimeout(
+      fn,
+      delay !== undefined && delay >= 60_000 ? delay : 0,
+      ...args,
+    )) as typeof setTimeout);
 }
 
 /**
@@ -570,6 +579,7 @@ describe('POST /projects/:id/deploy', () => {
         expect(response.status).toBe(400);
         expect(await response.json()).toEqual({
           event: 'error',
+          error: 'void_runtime_outdated',
           message:
             'SQLite migrations require an updated Void runtime. Upgrade void, rebuild the app, and deploy again.',
         });
@@ -615,7 +625,7 @@ describe('POST /projects/:id/deploy', () => {
 
     const res = await app.fetch(await buildDeployRequest(env, 'proj_nonexistent', user.jwt), env);
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'project not found', message: expect.any(String) });
+    expect(await res.json()).toEqual({ error: 'project_not_found', message: expect.any(String) });
   });
 
   it('returns 403 when user does not own project', async () => {
@@ -735,7 +745,8 @@ describe('POST /projects/:id/deploy', () => {
     );
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toMatchObject({
-      message: 'limits.cpuMs 60000 exceeds your plan maximum of 10',
+      error: 'plan_limit_exceeded',
+      message: 'The requested limits.cpuMs of 60000 exceeds your plan maximum of 10.',
     });
   });
 
@@ -1873,7 +1884,9 @@ describe('POST /projects/:id/deploy', () => {
     expect(res.status).toBe(400);
     const body = await res.json<{ event: string; message: string }>();
     expect(body.event).toBe('error');
-    expect(body.message).toBe('limits.cpuMs 60000 exceeds your plan maximum of 30000');
+    expect(body.message).toBe(
+      'The requested limits.cpuMs of 60000 exceeds your plan maximum of 30000.',
+    );
 
     // Rejected before the claim transaction — no deployment row was created.
     const rows = await env.db
@@ -1912,7 +1925,11 @@ describe('POST /projects/:id/deploy', () => {
         env,
       );
       expect(res.status).toBe(400);
-      expect(await res.json()).toMatchObject({ event: 'error', message });
+      expect(await res.json()).toMatchObject({
+        event: 'error',
+        error: 'invalid_worker_files',
+        message: `Invalid Worker modules: ${message}.`,
+      });
       const rows = await env.db
         .select({ id: deployments.id })
         .from(deployments)
@@ -2190,7 +2207,8 @@ describe('POST /projects/:id/deploy', () => {
       bindings?: Array<{ type: string; name: string; queue_name?: string; queue_id?: string }>;
     };
 
-    // queue_name is the deterministic name (for CF producer binding), queue_id is the UUID
+    // queue_name is the deterministic name Cloudflare binds the producer to. The queue's ID is
+    // only for its consumer, and Cloudflare's queue binding has no field for it.
     const expectedQueueName = `${project.id}-emails`.toLowerCase().replaceAll('_', '-');
     const queueBindings = (metadata.bindings ?? []).filter((b) => b.type === 'queue');
     expect(queueBindings).toEqual([
@@ -2198,7 +2216,6 @@ describe('POST /projects/:id/deploy', () => {
         type: 'queue',
         name: 'QUEUE_EMAILS',
         queue_name: expectedQueueName,
-        queue_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
       },
     ]);
   });
@@ -2235,7 +2252,7 @@ describe('POST /projects/:id/deploy', () => {
       workerName: expect.stringMatching(/^user-queue-kv-app-dpl_/),
       projectId: project.id,
       queueName: 'emails',
-      proxyToken: await deriveProxyToken(JWT_SECRET, project.id, 1),
+      proxyToken: await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1),
       // The relay applies the plan's limits, as fetch does from the project's route.
       limits: { cpuMs: 10, subRequests: 50 },
     });
@@ -2298,7 +2315,7 @@ describe('POST /projects/:id/deploy', () => {
     expect(res.status).toBe(200);
     await res.text();
 
-    const expected = await deriveProxyToken(JWT_SECRET, project.id, 1);
+    const expected = await deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), project.id, 1);
     const uploadCall = fetchMock.mock.calls.find((call: Array<unknown>) => {
       const url = typeof call[0] === 'string' ? call[0] : String(call[0]);
       return url.includes('/workers/dispatch/') && (call[1] as RequestInit)?.method === 'PUT';
@@ -2563,8 +2580,10 @@ describe('POST /projects/:id/deploy', () => {
       }
       return mocked(input, init);
     });
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === 30_000 ? 20 : ms));
+    // Shorten the Cloudflare client's 60 second request deadline so the hung DELETE times out.
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) =>
+      realSetTimeout(handler, ms === CLOUDFLARE_API_DEADLINE_MS ? 20 : ms)) as typeof setTimeout);
 
     const res = await app.fetch(
       await buildDeployRequest(env, project.id, user.jwt, {
@@ -2725,6 +2744,56 @@ describe('POST /projects/:id/deploy', () => {
           return url.includes(`user-${project.slug}-`);
         });
         expect(targetedNewWorker).toBe(true);
+      },
+    );
+
+    it(
+      'queues the candidate Worker for cleanup when Cloudflare rate-limits its DELETE',
+      { timeout: 15_000 },
+      async () => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'cleanup-rate-limited-test');
+        const deletedScripts: Array<string> = [];
+        mockCfApi({
+          uploadWorker: () => new Response('Assets have already been uploaded.'),
+          deleteWorker: (url: string) => {
+            deletedScripts.push(url);
+            return Response.json(
+              {
+                success: false,
+                errors: [
+                  { code: 971, message: 'Please wait and consider throttling your request speed' },
+                ],
+              },
+              { status: 429 },
+            );
+          },
+        });
+
+        const res = await app.fetch(
+          await buildDeployRequest(env, project.id, user.jwt, {
+            assets: { 'index.html': '<h1>hi</h1>' },
+          }),
+          env,
+        );
+        await res.text();
+
+        const candidate = deletedScripts
+          .map((url) => /\/namespaces\/([^/]+)\/scripts\/([^/?#]+)/.exec(url))
+          .find((match) => match?.[2]?.startsWith(`user-${project.slug}-`));
+        expect(candidate).toBeDefined();
+        const [, namespace, script] = candidate!;
+        const jobs = await env.db
+          .select()
+          .from(projectCleanupJobs)
+          .where(eq(projectCleanupJobs.project_id, project.id));
+        expect(jobs).toContainEqual(
+          expect.objectContaining({
+            kind: 'worker',
+            target: `worker:${project.id}:${namespace}:${script}`,
+            payload: { namespace, name: script },
+          }),
+        );
       },
     );
 
@@ -4740,7 +4809,7 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
     const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), env);
     expect(res.status).toBe(409);
     const body = await res.json<{ error: string; deployment: string }>();
-    expect(body.error).toBe('deploy in progress');
+    expect(body.error).toBe('deployment_in_progress');
     expect(body.deployment).toBe('dpl_active');
   });
 
@@ -4762,7 +4831,8 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
     const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), env);
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
-      error: 'deploy cancellation requested',
+      error: 'deployment_canceling',
+      message: expect.any(String),
       deployment: 'dpl_stale',
     });
 
@@ -4821,7 +4891,8 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
     const deployRes = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), env);
     expect(deployRes.status).toBe(409);
     expect(await deployRes.json()).toEqual({
-      error: 'deploy in progress',
+      error: 'deployment_in_progress',
+      message: expect.any(String),
       deployment: 'dpl_cancel_active',
     });
 
@@ -4904,7 +4975,8 @@ describe('Deploy serialization (concurrent deploy guard)', () => {
 
     expect(res.status).toBe(409);
     expect(await res.json()).toEqual({
-      error: 'deployment already completed',
+      error: 'deployment_already_completed',
+      message: expect.stringContaining('already finished with status live'),
       status: 'live',
     });
   });
@@ -6479,6 +6551,7 @@ describe('Deploy-time calls into the new Worker', () => {
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
       event: 'error',
+      error: 'prerender_limit_exceeded',
       message: expect.stringContaining('This deploy prerenders 1001 ISR pages; the limit is 1000.'),
     });
     expect(dispatchGet).not.toHaveBeenCalled();
@@ -7606,33 +7679,28 @@ describe('POST /projects/:id/deploy/preflight', () => {
     expect((await getProject(env.db, project.id))?.active_deployment_id).toBeNull();
   });
 
-  it.each([undefined, 'installation-one'])(
-    'attributes platform app uploads for installation %s',
-    async (installationId) => {
-      const user = await createTestUser(env.db);
-      const project = await createTestProject(env.db, user.id, 'attributed-proj');
-      const capturedHeaders: Array<Headers> = [];
-      mockCfApi({
-        uploadWorker: async (_url: string, init?: RequestInit) => {
-          capturedHeaders.push(new Headers(init?.headers));
-          return new Response('ok', { status: 200 });
-        },
-      });
-      const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), {
-        ...env,
-        PLATFORM_VERSION: '0.27.0',
-        PLATFORM_ENV: 'production',
-        PLATFORM_INSTALLATION_ID: installationId,
-      });
-      await res.text();
-      expect((await getProject(env.db, project.id))?.active_deployment_id).not.toBeNull();
-      expect(capturedHeaders).toHaveLength(1);
-      expect(capturedHeaders[0]?.get('User-Agent')).toBe(
-        `void-platform/0.27.0 void-installation/${installationId ?? 'hosted-production'}`,
-      );
-      expect(capturedHeaders[0]?.get('Authorization')).toBe(`Bearer ${env.CF_API_TOKEN}`);
-    },
-  );
+  it('sends the cf CLI User-Agent on platform app uploads', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'attributed-proj');
+    const capturedHeaders: Array<Headers> = [];
+    mockCfApi({
+      uploadWorker: async (_url: string, init?: RequestInit) => {
+        capturedHeaders.push(new Headers(init?.headers));
+        return new Response('ok', { status: 200 });
+      },
+    });
+    const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), {
+      ...env,
+      PLATFORM_VERSION: '0.27.0',
+      PLATFORM_ENV: 'production',
+      PLATFORM_INSTALLATION_ID: 'installation-one',
+    });
+    await res.text();
+    expect((await getProject(env.db, project.id))?.active_deployment_id).not.toBeNull();
+    expect(capturedHeaders).toHaveLength(1);
+    expect(capturedHeaders[0]?.get('User-Agent')).toBe('cf-cli/1.1.0');
+    expect(capturedHeaders[0]?.get('Authorization')).toBe(`Bearer ${env.CF_API_TOKEN}`);
+  });
 
   it('includes observability metadata in worker upload', async () => {
     const user = await createTestUser(env.db);

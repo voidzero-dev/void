@@ -202,27 +202,23 @@ export async function runFullDeploy(
   const { paths, dialect, bindings, authEnabled, scan: routeScan } = analysis;
 
   if (isFrameworkMode && authEnabled) {
-    log.error(
+    throw new Error(
       "Void-managed Better Auth is only supported in Void apps. Use Better Auth's official integration for this framework instead.",
     );
-    process.exit(1);
   }
 
   if (isFrameworkMode && bindings.needsSandbox) {
-    log.error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
-    process.exit(1);
+    throw new Error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
   }
   if (isFrameworkMode && bindings.needsLive) {
-    log.error('deploy: void/live is currently supported in Void apps only.');
-    process.exit(1);
+    throw new Error('deploy: void/live is currently supported in Void apps only.');
   }
 
   const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
   if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {
-    log.error(
+    throw new Error(
       'deploy: `sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage` with a pushed registry image for `void deploy`, or deploy this sandbox directly with Wrangler.',
     );
-    process.exit(1);
   }
 
   // Merge user/framework `_headers` / `_redirects` in the built client dir with

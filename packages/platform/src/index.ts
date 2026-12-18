@@ -46,6 +46,18 @@ export {
   type PlatformSignupIdentity,
 } from './authentication.ts';
 export {
+  PLATFORM_CAPABILITY_NAMES,
+  PLATFORM_FEATURES,
+  PLATFORM_FLAG_FEATURES,
+  isPlatformLoginCapability,
+  mapPlatformCapabilities,
+  platformRuntimeTokenPermissions,
+  unsupportedPlatformRuntimeRequirement,
+  type PlatformCapabilityName,
+  type PlatformDeployCapability,
+  type PlatformFeatureCommand,
+} from './features.ts';
+export {
   PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
   createApplicationRoutes,
   createPlatformDeploymentManifest,
@@ -56,6 +68,7 @@ export {
   platformDashboardUrl,
   parsePlatformDeploymentManifest,
   readPlatformCapability,
+  readPlatformCapabilities,
   serializePlatformCapabilities,
   type PlatformApplicationRoute,
   type PlatformAppAccess,

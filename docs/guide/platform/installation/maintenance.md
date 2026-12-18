@@ -5,13 +5,26 @@ outline: deep
 
 # Maintenance and Recovery
 
+## Browser installations {#browser-installations}
+
+If setup stopped, reopen the [Void browser installer](https://void.cloudflare.app/) with the same Cloudflare login. You can resume there or retrieve the recovery files before selecting **Finish**.
+
+For CLI maintenance after a browser installation, use the environment file and recovery archive you downloaded together. Connecting with `void connect` is enough to deploy apps, but repairs and upgrades also need the installation records.
+
+1. Open `VOID-DEPLOY-RECOVERY.txt` in the ZIP and install the Void CLI version it specifies.
+2. Follow the file’s instructions to restore the installation in a new private directory. The matching `.env` file contains the key to decrypt it. Keep both files outside your app repository.
+3. Provide your own [Cloudflare management token](./credentials.md#runtime-token-permissions) through `CLOUDFLARE_API_TOKEN`. The installer’s Cloudflare authorization stays out of the downloads.
+4. Run the status and preview commands from the archive. Check the installation name, account, and proposed changes before applying them.
+
+Keep the restored directory and updated recovery files for future maintenance. The original downloads reflect the platform at installation time.
+
 ## Resume, repair, recover, and upgrade
 
 Run `void platform list` to find the installation slug beside its name. Lifecycle commands accept this slug, an installation ID, or a saved connection ID. You can omit the selector when only one installation is configured. With several installations, choose one interactively or pass its slug or ID in CI.
 
 ### Resume an installation
 
-If setup stops or fails, continue from the saved progress:
+If a CLI installation stops or fails, continue from the saved progress:
 
 ```sh
 void platform install --resume --name <id>
@@ -190,7 +203,7 @@ void platform repair <id> --auth-config <path>
 
 Interactive repair asks whether to change the login settings, with the saved
 values filled in; leave the client secret blank to keep it. `--auth-config`
-takes a file in the [install format](/guide/platform/installation/setup#finish-login-configuration)
+takes a file in the [install format](/guide/platform/installation/cli#finish-login-configuration)
 and is the way to change OIDC allowed groups. Login methods and Access protection
 stay as installed. Repair prints a new setup code and the callback URL.
 
@@ -241,6 +254,19 @@ Some upgrades pause application traffic until the new version passes health chec
 3. Run the printed resume command with the same runtime. Traffic resumes when it succeeds.
 
 An upgrade that first installs the security scan scheduler pauses traffic while Cloudflare creates its Durable Object class. If the upgrade stops after that point, resume with the same runtime. Cloudflare can no longer activate an older API Worker that lacks the class.
+
+#### Upgrading to opaque tokens {#opaque-tokens}
+
+The first release with [random platform tokens](../administration/access.md#token-format) changes how people and CI sign in:
+
+- **Everyone signs in again once.** Logins from before [sign-in sessions](../administration/access.md#session-length) stop working. Logins from the previous release keep working until they expire, which can take up to 30 days.
+- **CI keeps deploying.** Existing project tokens keep working until they expire, within 90 days. Replace each with `void project token renew <id>` before then.
+- **The CLI must be 0.7.10 or later.** The platform refuses older versions.
+- **The upgrade needs the JWT signing key.** The proxy Worker no longer receives it; the upgrade derives the proxy's keys from it instead. On the machine that installed the platform, Void reads the key from its recovery data. Elsewhere, set `VOID_PLATFORM_JWT_SECRET`.
+- **Sign-in cookies move to the `__Host-` prefix.** People sign in to the user dashboard again, and someone partway through connecting an app signs in again. Administrator dashboard sessions from the previous release carry over. Apps can't set the prefixed cookies, so an app sharing the platform's parent domain can't sign visitors in to another account. [Sharing a domain](/guide/platform/installation/domains#adding-a-domain)
+- **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
+- **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
+- **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
 
 ::: details Migration safety, credential rotation, and rollback
 
@@ -297,7 +323,7 @@ Let running rotations finish before you roll back. If an older proxy runs next t
 
 ### Change runtime logs {#runtime-logs}
 
-Switch an installed platform between [full and minimal runtime logs](/guide/platform/installation/setup#runtime-logs) with an upgrade:
+Switch an installed platform between [full and minimal runtime logs](/guide/platform/installation/cli#runtime-logs) with an upgrade:
 
 ```sh
 void platform upgrade [id] --runtime-logs minimal
@@ -385,7 +411,9 @@ During a restore, keep platform and application traffic disabled before changing
 
 ### Where local state lives
 
-Installation records live in `~/.void/platforms/`. Credentials are stored separately in encrypted recovery files, with the encryption key in your operating system's keychain. Keep your original secrets in a password manager for recovery on another machine. Signing and encryption keys that Void generated exist only in these files; to keep your own copy, [supply them when installing](/guide/platform/installation/credentials#signing-and-encryption-keys).
+By default, the CLI stores installation records in `~/.void/platforms/`. For a [restored browser installation](#browser-installations), use the directory specified by `VOID_PLATFORM_REGISTRY_DIR`.
+
+Interactive CLI installations store credentials in encrypted recovery files, with the encryption key in your operating system's keychain. Keep your original secrets in a password manager for recovery on another machine. Signing and encryption keys that the CLI generated exist only in these files. To keep your own copy, [supply them when installing](/guide/platform/installation/credentials#signing-and-encryption-keys).
 
 If the keychain isn't available, Void stops before writing secrets. Headless environments can supply `VOID_PLATFORM_RECOVERY_KEY`: a canonical base64-encoded 32-byte key from a secret manager. A temporary CI runner can use a new recovery-encryption key for each run only when every original credential remains available in protected CI secrets, including `VOID_PLATFORM_JWT_SECRET`, `VOID_PLATFORM_EMAIL_SIGNING_SECRET` for an email-enabled installation, and either the original `VOID_PLATFORM_PROJECT_SECRET_KEY` or the complete rotated keyring and active-version pair.
 

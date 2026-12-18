@@ -1,7 +1,7 @@
-import { createHmac } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { parsePlatformAccessProtection, platformProtectionProofMessage } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
+import { PlatformKey } from '@void/platform/platform-key';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
 import { ensurePlatformAccessToken } from './cf-access.ts';
 import { confirm, isCancel } from './interactive-prompts.ts';
@@ -364,20 +364,20 @@ export async function runPlatformProtectionConfig(args: PlatformConfigArgs): Pro
       await verifyProtectionWorkerOrigins(cloudflare, currentManifest, origins, false);
     }
     const expiresAt = new Date(Date.now() + 300_000).toISOString();
-    const signature = createHmac('sha256', recovery.jwtSecret)
-      .update(
-        platformProtectionProofMessage({
-          installationId: currentManifest.id,
-          origin,
-          userId: context.userId,
-          sessionId: context.sessionId,
-          revision: context.revision,
-          lifecycleVersion: context.lifecycleVersion,
-          protection,
-          expiresAt,
-        }),
-      )
-      .digest('base64url');
+    const signature = await PlatformKey.sign(
+      recovery.jwtSecret,
+      'protection-authority',
+      platformProtectionProofMessage({
+        installationId: currentManifest.id,
+        origin,
+        userId: context.userId,
+        sessionId: context.sessionId,
+        revision: context.revision,
+        lifecycleVersion: context.lifecycleVersion,
+        protection,
+        expiresAt,
+      }),
+    );
     const body = {
       revision: context.revision,
       lifecycleVersion: context.lifecycleVersion,

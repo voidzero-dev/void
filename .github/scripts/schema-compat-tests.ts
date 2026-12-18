@@ -43,6 +43,41 @@ const correctedDeployBodyFixture = `    expect(res.status).not.toBe(413);
     await res.text();
   });`;
 
+// Release 1.18.1 moves the clock to the end of the invocation once the first
+// class host lands. The second host's upload then refuses to start if it had
+// not started yet, so the case fails whenever that host's earlier reads answer
+// late. Later releases wait for both hosts before moving the clock.
+const legacySupersededRestoreFixture = `      // Once the next release lands on its hosts, which move in one batch,
+      // another deployment takes over the cutover with 90 seconds of the
+      // invocation left.
+      let superseded: string | undefined;
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        const release = workers
+          .filter((worker) => urlOf(input).endsWith(\`/scripts/\${worker}\`))
+          .map(currentRelease)[0];
+        if (init?.method === 'PUT' && !superseded && release === queued.id) {
+          superseded = release;
+          await env.ROUTING.put(
+            cutoverIntentKey(release),`;
+const correctedSupersededRestoreFixture = `      // Once the next release lands on both hosts, which move in one batch,
+      // another deployment takes over the cutover with 90 seconds of the
+      // invocation left.
+      let superseded: string | undefined;
+      const landed = new Set<string>();
+      const stubbed = globalThis.fetch;
+      vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await stubbed(input, init);
+        const worker = workers.find((name) => urlOf(input).endsWith(\`/scripts/\${name}\`));
+        if (init?.method === 'PUT' && worker && currentRelease(worker) === queued.id) {
+          landed.add(worker);
+        }
+        if (!superseded && landed.size === workers.length) {
+          superseded = queued.id;
+          await env.ROUTING.put(
+            cutoverIntentKey(queued.id),`;
+
 function correctKnownFixture(
   source: string,
   checksum: string,
@@ -79,6 +114,14 @@ function correctLegacyDeployFixture(source: string): string {
     source,
     'a62cdbc79573bba09da2212c441ebdcec74569d5ec4193d494f54fad98722f33',
     [[legacyDeployBodyFixture, correctedDeployBodyFixture]],
+  );
+}
+
+function correctLegacyDurableObjectFixture(source: string): string {
+  return correctKnownFixture(
+    source,
+    'a27ce7938cc768cb5471bf9664d4e1d1fcd630711be601e4e2810a3066df2d57',
+    [[legacySupersededRestoreFixture, correctedSupersededRestoreFixture]],
   );
 }
 
@@ -238,6 +281,10 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   for (const [fixture, correct] of [
     ['platform/packages/api/test/integration/email-connections.test.ts', correctLegacyEmailFixture],
     ['platform/packages/api/test/integration/deploy-direct-r2.test.ts', correctLegacyDeployFixture],
+    [
+      'platform/packages/api/test/integration/managed-durable-objects.test.ts',
+      correctLegacyDurableObjectFixture,
+    ],
   ] as const) {
     if (files.includes(fixture)) {
       const fixturePath = join(root, fixture);

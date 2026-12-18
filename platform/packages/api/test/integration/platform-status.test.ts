@@ -17,7 +17,13 @@ import { afterAll, beforeAll, beforeEach, expect, it } from 'vite-plus/test';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { app } from '../../src/index.ts';
 import { users } from '../../src/schema.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import {
+  clearTables,
+  createTestUser,
+  MemoryKVNamespace,
+  setupEnv,
+  teardownEnv,
+} from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -34,7 +40,8 @@ afterAll(teardownEnv);
 beforeEach(async () => {
   await clearTables(env.db);
   await env.db.execute(sql`DELETE FROM __void_platform_installation`);
-  await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
+  // The API keeps its read of the disabled flag per routing binding for a few seconds.
+  env.ROUTING = new MemoryKVNamespace() as unknown as KVNamespace;
   admin = await createTestUser(env.db, 'status-admin', 'github', undefined, 'free', 'admin');
   const timestamp = '2026-10-05T00:00:00.000Z';
   manifest = {
@@ -118,7 +125,7 @@ it('observes the disabled KV gate even when the saved operation is complete', as
     traffic: 'paused',
     checkpoint: { operation: { phase: 'complete' } },
   });
-  await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
+  env.ROUTING = new MemoryKVNamespace() as unknown as KVNamespace;
   expect(await (await request('/admin/status.json', admin.adminJwt, {}, '')).json()).toMatchObject({
     traffic: 'enabled',
   });
@@ -129,7 +136,8 @@ it('requires a current administrator identity during maintenance', async () => {
   expect(anonymous.status).toBe(302);
   expect(anonymous.headers.get('Location')).toBe('/admin/login');
   const regular = await createTestUser(env.db, 'status-member');
-  expect((await request('/admin/status.json', regular.adminJwt)).status).toBe(403);
+  // An admin session held by someone who isn't an administrator is no session.
+  expect((await request('/admin/status.json', regular.adminJwt)).status).toBe(302);
   await env.db.update(users).set({ suspended_reason: 'admin' }).where(eq(users.id, admin.id));
   expect((await request('/admin/status.json')).status).toBe(403);
 });
@@ -152,7 +160,11 @@ it('keeps writes and other API routes gated while redirecting admin navigation t
       headers: { Origin: 'http://localhost' },
     });
     expect(write.status).toBe(503);
-    expect(await write.json()).toEqual({ error: 'Platform disabled', reason: 'maintenance' });
+    expect(await write.json()).toEqual({
+      error: 'platform_disabled',
+      message: 'The platform is paused for an upgrade or repair. Retry when it finishes.',
+      reason: 'maintenance',
+    });
   }
   expect((await request('/admin/health')).status).toBe(503);
   expect((await request('/auth/callback?state=not-admin&code=fixture')).status).toBe(503);
@@ -164,7 +176,10 @@ it('reports unavailable checkpoints without exposing database errors or inventin
   await env.db.execute(sql`DELETE FROM __void_platform_installation`);
   const response = await request('/admin/status.json');
   expect(response.status).toBe(503);
-  expect(await response.json()).toEqual({ error: 'Platform status is temporarily unavailable' });
+  expect(await response.json()).toEqual({
+    error: 'platform_status_unavailable',
+    message: 'Platform status is temporarily unavailable.',
+  });
   const html = await (await request('/admin/status')).text();
   expect(html).toContain('Live status is unavailable');
   expect(html).toContain('Unknown');

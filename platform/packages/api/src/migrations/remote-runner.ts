@@ -1,7 +1,6 @@
+import { apiPath, CloudflareApiTimeoutError } from '@void/deploy-cloudflare/api';
 import { tokenizeSql } from '@void/deploy-core';
-import { readCloudflareEnvelope } from '../provisioning/cloudflare-api.ts';
-
-const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 
 export type RemoteMigration = Readonly<{
   name: string;
@@ -198,13 +197,9 @@ const D1_REQUEST_TIMEOUT_MS = 30_000;
  * on the same lock, burning pg pool connections. Aborting fast with a clear
  * error lets the transaction unwind and releases the lock.
  *
- * The timer MUST remain active until the body has been read.
- * `fetch()` resolves on HEADERS, not full body, so clearing the timeout at
- * header receipt leaves the body parse unguarded. A D1 that sends headers
- * and then stalls the chunked body (or sends a truncated stream) would make
- * the body read hang forever, holding the row lock and pg pool connection
- * for the duration. Keeping the controller active across the parse lets
- * abort propagate into the body stream and reject the read.
+ * The shared client's deadline covers the body read too: a D1 that sends
+ * headers and then stalls the chunked body would otherwise hold the row lock
+ * and pg pool connection for as long as the read hangs.
  *
  * `checkResponse` sees the response before its body is read. A
  * user-triggered read passes the read budget's `checkResponse`, so a
@@ -218,34 +213,20 @@ export async function queryD1(
   timeoutMs: number = D1_REQUEST_TIMEOUT_MS,
   checkResponse?: (response: Response) => Promise<Response>,
 ): Promise<D1QueryResponse> {
-  const url = `${CF_API_BASE}/${accountId}/d1/database/${databaseId}/query`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
   let result: ReadonlyArray<D1QueryResponse & { success?: boolean; error?: string }>;
   try {
-    const response = await fetch(url, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(query),
-      signal: controller.signal,
-    });
-    ({ result } = await readCloudflareEnvelope<typeof result>(
-      checkResponse ? await checkResponse(response) : response,
+    result = await platformCloudflareApi(apiToken, { deadlineMs: timeoutMs }).request(
       'POST',
-      url,
-    ));
+      apiPath`/accounts/${accountId}/d1/database/${databaseId}/query`,
+      { json: query, ...(checkResponse ? { inspectResponse: checkResponse } : {}) },
+    );
   } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (err instanceof CloudflareApiTimeoutError) {
       const preview = query.sql.length > 80 ? `${query.sql.slice(0, 80)}…` : query.sql;
       // oxlint-disable-next-line preserve-caught-error -- Report the timeout without attaching an unsanitized provider or request error.
       throw new Error(`D1 request timed out after ${timeoutMs}ms (${preview})`);
     }
     throw err;
-  } finally {
-    clearTimeout(timer);
   }
 
   const failed = result.find((entry) => entry.success === false);

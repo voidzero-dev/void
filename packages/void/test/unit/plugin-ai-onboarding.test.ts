@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ConfigEnv, PluginOption, UserConfig, ViteDevServer } from 'vite';
@@ -22,27 +22,29 @@ vi.mock('../../src/plugin-ai-setup.ts', async (importOriginal) => ({
 const roots: Array<string> = [];
 const isTTY = process.stdin.isTTY;
 
-afterEach(() => {
+afterEach(async () => {
   process.stdin.isTTY = isTTY;
   runAiSetupPrompt.mockClear();
   vi.restoreAllMocks();
   vi.resetModules();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** Starts `void:env` for an app that uses `void/ai`, in a server with the given plugins. */
 async function startAiApp(plugins: Array<PluginOption>): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), 'void-ai-onboarding-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-ai-onboarding-'));
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' } }),
   );
-  mkdirSync(join(root, 'routes/api'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, 'routes/api'), { recursive: true });
+  await writeFile(
     join(root, 'routes/api/chat.ts'),
     "import { ai } from 'void/ai';\n\nexport const POST = () => ai;\n",
   );

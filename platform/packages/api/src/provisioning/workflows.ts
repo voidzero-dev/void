@@ -1,5 +1,7 @@
+import { apiPath } from '@void/deploy-cloudflare/api';
 import type { WorkflowSettings } from '@void/deploy-core';
 import { and, eq, or, sql } from 'drizzle-orm';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getDeployment, getProject, getProjectResources, getUser } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -10,7 +12,12 @@ import { resolvePlanLimits, workflowScheduleLimitError } from '../plans.ts';
 import { deployments, resources, workflowRuns } from '../schema.ts';
 import type { DeployManifest, Resource } from '../types.ts';
 import { guardWorkflowStateWrite } from '../workflow-lifecycle.ts';
-import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
+import {
+  CF_API_BASE,
+  cfFetch,
+  CloudflareApiError,
+  isCloudflareNotFound,
+} from './cloudflare-api.ts';
 
 type Env = ApiEnv['Bindings'];
 type Definition = NonNullable<DeployManifest['workflows']>[number];
@@ -67,7 +74,7 @@ async function optional<T>(url: string, token: string, signal?: AbortSignal): Pr
   try {
     return await cfFetch<T>(url, token, { signal });
   } catch (error) {
-    if (error instanceof CloudflareApiError && error.status === 404) {
+    if (isCloudflareNotFound(error)) {
       return null;
     }
     throw error;
@@ -166,18 +173,30 @@ async function ensureWorkflow(
       new Blob([managedWorkflowBridgeSource], { type: 'application/javascript+module' }),
       'index.js',
     );
-    const response = await fetch(script, {
-      method: 'PUT',
-      headers: { Authorization: 'Bearer ' + token, ...(!settings && { 'If-None-Match': '*' }) },
-      body: form,
-      signal: signal
-        ? AbortSignal.any([signal, AbortSignal.timeout(60_000)])
-        : AbortSignal.timeout(60_000),
-    });
-    await response.body?.cancel();
-    if (!response.ok && response.status !== 409 && response.status !== 412) {
-      throw new Error('Workflow owner upload failed (HTTP ' + response.status + ').');
-    }
+    await platformCloudflareApi(token)
+      .requestResponse('PUT', apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/scripts/${name}`, {
+        form,
+        ...(settings ? {} : { headers: { 'If-None-Match': '*' } }),
+        ...(signal ? { signal } : {}),
+      })
+      .then(
+        (response) => response.body?.cancel(),
+        (error: unknown) => {
+          // A concurrent create; the settings read below checks the owner.
+          if (
+            error instanceof CloudflareApiError &&
+            (error.status === 409 || error.status === 412)
+          ) {
+            return;
+          }
+          if (error instanceof CloudflareApiError) {
+            throw new Error(`Workflow owner upload failed (HTTP ${error.status}).`, {
+              cause: error,
+            });
+          }
+          throw error;
+        },
+      );
     settings = await optional<Settings>(script + '/settings', token, signal);
     if (!settings) {
       throw new Error('Workflow owner is unavailable after upload.');

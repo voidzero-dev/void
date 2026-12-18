@@ -92,11 +92,11 @@ CSP report (report-only): style-src-elem blocked https://fonts.googleapis.com on
 CSP reports: 112 more in the last minute, not logged (limit 50/min)
 ```
 
-| Where you deploy   | Where reports appear                                                                                                   |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------------- |
-| Cloudflare         | Workers Logs and `wrangler tail`                                                                                       |
-| Void platform      | `void project logs --filter "CSP report"`, with [full runtime logs](../platform/installation/setup.md#runtime-logs) on |
-| Node.js, Bun, Deno | The server's output                                                                                                    |
+| Where you deploy   | Where reports appear                                                                                                 |
+| ------------------ | -------------------------------------------------------------------------------------------------------------------- |
+| Cloudflare         | Workers Logs and `wrangler tail`                                                                                     |
+| Void platform      | `void project logs --filter "CSP report"`, with [full runtime logs](../platform/installation/cli.md#runtime-logs) on |
+| Node.js, Bun, Deno | The server's output                                                                                                  |
 
 Each violation is logged once a minute per directive, origin and route, and at most 50 lines a minute per isolate, then one summary line. Bodies over 16 KB, and reports past 20 in one batch, are dropped. The limits are kept in memory, so the endpoint needs no binding and runs on Workers Free.
 

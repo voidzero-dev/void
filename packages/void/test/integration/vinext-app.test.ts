@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -21,7 +21,7 @@ describe('playground/vinext-app dev', () => {
   let playground: IsolatedPlayground;
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, PLAYGROUND);
+    playground = await createIsolatedPlayground(ROOT, PLAYGROUND);
     const server = await startServer((port) => {
       child = spawnTestServer(
         'vp',
@@ -43,7 +43,7 @@ describe('playground/vinext-app dev', () => {
     if (child) {
       await killChild(child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('applies env.ts to server routes', async () => {
@@ -68,13 +68,13 @@ describe('playground/vinext-app dev', () => {
 
   it('renders a page once a missing package it imports is installed', async () => {
     // The page loads in the RSC environment, which the SSR environment's module graph lacks.
-    const write = (path: string, content: string) => {
+    const write = async (path: string, content: string) => {
       const file = join(playground.root, path);
-      mkdirSync(join(file, '..'), { recursive: true });
-      writeFileSync(file, content);
+      await mkdir(join(file, '..'), { recursive: true });
+      await writeFile(file, content);
     };
     const status = async (path: string) => (await fetch(`${DEV_BASE}${path}`)).status;
-    write(
+    await write(
       'app/late-package/page.tsx',
       `import { lateText } from 'late-package';
 
@@ -87,11 +87,11 @@ export default function LatePackage() {
     expect(await status('/late-package')).toBe(500);
     expect(await status('/')).toBe(200);
 
-    write(
+    await write(
       'node_modules/late-package/package.json',
       JSON.stringify({ name: 'late-package', type: 'module', main: 'index.js' }),
     );
-    write(
+    await write(
       'node_modules/late-package/index.js',
       "export const lateText = 'Late package installed';\n",
     );
@@ -111,9 +111,9 @@ describe('playground/vinext-app build', () => {
     runtime = undefined;
   });
 
-  afterAll(() => {
+  afterAll(async () => {
     for (const playground of playgrounds.splice(0)) {
-      playground.cleanup();
+      await playground.cleanup();
     }
   });
 
@@ -125,14 +125,16 @@ describe('playground/vinext-app build', () => {
   ])(
     'builds $fixture with plugins [$order] (middleware: $middleware)',
     async ({ fixture, order, middleware }) => {
-      const playground = createIsolatedPlayground(ROOT, fixture);
+      const playground = await createIsolatedPlayground(ROOT, fixture);
       playgrounds.push(playground);
-      mkdirSync(join(playground.root, 'public/reports'), { recursive: true });
-      for (const name of ['allowed', 'hidden', 'forbidden', 'redirect']) {
-        writeFileSync(join(playground.root, `public/reports/${name}.txt`), 'private report');
-      }
+      await mkdir(join(playground.root, 'public/reports'), { recursive: true });
+      await Promise.all(
+        ['allowed', 'hidden', 'forbidden', 'redirect'].map(async (name) => {
+          await writeFile(join(playground.root, `public/reports/${name}.txt`), 'private report');
+        }),
+      );
       if (middleware) {
-        writeFileSync(
+        await writeFile(
           join(playground.root, 'middleware.ts'),
           `
 import { NextResponse } from 'next/server';
@@ -149,7 +151,7 @@ export const config = { matcher: ['/reports/:path*'] };
 `,
         );
       }
-      writeFileSync(
+      await writeFile(
         join(playground.root, 'vite.config.ts'),
         `import vinext from 'vinext';
 import { defineConfig } from 'vite-plus';
@@ -179,7 +181,7 @@ export default defineConfig({
       // A worker whose entry is vinext's bare RSC handler (a function default
       // export) never reaches Void's wrapper and cannot serve requests.
       const serverDir = join(playground.root, 'dist', fixture === PLAYGROUND ? 'server' : 'ssr');
-      const config = JSON.parse(readFileSync(join(serverDir, 'wrangler.json'), 'utf8'));
+      const config = JSON.parse(await readFile(join(serverDir, 'wrangler.json'), 'utf8'));
       if (middleware) {
         expect(config.assets.binding).toBe('ASSETS');
         expect(config.assets.run_worker_first).toEqual(['/*']);

@@ -24,7 +24,6 @@ const pgliteUnitTests = [
 ];
 const cliUnitTests = [
   'packages/void/test/unit/cf-*.test.ts',
-  'packages/void/test/unit/cloudflare-operation-process*.test.ts',
   'packages/void/test/unit/provision-*.test.ts',
   'packages/void/test/unit/deploy-drift.test.ts',
 ];
@@ -291,6 +290,7 @@ const config = defineConfig({
     },
     ignorePatterns: [
       '.svelte-kit/**',
+      'packages/deploy-cloudflare/src/api/__generated__/**',
       'packages/void/docs/**',
       'packages/void/skills/void/docs/**',
       'platform/packages/api/src/admin/fate/client.generated.ts',
@@ -308,6 +308,7 @@ const config = defineConfig({
     ],
   },
   lint: {
+    ignorePatterns: ['packages/deploy-cloudflare/src/api/__generated__/**'],
     extends: [cloudflare],
     env: cloudflare.env,
     jsPlugins: [

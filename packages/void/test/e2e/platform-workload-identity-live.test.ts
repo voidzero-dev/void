@@ -155,7 +155,7 @@ export const GET = defineHandler(async (c) => {
 `;
 
 async function deployProject(name: 'caller' | 'receiver'): Promise<Project> {
-  const app = createIsolatedPlayground(ROOT, 'playground/react-pages');
+  const app = await createIsolatedPlayground(ROOT, 'playground/react-pages');
   const dir = join(app.root, 'routes', 'api', 'wid');
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'mint.ts'), MINT_ROUTE);
@@ -163,12 +163,12 @@ async function deployProject(name: 'caller' | 'receiver'): Promise<Project> {
   console.log(`live workload identity fixture (${name}): ${app.root}`);
   const result = await deploy(app.root, slug(name));
   if (result.status !== 0) {
-    app.cleanup();
+    await app.cleanup();
     throw new Error(`deploy of ${slug(name)} failed:\n${result.output}`);
   }
   const url = deployedUrl(result.output);
   if (!url) {
-    app.cleanup();
+    await app.cleanup();
     throw new Error(`no URL in the deploy output of ${slug(name)}:\n${result.output}`);
   }
   return { slug: slug(name), app, url, id: '' };
@@ -225,10 +225,10 @@ describe('project workload identity on a Void platform (live)', () => {
     }
   }, SETUP_TIMEOUT_MS);
 
-  afterAll(() => {
+  afterAll(async () => {
     // Only the local copies go. The platform projects and their deployments stay.
-    caller?.app.cleanup();
-    receiver?.app.cleanup();
+    await caller?.app.cleanup();
+    await receiver?.app.cleanup();
   });
 
   function ready(ctx: {

@@ -1,6 +1,8 @@
+import { apiPath } from '@void/deploy-cloudflare/api';
 import { FLAGS_BINDING, isFlagKey, isFlagValue, isRecord } from '@void/deploy-core';
 import { Hono } from 'hono';
 import { proxyCapabilityEnabled } from './capabilities.ts';
+import { proxyCloudflareApi } from './cloudflare-rest.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
 
@@ -29,28 +31,21 @@ flags.post('/evaluate', async (context) => {
   }
 
   try {
-    const appId = await resolveResource(
-      env.API,
-      env.JWT_SECRET,
-      context.get('projectId'),
-      'flagship',
-      FLAGS_BINDING,
-    );
+    const appId = await resolveResource(env, context.get('projectId'), 'flagship', FLAGS_BINDING);
     if (appId === null) {
       return fallback('FLAG_NOT_FOUND');
     }
-    const url = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(env.CF_ACCOUNT_ID)}/flagship/apps/${encodeURIComponent(appId)}/evaluate`;
-    const response = await fetch(url, {
-      method: 'POST',
-      redirect: 'manual',
-      signal: AbortSignal.timeout(15_000),
-      headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ flagKey, context: attributes }),
-    });
-    const result: unknown = await response.json().catch(() => null);
-    if (isRecord(result)) {
+    // Flagship answers its own JSON, with an error code on a 4xx or 5xx, so read any status.
+    const response = await proxyCloudflareApi(env).requestAnswer(
+      'POST',
+      apiPath`/accounts/${env.CF_ACCOUNT_ID}/flagship/apps/${appId}/evaluate`,
+      { json: { flagKey, context: attributes }, deadlineMs: 15_000 },
+    );
+    const result = parseFlagshipAnswer(response.body);
+    const ok = response.status >= 200 && response.status < 300;
+    if (result) {
       if (
-        !response.ok &&
+        !ok &&
         [400, 404, 500].includes(response.status) &&
         ['FLAG_NOT_FOUND', 'INVALID_CONTEXT', 'TYPE_MISMATCH', 'PARSE_ERROR', 'GENERAL'].some(
           (code) => code === result.errorCode,
@@ -62,7 +57,7 @@ flags.post('/evaluate', async (context) => {
         );
       }
       if (
-        response.ok &&
+        ok &&
         result.flagKey === flagKey &&
         typeof result.variant === 'string' &&
         typeof result.reason === 'string' &&
@@ -85,3 +80,13 @@ flags.post('/evaluate', async (context) => {
     return context.json({ error: 'Flag evaluation failed' }, 502);
   }
 });
+
+/** Flagship's JSON object, or null when the body is not one. */
+function parseFlagshipAnswer(body: Uint8Array): Record<string, unknown> | null {
+  try {
+    const value: unknown = JSON.parse(new TextDecoder().decode(body));
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
+  }
+}

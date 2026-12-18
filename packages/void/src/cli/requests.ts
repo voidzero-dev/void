@@ -1,8 +1,8 @@
 import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import type { RequestEntry, RequestsResult } from './client.ts';
-import { cleanLine, dim, formatCount, pc, log } from './output.ts';
+import type { RequestEntry } from './client.ts';
+import { cleanLine, dim, formatCount, pc } from './output.ts';
 import { MINIMAL_REQUEST_DETAIL_NOTE } from './platform-runtime-logs.ts';
 import type { ProjectArgs } from './project-args.ts';
 import { readProjectConfig } from './project.ts';
@@ -21,30 +21,21 @@ export async function runRequestsCommand(root: string, args: RequestsArgs): Prom
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   if (!/^\d+(m|h|d)$/.test(range)) {
-    log.error(`requests: Invalid range '${range}'. Use a format like 15m, 2h, or 3d.`);
-    process.exit(1);
+    throw new Error(`requests: Invalid range '${range}'. Use a format like 15m, 2h, or 3d.`);
   }
 
   const linked = readProjectConfig(root);
   if (!linked) {
-    log.error('No linked project. Run `void project link` first.');
-    process.exit(1);
+    throw new Error('No linked project. Run `void project link` first.');
   }
 
   const client = new PlatformClient(token, { root });
 
-  let result: RequestsResult;
-  try {
-    result = await client.getRequests(linked.projectId, range, limit, status || undefined);
-  } catch (err) {
-    log.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
+  const result = await client.getRequests(linked.projectId, range, limit, status || undefined);
   const { entries } = result;
 
   if (json) {

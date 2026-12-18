@@ -1,8 +1,8 @@
-import { spawnSync } from 'node:child_process';
 import { setImmediate } from 'node:timers/promises';
 import { ErrorBoundary, jsx } from 'hono/jsx';
 import { Suspense } from 'hono/jsx/streaming';
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { envContext } from '../../src/runtime/env/raw.ts';
 import { html } from '../../src/runtime/html.ts';
 import {
@@ -21,7 +21,7 @@ const png = Uint8Array.of(137, 80, 78, 71, 13, 10, 26, 10, ...new Uint8Array(16)
  * survive with strict unhandled-rejection handling. The body can reject
  * `promise` with `failure`.
  */
-function runInStrictNode(body: string): void {
+async function runInStrictNode(body: string): Promise<void> {
   const source = (path: string) => JSON.stringify(new URL(path, import.meta.url).href);
   const script = `
     import assert from 'node:assert/strict';
@@ -38,7 +38,7 @@ function runInStrictNode(body: string): void {
     const failure = new Error('async template failed');
     ${body}
   `;
-  const child = spawnSync(
+  const child = await spawnAsync(
     process.execPath,
     ['--unhandled-rejections=strict', '--input-type=module', '--eval', script],
     // Resolve hono from this package, as an app resolves it from its own.
@@ -177,8 +177,8 @@ describe('void/image', () => {
     Object.keys(inputs).flatMap((input) =>
       (['unread', 'cancelled', 'read later'] as const).map((state) => [input, state] as const),
     ),
-  )('handles a rejected %s in a %s response without crashing Node', (input, state) => {
-    runInStrictNode(`
+  )('handles a rejected %s in a %s response without crashing Node', async (input, state) => {
+    await runInStrictNode(`
         let renders = 0;
         const response = new ImageResponse(${inputs[input as keyof typeof inputs]}, {
           width: 320,
@@ -206,8 +206,8 @@ describe('void/image', () => {
       `);
   });
 
-  it('rejects a render whose Suspense content fails, without a screenshot or crash', () => {
-    runInStrictNode(`
+  it('rejects a render whose Suspense content fails, without a screenshot or crash', async () => {
+    await runInStrictNode(`
         let screenshots = 0;
         const quickAction = async () => {
           screenshots++;
@@ -230,8 +230,8 @@ describe('void/image', () => {
 
   it.each(['unread', 'cancelled'] as const)(
     'survives failing Suspense content inside a template in a %s response',
-    (state) => {
-      runInStrictNode(`
+    async (state) => {
+      await runInStrictNode(`
         let renders = 0;
         const Failing = async () => {
           await promise;
@@ -268,12 +268,12 @@ describe('void/image', () => {
     ['a missing Browser Run binding', '{}', 2, undefined],
   ])(
     'survives an async template that rejects after renderImage fails on %s',
-    (_reason, env, width, scale) => {
+    async (_reason, env, width, scale) => {
       const options =
         scale === undefined
           ? `{ width: ${width}, height: 2 }`
           : `{ width: ${width}, height: 2, scale: ${scale} }`;
-      runInStrictNode(`
+      await runInStrictNode(`
         const outcome = envContext
           .run(${env}, () => renderImage(html\`<p>\${promise}</p>\`, ${options}))
           .then(() => 'resolved', (error) => error);

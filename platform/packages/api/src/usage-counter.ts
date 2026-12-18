@@ -25,50 +25,45 @@ import { REASON_REQUESTS_EXCEEDED, REASON_SANDBOX_RUNTIME_EXCEEDED } from './sus
 import { getCurrentBillingPeriodStart, getPlanLimits, isWithinLimit } from './tiers.ts';
 import type { PlanLimits } from './tiers.ts';
 import { SANDBOX_USAGE_RETENTION_MS } from './usage-auth.ts';
+import type { UsageEvent } from './usage-auth.ts';
 import { METERED_USAGE, METERED_USAGE_KINDS } from './usage-metered.ts';
-import type { MeteredUsageKind } from './usage-metered.ts';
+import type { MeteredLatches, MeteredTotals, MeteredUsageKind } from './usage-metered.ts';
 
 // --- Exported types ---
 
-export type CounterState = {
-  /** Account represented by this counter, learned from trusted API requests. */
-  ownerUserId: string | null;
-  totalRequests: number;
-  totalNeurons: number;
-  totalSandboxSeconds: number;
-  /** Browser Run Quick Action time this billing period, across every project.
-   * Enforcement only: usage pages read the requests dataset. */
-  totalBrowserMs: number;
-  totalImageTransformations: number;
-  plan: string;
-  billingPeriodStart: string; // ISO date
-  billingPeriodInitialized?: boolean;
-  requestsSuspended: boolean;
-  aiSuspended: boolean;
-  sandboxRuntimeSuspended: boolean;
-  /** Latch for the per-project `browser-block` keys the proxy checks. */
-  browserSuspended: boolean;
-  imagesSuspended: boolean;
-  projectSlugs: Record<string, string>; // projectId → slug
-  /** Plan whose Browser Run rate was last published for each owned project. */
-  publishedBrowserPlans: Record<string, string>;
-  /** Start of the current ownership period for each actively owned project. */
-  projectOwnershipStarts: Record<string, string>;
-  /** Latest per-project AI readings for actively owned projects. */
-  projectNeurons: Record<string, number>;
-  /** AI usage retained from projects transferred away during this billing period. */
-  historicalNeurons: number;
-  /** Closed ownership windows that remain re-queryable while Analytics ingestion settles. */
-  historicalAiWindows: Record<
-    string,
-    {
-      projectId: string;
-      ownershipStartedAt: string;
-      ownershipEndedAt: string;
-      neurons: number;
-    }
-  >;
-};
+export type CounterState = MeteredTotals &
+  MeteredLatches & {
+    /** Account represented by this counter, learned from trusted API requests. */
+    ownerUserId: string | null;
+    totalRequests: number;
+    totalNeurons: number;
+    totalSandboxSeconds: number;
+    plan: string;
+    billingPeriodStart: string; // ISO date
+    billingPeriodInitialized?: boolean;
+    requestsSuspended: boolean;
+    aiSuspended: boolean;
+    sandboxRuntimeSuspended: boolean;
+    projectSlugs: Record<string, string>; // projectId → slug
+    /** Plan whose Browser Run rate was last published for each owned project. */
+    publishedBrowserPlans: Record<string, string>;
+    /** Start of the current ownership period for each actively owned project. */
+    projectOwnershipStarts: Record<string, string>;
+    /** Latest per-project AI readings for actively owned projects. */
+    projectNeurons: Record<string, number>;
+    /** AI usage retained from projects transferred away during this billing period. */
+    historicalNeurons: number;
+    /** Closed ownership windows that remain re-queryable while Analytics ingestion settles. */
+    historicalAiWindows: Record<
+      string,
+      {
+        projectId: string;
+        ownershipStartedAt: string;
+        ownershipEndedAt: string;
+        neurons: number;
+      }
+    >;
+  };
 
 /** Cadence of the AI usage reconciliation alarm. */
 const AI_ALARM_INTERVAL_MS = 15 * 60 * 1000;
@@ -100,35 +95,6 @@ async function usageReceiptKey(parts: ReadonlyArray<unknown>): Promise<string> {
   ).join('');
   return `${SANDBOX_WATERMARK_PREFIX}${hash}`;
 }
-
-export type UsageEvent = Readonly<{
-  projectId: string;
-  userId: string;
-  slug: string;
-  requests: number;
-  responseBytes: number;
-  status?: number;
-  failureKind?:
-    | 'platform-static-asset-timeout'
-    | 'platform-static-asset-error'
-    | 'platform-static-asset-missing';
-  sandboxRuntimeSeconds?: number;
-  sandboxInstanceId?: string;
-  /** Cumulative server-owned lease generation; from stays fixed across heartbeats. */
-  sandboxMeteredFrom?: number;
-  sandboxMeteredThrough?: number;
-  /** Unique per Browser Run Quick Action, for redelivery deduplication. */
-  browserCallId?: string;
-  /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
-  browserMs?: number;
-  /** Unique per Cloudflare Images transformation, for redelivery deduplication. */
-  imagesCallId?: string;
-  enqueuedAt?: number;
-  /** Set by the API consumer after resolving the event's ownership period. */
-  currentOwner?: boolean;
-  /** Current ownership-period boundary, when `currentOwner` is true. */
-  ownershipStartedAt?: string;
-}>;
 
 // --- Pure functions (exported for unit testing) ---
 
@@ -190,22 +156,27 @@ function anyMeteredSuspended(state: CounterState): boolean {
 
 // --- Default state ---
 
+const DEFAULT_METERED_TOTALS = Object.fromEntries(
+  METERED_USAGE_KINDS.map((kind) => [METERED_USAGE[kind].total, 0]),
+) as MeteredTotals;
+const DEFAULT_METERED_LATCHES = Object.fromEntries(
+  METERED_USAGE_KINDS.map((kind) => [METERED_USAGE[kind].suspended, false]),
+) as MeteredLatches;
+
 function defaultState(): CounterState {
   return {
     ownerUserId: null,
     totalRequests: 0,
     totalNeurons: 0,
     totalSandboxSeconds: 0,
-    totalBrowserMs: 0,
-    totalImageTransformations: 0,
+    ...DEFAULT_METERED_TOTALS,
     plan: 'free',
     billingPeriodStart: new Date().toISOString(),
     billingPeriodInitialized: false,
     requestsSuspended: false,
     aiSuspended: false,
     sandboxRuntimeSuspended: false,
-    browserSuspended: false,
-    imagesSuspended: false,
+    ...DEFAULT_METERED_LATCHES,
     projectSlugs: {},
     publishedBrowserPlans: {},
     projectOwnershipStarts: {},
@@ -542,10 +513,15 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       suspended: state.requestsSuspended,
       totalSandboxSeconds: state.totalSandboxSeconds,
       sandboxRuntimeSuspended: state.sandboxRuntimeSuspended,
-      totalBrowserMs: state.totalBrowserMs,
-      browserSuspended: state.browserSuspended,
-      totalImageTransformations: state.totalImageTransformations,
-      imagesSuspended: state.imagesSuspended,
+      ...Object.fromEntries(
+        METERED_USAGE_KINDS.flatMap((kind) => {
+          const { total, suspended } = METERED_USAGE[kind];
+          return [
+            [total, state[total]],
+            [suspended, state[suspended]],
+          ];
+        }),
+      ),
     });
   }
 
@@ -896,8 +872,9 @@ export class UsageCounter extends DurableObject<ApiEnv['Bindings']> {
       requestsSuspended,
       sandboxRuntimeSuspended,
       aiSuspended,
-      browserSuspended: meteredSuspended.browser,
-      imagesSuspended: meteredSuspended.images,
+      ...Object.fromEntries(
+        METERED_USAGE_KINDS.map((kind) => [METERED_USAGE[kind].suspended, meteredSuspended[kind]]),
+      ),
     });
   }
 

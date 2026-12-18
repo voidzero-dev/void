@@ -6,7 +6,7 @@ import { parseUsageProtocolVersion } from './installation.ts';
 import {
   normalizeApplicationDomain,
   normalizePlatformDashboardUrl,
-  readPlatformCapability,
+  readPlatformCapabilities,
 } from './manifest.ts';
 import type { PlatformCapabilities } from './manifest.ts';
 import { assertRecord, record } from './validate.ts';
@@ -177,28 +177,7 @@ export function parsePlatformDiscoveryDocument(value: unknown): PlatformDiscover
     throw new Error('Discovery schema version 2 requires application routing.');
   }
   assertRecord(capabilities, 'capabilities');
-  const readCapability = (name: keyof PlatformCapabilities): boolean => {
-    const enabled = readPlatformCapability(capabilities, name);
-    if (typeof enabled !== 'boolean') {
-      throw new Error(`capabilities.${name} must be a boolean.`);
-    }
-    return enabled;
-  };
-  const parsedCapabilities: PlatformCapabilities = {
-    ai: readCapability('ai'),
-    customDomains: readCapability('customDomains'),
-    email: readCapability('email'),
-    githubActions: readCapability('githubActions'),
-    githubOAuth: readCapability('githubOAuth'),
-    googleOAuth: readCapability('googleOAuth'),
-    managedBuilds: readCapability('managedBuilds'),
-    sandbox: readCapability('sandbox'),
-    securityAudits: readCapability('securityAudits'),
-    flagship: readCapability('flagship'),
-    images: readCapability('images'),
-    artifacts: readCapability('artifacts'),
-    workloadIdentity: readCapability('workloadIdentity'),
-  };
+  const parsedCapabilities = readPlatformCapabilities(capabilities, 'capabilities');
   const providers = document.authenticationProviders;
   if (
     !Array.isArray(providers) ||

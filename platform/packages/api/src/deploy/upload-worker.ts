@@ -1,3 +1,14 @@
+import {
+  apiPath,
+  CLOUDFLARE_API_BASE_URL,
+  cloudflareWorkerMetadata,
+} from '@void/deploy-cloudflare/api';
+import type {
+  CloudflareApiAnswer,
+  CloudflareWorkerBinding,
+  CloudflareWorkerScript,
+} from '@void/deploy-cloudflare/api';
+import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { revokedAssetsPrefix } from '../asset-inventory.ts';
@@ -7,13 +18,14 @@ import {
   createAssetUploadSession,
   normalizeForCfAssetSession,
   uploadAssetBuckets,
-  buildAssetMetadata,
   resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { SYSTEM_ACTOR } from '../project-audit.ts';
 import {
@@ -30,6 +42,7 @@ import {
   verifyManagedDurableObjectApplicationBindings,
 } from '../provisioning/durable-objects.ts';
 import { provisionBindings } from '../provisioning/provision.ts';
+import type { WorkerBinding } from '../provisioning/provision.ts';
 import {
   ReleasePackError,
   basePackModules,
@@ -53,7 +66,7 @@ import {
   WORKER_UPLOAD_READ_AHEAD,
   WORKER_UPLOAD_BUDGET_MS,
   WORKER_UPLOAD_IDLE_MS,
-  durableSnapshotDeadline,
+  durableSnapshotBudget,
   WORKER_UPLOAD_MIN_ATTEMPT_MS,
   WORKER_UPLOAD_RESPONSE_MS,
   WorkerModuleIntegrityError,
@@ -61,7 +74,7 @@ import {
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
-  workerUploadDeadline,
+  workerUploadBudget,
 } from '../worker-upload.ts';
 import type {
   TrackedStream,
@@ -86,7 +99,6 @@ import {
   DEFAULT_WORKER_MAIN_MODULE,
   projectObservability,
 } from './shared.ts';
-import { platformAppUploadUserAgent } from './user-agent.ts';
 
 const UNEXPECTED_UPLOAD_RESPONSE = 'worker upload returned an unexpected Cloudflare response';
 
@@ -119,7 +131,7 @@ function uploadFields(
   upload: TrackedStream & Readonly<{ length: number }>,
   watchdog: UploadWatchdog,
   attemptStart: number,
-  budgetEndsAt: number,
+  budget: InvocationBudget,
 ) {
   const progress = upload.progress();
   const timeout = watchdog.fired() ?? null;
@@ -134,7 +146,7 @@ function uploadFields(
     modules: progress.sourcesTotal,
     sourceWaitMs: progress.sourceWaitMs,
     sendMs: progress.doneAt === undefined ? null : progress.doneAt - attemptStart,
-    budgetRemainingMs: budgetEndsAt - Date.now(),
+    budgetRemainingMs: budget.remainingMs(),
   };
 }
 
@@ -172,15 +184,11 @@ async function liveReleasePack(
     });
     return undefined;
   }
-  // A timer, not AbortSignal.timeout, so tests can drive it with fake timers.
-  const timeout = new AbortController();
-  const timer = setTimeout(
-    () =>
-      timeout.abort(new DOMException('The live release snapshot read timed out.', 'TimeoutError')),
-    limitMs,
-  );
+  using signal = deadline(limitMs, {
+    reason: () => new DOMException('The live release snapshot read timed out.', 'TimeoutError'),
+  });
   try {
-    const entries = await releasePackEntries(env, projectId, live, timeout.signal);
+    const entries = await releasePackEntries(env, projectId, live, signal);
     return entries && { deploymentId: live, key: releasePackKey(projectId, live), entries };
   } catch (error) {
     logger.warn('worker_upload', 'base_pack_skipped', {
@@ -188,8 +196,48 @@ async function liveReleasePack(
       err: error instanceof Error ? error.message : String(error),
     });
     return undefined;
-  } finally {
-    clearTimeout(timer);
+  }
+}
+
+/**
+ * A provisioned binding in the upload model. Provisioning also records fields
+ * Cloudflare does not take, such as a queue's ID for its consumer.
+ */
+function uploadBinding(binding: WorkerBinding): CloudflareWorkerBinding {
+  const { name } = binding;
+  const field = (value: string | undefined) => {
+    if (value === undefined) {
+      throw new Error(`Provisioned binding ${name} has no resource identifier.`);
+    }
+    return value;
+  };
+  switch (binding.type) {
+    case 'd1':
+      return { type: 'd1', name, id: field(binding.id) };
+    case 'hyperdrive':
+      return { type: 'hyperdrive', name, id: field(binding.id) };
+    case 'kv_namespace':
+      return { type: 'kv_namespace', name, namespace_id: field(binding.namespace_id) };
+    case 'r2_bucket':
+      return { type: 'r2_bucket', name, bucket_name: field(binding.bucket_name) };
+    case 'queue':
+      return { type: 'queue', name, queue_name: field(binding.queue_name) };
+    case 'flagship':
+      return { type: 'flagship', name, app_id: field(binding.app_id) };
+    case 'artifacts':
+      return { type: 'artifacts', name, namespace: field(binding.namespace) };
+    case 'plain_text':
+      return { type: 'plain_text', name, text: field(binding.text) };
+    case 'service':
+      return {
+        type: 'service',
+        name,
+        service: field(binding.service),
+        ...(binding.entrypoint ? { entrypoint: binding.entrypoint } : {}),
+        ...(binding.props ? { props: binding.props } : {}),
+      };
+    default:
+      return binding.type satisfies never;
   }
 }
 
@@ -216,20 +264,15 @@ function savedUploadReplayCode(body: string): number | undefined {
 
 /** Whether the dispatch script exists and carries the uploaded migration tag. */
 async function workerScriptSaved(
-  url: string,
-  headers: Readonly<Record<string, string>>,
+  apiToken: string,
+  path: string,
   migrationTag: string | undefined,
 ): Promise<boolean> {
   try {
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      return false;
-    }
-    const body = await response.json<{
-      result?: { script?: { migration_tag?: unknown } | null } | null;
-    } | null>();
-    const script = body?.result?.script;
+    const saved = await platformCloudflareApi(apiToken, { deadlineMs: 30_000 }).request<{
+      script?: { migration_tag?: unknown } | null;
+    } | null>('GET', path);
+    const script = saved?.script;
     return !!script && (migrationTag === undefined || script.migration_tag === migrationTag);
   } catch {
     return false;
@@ -259,8 +302,8 @@ export async function uploadDeploymentWorker(input: {
   readonly owner: ApiEnv['Variables']['user'];
   workerUploadUrl: string | undefined;
   workerUploaded: boolean;
-  /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
-  readonly deadline: number | undefined;
+  /** What is left for the uploads of a queued deployment run; undefined outside one. */
+  readonly budget: InvocationBudget | undefined;
 }) {
   const {
     markPhase,
@@ -614,7 +657,7 @@ export async function uploadDeploymentWorker(input: {
     projectId,
     deployment.id,
     manifest.workflows ?? [],
-    input.deadline,
+    input.budget?.endsAt,
   );
   const customDurableBindings = managedDurableObjectBindings(manifest);
   const websocketBindings = buildWebSocketUploadBindings(manifest.websocket);
@@ -660,18 +703,22 @@ export async function uploadDeploymentWorker(input: {
   // the proxy holds the account-level send_email binding and enforces
   // the per-project verified-destination policy through SQL admission. See
   // `meta/design-docs/0078-email-cf-native.md` and `packages/proxy/src/email.ts`.
-  const allBindings = [
+  const allBindings: Array<CloudflareWorkerBinding> = [
     ...plainTextBindings,
     ...secretBindings,
-    ...workerBindings,
+    ...workerBindings.map(uploadBinding),
     ...workflowBindings,
     ...websocketBindings,
-    ...customDurableBindings,
+    ...customDurableBindings.map((binding) => ({
+      type: 'durable_object_namespace' as const,
+      name: binding.name,
+      namespace_id: String(binding.namespace_id),
+    })),
     ...sandboxBindings,
     ...liveBindings,
-    ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' }] : []),
+    ...(completionJwt ? [{ name: 'ASSETS', type: 'assets' as const }] : []),
     ...(manifest.bindings.versionMetadata
-      ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' }]
+      ? [{ name: manifest.bindings.versionMetadata, type: 'version_metadata' as const }]
       : []),
   ];
 
@@ -684,17 +731,18 @@ export async function uploadDeploymentWorker(input: {
     manifest.live?.migrations,
   );
   const tailServiceName = context.env.TAIL_SERVICE_NAME ?? DEFAULT_TAIL_SERVICE_NAME;
-  const metadata = {
-    main_module: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
-    compatibility_date: manifest.compatibilityDate ?? '2026-02-12',
-    compatibility_flags: manifest.compatibilityFlags ?? ['nodejs_compat'],
+  const script: CloudflareWorkerScript = {
+    mainModule: manifest.workerMain ?? DEFAULT_WORKER_MAIN_MODULE,
+    compatibilityDate: manifest.compatibilityDate ?? '2026-02-12',
+    compatibilityFlags: manifest.compatibilityFlags ?? ['nodejs_compat'],
     bindings: allBindings,
     ...(durableObjectMigrations ? { migrations: durableObjectMigrations } : {}),
-    ...(completionJwt ? { assets: buildAssetMetadata(completionJwt, assetConfig) } : {}),
+    ...(completionJwt ? { assets: { jwt: completionJwt, config: assetConfig } } : {}),
     observability: projectObservability(context.env),
-    tail_consumers: [{ service: tailServiceName }],
+    tailConsumers: [{ service: tailServiceName }],
     ...(manifest.placement ? { placement: manifest.placement } : {}),
   };
+  const metadata = cloudflareWorkerMetadata(script);
   if (manifest.durableObjects?.bindings.length) {
     const tenantSandboxNames = new Set(sandboxBindings.map((binding) => binding.name));
     const customNames = new Set(customDurableBindings.map((binding) => binding.name));
@@ -705,7 +753,7 @@ export async function uploadDeploymentWorker(input: {
     }
     // The snapshot copies every module before the upload starts. Without its
     // own limit, a bundle of many modules held the step for longer than the run.
-    const snapshotLimit = durableSnapshotDeadline(input.deadline);
+    const snapshotBudget = durableSnapshotBudget(input.budget);
     emit({ event: 'snapshot', modules: workerFiles.length });
     await storeDurableObjectSnapshot(
       context.env,
@@ -737,18 +785,14 @@ export async function uploadDeploymentWorker(input: {
       },
       workerFiles,
       assetsByHash,
-      snapshotLimit,
+      snapshotBudget,
     );
     emit({ event: 'snapshot_done' });
   }
 
-  const workerUploadUrl = `https://api.cloudflare.com/client/v4/accounts/${context.env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}`;
-  input.workerUploadUrl = workerUploadUrl;
+  const workerUploadPath = apiPath`/accounts/${context.env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}`;
+  input.workerUploadUrl = `${CLOUDFLARE_API_BASE_URL}${workerUploadPath}`;
   const maxAttempts = CF_RETRY.maxRetries + 1;
-  const cfHeaders = {
-    Authorization: `Bearer ${context.env.CF_API_TOKEN}`,
-    'User-Agent': platformAppUploadUserAgent(context.env),
-  };
   // Set once an attempt fails after Cloudflare may already have saved it.
   let maybeSaved = false;
   // A replay only rewrites this deployment's own script: the name is unique
@@ -756,8 +800,8 @@ export async function uploadDeploymentWorker(input: {
   // the uploaded migration tag is this upload.
   const savedDespiteFailure = async (fields: Record<string, unknown>) => {
     const saved = await workerScriptSaved(
-      workerUploadUrl,
-      cfHeaders,
+      context.env.CF_API_TOKEN,
+      workerUploadPath,
       durableObjectMigrations?.new_tag,
     );
     if (saved) {
@@ -770,11 +814,11 @@ export async function uploadDeploymentWorker(input: {
   // a network error; all attempts together share WORKER_UPLOAD_BUDGET_MS, cut
   // short by the end of a queued deployment run. Another attempt starts only
   // when at least WORKER_UPLOAD_MIN_ATTEMPT_MS is left after its backoff.
-  const budgetEndsAt = workerUploadDeadline(input.deadline);
-  const runLimited = budgetEndsAt === input.deadline;
-  // When an attempt that reads the live release pack must end, so that one
-  // attempt from the store still fits.
-  const baseCutoff = budgetEndsAt - WORKER_UPLOAD_MIN_ATTEMPT_MS;
+  const budget = workerUploadBudget(input.budget);
+  const runLimited = budget.endsAt === input.budget?.endsAt;
+  // How long an attempt that reads the live release pack may send its body,
+  // so that one attempt from the store still fits.
+  const baseCutoff = budget.share(budget.remainingMs() - WORKER_UPLOAD_MIN_ATTEMPT_MS);
   // A release with custom Durable Objects also keeps its modules in one pack,
   // so each host replay takes one read (design doc 0098). Attempts write it
   // until one stores it. The pack is only a cache: a write that fails or
@@ -793,7 +837,7 @@ export async function uploadDeploymentWorker(input: {
         project,
         deployment.id,
         workerFiles,
-        Math.min(WORKER_UPLOAD_IDLE_MS, baseCutoff - Date.now()),
+        Math.min(WORKER_UPLOAD_IDLE_MS, baseCutoff.remainingMs()),
         logger,
       )
     : undefined;
@@ -828,27 +872,41 @@ export async function uploadDeploymentWorker(input: {
     const watchdog = uploadWatchdog(upload.progress, {
       idleMs: WORKER_UPLOAD_IDLE_MS,
       responseMs: WORKER_UPLOAD_RESPONSE_MS,
-      deadline: usesBase ? () => (sendingBase() ? baseCutoff : budgetEndsAt) : budgetEndsAt,
+      deadline: budget.signal,
+      sendBy: usesBase ? baseCutoff.signal : undefined,
     });
     // No retry once the attempts so far leave too little budget for another.
     const isFinal = () =>
       attempt === CF_RETRY.maxRetries ||
       watchdog.fired() === 'deadline' ||
-      budgetEndsAt - Date.now() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
-    let cfResponse: Response | undefined;
+      budget.remainingMs() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
+    // Set when Cloudflare's answer arrives, so a body that drops still has its status.
+    let cfStatus: number | undefined;
+    let cfResponse: CloudflareApiAnswer;
     let cfBody: string;
     // The fields of a transport failure this attempt hands to a retry.
     let retried: Record<string, unknown> | undefined;
     // The request and its response body are retried together: a connection
     // that drops while the body is read fails like one that drops earlier.
     try {
-      cfResponse = await fetch(workerUploadUrl, {
-        method: 'PUT',
-        headers: { ...cfHeaders, 'Content-Type': upload.contentType },
-        body: withKnownLength(upload.stream, upload.length),
-        signal: watchdog.signal,
-      });
-      cfBody = await cfResponse.text();
+      // The watchdog bounds the request and its answer, so the client adds no deadline.
+      cfResponse = await platformCloudflareApi(context.env.CF_API_TOKEN).requestAnswer(
+        'PUT',
+        workerUploadPath,
+        {
+          rawBody: {
+            body: withKnownLength(upload.stream, upload.length),
+            contentType: upload.contentType,
+          },
+          signal: watchdog.signal,
+          deadlineMs: Number.POSITIVE_INFINITY,
+          inspectResponse: (response) => {
+            cfStatus = response.status;
+            return response;
+          },
+        },
+      );
+      cfBody = new TextDecoder().decode(cfResponse.body);
     } catch (error) {
       const failure = upload.failure();
       // A base pack slice that fails, or a stall while the base is read, stops
@@ -878,7 +936,7 @@ export async function uploadDeploymentWorker(input: {
           baseDeploymentId: base.deploymentId,
           corrupt: packFailure.corrupt,
           err: packFailure.message,
-          ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+          ...uploadFields(upload, watchdog, attemptStart, budget),
         });
         throw packFailure;
       }
@@ -897,17 +955,17 @@ export async function uploadDeploymentWorker(input: {
         maxAttempts,
         latencyMs: Date.now() - attemptStart,
         code: timedOut ? 'timeout' : 'transport',
-        status: cfResponse?.status,
+        status: cfStatus,
         err: cause instanceof Error ? cause.message : String(cause),
-        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+        ...uploadFields(upload, watchdog, attemptStart, budget),
       };
       // A 4xx stays final even when its body drops, unless it replays an
       // upload that was saved. Any other failure is retried.
-      if (cfResponse && !cfResponse.ok && cfResponse.status < 500) {
+      if (cfStatus !== undefined && !isOkStatus(cfStatus) && cfStatus < 500) {
         if (maybeSaved && (await savedDespiteFailure(fields))) {
           return true;
         }
-        throw new Error(`worker upload failed (HTTP ${cfResponse.status})`, { cause: error });
+        throw new Error(`worker upload failed (HTTP ${cfStatus})`, { cause: error });
       }
       if (isFinal()) {
         // This attempt or an earlier one may have been saved.
@@ -954,7 +1012,7 @@ export async function uploadDeploymentWorker(input: {
       }
     }
 
-    if (!cfResponse.ok) {
+    if (!isOkStatus(cfResponse.status)) {
       const fields = {
         attempt,
         maxAttempts,
@@ -962,7 +1020,7 @@ export async function uploadDeploymentWorker(input: {
         status: cfResponse.status,
         bodyPreview: cfBody.slice(0, 500),
         ...(writesPack && { packStored }),
-        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+        ...uploadFields(upload, watchdog, attemptStart, budget),
       };
       // Only 5xx is retried. A 429 stays final: the install shares one API
       // token, and Cloudflare blocks it for minutes once it hits the limit.
@@ -994,7 +1052,7 @@ export async function uploadDeploymentWorker(input: {
         latencyMs: Date.now() - attemptStart,
         code: 'cf_plain_text',
         bodyPreview: cfBody.slice(0, 100),
-        ...uploadFields(upload, watchdog, attemptStart, budgetEndsAt),
+        ...uploadFields(upload, watchdog, attemptStart, budget),
       });
       if (isFinal()) {
         throw new Error(UNEXPECTED_UPLOAD_RESPONSE);
@@ -1019,7 +1077,7 @@ export async function uploadDeploymentWorker(input: {
   await retryWithBackoff(
     async (attempt) => {
       // A base attempt needs time before its cutoff.
-      if (liveBase && Date.now() >= baseCutoff) {
+      if (liveBase && baseCutoff.signal.aborted) {
         liveBase = undefined;
       }
       if (liveBase) {
@@ -1047,11 +1105,15 @@ export async function uploadDeploymentWorker(input: {
   );
   input.workerUploaded = true;
   await verifyManagedDurableObjectApplicationBindings(context.env, workerName, manifest, {
-    deadline: input.deadline,
+    budget: input.budget,
   });
 
   await assertDeploymentCanProceed(context.get('db'), deployment.id, projectId);
 
   emit({ event: 'worker_upload_done' });
   return { workerBindings, assetConfig };
+}
+
+function isOkStatus(status: number): boolean {
+  return status >= 200 && status < 300;
 }

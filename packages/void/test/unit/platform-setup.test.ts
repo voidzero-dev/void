@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { createPlatformDeploymentManifest } from '@void/platform';
 import { describe, it, expect, vi } from 'vite-plus/test';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import {
   formatPlatformInstallCommand,
@@ -244,7 +244,7 @@ describe('platform credential setup links', () => {
       zoneName: 'example.com',
       controlPlaneDomain: 'api.example.com',
       dedicatedZone: true,
-      customDomains: true,
+      features: { customDomains: true },
       workersDev: false,
       authConfig: './auth config.json',
       dashboardUrl: 'https://dash.example.com:8443',
@@ -254,8 +254,36 @@ describe('platform credential setup links', () => {
     const quotedName =
       process.platform === 'win32' ? "'Team''s Platform'" : String.raw`'Team'\''s Platform'`;
     expect(command).toBe(
-      `void-dev platform install --name team --account account --display-name ${quotedName} --application-domain apps.example.com --zone example.com --dedicated-zone --custom-domains --control-plane-domain api.example.com --auth-config './auth config.json' --dashboard-url https://dash.example.com:8443 --runtime './build output' --yes`,
+      `void-dev platform install --name team --account account --display-name ${quotedName} --application-domain apps.example.com --zone example.com --dedicated-zone --control-plane-domain api.example.com --auth-config './auth config.json' --dashboard-url https://dash.example.com:8443 --custom-domains --runtime './build output' --yes`,
     );
+  });
+
+  it('repeats every requested feature flag in a resume command', () => {
+    // Resume starts from the saved capabilities, so a repeated flag changes nothing; every
+    // feature flag is printed the same way, including --custom-domains.
+    const command = formatPlatformInstallCommand({
+      commandName: 'void-dev',
+      resumeId: 'team',
+      accountId: 'account',
+      installationSlug: 'team',
+      displayName: 'Team',
+      applicationDomain: 'apps.example.com',
+      zoneName: 'example.com',
+      controlPlaneDomain: 'api.example.com',
+      dedicatedZone: true,
+      features: { customDomains: true, images: true },
+      workersDev: false,
+      runtime: '',
+      yes: false,
+    });
+    expect(command).toBe(
+      'void-dev platform install --resume --name team --custom-domains --images',
+    );
+    expect(parsePlatformArgs(command.split(' ').slice(2))).toMatchObject({
+      resume: true,
+      customDomains: true,
+      images: true,
+    });
   });
 
   it('provides concise database and key guidance with live website links', () => {

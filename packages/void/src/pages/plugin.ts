@@ -1,9 +1,12 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'pathslash';
 import { loadEnv, mergeConfig, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, Rolldown, UserConfig } from 'vite';
 import { convertRedirectsConfig, convertRewritesConfig, readConfig } from '../config.ts';
 import type { RoutingConfig } from '../config.ts';
+import { onProjectChange } from '../project/index.ts';
+import { readProjectPages } from '../project/pages.ts';
+import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 import { computePagesBuildId, endPagesBuild } from './build-id-source.ts';
 import type { PagesBuildInputs } from './build-id-source.ts';
 import { PAGES_BUILD_ID_DEFINE } from './build-id.ts';
@@ -14,12 +17,12 @@ import {
 } from './first-load-chunks.ts';
 import type { ClientEntryGraph } from './first-load-chunks.ts';
 import { clientEntryRootLayout } from './layout-resolution.ts';
-import { escapeRegex } from './manifest.ts';
+import { escapeRegex, generateComponentManifest } from './manifest.ts';
 import { hotPageModuleCode } from './page-hot.ts';
 import { assertLinkPrefetchValue, DEFAULT_CACHE_FOR } from './prefetch.ts';
 import type { CacheForInput, LinkPrefetchValue } from './prefetch.ts';
 import type { ClientRoutingRule } from './routing-rules.ts';
-import { componentExports, scanPages } from './scan.ts';
+import { componentExports } from './scan.ts';
 import { resolveStaticPageDataBuildOptions } from './static-data.ts';
 import type { StaticPageDataBuildOptions } from './static-data.ts';
 import type { PageDefinition, PageScanResult } from './types.ts';
@@ -69,19 +72,19 @@ export type PrefetchConfig = {
 
 /** Options of a framework adapter's pages plugin. */
 export type PagesPluginOptions = {
-  root?: string;
-  viewTransitions?: boolean;
-  prefetch?: PrefetchConfig;
+  root?: string | undefined;
+  viewTransitions?: boolean | undefined;
+  prefetch?: PrefetchConfig | undefined;
   /**
    * Restore the saved scroll position on back/forward and reload. Defaults to `true`.
    * Turn it off to open those visits at the hash target or the top, like a new visit.
    */
-  scrollRestoration?: boolean;
+  scrollRestoration?: boolean | undefined;
   /**
    * Reload the destination when a tab navigates against a newer deployment.
    * Defaults to `true`. Turn it off to keep error boundaries in charge.
    */
-  deployRecovery?: boolean;
+  deployRecovery?: boolean | undefined;
 };
 
 /**
@@ -159,6 +162,68 @@ function prefetchContextLoader(
   return `() => Promise.all([${unique.map((id) => `import(${JSON.stringify(id)})`).join(', ')}])`;
 }
 
+/** The adapter runtime a generated client entry starts the Pages app with. */
+export type PagesClientEntry = {
+  /** The module that exports the start function, such as `@void/vue/pages-client`. */
+  runtime: string;
+  /** The exported function that takes a `PagesClientConfig` and returns `{ router }`. */
+  start: string;
+  /** The adapter's options that configure the client router. */
+  options?:
+    | Pick<PagesPluginOptions, 'viewTransitions' | 'prefetch' | 'scrollRestoration'>
+    | undefined;
+  /** Imports the entry needs for `config`. */
+  imports?: string | undefined;
+  /** Adapter-specific properties of the start config, as object literal code. */
+  config?: string | undefined;
+};
+
+/**
+ * The client entry module: the page manifest, and the call that starts the adapter's runtime
+ * with the router options serialized from the build.
+ */
+export function generatePagesClientEntry(
+  client: PagesClientEntry,
+  scan: PageScanResult,
+  pagesDir: string,
+  build: {
+    staticPageData: StaticPageDataBuildOptions;
+    routingRules: Array<ClientRoutingRule>;
+    /** Code for the router's `prefetchContext` option. */
+    prefetchContext: string;
+  },
+): string {
+  const { defaultStrategy, hoverDelay, cacheFor } = resolvePrefetchConfig(client.options?.prefetch);
+  const imports = client.imports ? '\n' + client.imports : '';
+  const config = client.config ? '\n  ' + client.config : '';
+  return `import { ${client.start} } from ${JSON.stringify(client.runtime)};
+import { latestHotPageModule } from "void/pages-client";
+import { parseCacheFor } from "void/pages-prefetch";${imports}
+
+${generateComponentManifest(scan, pagesDir)}
+
+const { router } = await ${client.start}({
+  components,
+  layoutTree,
+  routeMeta,
+  boundaryManifest,
+  matchRoute,
+  dev: import.meta.env.DEV,
+  hotPageModule: import.meta.env.DEV ? latestHotPageModule : undefined,
+  prefetchContext: ${build.prefetchContext},
+  routingRules: ${JSON.stringify(build.routingRules)},
+  staticPageData: ${build.staticPageData.enabled},
+  staticPageDataFastPath: ${build.staticPageData.fastPath},
+  viewTransitions: ${!!client.options?.viewTransitions},
+  scrollRestoration: ${client.options?.scrollRestoration !== false},
+  prefetchHoverDelay: ${hoverDelay},
+  prefetchDefaultCacheFor: parseCacheFor(${JSON.stringify(cacheFor)}),
+  prefetchDefaultStrategy: ${JSON.stringify(defaultStrategy)},${config}
+});
+export { router };
+`;
+}
+
 type CreatePagesPluginOptions = {
   name: string;
   root?: string | undefined;
@@ -166,13 +231,8 @@ type CreatePagesPluginOptions = {
   prefetchContext?: string | undefined;
   deployRecovery?: boolean | undefined;
   generateRenderer: (scan: PageScanResult, isDev: boolean) => string;
-  generateClient: (
-    scan: PageScanResult,
-    staticPageData: StaticPageDataBuildOptions,
-    routingRules: Array<ClientRoutingRule>,
-    /** Code for the client router's `prefetchContext` option. */
-    prefetchContext: string,
-  ) => string;
+  /** How the browser starts: the adapter's runtime and the router options it passes on. */
+  client: PagesClientEntry;
   config: (context: PagesPluginContext) => UserConfig | void | Promise<UserConfig | void>;
 };
 
@@ -290,7 +350,10 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       return false;
     }
     try {
-      const saved = componentExports(readFileSync(normalizedPath, 'utf8'), page.componentPath);
+      // The same analysis the next page scan reads, so the save is parsed once.
+      const saved = deriveFromSource(normalizedPath, 'page-exports', (source) =>
+        componentExports(source, page.componentPath),
+      );
       // A half-typed save keeps the last scan, and Vite's error overlay.
       return !saved.parseErrors && saved.clientProps !== Boolean(page.clientProps);
     } catch {
@@ -298,7 +361,8 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     }
   }
 
-  let pendingRescan: Promise<void> | null = null;
+  let rescanning: Promise<void> | null = null;
+  let queuedRescan: Promise<void> | null = null;
   // Component ids of the pages that run in the browser, by normalized file path.
   let hotPages: { scan: PageScanResult; pages: Map<string, PageDefinition> } | null = null;
   /** The page that runs in the browser from this normalized file path. */
@@ -319,15 +383,29 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
   }
   async function rescanPages(): Promise<void> {
     pageScan = existsSync(pagesDir)
-      ? await scanPages(root, { pagesDir, environment: isDev ? 'dev' : 'prod' })
+      ? await readProjectPages(root, { pagesDir, environment: isDev ? 'dev' : 'prod' })
       : null;
   }
 
+  /**
+   * Rescan the pages. A call during a rescan queues one more after it: the running rescan may
+   * have listed the pages before the file that prompted this call existed. Calls while one is
+   * queued share it.
+   */
   function runRescan(): Promise<void> {
-    pendingRescan ??= rescanPages().finally(() => {
-      pendingRescan = null;
-    });
-    return pendingRescan;
+    if (!rescanning) {
+      rescanning = rescanPages().finally(() => {
+        rescanning = null;
+      });
+      return rescanning;
+    }
+    queuedRescan ??= rescanning
+      .catch(() => {})
+      .then(() => {
+        queuedRescan = null;
+        return runRescan();
+      });
+    return queuedRescan;
   }
 
   const clientEntryGraph: ClientEntryGraph = {
@@ -411,6 +489,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
       // Vite virtual module null-byte prefix
       filter: { id: /^\0virtual:void-pages-(renderer|client)$/ },
       async handler(id) {
+        const pendingRescan = queuedRescan ?? rescanning;
         if (isDev && pendingRescan) {
           await pendingRescan;
         }
@@ -436,12 +515,15 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
             : resolveStaticPageDataBuildOptions(root, { publicDir: viteConfig?.publicDir });
           const routingRules = clientRoutingRules(readConfig(root).routing);
           return withPageMatcher(
-            options.generateClient(
-              pageScan,
+            generatePagesClientEntry(options.client, pageScan, pagesDir, {
               staticPageData,
               routingRules,
-              prefetchContextLoader(integrationContexts, options.prefetchContext, root),
-            ),
+              prefetchContext: prefetchContextLoader(
+                integrationContexts,
+                options.prefetchContext,
+                root,
+              ),
+            }),
             routingRules,
           );
         }
@@ -464,11 +546,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
     },
 
     configureServer(server) {
-      async function handlePagesChange(
-        path: string,
-        event: 'add' | 'change' | 'unlink',
-      ): Promise<void> {
-        const normalizedPath = normalizePath(path);
+      onProjectChange(server, async ({ event, path: normalizedPath }) => {
         if (
           normalizedPath !== normalizedPagesDir &&
           !normalizedPath.startsWith(normalizedPagesDir + '/')
@@ -502,11 +580,7 @@ export function createPagesPlugin(pagesDir: string, options: CreatePagesPluginOp
         if (reload) {
           server.environments.client?.hot.send({ type: 'full-reload' });
         }
-      }
-
-      server.watcher.on('add', (path) => handlePagesChange(path, 'add'));
-      server.watcher.on('change', (path) => handlePagesChange(path, 'change'));
-      server.watcher.on('unlink', (path) => handlePagesChange(path, 'unlink'));
+      });
     },
 
     configResolved(config) {

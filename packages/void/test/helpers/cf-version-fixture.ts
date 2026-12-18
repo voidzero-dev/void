@@ -1,13 +1,11 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { assert, afterAll, afterEach, expect, vi } from 'vite-plus/test';
 import { prepareCfBuildOutput } from '../../src/cli/cf-build-output.ts';
-import { createCfCommand } from '../../src/cli/cf-version-runner.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 
 // Vitest's per-file module isolation gives each suite its own roots and hooks.
@@ -15,22 +13,6 @@ const roots: Array<string> = [];
 type PreparedOutput = NonNullable<Awaited<ReturnType<typeof prepareCfBuildOutput>>>;
 const outputRoots = new WeakMap<PreparedOutput, string>();
 const cleanups: Array<() => unknown> = [];
-const pinnedCfVersion: string = (
-  JSON.parse(readFileSync(fileURLToPath(import.meta.resolve('cf/package.json')), 'utf8')) as {
-    version: string;
-  }
-).version;
-const voidVersion: string = (
-  JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
-    version: string;
-  }
-).version;
-const cfUserAgent: string = `cf-cli/${pinnedCfVersion} void/${voidVersion}`;
-// Each real cf subprocess loads cf's bundle before it does any work. That takes about half a
-// second when idle and several seconds on a busy machine, which can pass Vitest's 5s default.
-const REAL_CF_TIMEOUT_MS: number = process.platform === 'win32' ? 20_000 : 15_000;
-const REAL_CF_ACTIVATION_TIMEOUT_MS: number = process.platform === 'win32' ? 60_000 : 30_000;
-
 afterEach(({ task }) => {
   // Only serial tests patch globals. Restoring after a concurrent test would also reset the
   // local mocks of the tests still running beside it.
@@ -45,9 +27,11 @@ afterAll(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) {
     await cleanup();
   }
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /** Serve a fake Cloudflare API until the test ends and return its base URL. */
@@ -70,58 +54,30 @@ function expectSameJson(actual: unknown, expected: unknown): void {
   expect(JSON.stringify(actual, null, 2)).toBe(JSON.stringify(expected, null, 2));
 }
 
-/** The real pinned cf, whose child sees only a synthetic token and the fake API. */
-function pinnedCf(
-  apiBaseUrl: string,
-  accountId = 'account-id',
-  env: NodeJS.ProcessEnv = {},
-): ReturnType<typeof createCfCommand> {
-  return createCfCommand({
-    root: tmpdir(),
-    accountId,
-    apiBaseUrl,
-    verifyUploader: () => true,
-    env: () => ({
-      PATH: process.env.PATH,
-      SYSTEMROOT: process.env.SYSTEMROOT,
-      WINDIR: process.env.WINDIR,
-      TMP: process.env.TMP,
-      TEMP: process.env.TEMP,
-      NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE,
-      NODE_DISABLE_COMPILE_CACHE: process.env.NODE_DISABLE_COMPILE_CACHE,
-      CI: 'true',
-      CLOUDFLARE_API_TOKEN: 'synthetic-token',
-      CLOUDFLARE_ACCOUNT_ID: accountId,
-      CLOUDFLARE_API_BASE_URL: apiBaseUrl,
-      ...env,
-    }),
-  });
-}
-
 async function output(
   config: Record<string, unknown> = {},
   additionalAsset = false,
 ): Promise<PreparedOutput> {
-  const root = mkdtempSync(join(tmpdir(), 'void-cf-runner-test-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-cf-runner-test-'));
   roots.push(root);
   const worker = join(root, 'dist', 'ssr');
-  mkdirSync(worker, { recursive: true });
-  writeFileSync(join(worker, 'index.js'), 'export default { fetch: () => new Response("ok") };');
+  await mkdir(worker, { recursive: true });
+  await writeFile(join(worker, 'index.js'), 'export default { fetch: () => new Response("ok") };');
   const assets = config.assets as { directory?: string } | undefined;
   if (assets?.directory) {
     const directory = join(worker, assets.directory);
-    mkdirSync(directory, { recursive: true });
-    writeFileSync(join(directory, 'index.html'), '<h1>Public</h1>');
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, 'index.html'), '<h1>Public</h1>');
     if (additionalAsset) {
-      writeFileSync(join(directory, 'module.js'), 'export const ready = true;');
-      writeFileSync(join(directory, 'style.css'), 'body { color: red; }');
-      writeFileSync(join(directory, 'image.png'), Buffer.from([137, 80, 78, 71]));
-      writeFileSync(join(directory, 'opaque.unknown'), 'opaque');
+      await writeFile(join(directory, 'module.js'), 'export const ready = true;');
+      await writeFile(join(directory, 'style.css'), 'body { color: red; }');
+      await writeFile(join(directory, 'image.png'), Buffer.from([137, 80, 78, 71]));
+      await writeFile(join(directory, 'opaque.unknown'), 'opaque');
     }
-    writeFileSync(join(directory, 'private.txt'), 'Never upload this');
-    writeFileSync(join(directory, '.assetsignore'), 'private.txt\n');
+    await writeFile(join(directory, 'private.txt'), 'Never upload this');
+    await writeFile(join(directory, '.assetsignore'), 'private.txt\n');
   }
-  writeFileSync(
+  await writeFile(
     join(worker, 'wrangler.json'),
     JSON.stringify({
       name: 'void-test',
@@ -146,17 +102,4 @@ function outputRoot(prepared: PreparedOutput): string {
   return root;
 }
 
-export {
-  cfUserAgent,
-  cleanups,
-  expectSameJson,
-  listen,
-  output,
-  outputRoot,
-  pinnedCf,
-  pinnedCfVersion,
-  REAL_CF_ACTIVATION_TIMEOUT_MS,
-  REAL_CF_TIMEOUT_MS,
-  roots,
-  voidVersion,
-};
+export { cleanups, expectSameJson, listen, output, outputRoot, roots };

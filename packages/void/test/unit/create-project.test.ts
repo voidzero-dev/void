@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -37,8 +37,8 @@ function createClient() {
 describe('promptAndCreateProject', () => {
   let root: string;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'void-create-project-'));
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'void-create-project-'));
     process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'registry');
     savePlatformConnection({
       accountId: null,
@@ -49,16 +49,16 @@ describe('promptAndCreateProject', () => {
       kind: 'connected',
       proxyUrl: 'https://proxy.void.cloud',
     });
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'test-app' }));
+    await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'test-app' }));
     mockText.mockReset();
     mockInfo.mockReset();
     mockError.mockReset();
     mockWarn.mockReset();
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.VOID_PLATFORM_REGISTRY_DIR;
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
 
   // The platform registers the owner's own address as a recipient AFTER it
@@ -99,7 +99,7 @@ describe('promptAndCreateProject', () => {
 
     expect(config).toEqual({ projectId: 'proj_new', slug: 'new-app' });
     expect(mockInfo).not.toHaveBeenCalled();
-    expect(JSON.parse(readFileSync(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(root, '.void', 'project.json'), 'utf8'))).toEqual({
       platform: 'void',
       ...config,
       // The platform identity behind the client's API URL, recorded on every new link.
@@ -119,7 +119,7 @@ describe('promptAndCreateProject', () => {
           'Failed to create project',
           403,
           JSON.stringify({
-            error: 'forbidden',
+            error: 'project_slug_too_short',
             message: 'Short slugs require a paid plan. Choose a name with at least six characters.',
           }),
         ),
@@ -131,9 +131,33 @@ describe('promptAndCreateProject', () => {
 
     expect(mockError).toHaveBeenCalledWith(
       expect.stringContaining('Choose a name with at least six characters.'),
+      {
+        output: process.stderr,
+      },
     );
     expect(mockError.mock.calls[0]?.[0]).not.toContain('{');
     expect(client.createProject).toHaveBeenNthCalledWith(2, 'longer-app');
+  });
+
+  it('does not re-prompt for a slug on a 403 that only mentions slugs', async () => {
+    const { promptAndCreateProject } = await import('../../src/cli/create-project.ts');
+    const { PlatformApiError } = await import('../../src/cli/client.ts');
+    const client = createClient();
+    const refusal = new PlatformApiError(
+      'Failed to create project',
+      403,
+      JSON.stringify({
+        error: 'account_suspended',
+        message: 'Your account is suspended, so the slug my-app cannot be used for a new project.',
+      }),
+    );
+    client.createProject
+      .mockRejectedValueOnce(refusal)
+      .mockResolvedValueOnce({ id: 'proj_new', slug: 'other-app' });
+    mockText.mockResolvedValueOnce('my-app').mockResolvedValueOnce('other-app');
+
+    await expect(promptAndCreateProject(root, client)).rejects.toBe(refusal);
+    expect(client.createProject).toHaveBeenCalledOnce();
   });
 
   it('surfaces every project creation warning without terminal control characters', async () => {
@@ -193,6 +217,9 @@ describe('promptAndCreateProject', () => {
     expect(secondPrompt.validate('shorter-app')).toBeUndefined();
     expect(mockError).toHaveBeenCalledWith(
       expect.stringContaining('slug must be at most 56 characters'),
+      {
+        output: process.stderr,
+      },
     );
     expect(config).toEqual({ projectId: 'proj_new', slug: 'shorter-app' });
   });

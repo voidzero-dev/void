@@ -510,7 +510,7 @@ export function translateWranglerConfig(raw: JsonObject, mode: string): Wrangler
   }
   const parsed = CloudflareConfigSchema.safeParse(input);
   if (!parsed.success) {
-    throw new Error('cf could not translate the built Cloudflare configuration.');
+    throw new Error('Void could not translate the built Cloudflare configuration.');
   }
   // Only JSON values, as the settings will be written to a file.
   // oxlint-disable-next-line unicorn/prefer-structured-clone -- Normalize the value to the JSON configuration written to disk.
@@ -534,7 +534,7 @@ export function migrateBuiltWranglerConfig(raw: JsonObject, mode = 'production')
   const result = record(migration.config);
   const worker = record(result?.worker);
   if (!result || !worker) {
-    throw new Error('cf did not generate a Worker configuration.');
+    throw new Error('Void did not generate a Worker configuration.');
   }
   applyPreservationFlags(effective, worker);
   applyWorkflows(effective, worker);

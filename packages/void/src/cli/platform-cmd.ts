@@ -130,36 +130,12 @@ export function saveDiscoveredPlatform(discovery: PlatformDiscoveryDocument): Pl
 export async function runPlatformCommand(_root: string, args: PlatformArgs): Promise<void> {
   if (args.subcommand === 'config') {
     if ('configGroup' in args) {
-      if (args.configGroup === '') {
-        if (!process.stdin.isTTY) {
-          throw new Error(
-            'platform: Choose void platform config auth or void platform config plans.',
-          );
-        }
-        const group = await select({
-          message: 'Platform configuration:',
-          options: [
-            { value: 'auth', label: 'Authentication and protection' },
-            { value: 'plans', label: 'Plans and limits' },
-          ],
-        });
-        if (isCancel(group)) {
-          return;
-        }
-        const { parsePlatformArgs } = await import('./platform-args.ts');
-        return runPlatformCommand(_root, parsePlatformArgs(['config', group]));
-      }
       const { runPlatformPlansConfig } = await import('./platform-plans-config.ts');
       await runPlatformPlansConfig(args);
       return;
     }
     const { runPlatformAuthConfig } = await import('./platform-auth-config.ts');
     await runPlatformAuthConfig(args);
-    return;
-  }
-  if (args.subcommand === 'operator') {
-    const { runOperatorCommand } = await import('./operator-cmd.ts');
-    await runOperatorCommand(args);
     return;
   }
   if (args.subcommand === 'list') {
@@ -213,6 +189,14 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
     if (saved) {
       showSavedInstallationStatus(saved);
     }
+    if (args.check) {
+      if (!saved) {
+        throw new Error(
+          'platform: --check reads the installation in your Cloudflare account, so it needs an installation saved on this machine. Recover it with `void platform discover`.',
+        );
+      }
+      await checkSavedInstallation(saved);
+    }
     const apiUrl = local?.endpoints.apiUrl ?? connection?.apiUrl;
     if (!apiUrl) {
       log.info('No verified API endpoint is saved yet. Live traffic availability is unknown.');
@@ -263,6 +247,36 @@ export async function runPlatformCommand(_root: string, args: PlatformArgs): Pro
 
   const { runPlatformLifecycleCommand } = await import('./platform-lifecycle.ts');
   await runPlatformLifecycleCommand(args);
+}
+
+/** Checks the installation's state in Cloudflare for settings an upgrade could not fix on its own. */
+async function checkSavedInstallation(manifest: PlatformInstallationManifest): Promise<void> {
+  const [auth, cloudflare, provisioning, registry] = await Promise.all([
+    import('./platform-auth.ts'),
+    import('./platform-cloudflare.ts'),
+    import('./platform-install-provisioning.ts'),
+    import('./platform-registry.ts'),
+  ]);
+  const routingKv = manifest.resources.find((resource) => resource.key === 'routing-kv')?.id;
+  if (!routingKv) {
+    throw new Error(
+      `platform: The installation has no routing namespace recorded. Run \`void platform repair ${manifest.id}\` first.`,
+    );
+  }
+  const credential = await auth.resolvePlatformCloudflareCredential({
+    savedManagementToken: registry.readInstallationRecoverySecrets(manifest)?.managementApiToken,
+  });
+  const client = new cloudflare.PlatformCloudflareClient(credential.token, {
+    credential: auth.platformOperatorCredentialLabel(credential),
+  });
+  const logins = provisioning.signupAllowlistUsernames(
+    await provisioning.readSignupAllowlist(client, manifest.account.id, routingKv),
+  );
+  if (logins.length > 0) {
+    log.warn(provisioning.signupAllowlistUsernameWarning(logins));
+  } else {
+    log.info('Signup allowlist: every GitHub grant names an account, not a username.');
+  }
 }
 
 function showSavedInstallationStatus(manifest: PlatformInstallationManifest): void {

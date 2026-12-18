@@ -1,4 +1,9 @@
+import { hmacKey } from '@void/deploy-core/async';
 import { PLATFORM_USAGE_PROTOCOL_VERSION } from '@void/platform';
+import { PlatformKey } from '@void/platform/platform-key';
+import { encodeBase64Url } from './base64url.ts';
+import { METERED_USAGE, METERED_USAGE_KINDS } from './usage-metered.ts';
+import type { MeteredUsageSource } from './usage-metered.ts';
 
 export const USAGE_PROTOCOL_VERSION = PLATFORM_USAGE_PROTOCOL_VERSION;
 
@@ -6,11 +11,48 @@ export const USAGE_SIGNING_KEY_KV_KEY = '__void:usage-signing-key:v1';
 /** Operational usage intervals and their replay receipts share one validity window. */
 export const SANDBOX_USAGE_RETENTION_MS = 8 * 24 * 60 * 60_000;
 
-/**
- * `proxy-browser` meters Browser Run Quick Actions and `proxy-images` Cloudflare Images
- * transformations that the proxy ran for a project.
- */
-export type UsageEventSource = 'dispatch' | 'sandbox-counter' | 'proxy-browser' | 'proxy-images';
+/** The proxy signs metered usage (`METERED_USAGE`) with the kind's own source. */
+export type UsageEventSource = 'dispatch' | 'sandbox-counter' | MeteredUsageSource;
+
+const USAGE_EVENT_SOURCES: ReadonlySet<unknown> = new Set<UsageEventSource>([
+  'dispatch',
+  'sandbox-counter',
+  ...METERED_USAGE_KINDS.map((kind) => METERED_USAGE[kind].source),
+]);
+
+function isUsageEventSource(value: unknown): value is UsageEventSource {
+  return USAGE_EVENT_SOURCES.has(value);
+}
+
+/** A usage event as dispatch, the proxy and the Sandbox counter sign it for the usage counter. */
+export type UsageEvent = Readonly<{
+  projectId: string;
+  userId: string;
+  slug: string;
+  requests: number;
+  responseBytes: number;
+  status?: number;
+  failureKind?:
+    | 'platform-static-asset-timeout'
+    | 'platform-static-asset-error'
+    | 'platform-static-asset-missing';
+  sandboxRuntimeSeconds?: number;
+  sandboxInstanceId?: string;
+  /** Cumulative server-owned lease generation; from stays fixed across heartbeats. */
+  sandboxMeteredFrom?: number;
+  sandboxMeteredThrough?: number;
+  /** Unique per Browser Run Quick Action, for redelivery deduplication. */
+  browserCallId?: string;
+  /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
+  browserMs?: number;
+  /** Unique per Cloudflare Images transformation, for redelivery deduplication. */
+  imagesCallId?: string;
+  enqueuedAt?: number;
+  /** Set by the API consumer after resolving the event's ownership period. */
+  currentOwner?: boolean;
+  /** Current ownership-period boundary, when `currentOwner` is true. */
+  ownershipStartedAt?: string;
+}>;
 
 export type SignedUsageEnvelope<T = unknown> = Readonly<{
   version: 1 | typeof USAGE_PROTOCOL_VERSION;
@@ -21,15 +63,6 @@ export type SignedUsageEnvelope<T = unknown> = Readonly<{
 }>;
 
 const encoder = new TextEncoder();
-const DERIVATION_CONTEXT = 'void-platform:usage-events:v1';
-
-function base64url(bytes: ArrayBuffer): string {
-  let binary = '';
-  for (const byte of new Uint8Array(bytes)) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-}
 
 function decodeBase64url(value: string): Uint8Array {
   const normalized = value.replaceAll('-', '+').replaceAll('_', '/');
@@ -39,32 +72,23 @@ function decodeBase64url(value: string): Uint8Array {
 }
 
 async function hmac(data: string, secret: string): Promise<ArrayBuffer> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    encoder.encode(secret),
-    { name: 'HMAC', hash: 'SHA-256' },
-    false,
-    ['sign'],
-  );
-  return crypto.subtle.sign('HMAC', key, encoder.encode(data));
+  return crypto.subtle.sign('HMAC', await hmacKey(secret, 'sign'), encoder.encode(data));
 }
 
 /**
  * Return the platform-only queue signing key, creating it on first use.
  *
- * Only the purpose-separated derivative is stored in ROUTING. Dispatch can
- * therefore sign request metering without receiving the API's JWT_SECRET.
- * Tenant Workers have neither ROUTING nor this derived value.
+ * Only the root's `usage-events` key is stored in ROUTING. Dispatch can
+ * therefore sign request metering without receiving the root key. Tenant
+ * Workers have neither ROUTING nor this derived value. Installations that
+ * stored a key before derived keys keep it: it was already purpose-separated.
  */
-export async function ensureUsageSigningKey(
-  routing: KVNamespace,
-  jwtSecret: string,
-): Promise<string> {
+export async function ensureUsageSigningKey(routing: KVNamespace, root: string): Promise<string> {
   const existing = await routing.get(USAGE_SIGNING_KEY_KV_KEY);
   if (existing) {
     return existing;
   }
-  const derived = base64url(await hmac(DERIVATION_CONTEXT, jwtSecret));
+  const derived = encodeBase64Url((await PlatformKey.derive(root, 'usage-events')).buffer);
   await routing.put(USAGE_SIGNING_KEY_KV_KEY, derived);
   return derived;
 }
@@ -93,7 +117,7 @@ export async function signUsageEvent<T>(
     source,
     eventId,
     event,
-    signature: base64url(
+    signature: encodeBase64Url(
       await hmac(signedPayload(USAGE_PROTOCOL_VERSION, source, eventId, event), key),
     ),
   };
@@ -109,10 +133,7 @@ export async function verifyUsageEnvelope<T>(
   const envelope = value as Record<string, unknown>;
   if (
     (envelope.version !== 1 && envelope.version !== USAGE_PROTOCOL_VERSION) ||
-    (envelope.source !== 'dispatch' &&
-      envelope.source !== 'sandbox-counter' &&
-      envelope.source !== 'proxy-browser' &&
-      envelope.source !== 'proxy-images') ||
+    !isUsageEventSource(envelope.source) ||
     typeof envelope.eventId !== 'string' ||
     envelope.eventId.length === 0 ||
     envelope.eventId.length > 256 ||
@@ -125,13 +146,7 @@ export async function verifyUsageEnvelope<T>(
     return null;
   }
   try {
-    const signingKey = await crypto.subtle.importKey(
-      'raw',
-      encoder.encode(key),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['verify'],
-    );
+    const signingKey = await hmacKey(key, 'verify');
     const signature = decodeBase64url(envelope.signature);
     const valid = await crypto.subtle.verify(
       'HMAC',

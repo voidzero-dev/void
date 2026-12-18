@@ -11,6 +11,7 @@ import { scanJobsSync } from './crons/scan.ts';
 import type { JobDefinition } from './crons/scan.ts';
 import { voidWarn } from './log.ts';
 import { readProjectPaths } from './project-paths.ts';
+import { onProjectChange } from './project/index.ts';
 import { scanQueuesSync } from './queues/scan.ts';
 import type { QueueDefinition } from './queues/scan.ts';
 import { ensureGitignoreLines } from './shared/gitignore.ts';
@@ -140,9 +141,7 @@ export function frameworkTriggersPlugin(root: string, options: FrameworkTriggers
           }
         }
       };
-      server.watcher.on('add', onChange);
-      server.watcher.on('change', onChange);
-      server.watcher.on('unlink', onChange);
+      onProjectChange(server, ({ path }) => onChange(path));
       // Ahead of the framework's own middleware, which Vite adds after the plugins'.
       server.middlewares.use((req, _res, next) => {
         stripDevCredentials(req);

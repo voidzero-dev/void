@@ -1,12 +1,13 @@
 import { Container } from '@cloudflare/containers';
+import { sleep, within } from '@void/deploy-core/async';
 import { Terminal } from '@xterm/headless';
 import voidPackageJson from '../../../../packages/void/package.json' with { type: 'json' };
 import {
   DEPLOY_TOKEN_HARD_MAX_MINUTES,
   deployTokenTtlSecondsForBuildMinutes,
-  signDeployToken,
 } from './auth/deploy-token.ts';
 import { constantTimeEqual } from './auth/hmac.ts';
+import { issueProjectCredential } from './auth/project-credentials.ts';
 import { TERMINAL_STATUSES, isTerminalBuildStatus } from './build-status.ts';
 import { isContainerCapacityError } from './build-types.ts';
 import type { BuildConfig, BuildLogLine } from './build-types.ts';
@@ -237,27 +238,12 @@ export const TERMINAL_WRITE_TIMEOUT_MS = 5000;
 const RECONCILE_RETRY_SECONDS = 300;
 
 /**
- * Reject with `reason` if `work` has not settled within `ms`.
- *
- * The loser is not cancelled — a `pg` query has no abort handle here — but both
- * outcomes stay handled: the two-argument `then` attaches permanent handlers, so a
- * late rejection resolves into a no-op `reject()` on an already-settled promise
- * rather than an unhandled rejection.
+ * Rejects with `reason` if `work` has not settled within
+ * TERMINAL_WRITE_TIMEOUT_MS. The query is not cancelled (a `pg` query has no
+ * abort handle here); a late outcome is observed and dropped.
  */
-function withDeadline<T>(work: Promise<T>, ms: number, reason: string): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(reason)), ms);
-    work.then(
-      (value) => {
-        clearTimeout(timer);
-        resolve(value);
-      },
-      (err: unknown) => {
-        clearTimeout(timer);
-        reject(err);
-      },
-    );
-  });
+function withinTerminalWriteTimeout<T>(work: () => Promise<T>, reason: string): Promise<T> {
+  return within({ ms: TERMINAL_WRITE_TIMEOUT_MS, reason: () => new Error(reason) }, work);
 }
 
 // Bundled from the release's SDK manifest. Used only when the application has
@@ -1299,9 +1285,8 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
     status: 'failed' | 'cancelled',
     opts: { error: string; completedAt: string },
   ): Promise<boolean> {
-    return withDeadline(
-      markBuildTerminalIfActive(this.db(), buildId, status, opts),
-      TERMINAL_WRITE_TIMEOUT_MS,
+    return withinTerminalWriteTimeout(
+      () => markBuildTerminalIfActive(this.db(), buildId, status, opts),
       `build ${buildId}: terminal status write did not settle within ${TERMINAL_WRITE_TIMEOUT_MS}ms`,
     );
   }
@@ -1490,7 +1475,7 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
         await this.pokeScheduler();
         return;
       }
-      // else 'identical' → proceed to the coverage recheck + signDeployToken + start.
+      // else 'identical' → proceed to the coverage recheck + credential issue + start.
 
       // Just-in-time GitHub App installation coverage recheck BEFORE any token
       // mint / start. The enqueue path (`installationCoversRepoInTx`) verified
@@ -1657,19 +1642,16 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
       // max so even an "unlimited" custom plan can't mint an unbounded-life
       // token, then padded with a fixed margin so the token outlives the build.
       const ttlSeconds = deployTokenTtlSecondsForBuildMinutes(config.timeoutMinutes);
-      const voidToken = await signDeployToken(
-        {
-          projectId: config.projectId,
-          userId: config.userId,
-          login: config.login,
-          buildId: config.buildId,
-        },
-        this.env.JWT_SECRET,
-        { ttlSeconds },
-      );
-      // signDeployToken is asynchronous. A cancellation can commit the terminal
-      // row and finish its pre-launch teardown while signing is in flight; never
-      // continue from that revoked generation into source-token minting.
+      const { token: voidToken } = await issueProjectCredential(this.db(), {
+        projectId: config.projectId,
+        issuedBy: config.userId,
+        binding: { kind: 'build', buildId: config.buildId },
+        expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+      });
+      // Issuing the credential is asynchronous. A cancellation can commit the
+      // terminal row and finish its pre-launch teardown meanwhile; never continue
+      // from that revoked generation into source-token minting. The credential
+      // itself dies with the build, so it needs no cleanup here.
       if (!this.launchIsCurrent(launch)) {
         await this.pokeScheduler();
         return;
@@ -1934,7 +1916,7 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
         if (terminal) {
           const won = terminal.won;
           await this.broadcast({ type: 'status', status: 'failed' });
-          // Finalize the check-run here too: the run is created BEFORE signDeployToken /
+          // Finalize the check-run here too: the run is created BEFORE the build credential /
           // this.start() / the staging-misconfig check, so a throw in that window marks
           // the build `failed` HERE and no onStop ever finalizes it (force-stop →
           // onStop's terminal-status guard no-op). Without this the run is stranded
@@ -2119,7 +2101,7 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
    * Complete the check run from the AUTHORITATIVE row after a terminal write missed
    * its deadline — now, and again later if the answer isn't in yet.
    *
-   * `withDeadline` rejects the WAIT, not the query: `markBuildTerminalIfActive` keeps
+   * `withinTerminalWriteTimeout` rejects the WAIT, not the query: `markBuildTerminalIfActive` keeps
    * running and commonly commits afterwards. Re-reading once at the teardown site only
    * helps when that commit beat the read. When it lands after, the row turns terminal
    * with nobody left to notice it — the DO-local status is already terminal, so
@@ -2152,9 +2134,8 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
       // unbounded SELECT that PENDS never reaches either `schedule()` below. The
       // invocation would then be killed with no retry armed, which is the exact
       // permanent orphan this method exists to prevent — reintroduced one layer up.
-      row = await withDeadline(
-        getBuild(this.db(), config.buildId),
-        TERMINAL_WRITE_TIMEOUT_MS,
+      row = await withinTerminalWriteTimeout(
+        () => getBuild(this.db(), config.buildId),
         `build ${config.buildId}: reconciliation read did not settle within ${TERMINAL_WRITE_TIMEOUT_MS}ms`,
       );
     } catch (err) {
@@ -2213,11 +2194,11 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
     // a row that is still starting.
     const moved =
       launchAtEntry !== null &&
-      (await withDeadline(
-        markBuildBuildingIfStarting(this.db(), config.buildId, {
-          instanceType: config.instanceType,
-        }),
-        TERMINAL_WRITE_TIMEOUT_MS,
+      (await withinTerminalWriteTimeout(
+        () =>
+          markBuildBuildingIfStarting(this.db(), config.buildId, {
+            instanceType: config.instanceType,
+          }),
         `build ${config.buildId}: startup claim did not settle within ${TERMINAL_WRITE_TIMEOUT_MS}ms`,
       ));
     if (!moved) {
@@ -2233,9 +2214,8 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
       // unclaimed rows cannot authorize this launch and are torn down. A read
       // failure throws into startBuild's startup catch, which revokes first and
       // still performs the same teardown.
-      const row = await withDeadline(
-        getBuild(this.db(), config.buildId),
-        TERMINAL_WRITE_TIMEOUT_MS,
+      const row = await withinTerminalWriteTimeout(
+        () => getBuild(this.db(), config.buildId),
         `build ${config.buildId}: startup recovery read did not settle within ${TERMINAL_WRITE_TIMEOUT_MS}ms`,
       );
       const currentConfig = await this.getConfig();
@@ -2513,9 +2493,7 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
       if (retryRemaining <= 0) {
         return;
       }
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.min(POLL_SECONDS * 1000, retryRemaining));
-      });
+      await sleep(Math.min(POLL_SECONDS * 1000, retryRemaining));
     }
   }
 
@@ -2750,9 +2728,8 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
           });
           authorityRevoked = true;
         } else {
-          const row = await withDeadline(
-            getBuild(this.db(), config.buildId),
-            TERMINAL_WRITE_TIMEOUT_MS,
+          const row = await withinTerminalWriteTimeout(
+            () => getBuild(this.db(), config.buildId),
             `build ${config.buildId}: terminal recovery read did not settle within ${TERMINAL_WRITE_TIMEOUT_MS}ms`,
           );
           authorityRevoked = row === null || TERMINAL_STATUSES.includes(row.status);
@@ -2960,9 +2937,8 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
       // row on the same deadline as a revocation. Only an explicitly terminal or
       // absent row makes a multi-second drain safe; active/unknown means signal now.
       try {
-        const row = await withDeadline(
-          getBuild(this.db(), config.buildId),
-          TERMINAL_WRITE_TIMEOUT_MS,
+        const row = await withinTerminalWriteTimeout(
+          () => getBuild(this.db(), config.buildId),
           `build ${config.buildId}: authoritative terminal read did not settle within ${TERMINAL_WRITE_TIMEOUT_MS}ms`,
         );
         authoritativeRowIsTerminal = row === null || TERMINAL_STATUSES.includes(row.status);

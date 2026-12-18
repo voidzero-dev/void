@@ -3,6 +3,7 @@ import {
   platformProjectWorkersDevHostname,
   platformWorkersDevAliasKey,
 } from '@void/platform';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq, sql } from 'drizzle-orm';
 import {
   describe,
@@ -17,6 +18,7 @@ import {
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as db from '../../src/db.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as projectAccess from '../../src/project-access.ts';
@@ -38,6 +40,7 @@ import {
   users,
   projectMembers,
   projectOwnershipPeriods,
+  projectCleanupJobs,
 } from '../../src/schema.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as zeroTrustService from '../../src/zero-trust/project.ts';
@@ -166,7 +169,7 @@ describe('DELETE /projects/:id', () => {
     );
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({
-      error: 'project not found',
+      error: 'project_not_found',
       message: expect.stringMatching(/check the project ID/i),
     });
   });
@@ -210,7 +213,10 @@ describe('DELETE /projects/:id', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'project operation in progress' });
+    expect(await res.json()).toEqual({
+      error: 'project_operation_in_progress',
+      message: 'Project operation in progress. Retry when it finishes.',
+    });
     expect(await db.getProject(env.db, project.id)).not.toBeNull();
   });
 
@@ -723,7 +729,8 @@ describe('DELETE /projects/:id', () => {
   });
 
   it.each([
-    ['a never-rotated project', null, [0, 1]],
+    // Generation 0 is never derived any more; its checks go through the API (see api-authorize-proxy).
+    ['a never-rotated project', null, [1]],
     ['a rotated project', 2, [1, 2, 3]],
   ])('rejects every proxy token of %s once it is deleted', async (_label, floor, gens) => {
     const user = await createTestUser(env.db);
@@ -734,9 +741,9 @@ describe('DELETE /projects/:id', () => {
     mockCfApi();
     const accepted = async (gen: number) =>
       verifyProxyToken({
-        jwtSecret: env.JWT_SECRET,
+        keyring: ProxyKeyring.fromRoot(env.JWT_SECRET),
         projectId: project.id,
-        token: await deriveProxyToken(env.JWT_SECRET, project.id, gen),
+        token: await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, gen),
         readState: () => readProxyTokenState(env.ROUTING, project.id),
       });
     expect(await accepted(gens.at(-1)!)).toBe(true);
@@ -1461,7 +1468,10 @@ describe('POST /projects/:id/email/destinations — losing the teardown race', (
     // generic 500 — this is the same "not inserted" answer the sibling-DELETE
     // race already gives, not a new code.
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'destination concurrently modified, try again' });
+    expect(await res.json()).toEqual({
+      error: 'email_destination_conflict',
+      message: 'The destination changed during the request. Try again.',
+    });
 
     // And the account-level address is handed back rather than burning a slot
     // of the shared 200-destination cap forever.
@@ -1699,5 +1709,54 @@ describe('DELETE /projects/:id — long deployment histories', () => {
     expect(statuses.length).toBeGreaterThan(1);
     expect(await db.getProject(env.db, project.id)).toBeNull();
     expect(await env.ROUTING.get(project.slug)).toBeNull();
+  });
+});
+
+describe('scheduled cleanup retries', () => {
+  it('settles every started job before reporting a failed claim', async () => {
+    for (const name of ['first', 'second']) {
+      await env.db.insert(projectCleanupJobs).values({
+        target: `worker:retry-test:${name}`,
+        project_id: 'prj_gone',
+        kind: 'worker',
+        payload: { namespace: 'void-test', name },
+      });
+    }
+    // The first job's delete hangs until released; the second job's claim fails.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let deleting = false;
+    vi.stubGlobal('fetch', async () => {
+      deleting = true;
+      await released;
+      return cfSuccess(null);
+    });
+    const update = env.db.update.bind(env.db);
+    vi.spyOn(env.db, 'update')
+      .mockImplementationOnce(update)
+      .mockImplementationOnce(() => {
+        throw new Error('claim failed');
+      });
+
+    let settled = false;
+    const run = reconcileProjectCleanupJobs(env.db, env as unknown as ApiEnv['Bindings']).finally(
+      () => {
+        settled = true;
+      },
+    );
+    run.catch(() => {});
+    await vi.waitFor(() => expect(deleting).toBe(true));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    // The run still owns the first job's delete, so it has not returned.
+    expect(settled).toBe(false);
+    release();
+    await expect(run).rejects.toThrow('claim failed');
+    expect(
+      (await env.db.execute(sql`SELECT target FROM project_cleanup_jobs ORDER BY target`)).rows,
+    ).toEqual([{ target: 'worker:retry-test:second' }]);
   });
 });

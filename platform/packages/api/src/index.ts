@@ -2,11 +2,10 @@ import {
   createPlatformDiscoveryDocument,
   readPlatformApplication,
   resolvePlatformApplicationEnvironment,
-  PLATFORM_DISABLED_KEY,
-  PLATFORM_DISABLED_VALUE,
 } from '@void/platform';
 import { eq, lt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
+import type { Context } from 'hono';
 import { adminFateHandler } from './admin/fate/server.ts';
 import { adminAuthMiddleware } from './admin/middleware/auth.ts';
 import { adminCsrfMiddleware } from './admin/middleware/csrf.ts';
@@ -25,12 +24,18 @@ import { dashboardHandler, adminSystem } from './admin/routes/system.tsx';
 import adminUsers from './admin/routes/users.tsx';
 import adminZeroTrust from './admin/routes/zero-trust.tsx';
 import { sweepAiLogging } from './ai-logging-sweep.ts';
+import { apiError, legacyCliErrors } from './api-error.ts';
 import { pendingAuthenticationSetup } from './auth/bootstrap.ts';
 import { readAuthSettings, readEnabledLoginConnections } from './auth/configuration.ts';
 import { purgeExpiredOAuthRequests } from './auth/oauth.ts';
+import { purgeExpiredProjectCredentials } from './auth/project-credentials.ts';
 import { BuildManager, BuildManagerLarge } from './build-manager.ts';
 import { BuildScheduler } from './build-scheduler.ts';
-import { capabilityMiddleware, getPlatformCapabilities } from './capabilities.ts';
+import {
+  capabilityMiddleware,
+  deployCapabilities,
+  getPlatformCapabilities,
+} from './capabilities.ts';
 import { CronScheduler } from './cron-scheduler.ts';
 import {
   createDb,
@@ -91,6 +96,7 @@ import { initialPlanDefaultFor } from './plans.ts';
 import { platformAppAccess, platformAppAccessTurnOff } from './platform-app-access.ts';
 import { platformDomainActivation } from './platform-domain-activation.ts';
 import { platformDomainPreflight } from './platform-domain-preflight.ts';
+import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
@@ -113,14 +119,13 @@ import emailConfirm from './routes/email-confirm.ts';
 import emailRoutes from './routes/email.ts';
 import { githubProjectRoutes, githubRoutes } from './routes/github.ts';
 import internalAiLogging from './routes/internal-ai-logging.ts';
+import internalAuthorizeProxy from './routes/internal-authorize-proxy.ts';
 import internalEmailActions from './routes/internal-email-actions.ts';
 import internalEmailDomainCredential from './routes/internal-email.ts';
 import internalGitHubWebhook from './routes/internal-github-webhook.ts';
 import internalResolveResource from './routes/internal-resolve-resource.ts';
 import internalResolveWorker from './routes/internal-resolve-worker.ts';
 import internalRevalidate from './routes/internal-revalidate.ts';
-import internalVerifyOwner from './routes/internal-verify-owner.ts';
-import internalVerifyPrerenderBuild from './routes/internal-verify-prerender-build.ts';
 import me from './routes/me.ts';
 import oauth, { oauthMetadata } from './routes/oauth.ts';
 import platformBootstrapRoutes from './routes/platform-bootstrap.ts';
@@ -144,12 +149,7 @@ import { domainRouteKey } from './routing.ts';
 import { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import { SandboxControl } from './sandbox-control.ts';
 import { sweepSandboxSnapshots } from './sandbox-snapshots.ts';
-import {
-  operatorSessions,
-  platformAuthAttempts,
-  platformLoginTests,
-  platformHumanSessions,
-} from './schema.ts';
+import { platformAuthAttempts, platformLoginTests, platformHumanSessions } from './schema.ts';
 import { SecurityScanControl } from './security/control.ts';
 import { runSecurityMaintenance } from './security/maintenance.ts';
 import { reconcilePendingPublicRequests } from './security/public-gate-flow.ts';
@@ -202,7 +202,40 @@ function isSandboxDrainMaintenanceRequest(request: Request): boolean {
   );
 }
 
+/** An upgrade or repair pauses traffic until it commits. */
+function isPlatformMaintenance(env: ApiEnv['Bindings']): boolean {
+  return env.PLATFORM_TRAFFIC_STATE === 'staging' || env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain';
+}
+
+/** 503 while traffic is paused. `reason: 'maintenance'` tells clients an upgrade or repair will reopen it. */
+function platformDisabledResponse<ErrorContext extends Context<ApiEnv>>(
+  context: ErrorContext,
+  maintenance: boolean,
+): Response {
+  return maintenance
+    ? apiError(
+        context,
+        503,
+        'platform_disabled',
+        'The platform is paused for an upgrade or repair. Retry when it finishes.',
+        { reason: 'maintenance' },
+      )
+    : apiError(
+        context,
+        503,
+        'platform_disabled',
+        'The platform is disabled. A platform administrator can run `void platform enable` to turn it back on.',
+      );
+}
+
+/** Installer-only routes answer callers without the probe credential as if they did not exist. */
+function installerRouteNotFound(context: Context<ApiEnv>): Response {
+  return apiError(context, 404, 'not_found', 'This platform endpoint does not exist.');
+}
+
 const app = new Hono<ApiEnv>()
+  // Outermost, so CLIs older than 1.19.0 get the sentences they read on every error response.
+  .use('*', legacyCliErrors)
   // No platform page is meant to be framed. Tenant apps can share a site with
   // the API (e.g. on workers.dev), so a framing page would get the admin cookie.
   .use('*', async (context, next) => {
@@ -231,7 +264,12 @@ const app = new Hono<ApiEnv>()
   .onError((err, context) => {
     // Workers Logs can keep an error's stack without its message line.
     console.error('[api] unhandled error:', err.name, err.message, err);
-    return context.json({ error: 'Internal Server Error' }, 500);
+    return apiError(
+      context,
+      500,
+      'internal_error',
+      'The platform could not complete the request. Retry it; if it still fails, contact the platform administrator.',
+    );
   })
 
   // Lifecycle disablement lives in installation-owned KV, so it also gates
@@ -260,18 +298,14 @@ const app = new Hono<ApiEnv>()
       context.req.header('X-Void-Auth-Setup') &&
       context.req.method === 'POST' &&
       context.req.path === '/internal/platform/auth-initialize';
-    // An upgrade or repair pauses traffic until it commits.
-    const maintenance =
-      context.env.PLATFORM_TRAFFIC_STATE === 'staging' ||
-      context.env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain';
+    const maintenance = isPlatformMaintenance(context.env);
     const trafficPaused =
       maintenance ||
       !!(
         !authenticationSetup &&
         !installerProbe &&
         !maintenanceSandboxDrain &&
-        context.env.PLATFORM_INSTALLATION_ID &&
-        (await context.env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE
+        (await platformDisabled(context.env))
       );
     context.set('platformTrafficPaused', trafficPaused);
     if (context.req.path === '/admin/status' || context.req.path === '/admin/status.json') {
@@ -296,12 +330,7 @@ const app = new Hono<ApiEnv>()
       }
       context.header('Cache-Control', 'no-store');
       context.header('Retry-After', '30');
-      return context.json(
-        maintenance
-          ? { error: 'Platform disabled', reason: 'maintenance' }
-          : { error: 'Platform disabled' },
-        503,
-      );
+      return platformDisabledResponse(context, maintenance);
     }
     await next();
   })
@@ -315,7 +344,9 @@ const app = new Hono<ApiEnv>()
   // Deploys, domains, email, deletions and operator commands all start as a
   // mutating request, and leave work for the two-minute cron to continue. A
   // request that failed on the server may have committed part of its work, so
-  // only a rejected one (4xx) is known to have left nothing behind.
+  // only a rejected one (4xx) is known to have left nothing behind. Arming
+  // never throws and the response is already final, so it runs after the
+  // response is sent.
   .use('*', async (context, next) => {
     await next();
     const status = context.res.status;
@@ -323,7 +354,13 @@ const app = new Hono<ApiEnv>()
       !['GET', 'HEAD', 'OPTIONS'].includes(context.req.method) &&
       (status < 400 || status >= 500)
     ) {
-      await armFastMaintenance(context.env);
+      const arming = armFastMaintenance(context.env);
+      try {
+        context.executionCtx.waitUntil(arming);
+      } catch {
+        // app.request() has no ExecutionContext in integration tests.
+        await arming;
+      }
     }
   })
 
@@ -340,7 +377,7 @@ const app = new Hono<ApiEnv>()
       !(await isAdministratorCallback(context))
     ) {
       context.header('Cache-Control', 'no-store');
-      return context.json({ error: 'Platform disabled' }, 503);
+      return platformDisabledResponse(context, isPlatformMaintenance(context.env));
     }
     await next();
   })
@@ -443,7 +480,7 @@ const app = new Hono<ApiEnv>()
       !context.env.PLATFORM_INSTALLATION_ID ||
       !getPlatformCapabilities(context.env).email
     ) {
-      return context.json({ error: 'not found' }, 404);
+      return installerRouteNotFound(context);
     }
     let operationId: string | null = null;
     try {
@@ -517,7 +554,7 @@ const app = new Hono<ApiEnv>()
   })
   .get('/internal/platform/sandbox-drain', async (context) => {
     if (!hasInstallerProbe(context.req.raw, context.env)) {
-      return context.json({ error: 'not found' }, 404);
+      return installerRouteNotFound(context);
     }
     try {
       return context.json(await sandboxDrainStatus(context.get('db')));
@@ -536,7 +573,7 @@ const app = new Hono<ApiEnv>()
   })
   .get('/__void/platform/deployment-execution', async (context) => {
     if (!hasInstallerProbe(context.req.raw, context.env)) {
-      return context.json({ error: 'not found' }, 404);
+      return installerRouteNotFound(context);
     }
     return context.json(
       await deploymentExecutionStatus(context.get('db'), context.env.PLATFORM_INSTALLATION_ID),
@@ -549,12 +586,10 @@ const app = new Hono<ApiEnv>()
       d1ReadReplication: true,
       browserRun: true,
       originalSources: true,
-      flagship: getPlatformCapabilities(context.env).flagship === true,
-      images: getPlatformCapabilities(context.env).images === true,
-      artifacts: getPlatformCapabilities(context.env).artifacts === true,
       // Manifest v10: placement, subrequest limits, version metadata and a named Workers AI binding.
       workerSettings: true,
-      workersAi: getPlatformCapabilities(context.env).ai === true,
+      // flagship, images, artifacts and workersAi: one field per PLATFORM_FEATURES deployCapability.
+      ...deployCapabilities(context.env),
       migrationProtocolVersion: 2,
       supportedClassifierVersions: [1],
     }),
@@ -601,8 +636,7 @@ const app = new Hono<ApiEnv>()
   .route('/internal/resolve-resource', internalResolveResource)
   .route('/internal/ai-logging', internalAiLogging)
   .route('/internal/resolve-worker', internalResolveWorker)
-  .route('/internal/verify-owner', internalVerifyOwner)
-  .route('/internal/verify-prerender-build', internalVerifyPrerenderBuild)
+  .route('/internal/authorize-proxy', internalAuthorizeProxy)
   .use('/webhooks/*', capabilityMiddleware('managedBuilds'))
   .route('/webhooks', webhookRoutes)
   .use('/github/*', capabilityMiddleware('managedBuilds'))
@@ -736,8 +770,7 @@ async function runScheduledMaintenance(
   if (
     env.PLATFORM_TRAFFIC_STATE === 'staging' ||
     env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-    (env.PLATFORM_INSTALLATION_ID &&
-      (await env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE)
+    (await platformDisabled(env))
   ) {
     return;
   }
@@ -982,12 +1015,9 @@ async function runScheduledMaintenance(
   await purgeExpiredAuthCodes(db).catch((err: unknown) =>
     console.error('[scheduled] failed to purge expired auth codes:', err),
   );
-  await db
-    .delete(operatorSessions)
-    .where(lt(operatorSessions.expires_at, new Date().toISOString()))
-    .catch((err: unknown) =>
-      console.error('[scheduled] failed to purge expired operator sessions:', err),
-    );
+  await purgeExpiredProjectCredentials(db).catch((err: unknown) =>
+    console.error('[scheduled] failed to purge expired project credentials:', err),
+  );
   for (const table of [platformAuthAttempts, platformLoginTests, platformHumanSessions]) {
     await db
       .delete(table)

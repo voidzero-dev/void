@@ -1,8 +1,7 @@
 /** Env-schema validation for `void env check`, `void secret`, and both deploy paths. */
-import { spawn } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { parseRootWranglerConfig, readWranglerTopLevelString } from '@void/deploy-cloudflare';
-import type { CloudflareOperation } from '@void/deploy-cloudflare';
+import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { dirname, join, resolve } from 'pathslash';
 import { findEnvFile } from '../codegen/env-types.ts';
 import { loadUserEnvFile } from '../host/load-user-env.ts';
@@ -20,12 +19,7 @@ import {
 } from '../shared/env.ts';
 import type { StandardSchemaV1 } from '../standard-schema.ts';
 import type { PlatformClient } from './client.ts';
-import {
-  encodeCloudflareOperation,
-  decodeCloudflareOperationResult,
-} from './cloudflare-process.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
-import { resolveCloudflareOperationArgv } from './preset.ts';
 
 type EnvPublicModule = Pick<
   typeof import('../runtime/env/public.ts'),
@@ -214,33 +208,33 @@ async function requiredSchemaKeys(schema: Record<string, unknown>): Promise<Set<
   return required;
 }
 
-/** Only `status === 0` with no `signal` or `error` may be parsed as a list. */
+/** Only `status === 0` with no `error` may be parsed as a list. */
 export type SecretListRunResult = {
   data?: unknown;
   errorCode?: number;
-  failure?:
-    | 'not-found'
-    | 'durable-migration'
-    | 'containers-unavailable'
-    | 'version-history-changed';
+  failure?: CloudflareCommandResult['failure'];
   stdout: string;
   stderr: string;
   status: number;
-  signal?: NodeJS.Signals | null;
+  /** Set when the request was cut off, e.g. by the operation deadline. */
   error?: string | null;
 };
 
+type SecretListOperation = Extract<CloudflareOperation, { type: 'secret.list' | 'secret.bulk' }> & {
+  type: 'secret.list';
+};
+
 export type RunSecretList = (
-  args: CloudflareOperation,
+  args: SecretListOperation,
 ) => SecretListRunResult | Promise<SecretListRunResult>;
 
-type SecretListFailureReason = 'spawn-error' | 'nonzero-exit' | 'signal' | 'malformed-output';
+type SecretListFailureReason = 'request-error' | 'timeout' | 'request-failed' | 'malformed-output';
 
-type SecretListFailureDetail = { exitCode?: number; signal?: string };
+type SecretListFailureDetail = { errorCode?: number };
 
 /**
  * The remote secret names could not be read, so the gate fails closed. Messages never
- * include provider output: the child inherits `process.env` and can echo a value.
+ * include provider output, which can echo a value.
  */
 export class SelfHostSecretListError extends Error {
   override name = 'SelfHostSecretListError';
@@ -497,9 +491,8 @@ function reconcileSelfHostAccount(
     throw new SelfHostSecretListError(
       `env: Cloudflare account mismatch — "${configPath}" pins account_id ` +
         `${JSON.stringify(configAccountId)} but the deploy targets ` +
-        `${JSON.stringify(requestedAccountId)}. wrangler resolves the config's account_id before ` +
-        `CLOUDFLARE_ACCOUNT_ID, so \`wrangler secret list\` would consult ` +
-        `${JSON.stringify(configAccountId)} while the deploy expects ` +
+        `${JSON.stringify(requestedAccountId)}. The secret list uses the config's account_id, so it ` +
+        `would consult ${JSON.stringify(configAccountId)} while the deploy expects ` +
         `${JSON.stringify(requestedAccountId)} — a same-named secret there could falsely pass this ` +
         `preflight. Reconcile them (correct or remove the config's account_id, or deploy to the ` +
         `pinned account) and retry.`,
@@ -521,8 +514,8 @@ function reconcileSelfHostWorkerName(
     throw new SelfHostSecretListError(
       `env: Cloudflare worker name mismatch — "${configPath}" declares name ` +
         `${JSON.stringify(configName)} but the deploy pinned ${JSON.stringify(pinnedWorkerName)}. ` +
-        `wrangler resolves the worker name from the config's \`name\`, so \`wrangler secret list\` ` +
-        `would consult ${JSON.stringify(configName)} while the deploy ships ` +
+        `The secret list resolves the Worker from the config's \`name\`, so it would consult ` +
+        `${JSON.stringify(configName)} while the deploy ships ` +
         `${JSON.stringify(pinnedWorkerName)} — a same-named secret there could falsely pass this ` +
         `preflight. The config's name was changed after it was pinned; rebuild from a clean ` +
         `checkout, then rerun.`,
@@ -579,7 +572,7 @@ function firstDeployMessage(missingKeys: Array<string>): string {
   ].join('\n');
 }
 
-function secretListOperation(configPath: string): CloudflareOperation {
+function secretListOperation(configPath: string): SecretListOperation {
   return { type: 'secret.list', configPath };
 }
 
@@ -587,27 +580,24 @@ function secretListFailureMessage(
   reason: SecretListFailureReason,
   detail: SecretListFailureDetail,
 ): string {
-  const base = 'env: `wrangler secret list` could not confirm the remote secrets';
+  const base = "env: Void could not list the Worker's remote secrets to confirm the required ones";
   switch (reason) {
-    case 'spawn-error':
+    case 'request-error':
+      return `${base} (reason: request-error) — the request to the Cloudflare API could not be made.`;
+    case 'timeout':
       return (
-        `${base} (reason: spawn-error) — the wrangler process could not be started. ` +
-        'Check that wrangler is installed and the pinned config path is valid.'
+        `${base} (reason: timeout) — the Cloudflare API did not answer in time. ` +
+        'Check your network or proxy, then retry.'
       );
-    case 'signal':
+    case 'request-failed':
       return (
-        `${base} (reason: signal) — the process was terminated by ` +
-        `${detail.signal ?? 'a signal'} before completing.`
-      );
-    case 'nonzero-exit':
-      return (
-        `${base} (reason: nonzero-exit, status ${detail.exitCode ?? 'unknown'}). ` +
+        `${base} (reason: request-failed${detail.errorCode === undefined ? '' : `, Cloudflare error ${detail.errorCode}`}). ` +
         'Run `void secret list` to retry through Void and see the Cloudflare diagnostics.'
       );
     case 'malformed-output':
       return (
-        `${base} (reason: malformed-output) — \`wrangler secret list --format=json\` ` +
-        'did not return the expected JSON array of secret objects.'
+        `${base} (reason: malformed-output) — the Cloudflare API ` +
+        'did not return the expected list of secret objects.'
       );
   }
 }
@@ -632,25 +622,17 @@ async function fetchSelfHostSecretNames(
   try {
     result = await Promise.resolve(run(secretListOperation(configPath)));
   } catch {
-    throw secretListError('spawn-error');
+    throw secretListError('request-error');
   }
   if (result.error !== null && result.error !== undefined && result.error !== '') {
-    throw secretListError('spawn-error');
+    throw secretListError('timeout');
   }
-  if (result.signal !== null && result.signal !== undefined) {
-    throw secretListError('signal', { signal: String(result.signal) });
-  }
-  if (typeof result.status !== 'number' || result.status !== 0) {
-    const exitCode = typeof result.status === 'number' ? result.status : undefined;
+  if (result.status !== 0) {
     // Only a completed provider failure may identify a missing Worker.
-    if (
-      Number.isSafeInteger(result.status) &&
-      result.status > 0 &&
-      ([10_007, 10_090].includes(result.errorCode ?? 0) || result.failure === 'not-found')
-    ) {
+    if ([10_007, 10_090].includes(result.errorCode ?? 0) || result.failure === 'not-found') {
       throw new SelfHostFirstDeployError(firstDeployMessage(missingKeys));
     }
-    throw secretListError('nonzero-exit', { exitCode });
+    throw secretListError('request-failed', { errorCode: result.errorCode });
   }
   const parsed = result.data;
   if (!Array.isArray(parsed)) {
@@ -691,122 +673,20 @@ export async function listSelfHostSecretNames(
   return fetchSelfHostSecretNames(run, options.configPath, missingKeys);
 }
 
-/** A hung list must not hang the deploy. */
-const SECRET_LIST_TIMEOUT_MS = 120_000;
-
 /**
- * Default {@link RunSecretList}: spawn the Cloudflare operation process without a
- * shell. A timeout SIGKILLs a hung child; anything but a clean exit 0 fails closed.
+ * Default {@link RunSecretList}: list the secrets through the Cloudflare API in-process,
+ * pinned to the deploy account. Any failure is a nonzero status, so the gate fails closed.
  */
 export function createDefaultSecretListRunner(
   root: string,
-  options?: {
-    accountId?: string;
-    /** Test seam for the argv launcher. */
-    launcher?: Array<string>;
-    timeoutMs?: number;
-  },
+  options?: { accountId?: string },
 ): RunSecretList {
-  const launcher = options?.launcher ?? resolveCloudflareOperationArgv();
-  const timeoutMs = options?.timeoutMs ?? SECRET_LIST_TIMEOUT_MS;
-  const [command, ...prefix] = launcher;
-  return (args) =>
-    new Promise<SecretListRunResult>((resolvePromise) => {
-      const child = spawn(command, [...prefix, ...encodeCloudflareOperation(args)], {
-        cwd: root,
-        shell: false,
-        env: secretListEnv(options?.accountId),
-        stdio: ['ignore', 'pipe', 'pipe'],
-        windowsHide: true,
-      });
-      let stdout = '';
-      let stderr = '';
-      let settled = false;
-      let timedOut = false;
-      let killFallbackTimer: ReturnType<typeof setTimeout> | undefined;
-      child.stdout?.setEncoding('utf8');
-      child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: string) => {
-        stdout += chunk;
-      });
-      child.stderr?.on('data', (chunk: string) => {
-        stderr += chunk;
-      });
-      const settle = (result: SecretListRunResult): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(commandTimer);
-        clearTimeout(killFallbackTimer);
-        resolvePromise(decodeCloudflareOperationResult(result));
-      };
-      const timeoutNote = `env: wrangler secret list exceeded the ${timeoutMs}ms timeout`;
-      // Referenced timers keep the process alive until the outcome is known.
-      const commandTimer = setTimeout(() => {
-        timedOut = true;
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // The fallback timer below settles as a hard failure.
-        }
-        // If `close` never fires, settle as a hard failure rather than hang.
-        killFallbackTimer = setTimeout(() => {
-          settle({
-            stdout,
-            stderr: [stderr, timeoutNote].filter(Boolean).join('\n'),
-            status: -1,
-            signal: 'SIGKILL',
-            error: 'timed out and termination could not be confirmed',
-          });
-        }, 5000);
-      }, timeoutMs);
-      child.on('error', (error: Error) => {
-        settle({ stdout, stderr, status: -1, signal: null, error: error.message });
-      });
-      child.on('close', (code, signal) => {
-        settle({
-          stdout,
-          stderr: timedOut ? [stderr, timeoutNote].filter(Boolean).join('\n') : stderr,
-          // A signal-killed child reports `code: null`; keep it nonzero.
-          status: typeof code === 'number' ? code : -1,
-          signal: signal ?? (timedOut ? 'SIGKILL' : null),
-        });
-      });
+  return async (operation) => {
+    const { executeCloudflareOperation } = await import('./cloudflare-executor.ts');
+    return executeCloudflareOperation(operation, {
+      root,
+      accountId: options?.accountId,
+      capture: true,
     });
-}
-
-/**
- * Child env for the default runner: drops the CF Access credentials (Void API only),
- * forces sanitized logs, and pins the account. Ambient transport env such as
- * `CLOUDFLARE_API_BASE_URL` is kept so a staging or FedRAMP endpoint still applies.
- * Windows env keys are case-insensitive, so there every case variant is removed.
- */
-export function secretListEnv(accountId?: string, platform?: NodeJS.Platform): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env };
-  const caseInsensitive = (platform ?? process.platform) === 'win32';
-  const scrub = (name: string): void => {
-    if (!caseInsensitive) {
-      delete env[name];
-      return;
-    }
-    const lower = name.toLowerCase();
-    for (const key of Object.keys(env)) {
-      if (key.toLowerCase() === lower) {
-        delete env[key];
-      }
-    }
   };
-  scrub('CF_ACCESS_CLIENT_ID');
-  scrub('CF_ACCESS_CLIENT_SECRET');
-  scrub('VOID_ACCESS_CREDENTIALS');
-  scrub('VOID_ACCESS_ORIGIN');
-  scrub('CF_ACCESS_READINESS_ORIGIN');
-  scrub('WRANGLER_LOG_SANITIZE');
-  env.WRANGLER_LOG_SANITIZE = 'true';
-  if (accountId) {
-    scrub('CLOUDFLARE_ACCOUNT_ID');
-    env.CLOUDFLARE_ACCOUNT_ID = accountId;
-  }
-  return env;
 }

@@ -1,5 +1,6 @@
 import type { Env } from 'hono';
 import type { Db } from './db.ts';
+import type { ProjectAccess } from './project-access.ts';
 import type { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import type { SecurityScanScheduler } from './security/scheduler.ts';
 import type { User } from './types.ts';
@@ -218,40 +219,38 @@ export type ApiEnv = Env & {
   Variables: {
     platformTrafficPaused: boolean;
     user: User;
+    /** Set by the `projectAccess` middleware on `/projects/:id` routes. */
+    projectAccess: ProjectAccess;
     db: Db;
-    operatorSession: { id: string; expiresAt: string };
+    /** The operator child session `operatorAuth` authenticated. */
+    operatorSession: import('./auth/sessions.ts').PlatformHumanSession;
     /** Set only after validating an Access assertion against this installation's gate. */
     companyIdentity?: { issuer: string; subject: string };
     humanSession?: { id: string; audience: 'api' | 'admin' };
+    /** The project credential `authMiddleware` authenticated; absent for sessions. */
+    credential?: import('./auth/project-credentials.ts').ProjectCredential;
     /**
-     * Project id a scoped deploy token is pinned to. Set by `authMiddleware`
-     * for `aud:'deploy'` tokens; absent for full `aud:'api'` tokens. The deploy
-     * endpoint guards on this so a deploy token can only deploy its own project.
+     * Project a credential is pinned to. Absent for sessions. The deploy endpoint
+     * guards on this so a credential can only deploy its own project.
      */
     deployScope?: string;
     /**
-     * Build id a scoped deploy token is bound to. Set by `authMiddleware` for
-     * `aud:'deploy'` tokens that carry a `build` claim; absent for full
-     * `aud:'api'` tokens and CI credential tokens. The deploy endpoint rejects
-     * the token once this build is no longer active (superseded/cancelled), so
-     * a stale runner can't deploy an older commit after being superseded.
+     * Build a build credential is bound to. The deploy endpoint rejects it once this
+     * build is no longer active (superseded/cancelled), so a stale runner can't
+     * deploy an older commit after being superseded.
      */
     deployBuild?: string;
-    /** Authenticated deploy credential expiry, used for derived build credentials. */
+    /** Authenticated credential expiry (epoch seconds), used for derived credentials. */
     deployTokenExpiresAt?: number;
-    /**
-     * Durable credential provenance already validated by `authMiddleware`.
-     * Set only for deploy tokens carrying a credential claim, after the
-     * credential's project, owner, revocation, and expiry checks pass.
-     */
+    /** A CI credential's id: durable provenance for deployments it starts. */
     deployCredential?: string;
     oauthApproval?: string;
     /** Only set by the Queue executor, never by request authentication. */
     deploymentExecution?: {
       operation: import('./deployment-operation-types.ts').DeploymentOperation;
       workerFiles: Array<import('./worker-upload.ts').WorkerModule>;
-      /** When this run's Worker uploads must end (epoch ms), leaving time to compensate. */
-      deadline: number;
+      /** What this run has left, keeping time to compensate. */
+      budget: import('./invocation-budget.ts').DeploymentRunBudget;
     };
   };
 };

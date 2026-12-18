@@ -1,5 +1,6 @@
+import { mapPool } from '@void/deploy-core/async';
 import type { IsrCacheMetadata } from '@void/isr';
-import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 
 const PREFIX = 'isr-cache/';
 /** R2 deletes at most this many keys in one call. */
@@ -102,14 +103,18 @@ export function createIsrStore(bucket: R2Bucket, legacy?: KVNamespace): IsrStore
         }
         return;
       }
-      await uploadPool(keys, R2_CONCURRENCY, async ({ name }) => {
-        try {
-          await legacy?.delete(name);
-        } catch (error) {
-          // Legacy bodies are never served; their cleanup must not block the edge purge.
-          console.warn('[api] Legacy ISR KV cleanup failed.', error);
-        }
-      });
+      await mapPool(
+        keys,
+        async ({ name }) => {
+          try {
+            await legacy?.delete(name);
+          } catch (error) {
+            // Legacy bodies are never served; their cleanup must not block the edge purge.
+            console.warn('[api] Legacy ISR KV cleanup failed.', error);
+          }
+        },
+        { concurrency: R2_CALLS_AWAITING_HEADERS },
+      );
     },
   };
 }

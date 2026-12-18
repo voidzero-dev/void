@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile as fsWriteFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
 
@@ -26,10 +26,10 @@ export function defineIslandsPluginTests(
       | HookWithHandler<(code: string, id: string) => { code: string; map: null } | undefined>;
   };
 
-  function writeFile(relativePath: string, content: string): void {
+  async function writeFile(relativePath: string, content: string): Promise<void> {
     const full = join(PAGES_DIR, relativePath);
-    mkdirSync(join(full, '..'), { recursive: true });
-    writeFileSync(full, content);
+    await mkdir(join(full, '..'), { recursive: true });
+    await fsWriteFile(full, content);
   }
 
   function setupPlugin(options?: { dev?: boolean }) {
@@ -64,25 +64,25 @@ export function defineIslandsPluginTests(
   }
 
   describe('islandsPlugin — layout island import scanning', () => {
-    beforeEach(() => {
-      mkdirSync(PAGES_DIR, { recursive: true });
+    beforeEach(async () => {
+      await mkdir(PAGES_DIR, { recursive: true });
     });
 
-    afterEach(() => {
-      rmSync(TMP, { recursive: true, force: true });
+    afterEach(async () => {
+      await rm(TMP, { recursive: true, force: true });
     });
 
     it('pre-scans island imports from island layouts into the manifest', async () => {
-      writeFile(
+      await writeFile(
         'blog/layout.island.tsx',
         `import Counter from "../_components/Counter" with { island: "load" }
 export default function Layout({ children }) { return <div><Counter />{children}</div>; }`,
       );
-      writeFile(
+      await writeFile(
         'blog/index.island.tsx',
         `export default function Blog() { return <div>Blog</div>; }`,
       );
-      writeFile(
+      await writeFile(
         '_components/Counter.tsx',
         `export default function Counter() { return <button>0</button>; }`,
       );
@@ -96,12 +96,15 @@ export default function Layout({ children }) { return <div><Counter />{children}
     });
 
     it('pre-scans island imports from island pages into the manifest', async () => {
-      writeFile(
+      await writeFile(
         'index.island.tsx',
         `import Toggle from "./Toggle" with { island: "idle" }
 export default function Home() { return <Toggle />; }`,
       );
-      writeFile('Toggle.tsx', `export default function Toggle() { return <button>off</button>; }`);
+      await writeFile(
+        'Toggle.tsx',
+        `export default function Toggle() { return <button>off</button>; }`,
+      );
 
       const { buildStart, loadClientEntry } = setupPlugin();
       await buildStart();
@@ -112,7 +115,7 @@ export default function Home() { return <Toggle />; }`,
     });
 
     it('copies static stylesheet imports into the production client entry', async () => {
-      writeFile(
+      await writeFile(
         'index.island.tsx',
         `import './first.css';
 export default function Home() { return <div>Home</div>; }`,
@@ -124,20 +127,23 @@ export default function Home() { return <div>Home</div>; }`,
     });
 
     it('handles multiline island import attributes with trailing commas', async () => {
-      writeFile(
+      await writeFile(
         'index.island.tsx',
         `import Counter from "./Counter" with {
   island: "load",
 }
 export default function Home() { return <Counter />; }`,
       );
-      writeFile('Counter.tsx', `export default function Counter() { return <button>0</button>; }`);
+      await writeFile(
+        'Counter.tsx',
+        `export default function Counter() { return <button>0</button>; }`,
+      );
 
       const { buildStart, loadClientEntry, transform } = setupPlugin();
       await buildStart();
       const clientEntry = loadClientEntry();
       const transformed = transform(
-        readFileSync(join(PAGES_DIR, 'index.island.tsx'), 'utf8'),
+        await readFile(join(PAGES_DIR, 'index.island.tsx'), 'utf8'),
         join(PAGES_DIR, 'index.island.tsx'),
       );
 
@@ -147,16 +153,16 @@ export default function Home() { return <Counter />; }`,
     });
 
     it('pre-scans island imports from named island layouts into the manifest', async () => {
-      writeFile(
+      await writeFile(
         '_layouts/sidebar.island.tsx',
         `import Clock from "../_components/Clock" with { island: "load" }
 export default function Sidebar({ children }) { return <div><Clock />{children}</div>; }`,
       );
-      writeFile(
+      await writeFile(
         '_components/Clock.tsx',
         `export default function Clock() { return <span>12:00</span>; }`,
       );
-      writeFile(
+      await writeFile(
         'index.island.tsx',
         `export const layout = "sidebar"
 export default function Home() { return <div>Home</div>; }`,
@@ -171,13 +177,16 @@ export default function Home() { return <div>Home</div>; }`,
     });
 
     it('skips non-island layouts during pre-scan', async () => {
-      writeFile(
+      await writeFile(
         'layout.tsx',
         `import Sidebar from "./Sidebar" with { island: "load" }
 export default function Layout({ children }) { return <div>{children}</div>; }`,
       );
-      writeFile('index.island.tsx', `export default function Home() { return <div>Home</div>; }`);
-      writeFile('Sidebar.tsx', `export default function Sidebar() { return <aside />; }`);
+      await writeFile(
+        'index.island.tsx',
+        `export default function Home() { return <div>Home</div>; }`,
+      );
+      await writeFile('Sidebar.tsx', `export default function Sidebar() { return <aside />; }`);
 
       const { buildStart, loadClientEntry } = setupPlugin();
       await buildStart();
@@ -188,21 +197,24 @@ export default function Layout({ children }) { return <div>{children}</div>; }`,
   });
 
   describe('islandsPlugin — environment suffixes', () => {
-    beforeEach(() => {
-      mkdirSync(PAGES_DIR, { recursive: true });
+    beforeEach(async () => {
+      await mkdir(PAGES_DIR, { recursive: true });
     });
 
-    afterEach(() => {
-      rmSync(TMP, { recursive: true, force: true });
+    afterEach(async () => {
+      await rm(TMP, { recursive: true, force: true });
     });
 
     it('registers no .dev island page in a build', async () => {
-      writeFile(
+      await writeFile(
         'x.dev.island.tsx',
         `import Toggle from "./Toggle" with { island: "load" }
 export default function X() { return <Toggle />; }`,
       );
-      writeFile('Toggle.tsx', `export default function Toggle() { return <button>off</button>; }`);
+      await writeFile(
+        'Toggle.tsx',
+        `export default function Toggle() { return <button>off</button>; }`,
+      );
 
       const { buildStart, loadClientEntry } = setupPlugin();
       await buildStart();
@@ -211,18 +223,24 @@ export default function X() { return <Toggle />; }`,
     });
 
     it('registers the .prod island page of a .dev + .prod pair in a build', async () => {
-      writeFile(
+      await writeFile(
         'x.dev.island.tsx',
         `import Toggle from "./Toggle" with { island: "load" }
 export default function X() { return <Toggle />; }`,
       );
-      writeFile(
+      await writeFile(
         'x.prod.island.tsx',
         `import Counter from "./Counter" with { island: "load" }
 export default function X() { return <Counter />; }`,
       );
-      writeFile('Toggle.tsx', `export default function Toggle() { return <button>off</button>; }`);
-      writeFile('Counter.tsx', `export default function Counter() { return <button>0</button>; }`);
+      await writeFile(
+        'Toggle.tsx',
+        `export default function Toggle() { return <button>off</button>; }`,
+      );
+      await writeFile(
+        'Counter.tsx',
+        `export default function Counter() { return <button>0</button>; }`,
+      );
 
       const { buildStart, loadClientEntry } = setupPlugin();
       await buildStart();
@@ -233,18 +251,24 @@ export default function X() { return <Counter />; }`,
     });
 
     it('registers the .dev island page of a .dev + .prod pair in dev', async () => {
-      writeFile(
+      await writeFile(
         'x.dev.island.tsx',
         `import Toggle from "./Toggle" with { island: "load" }
 export default function X() { return <Toggle />; }`,
       );
-      writeFile(
+      await writeFile(
         'x.prod.island.tsx',
         `import Counter from "./Counter" with { island: "load" }
 export default function X() { return <Counter />; }`,
       );
-      writeFile('Toggle.tsx', `export default function Toggle() { return <button>off</button>; }`);
-      writeFile('Counter.tsx', `export default function Counter() { return <button>0</button>; }`);
+      await writeFile(
+        'Toggle.tsx',
+        `export default function Toggle() { return <button>off</button>; }`,
+      );
+      await writeFile(
+        'Counter.tsx',
+        `export default function Counter() { return <button>0</button>; }`,
+      );
 
       const { buildStart, loadClientEntry } = setupPlugin({ dev: true });
       await buildStart();

@@ -37,6 +37,10 @@ import {
 import type { CloudflareAccount } from './platform-cloudflare.ts';
 import { platformCredentialHelp } from './platform-credential-label.ts';
 import {
+  assertPlatformRuntimeSupportsDeployment,
+  requestedPlatformFeatures,
+} from './platform-features.ts';
+import {
   selectInstallationAuthentication,
   collectInstallationAuthentication,
   platformManagementAccessForAuthentication,
@@ -45,7 +49,6 @@ import {
   reviewPlatformWorkerOutsideChanges,
   uploadPlatformWorkerOutsideChanges,
 } from './platform-installer-outside-changes.ts';
-import { assertPlatformFlagsSupported } from './platform-installer-runtime.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   claimPlatformDatabase,
@@ -74,7 +77,6 @@ import {
   writePendingInstallationSecrets,
 } from './platform-registry.ts';
 import {
-  assertPlatformRuntimeLogsSupported,
   shouldUpdateProjectWorkerRuntimeLogs,
   updateProjectWorkerRuntimeLogs,
 } from './platform-runtime-logs.ts';
@@ -84,7 +86,6 @@ import {
   savePlatformInstallChoices,
   removeSavedPlatformInstallPlan,
 } from './platform-saved-plans.ts';
-import { assertPlatformSecurityAuditsSupported } from './platform-security-audits.ts';
 import {
   completePlatformSetupDraft,
   isPlatformSetupDraft,
@@ -101,7 +102,6 @@ import {
   platformSetupFieldHelp,
   platformSetupLink,
 } from './platform-setup.ts';
-import { assertPlatformStorageSupported } from './platform-storage.ts';
 
 function isPlatformInstallDatabaseBound(
   checkpoint: Record<string, string> | null,
@@ -255,11 +255,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
           args.appAccess === undefined &&
           !args.dedicatedZoneSpecified &&
           args.dashboardUrl === undefined &&
-          !args.customDomains &&
-          !args.securityAudits &&
-          !args.images &&
-          !args.artifacts &&
-          !args.workloadIdentity &&
+          Object.keys(requestedPlatformFeatures(args)).length === 0 &&
           args.runtimeLogs === undefined &&
           args.storageLocation === undefined
             ? listSavedPlatformInstallPlans().filter(
@@ -808,11 +804,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       applicationDomain,
       controlPlaneDomain,
       ...(args.dashboardUrl !== undefined ? { dashboardUrl: args.dashboardUrl } : {}),
-      ...(args.customDomains ? { customDomains: true } : {}),
-      ...(args.securityAudits ? { securityAudits: true } : {}),
-      ...(args.images ? { images: true } : {}),
-      ...(args.artifacts ? { artifacts: true } : {}),
-      ...(args.workloadIdentity ? { workloadIdentity: true } : {}),
+      features: requestedPlatformFeatures(args),
       dedicatedZone,
       displayName,
       ...(externalHyperdrive ? { externalHyperdrive } : {}),
@@ -838,10 +830,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
     let plan = await withPlatformProgress('Preparing installation plan', () =>
       createPlatformInstallPlan(client, planInput, existing, planOptions),
     );
-    assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
-    assertPlatformFlagsSupported(plan.deployment, runtime.manifest);
-    assertPlatformSecurityAuditsSupported(plan.deployment, runtime.manifest);
-    assertPlatformStorageSupported(plan.deployment, runtime.manifest);
+    assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime.manifest);
     const commandOptions = {
       commandName: cliCommandName(),
       accountId,
@@ -851,11 +840,7 @@ export async function runPlatformLifecycleCommand(commandArgs: PlatformArgs): Pr
       zoneName,
       controlPlaneDomain,
       ...(args.dashboardUrl !== undefined ? { dashboardUrl: args.dashboardUrl } : {}),
-      ...(args.customDomains ? { customDomains: true } : {}),
-      ...(args.securityAudits ? { securityAudits: true } : {}),
-      ...(args.images ? { images: true } : {}),
-      ...(args.artifacts ? { artifacts: true } : {}),
-      ...(args.workloadIdentity ? { workloadIdentity: true } : {}),
+      features: requestedPlatformFeatures(args),
       dedicatedZone,
       workersDev,
       authConfig: args.authConfig,

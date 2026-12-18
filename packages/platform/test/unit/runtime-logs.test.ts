@@ -126,7 +126,7 @@ describe('minimal runtime logs deployment manifest', () => {
     expect(parsed).toEqual(manifest);
     const { appAccess: _appAccess, ...withoutAppAccess } = manifest;
     expect(() => parsePlatformDeploymentManifest(withoutAppAccess)).toThrow(
-      'valid appAccess choice',
+      'Deployment schema version 4 requires appAccess.',
     );
   });
 });
@@ -216,5 +216,19 @@ describe('runtime manifest runtimeLogs protocol', () => {
     expect(() => parsePlatformRuntimeManifest({ ...runtime, runtimeLogs: value })).toThrow(
       'Unsupported runtime logs protocol.',
     );
+  });
+
+  it('accepts and keeps applicationRoutingVersion: 1', () => {
+    expect(
+      parsePlatformRuntimeManifest({ ...runtime, applicationRoutingVersion: 1 })
+        .applicationRoutingVersion,
+    ).toBe(1);
+  });
+
+  // Every other runtime protocol refused a value it doesn't know; this one dropped it.
+  it.each([0, 2, '1', true, null])('rejects applicationRoutingVersion %j', (value) => {
+    expect(() =>
+      parsePlatformRuntimeManifest({ ...runtime, applicationRoutingVersion: value }),
+    ).toThrow('Unsupported application routing version.');
   });
 });

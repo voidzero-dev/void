@@ -1,3 +1,5 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
+import { deadline, mapPool, retry, within } from '@void/deploy-core/async';
 import { VISIT_RANGES, isVisitRangeId } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
@@ -26,6 +28,7 @@ import type {
   VisitRows,
   VisitTraffic,
 } from '../analytics/visit-queries.ts';
+import { apiError } from '../api-error.ts';
 import {
   CACHE_MAX_BODY_BYTES,
   DEFAULT_RATE_LIMIT_SECONDS,
@@ -40,6 +43,7 @@ import type { Db } from '../db.ts';
 import { getDomainsByProjectId } from '../db/domains.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { parseRetryAfter } from '../retry-after.ts';
 import { projectAnalyticsOffKey } from '../routing-records.ts';
 import { projects } from '../schema.ts';
@@ -60,10 +64,16 @@ const QUERY_CONCURRENCY = 3;
 export const VISIT_QUERIES_TIMEOUT_MS = 25_000;
 const KV_RETRY_DELAYS_MS = [100, 400];
 
-type BadParam = Readonly<{ error: string; message: string }>;
+type VisitParameterError =
+  | 'invalid_range'
+  | 'invalid_traffic'
+  | 'invalid_path'
+  | 'invalid_host'
+  | 'invalid_by'
+  | 'invalid_limit';
 
-function badParam(name: string, message: string): BadParam {
-  return { error: `invalid ${name} parameter`, message };
+function badParam(context: Context<ApiEnv>, code: VisitParameterError, message: string) {
+  return apiError(context, 400, code, message);
 }
 
 function isControlCharacter(code: number): boolean {
@@ -116,32 +126,39 @@ async function runVisitQuery(
   sql: string,
   signal: AbortSignal,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
-  let response: Response;
+  let text: string;
   try {
-    response = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, signal);
+    text = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, {
+      signal,
+      inspectResponse: async (response) => {
+        if (response.status !== 429) {
+          return response;
+        }
+        // A documented rejection of this one query fails the read like any other
+        // Analytics Engine error. Any other 429 may be the token's limit. Reading
+        // the body never throws, so a broken body cannot hide a confirmed 429.
+        const queryLimit = await analyticsEngineQueryLimit(response);
+        if (queryLimit !== undefined) {
+          throw new AnalyticsUnavailableError(`Analytics Engine rejected the query: ${queryLimit}`);
+        }
+        throw new AnalyticsRateLimitedError(
+          parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
+        );
+      },
+    });
   } catch (error) {
-    throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
-  }
-  if (response.status === 429) {
-    // A documented rejection of this one query fails the read like any other
-    // Analytics Engine error. Any other 429 may be the token's limit. Reading
-    // the body never throws, so a broken body cannot hide a confirmed 429.
-    const queryLimit = await analyticsEngineQueryLimit(response);
-    if (queryLimit !== undefined) {
-      throw new AnalyticsUnavailableError(`Analytics Engine rejected the query: ${queryLimit}`);
+    if (error instanceof AnalyticsUnavailableError || error instanceof AnalyticsRateLimitedError) {
+      throw error;
     }
-    throw new AnalyticsRateLimitedError(
-      parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
-    );
-  }
-  if (!response.ok) {
-    // Discard the body unread: it can carry the query and account details.
-    await response.body?.cancel();
-    throw new AnalyticsUnavailableError(`Analytics Engine returned HTTP ${response.status}`);
+    if (error instanceof CloudflareApiError) {
+      // Only the status: the body can carry the query and account details.
+      throw new AnalyticsUnavailableError(`Analytics Engine returned HTTP ${error.status}`);
+    }
+    throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
   }
   let json: unknown;
   try {
-    json = await response.json();
+    json = JSON.parse(text);
   } catch (error) {
     throw new AnalyticsUnavailableError('Analytics Engine returned non-JSON', { cause: error });
   }
@@ -169,65 +186,41 @@ async function runVisitQueries(
   env: ApiEnv['Bindings'],
   queries: ReadonlyArray<VisitQuery>,
 ): Promise<Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>> {
-  const results = new Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>();
-  const controller = new AbortController();
-  let next = 0;
-  let failed = false;
-  let firstError: unknown;
-  let stopError: unknown;
-  let stopWith!: (error: unknown) => void;
-  const stopped = new Promise<never>((_, reject) => {
-    stopWith = reject;
-  });
-  // Ends the set now: no new query starts and the running ones are aborted.
-  const stop = (error: unknown) => {
-    if (stopError === undefined) {
-      stopError = error;
-    }
-    failed = true;
-    stopWith(error);
-    controller.abort();
-  };
-  async function worker(): Promise<void> {
-    while (!failed && next < queries.length) {
-      const query = queries[next++];
-      try {
-        results.set(query.name, await runVisitQuery(env, query.sql, controller.signal));
-      } catch (error) {
-        if (error instanceof AnalyticsRateLimitedError) {
-          stop(error);
-          return;
-        }
-        if (!failed) {
-          firstError = error;
-        }
-        failed = true;
-      }
-    }
-  }
-  const deadline = AbortSignal.timeout(VISIT_QUERIES_TIMEOUT_MS);
-  const onDeadline = () => {
-    stop(
+  const rateLimited = new AbortController();
+  using stop = deadline(VISIT_QUERIES_TIMEOUT_MS, {
+    parent: rateLimited.signal,
+    reason: () =>
       new AnalyticsUnavailableError(
         `Analytics Engine queries did not finish within ${VISIT_QUERIES_TIMEOUT_MS / 1000} s`,
       ),
-    );
-  };
-  deadline.addEventListener('abort', onDeadline, { once: true });
-  try {
-    await Promise.race([
-      Promise.all(
-        Array.from({ length: Math.min(QUERY_CONCURRENCY, queries.length) }, async () => worker()),
-      ),
-      stopped,
-    ]);
-  } finally {
-    deadline.removeEventListener('abort', onDeadline);
+  });
+  let failure: { error: unknown } | undefined;
+  const rows = await within(stop, (signal) =>
+    mapPool(
+      queries,
+      async (query) => {
+        // After any error no new query starts; its rows are never read.
+        if (failure) {
+          return [];
+        }
+        try {
+          return await runVisitQuery(env, query.sql, signal);
+        } catch (error) {
+          if (error instanceof AnalyticsRateLimitedError) {
+            rateLimited.abort(error);
+            throw error;
+          }
+          failure ??= { error };
+          return [];
+        }
+      },
+      { concurrency: QUERY_CONCURRENCY, signal },
+    ),
+  );
+  if (failure) {
+    throw failure.error;
   }
-  if (failed) {
-    throw stopError ?? firstError;
-  }
-  return results;
+  return new Map(queries.map((query, index) => [query.name, rows[index]]));
 }
 
 /** One key per project, dataset, filter and host list. Hosts change the referrer list. */
@@ -304,28 +297,27 @@ type VisitFilters = Readonly<{
 function readVisitFilters(context: Context<ApiEnv>): VisitFilters | Response {
   const range = context.req.query('range') || DEFAULT_RANGE;
   if (!isVisitRangeId(range)) {
-    return context.json(badParam('range', 'Use one of 24h, 7d, 30d or 90d.'), 400);
+    return badParam(context, 'invalid_range', 'Use one of 24h, 7d, 30d or 90d.');
   }
   const traffic = context.req.query('traffic') || DEFAULT_TRAFFIC;
   if (!isVisitTraffic(traffic)) {
-    return context.json(badParam('traffic', 'Use one of human, bots or all.'), 400);
+    return badParam(context, 'invalid_traffic', 'Use one of human, bots or all.');
   }
   const pathsHidden = context.env.PLATFORM_RUNTIME_LOGS === 'minimal';
   const path = context.req.query('path') || null;
   if (path !== null) {
     if (pathsHidden) {
-      return context.json(
-        badParam('path', 'This platform does not record page paths, so it cannot filter by one.'),
-        400,
+      return badParam(
+        context,
+        'invalid_path',
+        'This platform does not record page paths, so it cannot filter by one.',
       );
     }
     if (!validPath(path)) {
-      return context.json(
-        badParam(
-          'path',
-          'Use a path that starts with "/", has no control characters and is at most 1024 bytes.',
-        ),
-        400,
+      return badParam(
+        context,
+        'invalid_path',
+        'Use a path that starts with "/", has no control characters and is at most 1024 bytes.',
       );
     }
   }
@@ -349,9 +341,10 @@ async function readVisitScope(
   ]);
   const host = context.req.query('host')?.toLowerCase() || null;
   if (host !== null && !hosts.includes(host)) {
-    return context.json(
-      badParam('host', `Use one of this project's hosts: ${hosts.join(', ')}.`),
-      400,
+    return badParam(
+      context,
+      'invalid_host',
+      `Use one of this project's hosts: ${hosts.join(', ')}.`,
     );
   }
   return { hosts, host, setting };
@@ -383,21 +376,13 @@ async function writeAnalyticsMarker(
   enabled: boolean,
 ): Promise<void> {
   const key = projectAnalyticsOffKey(projectId);
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await (enabled ? routing.delete(key) : routing.put(key, '1'));
-      return;
-    } catch (error) {
-      const delay = KV_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined) {
-        throw new AnalyticsSettingUnavailableError('analytics marker write failed', {
-          cause: error,
-        });
-      }
-      await new Promise((resolve) => {
-        setTimeout(resolve, delay);
-      });
-    }
+  try {
+    await retry(() => (enabled ? routing.delete(key) : routing.put(key, '1')), {
+      delays: KV_RETRY_DELAYS_MS,
+      retryOn: () => true,
+    });
+  } catch (error) {
+    throw new AnalyticsSettingUnavailableError('analytics marker write failed', { cause: error });
   }
 }
 
@@ -453,13 +438,19 @@ async function effectiveAnalyticsSetting(
     : { enabled: false, settingPending: true };
 }
 
+function analyticsUnavailable(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    503,
+    'analytics_unavailable',
+    'Analytics is unavailable right now. Try again in a minute.',
+  );
+}
+
 const projectAnalytics = new Hono<ApiEnv>()
-  .get('/:id/analytics', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/analytics', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
 
     const filters = readVisitFilters(context);
     if (filters instanceof Response) {
@@ -547,7 +538,7 @@ const projectAnalytics = new Hono<ApiEnv>()
         throw error;
       }
       console.error(`[analytics] visit query failed for project ${projectId}: ${error.message}`);
-      return context.json({ error: 'analytics unavailable' }, 503);
+      return analyticsUnavailable(context);
     }
 
     const rows: VisitRows = {
@@ -569,16 +560,13 @@ const projectAnalytics = new Hono<ApiEnv>()
   // shares one read and one copy; each answer is that copy sliced to `limit`.
   // A thousand long paths and user agents can pass the cache's size cap, so
   // the least viewed rows are cut until the body fits and is always cached.
-  .get('/:id/analytics/breakdown', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/analytics/breakdown', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
 
     const by = parseVisitBreakdownBy(context.req.query('by') ?? '');
     if (by === null) {
-      return context.json(badParam('by', 'Use one of path, userAgent or path,userAgent.'), 400);
+      return badParam(context, 'invalid_by', 'Use one of path, userAgent or path,userAgent.');
     }
     const filters = readVisitFilters(context);
     if (filters instanceof Response) {
@@ -586,9 +574,10 @@ const projectAnalytics = new Hono<ApiEnv>()
     }
     const limit = parseBreakdownLimit(context.req.query('limit'));
     if (limit === null) {
-      return context.json(
-        badParam('limit', `Use a whole number from 1 to ${VISIT_BREAKDOWN_MAX_LIMIT}.`),
-        400,
+      return badParam(
+        context,
+        'invalid_limit',
+        `Use a whole number from 1 to ${VISIT_BREAKDOWN_MAX_LIMIT}.`,
       );
     }
     const scope = await readVisitScope(context, access.project);
@@ -696,7 +685,7 @@ const projectAnalytics = new Hono<ApiEnv>()
       console.error(
         `[analytics] breakdown query failed for project ${projectId}: ${error.message}`,
       );
-      return context.json({ error: 'analytics unavailable' }, 503);
+      return analyticsUnavailable(context);
     }
 
     const body: ProjectAnalyticsBreakdownBody = buildVisitBreakdownBody({
@@ -708,33 +697,20 @@ const projectAnalytics = new Hono<ApiEnv>()
     return context.json(toLimit(body), 200, headers);
   })
 
-  .put('/:id/analytics/settings', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .put('/:id/analytics/settings', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     let body: unknown;
     try {
       body = await context.req.json();
     } catch {
-      return context.json(
-        {
-          error: 'a JSON body is required',
-          message: 'Send a JSON body such as {"enabled":false}.',
-        },
-        400,
-      );
+      return apiError(context, 400, 'invalid_json', 'Send a JSON body such as {"enabled":false}.');
     }
     const enabled =
       body && typeof body === 'object' && !Array.isArray(body)
         ? (body as Record<string, unknown>).enabled
         : undefined;
     if (typeof enabled !== 'boolean') {
-      return context.json(
-        { error: 'enabled must be a boolean', message: 'Set "enabled" to true or false.' },
-        400,
-      );
+      return apiError(context, 400, 'invalid_request', 'Set "enabled" to true or false.');
     }
 
     // Dispatch reads only the ROUTING marker, and KV is not part of the
@@ -775,12 +751,11 @@ const projectAnalytics = new Hono<ApiEnv>()
         throw error;
       }
       console.error(`[analytics] setting not saved for project ${projectId}`, error.cause);
-      return context.json(
-        {
-          error: 'analytics setting unavailable',
-          message: 'The analytics setting could not be saved. Try again.',
-        },
+      return apiError(
+        context,
         503,
+        'analytics_setting_unavailable',
+        'The analytics setting could not be saved. Try again.',
       );
     }
     if (locked) {

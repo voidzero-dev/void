@@ -177,17 +177,18 @@ function provenance(text: string): string {
   return lines ? `${lines.join('\n')}\n` : '';
 }
 
-/** Resolve the config file passed to Cloudflare tooling. Typed projects use a generated file. */
-export function materializeCloudflareConfig(root: string): string {
-  if (!existsSync(join(root, TYPED_CONFIG_FILE))) {
-    for (const name of WRANGLER_JSON_FILES) {
-      if (existsSync(join(root, name))) {
-        return join(root, name);
-      }
-    }
-    return join(root, 'wrangler.jsonc');
-  }
+type TypedCloudflareConfig = {
+  authored: JsonObject;
+  state: CloudflareState | undefined;
+  resolved: JsonObject;
+  text: string;
+};
 
+/** Merge authored settings from void.config.ts with void.lock.json state. Writes nothing. */
+function resolveTypedCloudflareConfig(root: string): TypedCloudflareConfig | null {
+  if (!existsSync(join(root, TYPED_CONFIG_FILE))) {
+    return null;
+  }
   if (WRANGLER_JSON_FILES.some((name) => existsSync(join(root, name)))) {
     throw new Error(
       'config: Run `void migrate` to move the root Wrangler config into void.config.ts.',
@@ -204,6 +205,45 @@ export function materializeCloudflareConfig(root: string): string {
     isDeepStrictEqual(authored, state.source)
       ? state.text
       : `${provenance(state?.text ?? '')}${JSON.stringify(resolved, null, 2)}\n`;
+  return { authored, state, resolved, text };
+}
+
+function rootWranglerConfigPath(root: string): string {
+  for (const name of WRANGLER_JSON_FILES) {
+    if (existsSync(join(root, name))) {
+      return join(root, name);
+    }
+  }
+  return join(root, 'wrangler.jsonc');
+}
+
+/**
+ * Read the Cloudflare settings without materializing the generated file. Returns null when
+ * an untyped project has no readable root Wrangler config.
+ */
+export function readCloudflareConfig(root: string): JsonObject | null {
+  const typed = resolveTypedCloudflareConfig(root);
+  if (typed) {
+    return typed.resolved;
+  }
+  const path = rootWranglerConfigPath(root);
+  if (!existsSync(path)) {
+    return null;
+  }
+  try {
+    return parseJsoncObject(readFileSync(path, 'utf8')) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Resolve the config file passed to Cloudflare tooling. Typed projects use a generated file. */
+export function materializeCloudflareConfig(root: string): string {
+  const typed = resolveTypedCloudflareConfig(root);
+  if (!typed) {
+    return rootWranglerConfigPath(root);
+  }
+  const { authored, state, resolved, text } = typed;
   const path = join(root, MATERIALIZED_CLOUDFLARE_FILE);
   if (!existsSync(path) || readFileSync(path, 'utf8') !== text) {
     writeFileAtomic(path, text);

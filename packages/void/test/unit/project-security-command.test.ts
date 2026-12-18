@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 import { checkResultLines } from '../../src/cli/project-security-check.ts';
 import {
@@ -11,11 +10,12 @@ import {
   scanStatusCopy,
 } from '../../src/cli/project-security.ts';
 import type { SecurityFinding } from '../../src/cli/security-api-types.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 import { scanSummary, securityStatus } from '../helpers/security-status.ts';
 
-const linked = () => linkedProject({ slug: 'acme-web' });
+const linked = async () => await linkedProject({ slug: 'acme-web' });
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -120,7 +120,7 @@ const finding = (id: string, extra: Record<string, unknown> = {}) => ({
 
 describe('void project security', () => {
   it('prints the status, one JSON document with --json, and names an old platform', async () => {
-    const root = linked();
+    const root = await linked();
     route({ [`GET ${S}`]: () => Response.json(status) });
     const out = captureOutput();
     await run(root, ['security', 'status']);
@@ -139,7 +139,7 @@ describe('void project security', () => {
   });
 
   it('lists findings without leads and shows one in full', async () => {
-    const root = linked();
+    const root = await linked();
     route({
       [`GET ${F}`]: () =>
         Response.json({
@@ -160,7 +160,7 @@ describe('void project security', () => {
   });
 
   it('resolves with the revision it read, keeps going after a refusal, then fails', async () => {
-    const root = linked();
+    const root = await linked();
     const calls = route({
       [`GET ${F}/F-1`]: () => Response.json({ finding: finding('F-1', { revision: 4 }) }),
       [`GET ${F}/F-2`]: () => Response.json({ finding: finding('F-2') }),
@@ -169,7 +169,7 @@ describe('void project security', () => {
         Response.json({ ok: true, id: 'F-1', state: 'resolved', resolution: 'fixed' }),
       [`POST ${F}/F-2/resolve`]: () =>
         Response.json(
-          { error: 'finding changed', message: 'F-2 is already resolved (fixed).' },
+          { error: 'finding_changed', message: 'F-2 is already resolved (fixed).' },
           { status: 409 },
         ),
       [`POST ${F}/F-3/resolve`]: () =>
@@ -192,14 +192,14 @@ describe('void project security', () => {
   });
 
   it('sets the budget and accepts a provider notice only with the version the platform names', async () => {
-    const root = linked();
+    const root = await linked();
     let puts = 0;
     const calls = route({
       [`PUT ${S}/budget`]: () => Response.json({ ok: true, budget: status.budget }),
       [`PUT ${S}/model`]: () =>
         ++puts === 1
           ? Response.json(
-              { error: 'provider notice not accepted', version: 3, notice: ['Run by Anthropic.'] },
+              { error: 'provider_notice_not_accepted', version: 3, notice: ['Run by Anthropic.'] },
               { status: 422 },
             )
           : Response.json({ ok: true, model: { ...status.model, id: 'anthropic/claude-x' } }),
@@ -217,7 +217,7 @@ describe('void project security', () => {
   });
 
   it('previews a scan, needs --yes without a terminal, then queues it', async () => {
-    const root = linked();
+    const root = await linked();
     let posts = 0;
     const calls = route({
       [`POST ${S}/scans`]: () =>
@@ -243,7 +243,7 @@ describe('void project security', () => {
   });
 
   it('shows the model choices and names them when a pick is refused', async () => {
-    const root = linked();
+    const root = await linked();
     const choices = {
       choices: [
         { id: '@cf/deepseek-ai/deepseek-v4.1-flash-1214', thirdParty: false },
@@ -254,7 +254,7 @@ describe('void project security', () => {
       [`GET ${S}`]: () => Response.json({ ...status, modelChoices: choices }),
       [`PUT ${S}/model`]: () =>
         Response.json(
-          { error: 'security model not allowed', message: 'x/y is not a security audit model.' },
+          { error: 'security_model_not_allowed', message: 'x/y is not a security audit model.' },
           { status: 422 },
         ),
     });

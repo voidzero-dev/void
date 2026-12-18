@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
-import { setTimeout as delay } from 'node:timers/promises';
+import { apiPath } from '@void/deploy-cloudflare/api';
+import type { CloudflareApiAnswer } from '@void/deploy-cloudflare/api';
+import { mapPool, sleep, within } from '@void/deploy-core/async';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   assetReadTimer,
@@ -11,8 +13,9 @@ import {
   resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry, AssetUploadSlots } from '../assets.ts';
-import type { R2CallBudget } from '../concurrency.ts';
-import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
+import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -20,6 +23,7 @@ import { assertProjectNotDeleting } from '../deploy/guards.ts';
 import { projectObservability } from '../deploy/shared.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import { encryptPlatformCredential, decryptPlatformCredential } from '../project-secrets.ts';
 import { projects, resources, deployments } from '../schema.ts';
 import type { DeployManifest, Deployment, Resource } from '../types.ts';
@@ -41,15 +45,14 @@ import {
   uploadWatchdog,
   withKnownLength,
   workerUploadBody,
-  workerUploadDeadline,
+  workerUploadBudget,
   WorkerModuleIntegrityError,
 } from '../worker-upload.ts';
-import type { SnapshotLimit, WorkerModule } from '../worker-upload.ts';
+import type { WorkerModule } from '../worker-upload.ts';
 import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
 import {
   putDurableSnapshotModule,
   putDurableSnapshotObject,
-  untilAborted,
   SNAPSHOT_PUT_ATTEMPTS,
 } from './durable-snapshot.ts';
 import { ReleasePackError, releasePackKey, releasePackModules } from './release-pack.ts';
@@ -146,20 +149,20 @@ export const HOST_MOVES_AT_ONCE = 4;
 /**
  * Read a host's bindings again while `ready` rejects them. A script that was
  * just created can read back as missing or empty for a second or two. No wait
- * starts that would end past `deadline`.
+ * starts that would end past `budget`.
  */
 async function readBindingsUntil(
   env: DispatchWorkerEnv,
   worker: string,
   ready: (bindings: Array<Binding> | undefined) => boolean,
-  deadline?: number,
+  budget?: InvocationBudget,
 ): Promise<Array<Binding> | undefined> {
   let bindings = await readBindings(env, worker);
   for (const wait of BINDING_READ_DELAYS_MS) {
-    if (ready(bindings) || (deadline !== undefined && Date.now() + wait >= deadline)) {
+    if (ready(bindings) || (budget !== undefined && wait >= budget.remainingMs())) {
       break;
     }
-    await delay(wait);
+    await sleep(wait);
     bindings = await readBindings(env, worker);
   }
   return bindings;
@@ -219,29 +222,26 @@ async function upload(
   metadata: Record<string, unknown>,
   modules: ReadonlyArray<WorkerModule>,
   create = false,
-  runDeadline?: number,
-  replay?: { deadline: number; pack?: { reading: boolean } },
+  run?: InvocationBudget,
+  pack?: { reading: boolean },
 ): Promise<void> {
   // A release sends the application's modules again in one attempt, so it
-  // gets as long as the application upload had, but never past the deadline
-  // its host move was given. A stalled one is still cut by the idle and
+  // gets as long as the application upload had, but never longer than its
+  // host move was given (`run`). A stalled one is still cut by the idle and
   // response limits.
-  const deadline = workerUploadDeadline(
-    replay?.deadline ?? runDeadline,
-    DURABLE_OBJECT_UPLOAD_OUT_OF_TIME,
-  );
-  const runLimited = deadline === runDeadline;
+  const budget = workerUploadBudget(run, DURABLE_OBJECT_UPLOAD_OUT_OF_TIME);
+  const runLimited = budget.endsAt === run?.endsAt;
   // A release replays the application's modules; stream them like the
   // application upload so the whole bundle is never held in memory.
   const body = workerUploadBody(metadata, modules);
   const watchdog = uploadWatchdog(body.progress, {
     idleMs: WORKER_UPLOAD_IDLE_MS,
     responseMs: WORKER_UPLOAD_RESPONSE_MS,
-    deadline,
+    deadline: budget.signal,
   });
   const failed = (error: unknown) => {
     const timeout = watchdog.fired();
-    if (timeout === 'idle' && watchdog.stalledOn() === 'storage' && replay?.pack?.reading) {
+    if (timeout === 'idle' && watchdog.stalledOn() === 'storage' && pack?.reading) {
       return new ReleasePackError('The release pack stopped providing bytes.', false);
     }
     return (
@@ -257,31 +257,34 @@ async function upload(
     );
   };
   try {
-    let response: Response;
+    let response: CloudflareApiAnswer;
     try {
-      response = await fetch(url(env, worker), {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${env.CF_API_TOKEN}`,
-          'Content-Type': body.contentType,
-          ...(create ? { 'If-None-Match': '*' } : {}),
+      // The watchdog bounds the request and its answer, so the client adds no deadline.
+      response = await platformCloudflareApi(env.CF_API_TOKEN).requestAnswer(
+        'PUT',
+        apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${namespace(env)}/scripts/${worker}`,
+        {
+          rawBody: {
+            body: withKnownLength(body.stream, body.length),
+            contentType: body.contentType,
+          },
+          ...(create ? { headers: { 'If-None-Match': '*' } } : {}),
+          signal: watchdog.signal,
+          deadlineMs: Number.POSITIVE_INFINITY,
         },
-        body: withKnownLength(body.stream, body.length),
-        signal: watchdog.signal,
-      });
+      );
     } catch (error) {
       throw failed(error);
     }
     if (create && (response.status === 409 || response.status === 412)) {
-      await response.body?.cancel();
       return;
     }
-    if (!response.ok) {
+    if (response.status < 200 || response.status >= 300) {
       throw new Error(`Custom Durable Object upload failed (HTTP ${response.status}).`);
     }
     let result: { success: boolean };
     try {
-      result = await response.json<{ success: boolean }>();
+      result = JSON.parse(new TextDecoder().decode(response.body)) as { success: boolean };
     } catch (error) {
       throw failed(error);
     }
@@ -434,9 +437,9 @@ export async function verifyManagedDurableObjectApplicationBindings(
   worker: string,
   manifest: DeployManifest,
   {
-    deadline,
+    budget,
     delaysMs = [250, 500, 1000],
-  }: { deadline?: number; delaysMs?: ReadonlyArray<number> } = {},
+  }: { budget?: InvocationBudget | undefined; delaysMs?: ReadonlyArray<number> } = {},
 ): Promise<void> {
   const expectedBindings = managedDurableObjectBindings(manifest);
   if (!expectedBindings.length) {
@@ -448,37 +451,31 @@ export async function verifyManagedDurableObjectApplicationBindings(
       return binding?.type === expected.type && binding.namespace_id === expected.namespace_id;
     });
 
-  // Keep queued verification inside the same deadline as the uploads so a
+  // Keep queued verification inside the same budget as the uploads so a
   // slow series of reads cannot spend the time reserved for cleanup.
-  const remaining = deadline === undefined ? undefined : deadline - Date.now();
-  const timeout = new Error(
-    'The deployment reached its time limit while verifying application Durable Object bindings.',
-  );
-  if (remaining !== undefined && remaining <= 0) {
-    throw timeout;
-  }
-  const controller = new AbortController();
-  const timer =
-    remaining === undefined ? undefined : setTimeout(() => controller.abort(timeout), remaining);
-  const signal = controller.signal;
+  const signal = budget?.signal ?? new AbortController().signal;
   const read = () => readBindings(env, worker, { confirmWorkerExists: false, signal });
   try {
+    signal.throwIfAborted();
     let actual = await read();
     for (const wait of delaysMs) {
       if (matchesExpected(actual)) {
         return;
       }
-      await delay(wait, undefined, { signal });
+      await sleep(wait, signal);
       actual = await read();
     }
     if (!matchesExpected(actual)) {
       throw new Error('Application custom Durable Object binding could not be verified.');
     }
   } catch (error) {
-    signal.throwIfAborted();
+    if (signal.aborted) {
+      throw new Error(
+        'The deployment reached its time limit while verifying application Durable Object bindings.',
+        { cause: error },
+      );
+    }
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
 }
 
@@ -499,7 +496,7 @@ function snapshotModulePrefix(projectId: string, deploymentId: string): string {
  * releases, six copies at once moved about 20.7 modules a second against
  * about 13 for three.
  */
-export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = R2_CONCURRENCY;
+export const DURABLE_SNAPSHOT_COPY_CONCURRENCY = R2_CALLS_AWAITING_HEADERS;
 
 /**
  * R2 calls one module copy can make: each of its attempts reads the source,
@@ -516,25 +513,15 @@ export async function storeDurableObjectSnapshot(
   metadata: Snapshot['metadata'],
   modules: ReadonlyArray<WorkerModule>,
   assetsByHash: ReadonlyMap<string, { bytes: Uint8Array }> = new Map(),
-  limit?: SnapshotLimit,
+  budget?: InvocationBudget,
 ): Promise<void> {
   if (modules.some((module) => module.name === ENTRY)) {
     throw new Error('Reserved custom Durable Object module name.');
   }
-  // Every write checks the deadline before it starts, and the timer ends a
+  // Every write checks the budget before it starts, and its end stops a
   // write that does not return.
-  const controller = new AbortController();
-  const signal = controller.signal;
-  const timer =
-    limit === undefined
-      ? undefined
-      : setTimeout(() => controller.abort(limit.timeout), Math.max(0, limit.deadline - Date.now()));
-  const checkDeadline = () => {
-    if (limit !== undefined && Date.now() >= limit.deadline) {
-      controller.abort(limit.timeout);
-    }
-    signal.throwIfAborted();
-  };
+  const signal = budget?.signal ?? new AbortController().signal;
+  const checkBudget = () => budget?.signal.throwIfAborted();
   try {
     for (const [path, asset] of Object.entries(
       (metadata.assetManifest as Record<string, AssetManifestEntry>) ?? {},
@@ -546,7 +533,7 @@ export async function storeDurableObjectSnapshot(
       if (!bytes) {
         throw new Error('Custom Durable Object deployment asset is missing.');
       }
-      checkDeadline();
+      checkBudget();
       await putDurableSnapshotObject(
         env.STATIC_ASSETS_R2,
         `worker-bundles/${projectId}/${deploymentId}/durable/assets/${asset.hash}`,
@@ -560,15 +547,12 @@ export async function storeDurableObjectSnapshot(
     const hashes: Array<string> = [];
     const md5s = new Map<string, string>();
     for (const module of modules) {
-      checkDeadline();
+      checkBudget();
       if (module.sha256 !== undefined) {
         hashes.push(module.sha256);
         continue;
       }
-      const digests = await untilAborted(
-        module.open().then((stream) => streamDigests(stream, signal)),
-        signal,
-      );
+      const digests = await within(signal, async () => streamDigests(await module.open(), signal));
       hashes.push(digests.sha256);
       md5s.set(digests.sha256, digests.md5);
     }
@@ -583,27 +567,24 @@ export async function storeDurableObjectSnapshot(
     if (toPromote.size > 0) {
       // A collector that read the old index must finish deleting before we
       // decide which modules to reuse. Later collectors will see this index.
-      checkDeadline();
-      await untilAborted(
+      checkBudget();
+      await within(signal, () =>
         db.transaction(async (tx) => {
           await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
-          checkDeadline();
-          await untilAborted(
+          checkBudget();
+          await within(signal, () =>
             writeWorkerModuleIndex(env.STATIC_ASSETS_R2, projectId, deploymentId, hashes),
-            signal,
           );
         }),
-        signal,
       );
-      checkDeadline();
-      const stored = await untilAborted(
+      checkBudget();
+      const stored = await within(signal, () =>
         findStoredWorkerModules(
           env.STATIC_ASSETS_R2,
           projectId,
           toPromote.keys(),
           'durable_snapshot',
         ),
-        signal,
       );
       // A stored object of another size, or another MD5 when the bytes were
       // hashed here, holds wrong bytes: overwrite that exact object. A staged
@@ -620,11 +601,10 @@ export async function storeDurableObjectSnapshot(
       }
       // Copies run a few at a time. The first failure aborts the others
       // rather than letting them copy the rest.
-      await uploadPool(
+      await mapPool(
         copies,
-        DURABLE_SNAPSHOT_COPY_CONCURRENCY,
         async ({ sha256, module, replace }, _index, copySignal) => {
-          checkDeadline();
+          checkBudget();
           await putDurableSnapshotModule(
             env.STATIC_ASSETS_R2,
             workerModuleKey(projectId, sha256),
@@ -634,7 +614,7 @@ export async function storeDurableObjectSnapshot(
             replace,
           );
         },
-        signal,
+        { concurrency: DURABLE_SNAPSHOT_COPY_CONCURRENCY, signal },
       );
     }
     const files: Snapshot['files'] = modules.map((module, index) => ({
@@ -650,7 +630,7 @@ export async function storeDurableObjectSnapshot(
       `durable:${deploymentId}`,
       JSON.stringify({ version: 2, metadata, files } satisfies Snapshot),
     );
-    checkDeadline();
+    checkBudget();
     await putDurableSnapshotObject(
       env.STATIC_ASSETS_R2,
       snapshotKey(projectId, deploymentId),
@@ -659,11 +639,9 @@ export async function storeDurableObjectSnapshot(
       signal,
     );
   } catch (error) {
-    // An aborted backoff rejects with its own AbortError; report the deadline.
+    // A write the budget stopped may reject with a copy of its reason; report the budget's end.
     signal.throwIfAborted();
     throw error;
-  } finally {
-    clearTimeout(timer);
   }
   await db
     .update(deployments)
@@ -838,39 +816,39 @@ export async function planDurableSnapshotMaterialize(
 
 /**
  * Copy modules a plan found missing, `DURABLE_SNAPSHOT_COPY_CONCURRENCY` at a
- * time. None starts after `deadline` (except the first, so every call makes
- * progress) or once `budget` cannot hold its most R2 calls. Returns which
+ * time. None starts once `budget` ends (except the first, so every call makes
+ * progress) or once its R2 calls cannot hold a copy's most. Returns which
  * copies finished and the releases whose copies failed.
  */
 export async function copyDurableSnapshotModules(
   r2: Pick<R2Bucket, 'put' | 'get'>,
   copies: ReadonlyArray<DurableSnapshotCopy>,
-  options: { deadline?: number; budget?: R2CallBudget } = {},
+  budget?: InvocationBudget,
 ) {
-  const { deadline, budget } = options;
   const copied = new Set<DurableSnapshotCopy>();
   const errors = new Map<string, unknown>();
   let started = 0;
-  await uploadPool(copies, DURABLE_SNAPSHOT_COPY_CONCURRENCY, async (copy) => {
-    if (
-      errors.has(copy.deploymentId) ||
-      (started > 0 && deadline !== undefined && Date.now() >= deadline)
-    ) {
-      return;
-    }
-    if (budget && !budget.reserve(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS)) {
-      return;
-    }
-    started++;
-    try {
-      await putDurableSnapshotModule(r2, copy.target, copy.module, copy.sha256);
-      copied.add(copy);
-    } catch (error) {
-      errors.set(copy.deploymentId, error);
-    } finally {
-      budget?.release(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS);
-    }
-  });
+  await mapPool(
+    copies,
+    async (copy) => {
+      if (errors.has(copy.deploymentId) || (started > 0 && budget?.signal.aborted)) {
+        return;
+      }
+      if (budget && !budget.r2.reserve(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS)) {
+        return;
+      }
+      started++;
+      try {
+        await putDurableSnapshotModule(r2, copy.target, copy.module, copy.sha256);
+        copied.add(copy);
+      } catch (error) {
+        errors.set(copy.deploymentId, error);
+      } finally {
+        budget?.r2.release(DURABLE_SNAPSHOT_COPY_MAX_R2_CALLS);
+      }
+    },
+    { concurrency: DURABLE_SNAPSHOT_COPY_CONCURRENCY },
+  );
   return { copied, errors };
 }
 
@@ -890,7 +868,7 @@ async function restoreObject(
   projectId: string,
   resource: Resource,
   deploymentId: string | null,
-  deadline?: number,
+  budget?: InvocationBudget,
   // Shared by the hosts that move together, so they hold the asset bytes of
   // at most one upload's slots between them.
   slots?: AssetUploadSlots,
@@ -913,7 +891,7 @@ async function restoreObject(
   }
   if (deploymentId === null) {
     const inactive = idle(env, projectId, resource.binding_name);
-    await upload(env, resource.cf_id, inactive.metadata, inactive.modules, false, deadline);
+    await upload(env, resource.cf_id, inactive.metadata, inactive.modules, false, budget);
   } else {
     const { snapshot, modules } = await loadSnapshot(env, projectId, deploymentId);
     const main = snapshot.metadata.main_module as string;
@@ -980,22 +958,9 @@ async function restoreObject(
       );
       const hashes = [...new Set(session.buckets.flat())];
       const typeOf = resolveAssetTypes(assetManifest, hashes);
-      // The upload reads each bucket as it reaches it. Reads end at the
-      // release deadline rather than spending the Worker upload's time.
-      const controller = new AbortController();
-      const timer =
-        deadline === undefined
-          ? undefined
-          : setTimeout(
-              () =>
-                controller.abort(
-                  new Error(
-                    'The deployment reached its time limit while reading custom Durable Object assets.',
-                  ),
-                ),
-              Math.max(0, deadline - Date.now()),
-            );
-      const { signal } = controller;
+      // The upload reads each bucket as it reaches it. Reads end with the
+      // release's budget rather than spending the Worker upload's time.
+      const signal = budget?.signal ?? new AbortController().signal;
       const readTimer = assetReadTimer();
       let jwt: string;
       try {
@@ -1004,7 +969,7 @@ async function restoreObject(
           session.jwt,
           session.buckets,
           async (hash, reads) => {
-            // Once the restore has failed or reached its deadline, nothing new
+            // Once the restore has failed or its budget has ended, nothing new
             // starts: no fallback read, and a late body is cancelled unread.
             const stop = AbortSignal.any([signal, reads]);
             const read = (key: string) => readR2Bytes(env.STATIC_ASSETS_R2, key, stop);
@@ -1022,8 +987,14 @@ async function restoreObject(
           },
           { readTimer, slots },
         );
-      } finally {
-        clearTimeout(timer);
+      } catch (error) {
+        if (signal.aborted) {
+          throw new Error(
+            'The deployment reached its time limit while reading custom Durable Object assets.',
+            { cause: error },
+          );
+        }
+        throw error;
       }
       timing.assetHashes = hashes.length;
       timing.assetMs = Date.now() - assetStartedAt;
@@ -1063,10 +1034,7 @@ async function restoreObject(
     timing.modules = modules.length + 1;
     timing.moduleBytes = modules.reduce((sum, module) => sum + module.size, entry.size);
     try {
-      await upload(env, resource.cf_id, metadata, [...packed, entry], false, deadline, {
-        deadline: workerUploadDeadline(deadline, DURABLE_OBJECT_UPLOAD_OUT_OF_TIME),
-        pack: progress,
-      });
+      await upload(env, resource.cf_id, metadata, [...packed, entry], false, budget, progress);
       timing.pack = progress.fallback ?? 'read';
     } catch (error) {
       if (!(error instanceof ReleasePackError)) {
@@ -1086,9 +1054,7 @@ async function restoreObject(
         await env.STATIC_ASSETS_R2.delete(packKey).catch(() => {});
       }
       timing.pack = 'failed';
-      await upload(env, resource.cf_id, metadata, [...modules, entry], false, deadline, {
-        deadline: workerUploadDeadline(deadline, DURABLE_OBJECT_UPLOAD_OUT_OF_TIME),
-      });
+      await upload(env, resource.cf_id, metadata, [...modules, entry], false, budget);
     }
     timing.uploadMs = Date.now() - uploadStartedAt;
   }
@@ -1107,7 +1073,7 @@ async function restoreObject(
         return false;
       }
     },
-    deadline,
+    budget,
   );
   if (!published(after)) {
     throw new Error('Custom Durable Object publication could not be verified.');
@@ -1127,10 +1093,9 @@ async function restoreObject(
  * still own the operation. The cutover fence then calls it under the lock
  * through `reconcileManagedResources`, where only idle hosts are left to
  * write (see `moveDurableObjectHosts`). Captures undo before each provider write.
- * `deadline` (epoch ms) is when a queued deployment run's host moves must end
- * (its cutover deadline), the uploads that undo this pass included. The
- * recorded undo gets no deadline: compensation runs it in the time this pass
- * leaves.
+ * `budget` is what a queued deployment run has left for its host moves (its
+ * cutover budget), the uploads that undo this pass included. The recorded undo
+ * gets no budget: compensation runs it in the time this pass leaves.
  * `beforeHost` runs before each batch of host moves; a caller moving hosts
  * outside the lock throws from it to stop once it no longer owns the operation.
  * `onlyFrom` limits the pass to hosts that still run that release. A host on
@@ -1139,7 +1104,7 @@ async function restoreObject(
  * cannot be checked or moved does not stop the others: the pass moves every
  * host it can, then throws one error naming those it could not. Otherwise a
  * host that does not match stops the pass before any host moves. Nothing
- * undoes a restore, so its hosts may use all the time left before `deadline`.
+ * undoes a restore, so its hosts may use all the time left in `budget`.
  */
 export async function reconcileManagedDurableObjects(
   env: Env,
@@ -1149,14 +1114,14 @@ export async function reconcileManagedDurableObjects(
   manifest: DeployManifest | null,
   {
     recordUndo,
-    deadline,
+    budget,
     resources: projectResources,
     beforeHost,
     onlyFrom,
     restoreEach = false,
   }: {
     recordUndo?: (undo: () => Promise<void>) => void;
-    deadline?: number;
+    budget?: InvocationBudget | undefined;
     /** The project's resources, when the caller has read them. */
     resources?: ReadonlyArray<Resource>;
     beforeHost?: () => Promise<void>;
@@ -1171,7 +1136,7 @@ export async function reconcileManagedDurableObjects(
   });
   // Undoing a move replays a release onto the host again, which takes about as
   // long as the move did. So each batch of a pass that may be undone uses half
-  // of what is left before `deadline` once the batches this pass already moved
+  // of what is left in `budget` once the batches this pass already moved
   // are paid for. Hosts in a batch move at once: each move reads its release
   // pack once, so a batch takes about as long as one move, and so does undoing
   // it. The moves share one set of asset upload slots, so a batch holds the
@@ -1182,14 +1147,14 @@ export async function reconcileManagedDurableObjects(
     const batch = moves.slice(index, index + HOST_MOVES_AT_ONCE);
     await beforeHost?.();
     const started = Date.now();
-    const hostDeadline =
-      deadline === undefined || restoreEach
-        ? deadline
-        : started + (deadline - started - movedMs) / 2;
+    const hostBudget =
+      budget === undefined || restoreEach
+        ? budget
+        : budget.share((budget.remainingMs() - movedMs) / 2);
     const outcomes = await Promise.allSettled(
       batch.map(async ({ resource, previous, next }) => {
         recordUndo?.(() => restoreObject(env, projectId, resource, previous));
-        await restoreObject(env, projectId, resource, next, hostDeadline, slots);
+        await restoreObject(env, projectId, resource, next, hostBudget, slots);
       }),
     );
     movedMs += Date.now() - started;
@@ -1335,7 +1300,11 @@ export async function moveDurableObjectHosts(
   db: Db,
   projectId: string,
   target: Pick<Deployment, 'id' | 'manifest'> | null,
-  { deadline, owns, onlyFrom }: { deadline: number; owns: () => Promise<void>; onlyFrom?: string },
+  {
+    budget,
+    owns,
+    onlyFrom,
+  }: { budget: InvocationBudget; owns: () => Promise<void>; onlyFrom?: string },
 ): Promise<void> {
   if (target && !target.manifest) {
     throw new Error(`deployment ${target.id} has no manifest to restore Durable Object hosts from`);
@@ -1347,7 +1316,7 @@ export async function moveDurableObjectHosts(
     target?.id ?? null,
     target?.manifest ? (JSON.parse(target.manifest) as DeployManifest) : null,
     {
-      deadline,
+      budget,
       beforeHost: async () => {
         await assertProjectNotDeleting(db, projectId);
         await owns();
@@ -1364,20 +1333,18 @@ export async function moveDurableObjectHosts(
  * `DurableObjectHostsNotInPlaceError` for one that is not in place, which
  * rolls the finish back and runs `move` again outside the lock, up to
  * `HOST_RESTORE_ATTEMPTS` times, after a short wait that ends before
- * `deadline`, the moves' own. `finish` learns whether this is its last
+ * `budget`, the moves' own, ends. `finish` learns whether this is its last
  * attempt, after which a host not in place fails it like any other error.
  */
 export async function finishAfterHostMoves<T>(
   move: () => Promise<void>,
   finish: (lastAttempt: boolean) => Promise<T>,
-  { deploymentId, deadline }: { deploymentId: string; deadline: number },
+  { deploymentId, budget }: { deploymentId: string; budget: InvocationBudget },
 ): Promise<T> {
   for (let attempt = 1; ; attempt++) {
     if (attempt > 1) {
       // Let a brief R2 or provider failure pass before moving again.
-      await delay(
-        Math.max(0, Math.min(HOST_RESTORE_BACKOFF_MS * 2 ** (attempt - 2), deadline - Date.now())),
-      );
+      await sleep(Math.min(HOST_RESTORE_BACKOFF_MS * 2 ** (attempt - 2), budget.remainingMs()));
     }
     await move();
     try {
@@ -1437,5 +1404,11 @@ export async function deleteManagedDurableObject(
     return;
   }
   verify(env, projectId, { ...resource, type: 'durable-object' } as Resource, bindings);
-  await cfFetch(url(env, worker) + '?force=true', env.CF_API_TOKEN, { method: 'DELETE' });
+  await deleteDispatchScript(
+    platformCloudflareApi(env.CF_API_TOKEN),
+    env.CF_ACCOUNT_ID,
+    namespace(env),
+    worker,
+    { force: true },
+  );
 }

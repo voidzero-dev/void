@@ -155,7 +155,7 @@ export default defineConfig({
       'src/pages/head.ts',
       'src/pages/prefetch.ts',
       'src/pages/client.ts',
-      'src/pages/serialize.ts',
+      'src/pages/server.ts',
       'src/pages/islands-plugin.ts',
       'src/cli/cli.ts',
       'src/drizzle/d1-push-config.ts',
@@ -165,8 +165,6 @@ export default defineConfig({
       'src/cli/json-command-process.ts',
       // Stable entry that deploy spawns as an isolated child.
       'src/cli/env-schema-probe.ts',
-      // Private typed Cloudflare transport, spawned by deployment orchestrators.
-      'src/cli/cloudflare-operation-process.ts',
     ],
     format: 'esm',
     dts: true,

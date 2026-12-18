@@ -66,6 +66,25 @@ const input = {
   zoneName: 'example.app',
 };
 
+it('warns when the API or dashboard shares the apps’ site, whatever the app access', async () => {
+  const text = async (overrides: Partial<typeof input> & Record<string, unknown>) =>
+    stripVTControlCharacters(
+      formatPlatformInstallPlan(
+        await createPlatformInstallPlan(client(), { ...input, ...overrides }, null),
+      ),
+    );
+  // The API stays on workers.dev, apart from example.app.
+  expect(await text({})).not.toContain('Warning');
+  expect(await text({ dashboardUrl: 'https://dash.example.org' })).not.toContain('Warning');
+  expect(await text({ dashboardUrl: 'https://dash.example.app', appAccess: 'public' })).toContain(
+    'Warning: The dashboard at dash.example.app shares example.app with your apps.',
+  );
+  // Testing apps and the workers.dev API share the account's workers.dev subdomain.
+  expect(await text({ applicationDomain: '', zoneName: '', workersDev: true })).toMatch(
+    /Warning: The API at \S+\.example\.workers\.dev shares example\.workers\.dev/,
+  );
+});
+
 it('retains the storage location and changes it only on upgrade', async () => {
   const initial = await createPlatformInstallPlan(
     client(),
@@ -612,7 +631,11 @@ describe('platform installation planning', () => {
     );
     expect(existing.deployment.capabilities.images).toBe(false);
 
-    const enabled = await createPlatformInstallPlan(client(), { ...input, images: true }, existing);
+    const enabled = await createPlatformInstallPlan(
+      client(),
+      { ...input, features: { images: true } },
+      existing,
+    );
     expect(enabled.deployment.capabilities.images).toBe(true);
     expect(enabled.deployment.schemaVersion).toBe(9);
 
@@ -634,7 +657,7 @@ describe('platform installation planning', () => {
 
     const enabled = await createPlatformInstallPlan(
       client(),
-      { ...input, artifacts: true },
+      { ...input, features: { artifacts: true } },
       existing,
     );
     expect(enabled.deployment.capabilities.artifacts).toBe(true);
@@ -657,7 +680,7 @@ describe('platform installation planning', () => {
 
     const enabled = await createPlatformInstallPlan(
       client(),
-      { ...input, workloadIdentity: true },
+      { ...input, features: { workloadIdentity: true } },
       existing,
     );
     expect(enabled.deployment.capabilities.workloadIdentity).toBe(true);
@@ -676,7 +699,7 @@ describe('platform installation planning', () => {
     const off = await createPlatformInstallPlan(client(), input, null);
     const on = await createPlatformInstallPlan(
       client(),
-      { ...input, workloadIdentity: true },
+      { ...input, features: { workloadIdentity: true } },
       manifestFor(off, '2026-09-17T00:00:00.000Z'),
     );
     const issuer = `${new URL(on.apiUrl).origin}/oidc`;
