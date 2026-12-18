@@ -89,6 +89,16 @@ export type DeliveredAppCall = Readonly<{
   person: AppCallPerson | null;
 }>;
 
+/**
+ * Deletes the headers that name a client from an app call's request. The caller is another app,
+ * not a client, so the callee mustn't read an address the caller chose as its client's.
+ */
+export function stripAppCallClientHeaders(headers: Headers): void {
+  headers.delete('CF-Connecting-IP');
+  headers.delete('X-Forwarded-For');
+  headers.delete('X-Real-IP');
+}
+
 /** Sets the `Void-Caller-*` headers for a call. Strip client copies first. */
 export function setAppCallHeaders(headers: Headers, call: DeliveredAppCall): void {
   headers.set(VoidHeader.CallerTarget.name, call.target);

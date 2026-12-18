@@ -133,6 +133,19 @@ export const allowApps = ['dashboard'];
 export const GET = defineHandler((c) => c.json({ catchAll: c.req.path }));
 `,
     'routes/docs/[...].ts': report,
+    // Sets a cookie of its own and reports what it would take for its client.
+    'routes/api/client.ts': `import { defineHandler } from 'void';
+export const allowApps = ['dashboard'];
+export const GET = defineHandler((c) => {
+  const response = c.json({
+    connectingIp: c.req.header('cf-connecting-ip') ?? null,
+    forwardedFor: c.req.header('x-forwarded-for') ?? null,
+    realIp: c.req.header('x-real-ip') ?? null,
+  });
+  response.headers.append('Set-Cookie', 'inbox-own=1; Path=/');
+  return response;
+});
+`,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
 `,
@@ -356,6 +369,23 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
     await expectRouteRefused(
       await app.fetch('/elsewhere', { method: 'POST', body: '{}', caller: dashboard(KNOWN) }),
     );
+  });
+
+  it('gives the caller no Set-Cookie and the callee no client address', async () => {
+    const response = await app.fetch('/api/client', {
+      headers: {
+        'CF-Connecting-IP': '203.0.113.7',
+        'X-Forwarded-For': '203.0.113.8',
+        'X-Real-IP': '203.0.113.9',
+      },
+      caller: dashboard(KNOWN),
+    });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect(await response.json()).toEqual({ connectingIp: null, forwardedFor: null, realIp: null });
+    // A browser request keeps both.
+    const visit = await app.fetch('/api/client', { headers: { 'X-Real-IP': '203.0.113.9' } });
+    expect(visit.headers.getSetCookie()).toEqual(['inbox-own=1; Path=/']);
+    expect(await visit.json()).toMatchObject({ realIp: '203.0.113.9' });
   });
 
   it('skips routing rules on an app call, as dispatch does on a platform', async () => {
