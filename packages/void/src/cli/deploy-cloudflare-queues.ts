@@ -1,8 +1,8 @@
 import { isRecord } from '@void/deploy-core';
 import { chooseCloudflareQueueName, otherQueueConsumers } from '../queues/cloudflare-names.ts';
 import type { CloudflareQueueState } from '../queues/cloudflare-names.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
-import type { CloudflareDeployDeps } from './deploy-types.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
+import type { CloudflareDeployRun } from './deploy-types.ts';
 import { assertValidResourceName, isQueueConfirmedAbsent } from './provision.ts';
 import type { DesiredResourceSet } from './provision.ts';
 
@@ -23,7 +23,7 @@ export async function chooseCloudflareQueueNames(input: {
   desired: DesiredResourceSet;
   workerName: string;
   configPath: string;
-  runWrangler: NonNullable<CloudflareDeployDeps['runWrangler']>;
+  runWrangler: CloudflareDeployRun;
   info: (message: string) => void;
 }): Promise<{ ok: true; absent: Array<string> } | { ok: false; message: string }> {
   const { desired, workerName, configPath, runWrangler } = input;

@@ -1,23 +1,5 @@
-import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  renameSync,
-  unlinkSync,
-  writeSync,
-} from 'node:fs';
-import { createRequire } from 'node:module';
-import { resolve as resolvePosixPath } from 'node:path/posix';
-import { resolve as resolveWindowsPath } from 'node:path/win32';
-import type { CloudflareOperation } from '@void/deploy-cloudflare';
+import { existsSync, lstatSync, readFileSync, readlinkSync, realpathSync } from 'node:fs';
+import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { isRecord } from '@void/deploy-core';
 import type { R2LocationHint } from '@void/deploy-core';
 import { parse } from 'jsonc-parser';
@@ -27,11 +9,6 @@ import lockfile from 'proper-lockfile';
 import { voidLog, voidWarn } from '../log.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { scanWranglerDotenvKeys } from '../shared/dotenv.ts';
-import {
-  encodeCloudflareOperation,
-  decodeCloudflareOperationResult,
-} from './cloudflare-process.ts';
-import { resolveCloudflareOperationArgv } from './preset.ts';
 import {
   assertNoDuplicateMembers,
   persistMaterializedWranglerConfig,
@@ -120,23 +97,18 @@ export function checkCloudflareProvisionDrift(
 }
 
 /**
- * Result of one Cloudflare operation. A non-null `signal` or `error` means the child did not
- * finish, so its output is never read as success or absence ({@link isHardFailure}).
+ * Result of one Cloudflare operation. A non-null `signal` or `error` means the operation was
+ * cut off, so its output is never read as success or absence ({@link isHardFailure}).
  */
 export type RunWranglerResult = {
   data?: unknown;
   errorCode?: number;
-  failure?:
-    | 'not-found'
-    | 'durable-migration'
-    | 'containers-unavailable'
-    | 'version-history-changed';
+  failure?: CloudflareCommandResult['failure'];
   stdout: string;
   stderr: string;
   status: number;
-  /** Non-null only when the child was killed by a signal. */
   signal?: NodeJS.Signals | null;
-  /** The spawn-error message when the child could not be started — a HARD failure. */
+  /** Set when the operation was cut off, such as by its deadline — a HARD failure. */
   error?: string | null;
 };
 
@@ -149,12 +121,10 @@ export interface WranglerCallContext {
   accountId: string;
   /** The pinned API base URL, shared with the Hyperdrive REST lister. */
   apiBaseUrl?: string;
-  /** Pin the operator credential selected by the caller for every subprocess. */
+  /** Pin the operator credential selected by the caller for every operation. */
   apiToken?: string;
   cwd?: string;
   input?: string;
-  /** Keep borrowed OAuth bearer values out of Wrangler's on-disk logs. */
-  suppressLogs?: boolean;
 }
 
 /**
@@ -207,7 +177,7 @@ export interface ProvisionResult {
 
 type PinnedRunWrangler = (
   args: CloudflareOperation,
-  callOpts?: { cwd?: string; suppressLogs?: boolean; input?: string },
+  callOpts?: { cwd?: string; input?: string },
 ) => Promise<RunWranglerResult>;
 
 type ProvisionConfigWriter = (
@@ -288,7 +258,7 @@ const TRANSPORT_REDIRECT_ENV_VARS = [
 
 /**
  * Session-output file variables. Provisioning keeps operation output off disk, so they are
- * scrubbed from the child env and rejected in project dotenv. Secrets travel over stdin.
+ * scrubbed from the child env and rejected in project dotenv.
  */
 const OUTPUT_FILE_ENV_VARS = [
   'WRANGLER_OUTPUT_FILE_PATH',
@@ -532,893 +502,26 @@ export function provisionEnv(ctx?: {
   return env;
 }
 
-/** Per-command timeout; the default runner SIGKILLs a child that runs longer. */
-const COMMAND_TIMEOUT_MS = 120_000;
-
 /**
- * After a SIGKILL, how long to wait for both `close` and the whole process group to be gone.
- * If that cannot be confirmed, the runner rejects with {@link WranglerQuarantineError}.
+ * Default runner: runs each operation in-process against the Cloudflare API. It is async so the
+ * lock heartbeat keeps running.
  */
-const CONFIRM_KILL_GRACE_MS = 5000;
-/** The pid-poll interval while confirming post-SIGKILL termination. */
-const CONFIRM_KILL_POLL_MS = 20;
-/** Extra time a signal teardown allows beyond a runner's confirmation window. */
-const SIGNAL_TEARDOWN_DEADLINE_MARGIN_MS = 5000;
-
-/** ESRCH means the group already exited; any other kill error is a real failure. */
-export function isAlreadyGoneKillError(error: unknown): boolean {
-  return (error as NodeJS.ErrnoException | null)?.code === 'ESRCH';
-}
-
-/**
- * The runner could not confirm that a spawned child and its process group are dead. The child
- * may still be creating resources, so the provision lock is kept instead of released.
- */
-export class WranglerQuarantineError extends Error {
-  readonly quarantine = true as const;
-  readonly pid: number | undefined;
-  constructor(pid: number | undefined, detail: string) {
-    const pidLabel = pid !== undefined ? ` (pid ${pid})` : '';
-    super(
-      `provision: the spawned Cloudflare operation process could not be confirmed terminated${pidLabel} — ${detail}. ` +
-        `It may still be running and creating resources, so the cross-process provision lock is ` +
-        `intentionally RETAINED (not released) and its owner is recorded in a quarantine sidecar ` +
-        `("<Cloudflare config>.void-provision.lock.quarantine.json") that blocks concurrent ` +
-        `provisions. Recovery: verify the process${pidLabel} is dead (e.g. \`kill -0 <pid>\`; ` +
-        `terminate it if not) — the NEXT provision then confirms the recorded group is gone and ` +
-        `clears the quarantine automatically. To clear it manually instead, remove the sidecar ` +
-        `and the "<Cloudflare config>.void-provision.lock.lock" directory, then re-run.`,
-    );
-    this.name = 'WranglerQuarantineError';
-    this.pid = pid;
-  }
-}
-
-/** Quarantine owner metadata: the child's pid (its process-group id on POSIX) and a reason. */
-interface QuarantineInfo {
-  pid?: number;
-  reason: string;
-}
-
-// At most one provision runs per process, so the signal coordinator manages at most one
-// {child group, provision lock} pair. Other processes are serialized by the on-disk lock.
-let activeProvisionSlot: symbol | undefined;
-
-function acquireProcessProvisionSlot(): () => void {
-  if (activeProvisionSlot !== undefined) {
-    throw new Error(
-      'provision: a provision is already active in this process — run provisions ' +
-        'sequentially. provisionCloudflareResources supports at most one concurrent ' +
-        'provision per process; concurrent provisions across PROCESSES are serialized ' +
-        'by the on-disk provision lock instead.',
-    );
-  }
-  // A previous provision's watchdog still holds a lock that is not durably quarantined.
-  if (retentionWatchdog !== undefined) {
-    throw new Error(
-      'provision: a previous provision in this process is still retaining its lock — an ' +
-        `unconfirmed Cloudflare operation process` +
-        `${retentionWatchdog.info.pid !== undefined ? ` (pid ${retentionWatchdog.info.pid})` : ''} ` +
-        'could not be quarantined durably yet. No new provision may start until that ' +
-        'retention resolves (the child is confirmed dead, or the quarantine metadata ' +
-        'persists durably).',
-    );
-  }
-  const token = Symbol('void-provision-slot');
-  activeProvisionSlot = token;
-  return () => {
-    if (activeProvisionSlot === token) {
-      activeProvisionSlot = undefined;
-    }
-  };
-}
-
-/**
- * The active provision's lock-quarantine hook. A child captures it at registration, so a
- * failed teardown quarantines only its own provision lock with its own pid.
- */
-let activeProvisionQuarantineHook: ((info: QuarantineInfo) => void) | undefined;
-
-/** True when `error` is a quarantine failure whose provision lock must stay retained. */
-function isQuarantineError(error: unknown): error is WranglerQuarantineError {
-  return (
-    error instanceof WranglerQuarantineError ||
-    (error as { quarantine?: boolean } | null)?.quarantine === true
-  );
-}
-
-// Process-wide signal coordinator. On the first SIGINT/SIGTERM it forwards the signal to the
-// registered child group, waits (bounded) for confirmed termination, quarantines the lock if
-// that fails, then re-raises once. Repeated signals are coalesced and new spawns are rejected.
-
-/** What a runner registers with the coordinator for its child's lifetime. */
-interface TerminationRegistrant {
-  /** The child's pid (its process-GROUP id on POSIX), for quarantine metadata. */
-  pid: () => number | undefined;
-  /** Forward `signal` to the child's whole process group (see the runner's signalGroup). */
-  signalGroup: (signal: NodeJS.Signals) => 'signaled' | 'gone' | { error: Error };
-  /** Record that the group is already confirmed gone (an ESRCH outcome of the forward). */
-  markGroupGone: () => void;
-  /** Start the runner's bounded both-facts confirmation; exactly one callback fires. */
-  awaitConfirmedDead: (
-    onDone: (outcome: { confirmed: true } | { confirmed: false; detail: string }) => void,
-  ) => void;
-  /** Reject the runner promise with a quarantine error (idempotent once settled). */
-  quarantine: (detail: string) => void;
-  /** After this deadline the coordinator quarantines the pair itself. */
-  teardownDeadlineMs: number;
-}
-
-/** A registrant bound to its owning provision lock's quarantine hook. */
-interface ActiveRegistration {
-  registrant: TerminationRegistrant;
-  lockQuarantine: ((info: QuarantineInfo) => void) | undefined;
-  parallelWorkerUpload: boolean;
-}
-
-interface CoordinatorTeardown {
-  signal: NodeJS.Signals;
-  /** Pre-accounted from the registration snapshot BEFORE dispatch. */
-  pending: number;
-  /** True while the initial dispatch is still running (finish latch). */
-  dispatching: boolean;
-  persistFailed: boolean;
-  finished: boolean;
-  /** The coordinator-wide deadline backstop (referenced; cleared at finish). */
-  deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-  /** Expire every still-pending pair at the deadline (each has its own done flag). */
-  expirePendingPairs: Array<(detail: string) => void>;
-}
-
-/** Concurrent registrations are allowed only for two immutable Worker uploads. */
-const activeRegistrations = new Map<TerminationRegistrant, ActiveRegistration>();
-let coordinatorListenersInstalled = false;
-let activeTeardown: CoordinatorTeardown | undefined;
-let reRaisedOnce = false;
-
-const onCoordinatorSigint = (): void => coordinatorHandleSignal('SIGINT');
-const onCoordinatorSigterm = (): void => coordinatorHandleSignal('SIGTERM');
-
-function installCoordinatorListeners(): void {
-  if (coordinatorListenersInstalled) {
-    return;
-  }
-  coordinatorListenersInstalled = true;
-  process.on('SIGINT', onCoordinatorSigint);
-  process.on('SIGTERM', onCoordinatorSigterm);
-}
-
-function removeCoordinatorListeners(): void {
-  if (!coordinatorListenersInstalled) {
-    return;
-  }
-  coordinatorListenersInstalled = false;
-  process.removeListener('SIGINT', onCoordinatorSigint);
-  process.removeListener('SIGTERM', onCoordinatorSigterm);
-}
-
-function canRegisterRunner(parallelWorkerUpload: boolean): boolean {
-  return (
-    activeRegistrations.size === 0 ||
-    (parallelWorkerUpload &&
-      activeProvisionQuarantineHook === undefined &&
-      activeRegistrations.size < 2 &&
-      [...activeRegistrations.values()].every((entry) => entry.parallelWorkerUpload))
-  );
-}
-
-function registerRunner(registrant: TerminationRegistrant, parallelWorkerUpload: boolean): void {
-  // The pre-spawn check and registration run in one synchronous block.
-  if (!canRegisterRunner(parallelWorkerUpload)) {
-    throw new Error(
-      'provision: internal invariant violated — a Cloudflare child tried to register outside its concurrency limit',
-    );
-  }
-  activeRegistrations.set(registrant, {
-    registrant,
-    // Undefined outside a provision: there is no lock to retain.
-    lockQuarantine: activeProvisionQuarantineHook,
-    parallelWorkerUpload,
-  });
-  installCoordinatorListeners();
-}
-
-function deregisterRunner(registrant: TerminationRegistrant): void {
-  activeRegistrations.delete(registrant);
-  // Keep listeners during a teardown (to coalesce signals) and while a watchdog holds a lock.
-  if (
-    activeRegistrations.size === 0 &&
-    activeTeardown === undefined &&
-    retentionWatchdog === undefined
-  ) {
-    removeCoordinatorListeners();
-  }
-}
-
-function coordinatorHandleSignal(signal: NodeJS.Signals): void {
-  // Coalesce repeated signals during a teardown.
-  if (activeTeardown !== undefined) {
-    return;
-  }
-  // Dying now would let the exit sweep release a lock the watchdog must keep.
-  if (retentionWatchdog !== undefined && activeRegistrations.size === 0) {
-    process.stderr.write(
-      `provision: ignoring ${signal} — a provision lock is retained while an unconfirmed ` +
-        `Cloudflare operation process may live and its quarantine metadata is not yet durable. The ` +
-        `process exits once the child is confirmed dead or the metadata persists.\n`,
-    );
-    return;
-  }
-  const teardown: CoordinatorTeardown = {
-    signal,
-    pending: 0,
-    dispatching: true,
-    persistFailed: false,
-    finished: false,
-    deadlineTimer: undefined,
-    expirePendingPairs: [],
-  };
-  activeTeardown = teardown;
-  // Count every registrant before dispatch, so a synchronous settle cannot finish early.
-  const snapshot = [...activeRegistrations.values()];
-  teardown.pending = snapshot.length;
-  if (snapshot.length > 0) {
-    // Backstop: quarantine any pair still unconfirmed at the deadline. Referenced on purpose.
-    const deadlineMs = Math.max(...snapshot.map((r) => r.registrant.teardownDeadlineMs));
-    teardown.deadlineTimer = setTimeout(() => {
-      for (const expire of teardown.expirePendingPairs) {
-        expire(
-          `the coordinator-wide ${deadlineMs}ms teardown deadline expired before the process ` +
-            `group's termination was confirmed`,
-        );
-      }
-    }, deadlineMs);
-  }
-  for (const registration of snapshot) {
-    coordinatorTearDownRegistrant(teardown, registration);
-  }
-  teardown.dispatching = false;
-  maybeFinishCoordinatorTeardown(teardown);
-}
-
-/** Finish after dispatch completes and every registrant is resolved. */
-function maybeFinishCoordinatorTeardown(teardown: CoordinatorTeardown): void {
-  if (!teardown.dispatching && teardown.pending === 0) {
-    finishCoordinatorTeardown(teardown);
-  }
-}
-
-function coordinatorTearDownRegistrant(
-  teardown: CoordinatorTeardown,
-  registration: ActiveRegistration,
-): void {
-  const { registrant, lockQuarantine } = registration;
-  let done = false;
-  const complete = (): void => {
-    if (done) {
-      return;
-    }
-    done = true;
-    teardown.pending -= 1;
-    maybeFinishCoordinatorTeardown(teardown);
-  };
-  const quarantinePair = (detail: string): void => {
-    if (done) {
-      return;
-    }
-    // Synchronous: the sidecar must persist before a re-raise can end the process.
-    if (lockQuarantine !== undefined) {
-      try {
-        lockQuarantine({
-          pid: registrant.pid(),
-          reason:
-            `the spawned Cloudflare operation process could not be confirmed terminated after a forwarded ` +
-            `${teardown.signal} — ${detail}`,
-        });
-      } catch (failure) {
-        // Not durable: the watchdog now owns the lock, so the finish must not re-raise.
-        teardown.persistFailed = true;
-        process.stderr.write(`provision: ${(failure as Error).message}\n`);
-      }
-    }
-    const pid = registrant.pid();
-    process.stderr.write(
-      `provision: warning — the Cloudflare operation process group` +
-        `${typeof pid === 'number' ? ` (pid ${pid})` : ''} could not be confirmed terminated ` +
-        `after ${teardown.signal} (${detail}). It may still be running; the provision lock is ` +
-        `retained (quarantined) — verify the process is dead before re-running provision.\n`,
-    );
-    registrant.quarantine(detail);
-    complete();
-  };
-  // The coordinator-wide deadline expires the pair through the same idempotent path.
-  teardown.expirePendingPairs.push(quarantinePair);
-  const outcome = registrant.signalGroup(teardown.signal);
-  if (typeof outcome === 'object') {
-    quarantinePair(`the process group could not be signalled: ${outcome.error.message}`);
-    return;
-  }
-  if (outcome === 'gone') {
-    registrant.markGroupGone();
-  }
-  registrant.awaitConfirmedDead((result) => {
-    if (result.confirmed) {
-      complete();
-    } else {
-      quarantinePair(result.detail);
-    }
-  });
-}
-
-function finishCoordinatorTeardown(teardown: CoordinatorTeardown): void {
-  if (teardown.finished) {
-    return;
-  }
-  teardown.finished = true;
-  if (teardown.deadlineTimer !== undefined) {
-    clearTimeout(teardown.deadlineTimer);
-  }
-  // Remove the listeners so the re-raise takes Node's default action.
-  removeCoordinatorListeners();
-  if (teardown.persistFailed || retentionWatchdog !== undefined) {
-    // A lock is not durably quarantined; re-raising would let the exit sweep release it.
-    activeTeardown = undefined;
-    installCoordinatorListeners();
-    process.stderr.write(
-      `provision: NOT re-raising ${teardown.signal} — a provision lock's quarantine ` +
-        `metadata could not be persisted, so the lock is intentionally still held by this ` +
-        `process to keep it from being stolen while the unconfirmed Cloudflare operation ` +
-        `process may live.\n`,
-    );
-    return;
-  }
-  // Re-raise exactly once.
-  if (reRaisedOnce) {
-    return;
-  }
-  reRaisedOnce = true;
-  process.kill(process.pid, teardown.signal);
-  // Signals arrive asynchronously; keep the loop alive so the process cannot exit 0 first.
-  setTimeout(() => {}, 2000);
-}
-
-// Retention watchdog for a quarantine that could not be persisted. The lock stays tracked,
-// but proper-lockfile's exit sweep would remove it, so a referenced timer keeps the process
-// alive. Each tick releases normally if the group is gone, else retries persisting the sidecar.
-
-const RETENTION_RETRY_MIN_MS = 250;
-const RETENTION_RETRY_MAX_MS = 5000;
-
-interface RetentionWatchdogState {
-  lock: ProvisionLock;
-  info: QuarantineInfo;
-  timer: ReturnType<typeof setTimeout>;
-}
-
-let retentionWatchdog: RetentionWatchdogState | undefined;
-
-/** Quarantine `lock`; if persisting fails, arm the retention watchdog before rethrowing. */
-function retainQuarantinedLock(lock: ProvisionLock, info: QuarantineInfo): void {
-  try {
-    lock.quarantine(info);
-  } catch (error) {
-    armRetentionWatchdog(lock, info);
-    throw error;
-  }
-}
-
-function armRetentionWatchdog(lock: ProvisionLock, info: QuarantineInfo): void {
-  // At most one provision per process → at most one retention; re-arming is a no-op.
-  if (retentionWatchdog !== undefined) {
-    return;
-  }
-  // Surface the retained state LOUDLY, once, naming the pid and the lock path.
-  process.stderr.write(
-    `provision: warning — quarantine metadata for the unconfirmed Cloudflare operation process` +
-      `${info.pid !== undefined ? ` (pid ${info.pid})` : ''} could not be persisted, so the ` +
-      `provision lock "${lock.lockTargetPath}.lock" is RETAINED by this process, which stays ` +
-      `alive until the child is confirmed dead or the metadata persists durably.\n`,
-  );
-  installCoordinatorListeners();
-  let attempt = 0;
-  const resolveWatchdog = (): void => {
-    if (retentionWatchdog !== undefined) {
-      clearTimeout(retentionWatchdog.timer);
-    }
-    retentionWatchdog = undefined;
-    if (activeRegistrations.size === 0 && activeTeardown === undefined) {
-      removeCoordinatorListeners();
-    }
-  };
-  const tick = (): void => {
-    // A dead group needs no quarantine: release normally.
-    if (info.pid !== undefined) {
-      let dead = false;
-      try {
-        process.kill(process.platform === 'win32' ? info.pid : -info.pid, 0);
-      } catch (error) {
-        dead = isAlreadyGoneKillError(error);
-      }
-      if (dead) {
-        lock.release().then(
-          () => resolveWatchdog(),
-          (error: unknown) => {
-            process.stderr.write(
-              `provision: the retained provision lock could not be released after the ` +
-                `child's death was confirmed (${(error as Error).message}); the mutex ` +
-                `self-heals once stale.\n`,
-            );
-            resolveWatchdog();
-          },
-        );
-        return;
-      }
-    }
-    // Retry durable persistence.
-    try {
-      lock.quarantine(info);
-      resolveWatchdog();
-      return;
-    } catch {
-      // Still failing — keep holding the process open and retry with backoff.
-    }
-    attempt += 1;
-    const delay = Math.min(RETENTION_RETRY_MIN_MS * 2 ** attempt, RETENTION_RETRY_MAX_MS);
-    if (retentionWatchdog !== undefined) {
-      retentionWatchdog.timer = setTimeout(tick, delay); // REFERENCED — holds the process
-    }
-  };
-  retentionWatchdog = { lock, info, timer: setTimeout(tick, RETENTION_RETRY_MIN_MS) };
-}
-
-/**
- * Default runner: spawns the typed operation entry ({@link resolveCloudflareOperationArgv})
- * without a shell; secrets go through stdin. It is async so the lock heartbeat keeps running.
- */
-export function createDefaultRunWrangler(
-  root: string,
-  options?: {
-    /**
-     * The one platform Worker upload this runner may run beside another upload:
-     * an immutable version upload, or a guarded create of a new Worker.
-     */
-    parallelWorkerUpload?: 'versions.upload' | 'worker.deploy';
-    /** Test seam — the argv launcher. Defaults to the typed operation entry. */
-    launcher?: Array<string>;
-    /** Test seam — the per-command timeout. Defaults to {@link COMMAND_TIMEOUT_MS}. */
-    timeoutMs?: number;
-    /** Test seam for `process.kill` (a negative pid targets the group). */
-    killProcessGroup?: (target: number, signal: NodeJS.Signals) => void;
-    /** Test seam for {@link CONFIRM_KILL_GRACE_MS}. */
-    confirmKillGraceMs?: number;
-    /** Test seam for the coordinator-wide teardown deadline. */
-    signalTeardownDeadlineMs?: number;
-    /** Test seam to observe the spawned child. */
-    onSpawnedChild?: (child: ChildProcess) => void;
-  },
-): RunWrangler {
-  const launcher = options?.launcher ?? resolveCloudflareOperationArgv();
-  const timeoutMs = options?.timeoutMs ?? COMMAND_TIMEOUT_MS;
-  const confirmGraceMs = options?.confirmKillGraceMs ?? CONFIRM_KILL_GRACE_MS;
-  const killProcessGroup =
-    options?.killProcessGroup ??
-    ((target: number, signal: NodeJS.Signals) => process.kill(target, signal));
-  const [command, ...prefix] = launcher;
-  // POSIX: the child leads its own process group, so a group kill also reaches grandchildren.
-  const isWindows = process.platform === 'win32';
-  const teardownDeadlineMs =
-    options?.signalTeardownDeadlineMs ?? confirmGraceMs + SIGNAL_TEARDOWN_DEADLINE_MARGIN_MS;
-  const execute = (args: CloudflareOperation, opts: WranglerCallContext, argv: Array<string>) =>
-    new Promise<RunWranglerResult>((resolvePromise, rejectPromise) => {
-      const parallelWorkerUpload =
-        options?.parallelWorkerUpload !== undefined && options.parallelWorkerUpload === args.type;
-      // The Cloudflare CLI asks only when both its input and output are a terminal.
-      const interactive =
-        (args.type === 'versions.upload' || args.type === 'worker.deploy') &&
-        args.interactive === true;
-      // A fatal-signal teardown is in progress: start no new work.
-      if (activeTeardown !== undefined) {
-        rejectPromise(
-          new Error(
-            `provision: refusing to spawn a Cloudflare operation process — a fatal ` +
-              `${activeTeardown.signal} is being handled and this process is terminating; no new ` +
-              `Cloudflare operation may start.`,
-          ),
-        );
-        return;
-      }
-      // Only two immutable Worker uploads may overlap. This check, the spawn and the
-      // registration run in one synchronous block.
-      if (!canRegisterRunner(parallelWorkerUpload)) {
-        rejectPromise(
-          new Error(
-            'provision: refusing to spawn a Cloudflare operation process — another one is already ' +
-              'active in this process (only two immutable Worker uploads may overlap; all other ' +
-              'Cloudflare commands and provisions remain sequential).',
-          ),
-        );
-        return;
-      }
-      const child = spawn(command, [...prefix, ...argv], {
-        cwd: opts.cwd ?? root,
-        shell: false,
-        env: {
-          ...provisionEnv({
-            accountId: opts.accountId,
-            apiBaseUrl: opts.apiBaseUrl,
-            apiToken: opts.apiToken,
-          }),
-          ...(opts.suppressLogs ? { WRANGLER_WRITE_LOGS: 'false' } : {}),
-        },
-        stdio: interactive
-          ? 'inherit'
-          : [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
-        windowsHide: true,
-        detached: !isWindows,
-      });
-      let stdout = '';
-      let stderr = '';
-      let timedOut = false;
-      let settled = false;
-      let spawned = false;
-      let postSpawnError: Error | undefined;
-      // Every outcome settles only after two facts: `closed` (the close event fired) and
-      // `groupGone` (the whole process group is gone). Otherwise the runner quarantines.
-      let closed = false;
-      let groupGone = false;
-      child.once('spawn', () => {
-        spawned = true;
-      });
-      child.stdout?.setEncoding('utf8');
-      child.stderr?.setEncoding('utf8');
-      child.stdout?.on('data', (chunk: string) => {
-        stdout += chunk;
-      });
-      child.stderr?.on('data', (chunk: string) => {
-        stderr += chunk;
-      });
-
-      // Signal the whole process group; ESRCH counts as already gone.
-      const signalGroup = (signal: NodeJS.Signals): 'signaled' | 'gone' | { error: Error } => {
-        try {
-          if (!isWindows && typeof child.pid === 'number') {
-            killProcessGroup(-child.pid, signal); // negative pid → the whole group
-            return 'signaled';
-          }
-          if (isWindows && typeof child.pid === 'number') {
-            // Windows has no process groups. Check Node's exit bookkeeping first: until it is
-            // set, libuv still holds the process handle, so the pid cannot have been reused.
-            if (child.exitCode !== null || child.signalCode !== null) {
-              return 'gone';
-            }
-            // `process.kill` reports ESRCH and EPERM separately; `child.kill()` returns false for both.
-            killProcessGroup(child.pid, signal);
-            return 'signaled';
-          }
-          if (child.kill(signal)) {
-            return 'signaled';
-          }
-          // `false` means the signal was not delivered, unless the child already exited.
-          if (child.exitCode !== null || child.signalCode !== null) {
-            return 'gone';
-          }
-          return {
-            error: new Error(`child.kill(${signal}) returned false (signal not delivered)`),
-          };
-        } catch (error) {
-          return isAlreadyGoneKillError(error) ? 'gone' : { error: error as Error };
-        }
-      };
-
-      /** True when the whole process group no longer exists (`kill(-pid, 0)` → ESRCH). */
-      const probeGroupGone = (): boolean => {
-        if (groupGone) {
-          return true;
-        }
-        if (typeof child.pid !== 'number') {
-          groupGone = true;
-          return true;
-        }
-        if (isWindows) {
-          // libuv's `kill(pid, 0)` is a real liveness check on Windows, and descendants die
-          // with libuv's job object. Prefer Node's exit bookkeeping when it is set.
-          if (child.exitCode !== null || child.signalCode !== null) {
-            groupGone = true;
-            return true;
-          }
-          try {
-            process.kill(child.pid, 0);
-          } catch (error) {
-            groupGone = isAlreadyGoneKillError(error);
-          }
-          return groupGone;
-        }
-        try {
-          process.kill(-child.pid, 0);
-        } catch (error) {
-          // EPERM: a member exists but cannot be signalled, so it counts as alive.
-          groupGone = isAlreadyGoneKillError(error);
-        }
-        return groupGone;
-      };
-
-      const timeoutStderr = (extra?: string): string =>
-        [
-          stderr,
-          `provision: the Cloudflare operation process exceeded the ${timeoutMs}ms command timeout`,
-          extra,
-        ]
-          .filter(Boolean)
-          .join('\n');
-
-      const deregisterSelf = (): void => deregisterRunner(registrant);
-
-      const finish = (result: RunWranglerResult): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(commandTimer);
-        deregisterSelf();
-        // An interactive process writes to the terminal, so it has no result envelope.
-        resolvePromise(interactive ? result : decodeCloudflareOperationResult(result));
-      };
-
-      // Reject with a quarantine error: the child could not be confirmed dead.
-      const quarantine = (detail: string): void => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        clearTimeout(commandTimer);
-        deregisterSelf();
-        rejectPromise(new WranglerQuarantineError(child.pid, detail));
-      };
-
-      // Bounded confirmation loop shared by the settle side and the signal side. Poll timers
-      // are referenced so the process cannot exit mid-confirmation.
-      const confirmPollNudges: Array<() => void> = [];
-      const nudgeConfirmPolls = (): void => {
-        // A poll never registers new waiters while running, so direct iteration is safe.
-        for (const poll of confirmPollNudges) {
-          poll();
-        }
-      };
-      const awaitConfirmedDead = (handlers: {
-        stopWhenSettled: boolean;
-        onConfirmed: () => void;
-        onExpiry: () => void;
-      }): void => {
-        const deadline = Date.now() + confirmGraceMs;
-        let pollTimer: ReturnType<typeof setTimeout> | undefined;
-        const poll = (): void => {
-          clearTimeout(pollTimer); // idempotent under an external nudge
-          if (handlers.stopWhenSettled && settled) {
-            return;
-          }
-          if (closed && probeGroupGone()) {
-            handlers.onConfirmed();
-            return;
-          }
-          if (Date.now() >= deadline) {
-            handlers.onExpiry();
-            return;
-          }
-          pollTimer = setTimeout(poll, CONFIRM_KILL_POLL_MS);
-        };
-        confirmPollNudges.push(poll);
-        poll();
-      };
-
-      // Confirm both facts, then resolve; quarantine when the window expires.
-      const confirmThenSettle = (makeResult: () => RunWranglerResult, what: string): void => {
-        awaitConfirmedDead({
-          stopWhenSettled: true,
-          onConfirmed: () => finish(makeResult()),
-          onExpiry: () =>
-            quarantine(
-              `the process group could not be confirmed terminated within ${confirmGraceMs}ms ` +
-                `of ${what}`,
-            ),
-        });
-      };
-
-      // The signal coordinator forwards parent signals to the group through this registrant.
-      const registrant: TerminationRegistrant = {
-        pid: () => child.pid,
-        signalGroup,
-        teardownDeadlineMs,
-        markGroupGone: () => {
-          // ESRCH ⇒ the whole group already exited — only `close` remains to be seen.
-          groupGone = true;
-        },
-        awaitConfirmedDead: (onDone) => {
-          awaitConfirmedDead({
-            stopWhenSettled: false,
-            onConfirmed: () => onDone({ confirmed: true }),
-            onExpiry: () =>
-              onDone({
-                confirmed: false,
-                detail:
-                  `the process group did not terminate within ${confirmGraceMs}ms of the ` +
-                  `forwarded signal`,
-              }),
-          });
-        },
-        quarantine,
-      };
-
-      // Hard timeout: SIGKILL the group, then confirm termination before settling.
-      const commandTimer = setTimeout(() => {
-        timedOut = true;
-        const outcome = signalGroup('SIGKILL');
-        if (typeof outcome === 'object') {
-          // A real kill failure: the child may still be running.
-          quarantine(`the process group could not be killed: ${outcome.error.message}`);
-          return;
-        }
-        if (outcome === 'gone') {
-          groupGone = true;
-        }
-        confirmThenSettle(
-          () =>
-            normalizeRunWranglerResult({
-              stdout,
-              stderr: timeoutStderr(),
-              status: null,
-              signal: 'SIGKILL',
-            }),
-          `the timeout SIGKILL (${timeoutStderr()})`,
-        );
-      }, timeoutMs);
-      // The timer stays referenced, so the process cannot exit 0 mid-command.
-
-      // Node can emit `error` after a successful spawn. Only a genuine pre-spawn failure (no
-      // pid, `spawn` never fired) settles directly; any other error goes through confirmation.
-      const handleProcessError = (error: Error): void => {
-        if (!spawned && typeof child.pid !== 'number') {
-          finish(normalizeRunWranglerResult({ stdout, stderr, status: null, signal: null, error }));
-          return;
-        }
-        if (settled || timedOut || postSpawnError !== undefined) {
-          // Already settling through another path.
-          return;
-        }
-        postSpawnError = error;
-        clearTimeout(commandTimer);
-        const outcome = signalGroup('SIGKILL');
-        if (typeof outcome === 'object') {
-          quarantine(
-            `a post-spawn child error (${error.message}) was followed by a failed ` +
-              `process-group kill: ${outcome.error.message}`,
-          );
-          return;
-        }
-        if (outcome === 'gone') {
-          groupGone = true;
-        }
-        confirmThenSettle(
-          () =>
-            normalizeRunWranglerResult({
-              stdout,
-              stderr: [
-                stderr,
-                `provision: the spawned Cloudflare operation process emitted an error after spawn: ` +
-                  `${error.message}`,
-              ]
-                .filter(Boolean)
-                .join('\n'),
-              status: null,
-              signal: 'SIGKILL',
-            }),
-          `a post-spawn child error (${error.message}; the group was SIGKILLed)`,
-        );
-      };
-      child.on('error', handleProcessError);
-      child.stdin?.on('error', handleProcessError);
-      child.on('close', (code, signal) => {
-        closed = true;
-        // Node destroys stdin on child exit without necessarily emitting an
-        // error. Exit 0 cannot confirm success while input remains unwritten.
-        if (code === 0 && child.stdin && !child.stdin.writableFinished) {
-          handleProcessError(
-            new Error('the Cloudflare operation process closed stdin before all input was written'),
-          );
-        }
-        if (timedOut || postSpawnError !== undefined) {
-          // That path settles once the group is also gone; nudge its poll.
-          nudgeConfirmPolls();
-          return;
-        }
-        clearTimeout(commandTimer);
-        // `close` alone is not enough: a grandchild with its own stdio can outlive the leader.
-        // Settle only once the group is gone, killing any survivors first.
-        const makeResult = (): RunWranglerResult =>
-          normalizeRunWranglerResult({ stdout, stderr, status: code, signal });
-        if (probeGroupGone()) {
-          finish(makeResult());
-          return;
-        }
-        const outcome = signalGroup('SIGKILL');
-        if (typeof outcome === 'object') {
-          quarantine(
-            `the child exited (status ${String(code)}) but its process group is still alive ` +
-              `and could not be killed: ${outcome.error.message}`,
-          );
-          return;
-        }
-        if (outcome === 'gone') {
-          groupGone = true;
-        }
-        confirmThenSettle(
-          makeResult,
-          `the child's exit (status ${String(code)}; surviving process-group members were ` +
-            `SIGKILLed)`,
-        );
-        // Let the signal-side poll (if any) observe `closed` promptly too.
-        nudgeConfirmPolls();
-      });
-
-      // Register last, in the same synchronous block as the pre-spawn checks.
-      registerRunner(registrant, parallelWorkerUpload);
-      options?.onSpawnedChild?.(child);
-      if (opts.input !== undefined) {
-        child.stdin?.end(opts.input);
-      }
-    });
+export function createDefaultRunWrangler(root: string): RunWrangler {
   return async (args, opts) => {
-    using files = new DisposableStack();
-    return await execute(args, opts, encodeCloudflareOperation(args, files));
+    const { executeCloudflareOperation } = await import('./cloudflare-executor.ts');
+    return executeCloudflareOperation(args, {
+      root,
+      accountId: opts.accountId,
+      apiBaseUrl: opts.apiBaseUrl,
+      apiToken: opts.apiToken,
+      cwd: opts.cwd,
+      input: opts.input,
+      capture: true,
+    });
   };
 }
 
-/**
- * Normalize a finished child into a {@link RunWranglerResult}. A signal, a spawn error or a
- * non-numeric status is a non-zero failure, never success.
- */
-export function normalizeRunWranglerResult(result: {
-  stdout?: string | null;
-  stderr?: string | null;
-  status?: number | null;
-  signal?: NodeJS.Signals | null;
-  error?: Error;
-}): RunWranglerResult {
-  const stdout = result.stdout ?? '';
-  const notes: Array<string> = [];
-  if (result.signal !== null && result.signal !== undefined) {
-    notes.push(
-      `provision: the Cloudflare operation process was terminated by signal ${result.signal}`,
-    );
-  }
-  if (result.error !== null && result.error !== undefined) {
-    notes.push(
-      `provision: the Cloudflare operation process could not be spawned: ${result.error.message}`,
-    );
-  }
-  const failed =
-    typeof result.status !== 'number' ||
-    (result.signal !== null && result.signal !== undefined) ||
-    (result.error !== null && result.error !== undefined);
-  // A failure must be non-zero. Keep a genuine non-zero exit code when present;
-  // otherwise synthesize `1` (a null/absent status under a signal/spawn error).
-  const status = failed
-    ? typeof result.status === 'number' && result.status !== 0
-      ? result.status
-      : 1
-    : (result.status as number);
-  const baseStderr = result.stderr ?? '';
-  const stderr = notes.length > 0 ? [baseStderr, ...notes].filter(Boolean).join('\n') : baseStderr;
-  // Keep provenance structured so classifiers can tell a clean failure from a kill.
-  return {
-    stdout,
-    stderr,
-    status,
-    signal: result.signal ?? null,
-    error: result.error !== null && result.error !== undefined ? result.error.message : null,
-  };
-}
-
-/** A signal-killed or unspawned child: its output is never read as success or absence. */
+/** A cut-off operation: its output is never read as success or absence. */
 function isHardFailure(result: RunWranglerResult): boolean {
   return (
     (result.signal !== null && result.signal !== undefined) ||
@@ -1426,12 +529,12 @@ function isHardFailure(result: RunWranglerResult): boolean {
   );
 }
 
-/** The child ran to completion and reported SUCCESS (a clean numeric exit 0). */
+/** The operation completed and reported success. */
 function isCleanSuccess(result: RunWranglerResult): boolean {
   return !isHardFailure(result) && result.status === 0;
 }
 
-/** A completed child with a non-zero exit: the only result that may mean "not found". */
+/** A completed operation that failed: the only result that may mean "not found". */
 function isCleanFailure(result: RunWranglerResult): boolean {
   return !isHardFailure(result) && Number.isSafeInteger(result.status) && result.status > 0;
 }
@@ -1629,205 +732,6 @@ interface ProvisionLock {
   readonly lockTargetPath: string;
   /** Drop the mutex. Rejects on a real unlock failure; repeated calls share one promise. */
   release: () => Promise<void>;
-  /**
-   * Keep the mutex on disk past this process's exit, because a child could not be confirmed
-   * dead. A durable sidecar is written first; if that fails this throws and the lock stays
-   * tracked. Later acquisitions probe the recorded group before taking the lock.
-   */
-  quarantine: (info: QuarantineInfo) => void;
-}
-
-function quarantineSidecarPath(lockTarget: string): string {
-  return `${lockTarget}.quarantine.json`;
-}
-
-/**
- * Persist quarantine metadata durably (temp file, fsync, rename, directory fsync), then read it
- * back. Throws on any failure.
- */
-function writeQuarantineSidecar(
-  sidecarPath: string,
-  info: QuarantineInfo,
-  dirDurability?: ProvisionLockOptions['dirDurability'],
-): void {
-  const payload = JSON.stringify(
-    {
-      pid: info.pid ?? null,
-      pgid: process.platform === 'win32' ? null : (info.pid ?? null),
-      reason: info.reason,
-      quarantinedAt: new Date().toISOString(),
-      quarantinedBy: process.pid,
-      // A recovery may only clear the exact generation it inspected.
-      generation: `${randomUUID()}.${process.hrtime.bigint().toString()}`,
-    },
-    null,
-    2,
-  );
-  const tmpPath = `${sidecarPath}.tmp-${process.pid}`;
-  try {
-    const fd = openSync(tmpPath, 'w');
-    try {
-      writeSync(fd, payload);
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmpPath, sidecarPath);
-  } catch (error) {
-    try {
-      unlinkSync(tmpPath);
-    } catch {
-      // Best-effort temp cleanup — the write failure below is the real signal.
-    }
-    throw error;
-  }
-  // Fsync the directory so the rename survives a crash. Errors that mean "directory fsync is
-  // unsupported here" (Windows, some mounts) are ignored; any other error rolls back and throws.
-  const dirOpen = dirDurability?.openSync ?? openSync;
-  const dirFsync = dirDurability?.fsyncSync ?? fsyncSync;
-  const dirClose = dirDurability?.closeSync ?? closeSync;
-  try {
-    const dirFd = dirOpen(dirname(sidecarPath), 'r');
-    try {
-      dirFsync(dirFd);
-    } finally {
-      dirClose(dirFd);
-    }
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code ?? '';
-    if (!['EISDIR', 'EPERM', 'EINVAL', 'ENOTSUP', 'ENOSYS'].includes(code)) {
-      try {
-        unlinkSync(sidecarPath);
-      } catch {
-        // Best-effort rollback; a leftover sidecar only makes the gate stricter.
-      }
-      throw error;
-    }
-    // Platform-unsupported directory fsync — the read-back below is still required.
-  }
-  // VERIFY: the durable marker must be present and carry the recorded owner.
-  const readBack: unknown = JSON.parse(readFileSync(sidecarPath, 'utf8'));
-  if (
-    !isRecord(readBack) ||
-    readBack.pid !== (info.pid ?? null) ||
-    readBack.reason !== info.reason
-  ) {
-    throw new Error(`the quarantine sidecar "${sidecarPath}" did not verify after writing`);
-  }
-}
-
-function readPositiveInt(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined;
-}
-
-/**
- * Quarantine gate, run under the recovery mutex before each lock attempt. With a sidecar
- * present, the recorded group is probed: confirmed dead clears the sidecar, alive or unknown
- * fails closed. Only the sidecar generation that was inspected is cleared; the mutex directory
- * is left for proper-lockfile's stale handling, since removing it by hand could race another
- * acquirer.
- */
-function assertQuarantineClearedOrClear(lockTarget: string, onBeforeClear?: () => void): void {
-  const sidecarPath = quarantineSidecarPath(lockTarget);
-  if (!existsSync(sidecarPath)) {
-    return;
-  }
-  let recorded: Record<string, unknown> | undefined;
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(sidecarPath, 'utf8'));
-    recorded = isRecord(parsed) ? parsed : undefined;
-  } catch {
-    recorded = undefined;
-  }
-  const pid = readPositiveInt(recorded?.pid);
-  const pgid = readPositiveInt(recorded?.pgid);
-  const reason = typeof recorded?.reason === 'string' ? recorded.reason : undefined;
-  const quarantinedAt =
-    typeof recorded?.quarantinedAt === 'string' ? recorded.quarantinedAt : undefined;
-  // Probe the group (negative pid) on POSIX only: on win32 a negative pid reports ESRCH for
-  // any process, which would clear a live quarantine.
-  const probeTarget = pgid !== undefined && process.platform !== 'win32' ? -pgid : (pid ?? pgid);
-  let confirmedDead = false;
-  if (probeTarget !== undefined) {
-    try {
-      process.kill(probeTarget, 0);
-      // Signal 0 succeeded — some member of the recorded group still exists → alive.
-    } catch (error) {
-      confirmedDead = isAlreadyGoneKillError(error);
-      // EPERM/other — the probe could not be performed → treat as possibly alive.
-    }
-  }
-  if (!confirmedDead) {
-    const who =
-      pid !== undefined || pgid !== undefined
-        ? `process group ${String(pgid ?? pid)}`
-        : 'an unrecorded process';
-    throw new Error(
-      `provision: refusing to provision — a previous provision QUARANTINED this config's lock ` +
-        `because a spawned Cloudflare operation process could not be confirmed terminated (${who}` +
-        `${quarantinedAt ? `, quarantined at ${quarantinedAt}` : ''}` +
-        `${reason ? `; reason: ${reason}` : ''}). It may still be creating resources. Verify the ` +
-        `process is dead (e.g. \`kill -0 ${String(pid ?? '<pid>')}\`; terminate it if not) and ` +
-        `re-run — the quarantine then clears automatically. If you are CERTAIN the recorded ` +
-        `process is unrelated (pid reuse) or gone, remove "${sidecarPath}" and the ` +
-        `"${lockTarget}.lock" directory manually, then retry.`,
-    );
-  }
-  // Clear only if the sidecar still has the generation inspected above: the current lock
-  // holder may have written a newer one meanwhile.
-  const inspectedGeneration =
-    typeof recorded?.generation === 'string' ? recorded.generation : undefined;
-  onBeforeClear?.();
-  let current: Record<string, unknown> | undefined;
-  try {
-    const reread: unknown = JSON.parse(readFileSync(sidecarPath, 'utf8'));
-    current = isRecord(reread) ? reread : undefined;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      // Concurrently cleared — nothing left to remove; proceed to normal acquisition.
-      return;
-    }
-    // Unreadable at the re-read → the generation cannot be verified → fail closed below.
-    current = undefined;
-  }
-  const currentGeneration =
-    typeof current?.generation === 'string' ? current.generation : undefined;
-  if (current === undefined || currentGeneration !== inspectedGeneration) {
-    throw new Error(
-      `provision: refusing to clear the quarantine sidecar "${sidecarPath}" — it changed while ` +
-        `this recovery decision was being made (a newer quarantine generation was persisted). ` +
-        `Re-run to re-evaluate the current quarantine.`,
-    );
-  }
-  try {
-    unlinkSync(sidecarPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      throw error;
-    }
-    // Another acquirer cleared it concurrently — proceed to normal acquisition.
-  }
-}
-
-/**
- * proper-lockfile's internal registry, used only to detach a quarantined lock from its exit
- * sweep and heartbeat. If the internals change, quarantine degrades to "retained until exit".
- */
-type ProperLockfileInternals = {
-  getLocks?: () => Record<
-    string,
-    { updateTimeout?: ReturnType<typeof setTimeout>; released?: boolean }
-  >;
-};
-
-function loadProperLockfileInternals(): ProperLockfileInternals | undefined {
-  try {
-    return createRequire(import.meta.url)(
-      'proper-lockfile/lib/lockfile.js',
-    ) as ProperLockfileInternals;
-  } catch {
-    return undefined;
-  }
 }
 
 /** `realpathSync` returns backslashes on Windows; normalize so one file has one spelling. */
@@ -1881,14 +785,6 @@ export interface ProvisionLockOptions {
   update?: number;
   retries?: number | { retries: number; factor?: number; minTimeout?: number; maxTimeout?: number };
   fs?: unknown;
-  /** Test seam: runs between a recovery decision and its sidecar clear. */
-  onBeforeQuarantineClear?: () => void;
-  /** Test seam for the sidecar directory fsync. */
-  dirDurability?: {
-    openSync?: typeof openSync;
-    fsyncSync?: typeof fsyncSync;
-    closeSync?: typeof closeSync;
-  };
 }
 
 /**
@@ -1901,153 +797,36 @@ const LOCK_UPDATE_MS = 20_000;
 /** Backoff while waiting for a held lock (about a minute). */
 const LOCK_RETRIES = { retries: 100, factor: 1.5, minTimeout: 200, maxTimeout: 2000 } as const;
 
-/** Stale window of the short-lived recovery mutex. */
-const RECOVERY_LOCK_STALE_MS = 6000;
-
-/** Backoff schedule for our own retry loop (proper-lockfile runs with `retries: 0`). */
-function normalizeLockRetries(retries: ProvisionLockOptions['retries']) {
-  if (typeof retries === 'number') {
-    return { ...LOCK_RETRIES, retries };
-  }
-  return {
-    retries: retries?.retries ?? LOCK_RETRIES.retries,
-    factor: retries?.factor ?? LOCK_RETRIES.factor,
-    minTimeout: retries?.minTimeout ?? LOCK_RETRIES.minTimeout,
-    maxTimeout: retries?.maxTimeout ?? LOCK_RETRIES.maxTimeout,
-  };
-}
-
-/** The registry key proper-lockfile uses with `realpath: false` (native separators). */
-export function resolveProperLockfileKey(
-  file: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  return platform === 'win32' ? resolveWindowsPath(file) : resolvePosixPath(file);
-}
-
-const isElocked = (error: unknown): boolean =>
-  (error as { code?: string } | null)?.code === 'ELOCKED';
-
 /**
- * Acquire the provision lock (`<configPath>.void-provision.lock.lock`). The lock targets are
- * synthetic paths, so `realpath: false` avoids creating marker files; the config path is
+ * Acquire the provision lock (`<configPath>.void-provision.lock.lock`). The lock target is a
+ * synthetic path, so `realpath: false` avoids creating a marker file; the config path is
  * already canonical. A compromised lock throws.
- *
- * Each attempt runs under a short recovery mutex: quarantine gate, one non-retrying
- * acquisition, then the gate again under ownership. This loop owns retries, so the gate runs
- * on every attempt and a quarantined lock is never taken over by age.
  */
 export async function acquireProvisionLock(
   configPath: string,
   lockOptions?: ProvisionLockOptions,
 ): Promise<ProvisionLock> {
   const lockTarget = `${configPath}.void-provision.lock`;
-  const recoveryTarget = `${lockTarget}.recovery`;
   const staleMs = lockOptions?.stale ?? LOCK_STALE_MS;
-  const retryCfg = normalizeLockRetries(lockOptions?.retries);
-  const backoffDelay = (attempt: number): Promise<void> =>
-    new Promise((resolveSleep) => {
-      setTimeout(
-        resolveSleep,
-        Math.min(retryCfg.minTimeout * retryCfg.factor ** attempt, retryCfg.maxTimeout),
-      );
-    });
-  const acquireOnce = (): ReturnType<typeof lockfile.lock> =>
-    lockfile.lock(lockTarget, {
-      stale: staleMs,
-      update: lockOptions?.update ?? LOCK_UPDATE_MS,
-      retries: 0,
-      realpath: false,
-      ...(lockOptions?.fs !== undefined ? { fs: lockOptions.fs as never } : {}),
-      onCompromised: (error) => {
-        throw error;
-      },
-    });
-  // The recovery mutex always uses the default fs, never the test seam.
-  const acquireRecoveryOnce = (): ReturnType<typeof lockfile.lock> =>
-    lockfile.lock(recoveryTarget, {
-      stale: RECOVERY_LOCK_STALE_MS,
-      retries: 0,
-      realpath: false,
-      onCompromised: (error) => {
-        throw error;
-      },
-    });
-  let release: Awaited<ReturnType<typeof lockfile.lock>> | undefined;
-  for (let attempt = 0; ; attempt++) {
-    // (0) Recovery mutex; back off while another process holds it.
-    let releaseRecovery: Awaited<ReturnType<typeof lockfile.lock>>;
-    try {
-      releaseRecovery = await acquireRecoveryOnce();
-    } catch (error) {
-      if (isElocked(error) && attempt < retryCfg.retries) {
-        await backoffDelay(attempt);
-        continue;
-      }
+  const retries =
+    typeof lockOptions?.retries === 'number'
+      ? { ...LOCK_RETRIES, retries: lockOptions.retries }
+      : { ...LOCK_RETRIES, ...lockOptions?.retries };
+  const release = await lockfile.lock(lockTarget, {
+    stale: staleMs,
+    update: lockOptions?.update ?? LOCK_UPDATE_MS,
+    retries,
+    realpath: false,
+    ...(lockOptions?.fs !== undefined ? { fs: lockOptions.fs as never } : {}),
+    onCompromised: (error) => {
       throw error;
-    }
-    let mainHeldByOther = false;
-    try {
-      // (1) Quarantine gate.
-      assertQuarantineClearedOrClear(lockTarget, lockOptions?.onBeforeQuarantineClear);
-      // (2) One acquisition attempt; a held mutex backs off and loops.
-      try {
-        release = await acquireOnce();
-      } catch (error) {
-        if (isElocked(error) && attempt < retryCfg.retries) {
-          mainHeldByOther = true; // back off AFTER releasing the recovery mutex
-        } else {
-          throw error;
-        }
-      }
-      if (release) {
-        // (3) Revalidate under ownership: the previous holder may have quarantined after
-        // the gate ran.
-        try {
-          assertQuarantineClearedOrClear(lockTarget, lockOptions?.onBeforeQuarantineClear);
-        } catch (gateError) {
-          let revalidateReleaseError: unknown;
-          try {
-            await release();
-          } catch (error) {
-            revalidateReleaseError = error;
-          }
-          release = undefined;
-          if (revalidateReleaseError !== undefined) {
-            throw new AggregateError(
-              [gateError, revalidateReleaseError],
-              `provision: a quarantine was found right after acquiring the provision lock AND the ` +
-                `fresh lock could not be released afterward. Quarantine: ` +
-                `${(gateError as Error).message}; release error: ` +
-                `${(revalidateReleaseError as Error).message}`,
-              { cause: gateError },
-            );
-          }
-          throw gateError;
-        }
-      }
-    } finally {
-      try {
-        await releaseRecovery();
-      } catch {
-        // The recovery mutex goes stale within seconds; never fail on its release.
-      }
-    }
-    if (!mainHeldByOther) {
-      break;
-    }
-    await backoffDelay(attempt);
-  }
+    },
+  });
   // One shared release promise. A real unlock failure is surfaced, because the mutex
   // directory may remain; ERELEASED means it was already dropped and counts as success.
-  const acquiredRelease = release;
-  if (!acquiredRelease) {
-    throw new Error('provision: failed to acquire the provision lock.');
-  }
-  let releasePromise: Promise<void> | undefined;
   const doRelease = async (): Promise<void> => {
     try {
-      await acquiredRelease();
+      await release();
     } catch (error) {
       if ((error as { code?: string } | null)?.code === 'ERELEASED') {
         return;
@@ -2061,53 +840,10 @@ export async function acquireProvisionLock(
       );
     }
   };
+  let releasePromise: Promise<void> | undefined;
   return {
     lockTargetPath: lockTarget,
     release: () => (releasePromise ??= doRelease()),
-    // Detach the lock from proper-lockfile's tracking but keep the mutex directory, so the
-    // exit sweep leaves it and the heartbeat stops; the sidecar then guards it.
-    quarantine: (info: QuarantineInfo) => {
-      // A no-op after a successful release (nothing to retain).
-      if (releasePromise !== undefined) {
-        return;
-      }
-      // The sidecar must be durable before detaching; otherwise the lock stays tracked.
-      try {
-        writeQuarantineSidecar(quarantineSidecarPath(lockTarget), info, lockOptions?.dirDurability);
-      } catch (error) {
-        throw new Error(
-          `provision: could not persist quarantine metadata to ` +
-            `"${quarantineSidecarPath(lockTarget)}" (${(error as Error).message}). The ` +
-            `cross-process provision lock "${lockTarget}.lock" is intentionally STILL HELD by ` +
-            `this process (tracked, heartbeat running) so it cannot go stale and be stolen ` +
-            `while the unconfirmed Cloudflare operation process` +
-            `${info.pid !== undefined ? ` (pid ${info.pid})` : ''} may still be running. ` +
-            `Manual recovery: verify the process is dead` +
-            `${info.pid !== undefined ? ` (e.g. \`kill -0 ${info.pid}\`)` : ''} and terminate ` +
-            `it if not; the lock is freed when this process exits — remove the ` +
-            `"${lockTarget}.lock" directory if it persists, then re-run.`,
-          { cause: error },
-        );
-      }
-      releasePromise = Promise.resolve(); // any later release() is a settled no-op
-      const internals = loadProperLockfileInternals();
-      const locks = internals?.getLocks?.();
-      if (!locks) {
-        return; // degraded: retained only until process exit (internals unavailable)
-      }
-      // Use the native key spelling proper-lockfile stores.
-      const key = resolveProperLockfileKey(lockTarget);
-      const tracked = locks[key];
-      if (tracked) {
-        // Mark it released first: an in-flight heartbeat callback then skips it instead of
-        // reporting the retained lock as compromised (our onCompromised throws).
-        tracked.released = true;
-        if (tracked.updateTimeout !== undefined) {
-          clearTimeout(tracked.updateTimeout);
-        }
-        delete locks[key];
-      }
-    },
   };
 }
 
@@ -2147,7 +883,7 @@ function readRootConfig(configPath: string): Record<string, unknown> {
 function assertDiscoverySucceeded(result: RunWranglerResult, label: string): void {
   if (!isCleanSuccess(result)) {
     throw new Error(
-      `provision: ${label} failed (exit ${String(result.status)}): ` +
+      `provision: ${label} failed: ` +
         `${result.stderr || result.stdout || 'no output'}. Cannot verify existing resources; ` +
         `refusing to create a possible duplicate.`,
     );
@@ -2457,72 +1193,18 @@ export async function provisionCloudflareResources(
   desired: DesiredResourceSet,
   opts?: ProvisionOptions,
 ): Promise<ProvisionResult> {
-  // Taken synchronously, so two same-tick calls cannot both pass.
-  const releaseProvisionSlot = acquireProcessProvisionSlot();
-  try {
-    return await provisionWithProcessSlot(root, rootWranglerPath, desired, opts);
-  } finally {
-    releaseProvisionSlot();
-  }
-}
-
-/** The provision body, run while holding this process's single provision slot. */
-async function provisionWithProcessSlot(
-  root: string,
-  rootWranglerPath: string,
-  desired: DesiredResourceSet,
-  opts?: ProvisionOptions,
-): Promise<ProvisionResult> {
-  // One absolute, canonical path for reads, writes, `-c` and the lock, resolved against
-  // `root` (wrangler runs there) so symlink aliases share one lock.
+  // One absolute, canonical path for reads, writes and the lock, resolved against `root`, so
+  // symlink aliases share one lock.
   const configPath = canonicalizeConfigPath(resolve(root, rootWranglerPath));
 
   // One lock for the whole provision, keyed on the local config path. It does not
   // coordinate across machines; provisioning is a single-operator action.
   const lock = await acquireProvisionLock(configPath, opts?.lockOptions);
-  // A fatal signal with an unconfirmed child quarantines this lock through the hook.
-  const quarantineHook = (info: QuarantineInfo): void => retainQuarantinedLock(lock, info);
-  activeProvisionQuarantineHook = quarantineHook;
   // Always release, and never hide a release failure; with a body error, keep both.
-  let result: ProvisionResult | undefined;
-  let threw = false;
-  let bodyError: unknown;
+  let result: ProvisionResult;
   try {
     result = await provisionCloudflareResourcesLocked(root, configPath, desired, opts);
-  } catch (error) {
-    threw = true;
-    bodyError = error;
-  }
-  // Every call has settled, so the hook is no longer needed.
-  if (activeProvisionQuarantineHook === quarantineHook) {
-    activeProvisionQuarantineHook = undefined;
-  }
-  if (threw) {
-    // An unconfirmed child may still be running, so keep the lock.
-    if (isQuarantineError(bodyError)) {
-      try {
-        retainQuarantinedLock(lock, {
-          pid: typeof bodyError.pid === 'number' ? bodyError.pid : undefined,
-          reason: typeof bodyError.message === 'string' ? bodyError.message : String(bodyError),
-        });
-      } catch (quarantineError) {
-        // Not persisted: the watchdog keeps the lock held. Surface both errors.
-        // oxlint-disable-next-line preserve-caught-error -- The original failure is already preserved in AggregateError.errors.
-        throw new AggregateError(
-          [bodyError, quarantineError],
-          `provision failed with an unconfirmed Cloudflare operation process AND its quarantine metadata ` +
-            `could not be persisted — the cross-process provision lock is intentionally still ` +
-            `held by this process (not released, not stealable) while the child may live. ` +
-            `Primary error: ` +
-            `${bodyError instanceof Error ? bodyError.message : String(bodyError)}; quarantine ` +
-            `error: ` +
-            `${quarantineError instanceof Error ? quarantineError.message : String(quarantineError)}.`,
-          { cause: bodyError },
-        );
-      }
-      throw bodyError;
-    }
-    // A release failure is surfaced together with the body error.
+  } catch (bodyError) {
     let releaseError: unknown;
     try {
       await lock.release();
@@ -2543,7 +1225,7 @@ async function provisionWithProcessSlot(
   }
   // Body succeeded: a genuine unlock failure (leaked mutex) rejects the provision.
   await lock.release();
-  return result as ProvisionResult;
+  return result;
 }
 
 /** Injectable seams + settings for {@link provisionCloudflareResources}. */
@@ -2744,7 +1426,7 @@ async function reconcileD1(
     } else {
       let token = opts?.apiToken ?? process.env.CLOUDFLARE_API_TOKEN;
       if (!token) {
-        const auth = await runWrangler({ type: 'auth.token', configPath }, { suppressLogs: true });
+        const auth = await runWrangler({ type: 'auth.token', configPath });
         const parsed = isCleanSuccess(auth) && isRecord(auth.data) ? auth.data : undefined;
         if (
           (parsed?.type === 'oauth' || parsed?.type === 'api_token') &&
@@ -3257,7 +1939,7 @@ async function provisionCloudflareResourcesLocked(
   // Every call gets the pinned account and API base.
   const runWrangler = (
     args: CloudflareOperation,
-    callOpts?: { cwd?: string; suppressLogs?: boolean; input?: string },
+    callOpts?: { cwd?: string; input?: string },
   ): Promise<RunWranglerResult> =>
     Promise.resolve(
       selectedRunWrangler(args, {

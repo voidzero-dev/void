@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -7,10 +7,10 @@ import { getSsrServerEntryPath, hasSsrEntry, validateSsrEntry } from '../../src/
 
 const tempDirs: Array<string> = [];
 
-function createTempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-ssr-entry-'));
+async function createTempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-ssr-entry-'));
   tempDirs.push(root);
-  mkdirSync(join(root, 'src'), { recursive: true });
+  await mkdir(join(root, 'src'), { recursive: true });
   return root;
 }
 
@@ -31,21 +31,21 @@ describe('ssr entry helpers', () => {
     'import { render } from "./renderer"; export default render;',
     'import { defineRender as define } from "void"; const render = define(() => new Response("ok")); export default render;',
     'const render = (() => new Response("ok")) satisfies Function; export default render;',
-  ])('accepts renderer bindings: %s', (source) => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src/main.client.ts'), 'console.log("client");');
-    writeFileSync(join(root, 'src/main.ssr.ts'), source);
+  ])('accepts renderer bindings: %s', async (source) => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src/main.client.ts'), 'console.log("client");');
+    await writeFile(join(root, 'src/main.ssr.ts'), source);
     expect(validateSsrEntry(root)).toBe(toSlash(join(root, 'src/main.ssr.ts')));
   });
 
-  it('resolves long renderer alias chains without overflowing the stack', () => {
-    const root = createTempRoot();
+  it('resolves long renderer alias chains without overflowing the stack', async () => {
+    const root = await createTempRoot();
     const aliases = Array.from(
       { length: 10_000 },
       (_, index) => `const alias${index + 1} = alias${index};`,
     ).join('\n');
-    writeFileSync(join(root, 'src/main.client.ts'), 'console.log("client");');
-    writeFileSync(
+    await writeFile(join(root, 'src/main.client.ts'), 'console.log("client");');
+    await writeFile(
       join(root, 'src/main.ssr.ts'),
       `const alias0 = () => new Response('ok'); ${aliases} export default alias10000;`,
     );
@@ -62,35 +62,35 @@ describe('ssr entry helpers', () => {
     'export const { render: helper } = handlers;',
     'export const { helper = render } = handlers;',
     'import type { render } from "./renderer"; export default render;',
-  ])('rejects missing or non-callable renderer bindings: %s', (source) => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src/main.client.ts'), 'console.log("client");');
-    writeFileSync(join(root, 'src/main.ssr.ts'), source);
+  ])('rejects missing or non-callable renderer bindings: %s', async (source) => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src/main.client.ts'), 'console.log("client");');
+    await writeFile(join(root, 'src/main.ssr.ts'), source);
     expect(() => validateSsrEntry(root)).toThrow('Export `render(c, assetTags)`');
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
-  it('returns null when ssr entry is missing', () => {
-    const root = createTempRoot();
+  it('returns null when ssr entry is missing', async () => {
+    const root = await createTempRoot();
     expect(hasSsrEntry(root)).toBe(false);
     expect(getSsrServerEntryPath(root)).toBeNull();
     expect(validateSsrEntry(root)).toBeNull();
   });
 
-  it('validates exported render function', () => {
-    const root = createTempRoot();
+  it('validates exported render function', async () => {
+    const root = await createTempRoot();
     const file = join(root, 'src', 'main.ssr.ts');
-    writeFileSync(
+    await writeFile(
       join(root, 'src', 'main.client.tsx'),
       "import { hydrateRoot } from 'react-dom/client'; hydrateRoot(document, null);",
     );
-    writeFileSync(
+    await writeFile(
       file,
       "export async function render(request, env) { return new Response('ok'); }",
     );
@@ -99,11 +99,11 @@ describe('ssr entry helpers', () => {
     expect(validateSsrEntry(root)).toBe(toSlash(file));
   });
 
-  it('supports tsx ssr entry files', () => {
-    const root = createTempRoot();
+  it('supports tsx ssr entry files', async () => {
+    const root = await createTempRoot();
     const file = join(root, 'src', 'main.ssr.tsx');
-    writeFileSync(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
-    writeFileSync(
+    await writeFile(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
+    await writeFile(
       file,
       "export async function render(request, env) { return new Response('<div>ok</div>'); }",
     );
@@ -112,11 +112,11 @@ describe('ssr entry helpers', () => {
     expect(validateSsrEntry(root)).toBe(toSlash(file));
   });
 
-  it('supports default defineRender export', () => {
-    const root = createTempRoot();
+  it('supports default defineRender export', async () => {
+    const root = await createTempRoot();
     const file = join(root, 'src', 'main.ssr.ts');
-    writeFileSync(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
-    writeFileSync(
+    await writeFile(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
+    await writeFile(
       file,
       "import { defineRender } from 'void'; export default defineRender(async () => new Response('ok'));",
     );
@@ -125,14 +125,14 @@ describe('ssr entry helpers', () => {
     expect(validateSsrEntry(root)).toBe(toSlash(file));
   });
 
-  it('throws when both ts and tsx ssr entries exist', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
-    writeFileSync(
+  it('throws when both ts and tsx ssr entries exist', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
+    await writeFile(
       join(root, 'src', 'main.ssr.ts'),
       "export async function render(request, env) { return new Response('ok'); }",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'src', 'main.ssr.tsx'),
       "export async function render(request, env) { return new Response('ok'); }",
     );
@@ -140,10 +140,10 @@ describe('ssr entry helpers', () => {
     expect(() => validateSsrEntry(root)).toThrow('Multiple SSR entry files found');
   });
 
-  it('throws for missing render export', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
-    writeFileSync(
+  it('throws for missing render export', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
+    await writeFile(
       join(root, 'src', 'main.ssr.ts'),
       "export const notRender = () => new Response('ok');",
     );
@@ -153,20 +153,20 @@ describe('ssr entry helpers', () => {
     );
   });
 
-  it('does not accept a render export mentioned only in a comment', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
-    writeFileSync(
+  it('does not accept a render export mentioned only in a comment', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
+    await writeFile(
       join(root, 'src', 'main.ssr.ts'),
       '// export const render = () => null;\nexport const other = 1;',
     );
     expect(() => validateSsrEntry(root)).toThrow('Export `render(c, assetTags)`');
   });
 
-  it('does not treat a type-only render export as a valid entry', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
-    writeFileSync(
+  it('does not treat a type-only render export as a valid entry', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
+    await writeFile(
       join(root, 'src', 'main.ssr.ts'),
       `type render = () => Response;
 export type { render };`,
@@ -177,9 +177,9 @@ export type { render };`,
     );
   });
 
-  it('throws when server entry exists without client entry', () => {
-    const root = createTempRoot();
-    writeFileSync(
+  it('throws when server entry exists without client entry', async () => {
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src', 'main.ssr.ts'),
       "export async function render(request, env) { return new Response('ok'); }",
     );
@@ -187,9 +187,9 @@ export type { render };`,
     expect(() => validateSsrEntry(root)).toThrow('ssr: Missing client entry');
   });
 
-  it('throws when client entry exists without server entry', () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
+  it('throws when client entry exists without server entry', async () => {
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src', 'main.client.ts'), "console.log('client entry');");
 
     expect(() => validateSsrEntry(root)).toThrow('ssr: Missing server entry');
   });

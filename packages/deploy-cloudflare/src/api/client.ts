@@ -42,6 +42,12 @@ export const DEFAULT_CLOUDFLARE_RETRY_POLICY: CloudflareApiRetryPolicy = {
   maxDelayMs: 30_000,
 };
 
+/**
+ * The User-Agent of every request to Cloudflare: exactly what the cf CLI sends, from cf 1.1.0's
+ * version module. Bump it to match cf's current release.
+ */
+export const CLOUDFLARE_CLI_USER_AGENT = 'cf-cli/1.1.0';
+
 export type CloudflareApiInit = Readonly<{
   auth: CloudflareApiAuth;
   /** Defaults to the global `fetch`. Read at call time, so test doubles installed later apply. */
@@ -50,7 +56,6 @@ export type CloudflareApiInit = Readonly<{
   /** Per-attempt deadline, covering the body read. Defaults to 60 seconds. */
   deadlineMs?: number;
   retry?: CloudflareApiRetryPolicy;
-  userAgent?: string;
   /** Extra headers sent with every request, such as an API date or attribution. */
   headers?: Record<string, string>;
   /**
@@ -225,10 +230,11 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
     try {
       const headers = new Headers({
         ...init.headers,
-        ...(init.userAgent ? { 'User-Agent': init.userAgent } : {}),
         ...(await (options.auth ?? init.auth)()),
         ...options.headers,
       });
+      // Set last, so no request to Cloudflare goes out with another User-Agent.
+      headers.set('User-Agent', CLOUDFLARE_CLI_USER_AGENT);
       // After auth, which may await a token refresh, so an abort during it sends nothing.
       signal.throwIfAborted();
       let body: BodyInit | undefined;
@@ -244,7 +250,16 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       const fetcher = init.fetch ?? globalThis.fetch;
       // Node's fetch refuses a stream body unless the request is marked half-duplex.
       const streamed = body instanceof ReadableStream ? { duplex: 'half' } : {};
-      const response = await fetcher(target.href, { method, headers, body, signal, ...streamed });
+      // Cloudflare's API never redirects, and fetch re-sends X-Auth-Key on a cross-origin
+      // redirect, so a redirect surfaces as a failed response instead of being followed.
+      const response = await fetcher(target.href, {
+        method,
+        headers,
+        body,
+        signal,
+        redirect: 'manual',
+        ...streamed,
+      });
       const checked = (await init.inspectResponse?.(response, request)) ?? response;
       const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.

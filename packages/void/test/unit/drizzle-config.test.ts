@@ -1,19 +1,13 @@
-import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { toSlash } from 'pathslash';
 import { describe, it, expect, beforeEach, afterEach } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
 import { validateAuthMigrationSchema } from '../../src/cli/deploy-migrations.ts';
 import { withPrivateDrizzleConfig, writeDrizzleConfig } from '../../src/drizzle/config.ts';
@@ -22,21 +16,21 @@ import { collectMigrations } from '../../src/migrations/collect.ts';
 describe('writeDrizzleConfig', () => {
   let root: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     root = join(tmpdir(), `void-drizzle-cfg-${Date.now()}`);
-    mkdirSync(join(root, '.void'), { recursive: true });
-    mkdirSync(join(root, 'db'), { recursive: true });
-    writeFileSync(join(root, 'db/schema.ts'), 'export const users = {};');
+    await mkdir(join(root, '.void'), { recursive: true });
+    await mkdir(join(root, 'db'), { recursive: true });
+    await writeFile(join(root, 'db/schema.ts'), 'export const users = {};');
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
   });
 
-  it('writes a valid JSON config to .void/', () => {
+  it('writes a valid JSON config to .void/', async () => {
     const configPath = writeDrizzleConfig(root, '/tmp/test.sqlite');
     expect(configPath).toBe(toSlash(join(root, '.void', 'drizzle.config.json')));
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
     expect(config.dialect).toBe('sqlite');
     expect(config.schema).toBe('./db/schema.ts');
     expect(config.out).toBe('./db/migrations');
@@ -45,60 +39,66 @@ describe('writeDrizzleConfig', () => {
     expect(config).not.toHaveProperty('casing');
   });
 
-  it.each(['snake_case', 'camelCase'])('passes database.casing %s to drizzle-kit', (casing) => {
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { dialect: 'pg', casing } }));
-    const configPath = writeDrizzleConfig(root, 'postgresql://dummy', 'postgresql');
-    expect(JSON.parse(readFileSync(configPath, 'utf8')).casing).toBe(casing);
-  });
+  it.each(['snake_case', 'camelCase'])(
+    'passes database.casing %s to drizzle-kit',
+    async (casing) => {
+      await writeFile(
+        join(root, 'void.json'),
+        JSON.stringify({ database: { dialect: 'pg', casing } }),
+      );
+      const configPath = writeDrizzleConfig(root, 'postgresql://dummy', 'postgresql');
+      expect(JSON.parse(await readFile(configPath, 'utf8')).casing).toBe(casing);
+    },
+  );
 
-  it('generates PostgreSQL config', () => {
+  it('generates PostgreSQL config', async () => {
     const configPath = writeDrizzleConfig(root, 'postgresql://localhost/test', 'postgresql');
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
     expect(config.dialect).toBe('postgresql');
     expect(config.schema).toBe('./db/schema.ts');
     expect(config.out).toBe('./db/migrations');
     expect(config.dbCredentials.url).toBe('postgresql://localhost/test');
   });
 
-  it('generates MySQL config', () => {
+  it('generates MySQL config', async () => {
     const configPath = writeDrizzleConfig(root, 'mysql://localhost/test', 'mysql');
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
     expect(config.dialect).toBe('mysql');
     expect(config.schema).toBe('./db/schema.ts');
     expect(config.dbCredentials.url).toBe('mysql://localhost/test');
   });
 
-  it('includes generated schemas alongside the application schema', () => {
+  it('includes generated schemas alongside the application schema', async () => {
     const authSchema = join(root, '.void', 'better-auth-schema.ts');
-    writeFileSync(authSchema, 'export const user = {};');
+    await writeFile(authSchema, 'export const user = {};');
 
     const configPath = writeDrizzleConfig(root, ':memory:', 'sqlite', {
       additionalSchemas: [authSchema],
     });
 
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
     expect(config.schema).toEqual(['./db/schema.ts', './.void/better-auth-schema.ts']);
   });
 
-  it('supports an auth-only project without an application schema', () => {
-    rmSync(join(root, 'db', 'schema.ts'));
+  it('supports an auth-only project without an application schema', async () => {
+    await rm(join(root, 'db', 'schema.ts'));
     const authSchema = join(root, '.void', 'better-auth-schema.ts');
-    writeFileSync(authSchema, 'export const user = {};');
+    await writeFile(authSchema, 'export const user = {};');
 
     const configPath = writeDrizzleConfig(root, ':memory:', 'sqlite', {
       additionalSchemas: [authSchema],
     });
 
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
     expect(config.schema).toBe('./.void/better-auth-schema.ts');
   });
 
-  it('writes tablesFilter when configured', () => {
+  it('writes tablesFilter when configured', async () => {
     const configPath = writeDrizzleConfig(root, ':memory:', 'sqlite', {
       tablesFilter: ['!_void_migrations', '!_void_migration_lock'],
     });
 
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
     expect(config.tablesFilter).toEqual(['!_void_migrations', '!_void_migration_lock']);
   });
 });
@@ -107,17 +107,17 @@ describe('withPrivateDrizzleConfig', () => {
   let root: string;
   const dbUrl = 'postgres://user:secret@db.example.com:5432/app';
 
-  beforeEach(() => {
+  beforeEach(async () => {
     root = join(tmpdir(), `void-drizzle-private-${Date.now()}`);
-    mkdirSync(join(root, 'db'), { recursive: true });
-    writeFileSync(join(root, 'db/schema.ts'), 'export const users = {};');
+    await mkdir(join(root, 'db'), { recursive: true });
+    await writeFile(join(root, 'db/schema.ts'), 'export const users = {};');
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
   });
 
-  it('passes a config outside the project that holds the database URL', () => {
+  it('passes a config outside the project that holds the database URL', async () => {
     const result = withPrivateDrizzleConfig(root, dbUrl, 'postgresql', (configPath) => {
       expect(relative(root, configPath).startsWith('..')).toBe(true);
       const config = JSON.parse(readFileSync(configPath, 'utf8'));
@@ -128,7 +128,7 @@ describe('withPrivateDrizzleConfig', () => {
       return 'ran';
     });
     expect(result).toBe('ran');
-    expect(existsSync(join(root, '.void', 'drizzle.config.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void', 'drizzle.config.json'))).toBe(false);
   });
 
   it.skipIf(process.platform === 'win32')('writes the config readable by the owner only', () => {
@@ -138,16 +138,16 @@ describe('withPrivateDrizzleConfig', () => {
     });
   });
 
-  it('removes the config after run returns', () => {
+  it('removes the config after run returns', async () => {
     let seen = '';
     withPrivateDrizzleConfig(root, dbUrl, 'postgresql', (configPath) => {
       seen = configPath;
     });
     expect(seen).not.toBe('');
-    expect(existsSync(dirname(seen))).toBe(false);
+    expect(await pathExists(dirname(seen))).toBe(false);
   });
 
-  it('removes the config after run throws', () => {
+  it('removes the config after run throws', async () => {
     let seen = '';
     expect(() =>
       withPrivateDrizzleConfig(root, dbUrl, 'mysql', (configPath) => {
@@ -156,7 +156,7 @@ describe('withPrivateDrizzleConfig', () => {
       }),
     ).toThrow('drizzle-kit failed');
     expect(seen).not.toBe('');
-    expect(existsSync(dirname(seen))).toBe(false);
+    expect(await pathExists(dirname(seen))).toBe(false);
   });
 
   it('keeps a SIGINT listener only while run executes', () => {
@@ -167,8 +167,8 @@ describe('withPrivateDrizzleConfig', () => {
     expect(process.listenerCount('SIGINT')).toBe(before);
   });
 
-  it('still reports a missing schema', () => {
-    rmSync(join(root, 'db', 'schema.ts'));
+  it('still reports a missing schema', async () => {
+    await rm(join(root, 'db', 'schema.ts'));
     const before = process.listenerCount('SIGINT');
     expect(() => withPrivateDrizzleConfig(root, dbUrl, 'postgresql', () => undefined)).toThrow(
       'No Drizzle schema found',
@@ -176,32 +176,32 @@ describe('withPrivateDrizzleConfig', () => {
     expect(process.listenerCount('SIGINT')).toBe(before);
   });
 
-  it('removes a project config that an older CLI left with a database URL', () => {
+  it('removes a project config that an older CLI left with a database URL', async () => {
     const leftover = join(root, '.void', 'drizzle.config.json');
-    mkdirSync(dirname(leftover), { recursive: true });
-    writeFileSync(
+    await mkdir(dirname(leftover), { recursive: true });
+    await writeFile(
       leftover,
       JSON.stringify({ dialect: 'postgresql', dbCredentials: { url: 'postgres://u:old@db/app' } }),
     );
     withPrivateDrizzleConfig(root, dbUrl, 'postgresql', () => undefined);
-    expect(existsSync(leftover)).toBe(false);
+    expect(await pathExists(leftover)).toBe(false);
   });
 
   it.each(['postgresql://dummy', 'mysql://dummy', ':memory:', '/project/.void/local.sqlite'])(
     'keeps a project config whose URL is %j',
-    (url) => {
+    async (url) => {
       const config = join(root, '.void', 'drizzle.config.json');
-      mkdirSync(dirname(config), { recursive: true });
-      writeFileSync(config, JSON.stringify({ dbCredentials: { url } }));
+      await mkdir(dirname(config), { recursive: true });
+      await writeFile(config, JSON.stringify({ dbCredentials: { url } }));
       withPrivateDrizzleConfig(root, dbUrl, 'postgresql', () => undefined);
-      expect(existsSync(config)).toBe(true);
+      expect(await pathExists(config)).toBe(true);
     },
   );
 
-  it('includes additionalSchemas alongside the application schema', () => {
+  it('includes additionalSchemas alongside the application schema', async () => {
     const authSchema = join(root, '.void', 'better-auth-schema.ts');
-    mkdirSync(dirname(authSchema), { recursive: true });
-    writeFileSync(authSchema, 'export const user = {};');
+    await mkdir(dirname(authSchema), { recursive: true });
+    await writeFile(authSchema, 'export const user = {};');
 
     withPrivateDrizzleConfig(
       root,
@@ -228,38 +228,38 @@ describe(
   () => {
     let root: string;
 
-    beforeEach(() => {
+    beforeEach(async () => {
       // drizzle-kit loads the schema, which must resolve drizzle-orm from the package.
-      root = mkdtempSync(
-        packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-drizzle-casing-'),
+      root = await mkdtemp(
+        await packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-drizzle-casing-'),
       );
-      mkdirSync(join(root, 'db'));
+      await mkdir(join(root, 'db'));
     });
 
-    afterEach(() => {
-      rmSync(root, { recursive: true, force: true });
+    afterEach(async () => {
+      await rm(root, { recursive: true, force: true });
     });
 
-    function generate(dialect: 'sqlite' | 'postgresql', additionalSchemas?: Array<string>) {
+    async function generate(dialect: 'sqlite' | 'postgresql', additionalSchemas?: Array<string>) {
       const configPath = writeDrizzleConfig(
         root,
         dialect === 'sqlite' ? ':memory:' : 'postgresql://dummy',
         dialect,
         { additionalSchemas },
       );
-      execFileSync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
+      await execFileAsync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
         cwd: root,
         stdio: 'pipe',
       });
       return collectMigrations(join(root, 'db', 'migrations'));
     }
 
-    it('names PostgreSQL columns without a name in snake_case', () => {
-      writeFileSync(
+    it('names PostgreSQL columns without a name in snake_case', async () => {
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database: { dialect: 'pg', casing: 'snake_case' } }),
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'db', 'schema.ts'),
         [
           'import { pgTable, serial, timestamp } from "drizzle-orm/pg-core";',
@@ -271,18 +271,18 @@ describe(
         ].join('\n'),
       );
 
-      const [migration] = generate('postgresql');
+      const [migration] = await generate('postgresql');
 
       expect(migration.sql).toContain('"created_at" timestamp NOT NULL');
       expect(migration.sql).not.toContain('createdAt');
     });
 
     it('keeps the Better Auth column names that the auth schema declares', async () => {
-      writeFileSync(
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database: { casing: 'snake_case' } }),
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'db', 'schema.ts'),
         [
           'import { integer, sqliteTable } from "drizzle-orm/sqlite-core";',
@@ -294,8 +294,8 @@ describe(
         ].join('\n'),
       );
       const authSchema = join(root, '.void', 'better-auth-schema.ts');
-      mkdirSync(dirname(authSchema), { recursive: true });
-      writeFileSync(
+      await mkdir(dirname(authSchema), { recursive: true });
+      await writeFile(
         authSchema,
         generateVoidAuthDrizzleSchema({ dialect: 'sqlite', providers: ['email'] }).replace(
           '"void/schema-d1"',
@@ -303,7 +303,7 @@ describe(
         ),
       );
 
-      const migrations = generate('sqlite', [authSchema]);
+      const migrations = await generate('sqlite', [authSchema]);
 
       expect(migrations).toHaveLength(1);
       expect(migrations[0].sql).toContain('`created_at` integer NOT NULL');

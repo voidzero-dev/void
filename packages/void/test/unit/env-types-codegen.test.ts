@@ -1,89 +1,89 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { describe, it, expect } from 'vite-plus/test';
 import { generateEnvTypes, findEnvFile } from '../../src/codegen/env-types.ts';
 
-function withTempProject(setup: (root: string) => void): {
+async function withTempProject(setup: (root: string) => Promise<void> | void): Promise<{
   root: string;
   outDir: string;
-  cleanup: () => void;
-} {
-  const root = mkdtempSync(join(tmpdir(), 'void-env-codegen-'));
-  setup(root);
+  cleanup: () => Promise<void>;
+}> {
+  const root = await mkdtemp(join(tmpdir(), 'void-env-codegen-'));
+  await setup(root);
   const outDir = join(root, '.void');
-  mkdirSync(outDir, { recursive: true });
+  await mkdir(outDir, { recursive: true });
   return {
     root,
     outDir,
-    cleanup: () => rmSync(root, { recursive: true, force: true }),
+    cleanup: () => rm(root, { recursive: true, force: true }),
   };
 }
 
 describe('findEnvFile', () => {
-  it('returns null when no env file exists', () => {
-    const { root, cleanup } = withTempProject(() => {});
+  it('returns null when no env file exists', async () => {
+    const { root, cleanup } = await withTempProject(() => {});
     try {
       expect(findEnvFile(root)).toBeNull();
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
-  it('finds env.ts at project root', () => {
-    const { root, cleanup } = withTempProject((r) => {
-      writeFileSync(join(r, 'env.ts'), 'export default {};');
+  it('finds env.ts at project root', async () => {
+    const { root, cleanup } = await withTempProject(async (r) => {
+      await writeFile(join(r, 'env.ts'), 'export default {};');
     });
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
-  it('prefers env.ts over env.js', () => {
-    const { root, cleanup } = withTempProject((r) => {
-      writeFileSync(join(r, 'env.ts'), '');
-      writeFileSync(join(r, 'env.js'), '');
+  it('prefers env.ts over env.js', async () => {
+    const { root, cleanup } = await withTempProject(async (r) => {
+      await writeFile(join(r, 'env.ts'), '');
+      await writeFile(join(r, 'env.js'), '');
     });
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
-  it('discovers env.ts inside src/ when no root-level file exists', () => {
-    const { root, cleanup } = withTempProject((r) => {
-      mkdirSync(join(r, 'src'), { recursive: true });
-      writeFileSync(join(r, 'src', 'env.ts'), 'export default {};');
+  it('discovers env.ts inside src/ when no root-level file exists', async () => {
+    const { root, cleanup } = await withTempProject(async (r) => {
+      await mkdir(join(r, 'src'), { recursive: true });
+      await writeFile(join(r, 'src', 'env.ts'), 'export default {};');
     });
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'src', 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 
-  it('prefers root-level env.ts over src/env.ts', () => {
-    const { root, cleanup } = withTempProject((r) => {
-      writeFileSync(join(r, 'env.ts'), '');
-      mkdirSync(join(r, 'src'), { recursive: true });
-      writeFileSync(join(r, 'src', 'env.ts'), '');
+  it('prefers root-level env.ts over src/env.ts', async () => {
+    const { root, cleanup } = await withTempProject(async (r) => {
+      await writeFile(join(r, 'env.ts'), '');
+      await mkdir(join(r, 'src'), { recursive: true });
+      await writeFile(join(r, 'src', 'env.ts'), '');
     });
     try {
       expect(findEnvFile(root)).toBe(toSlash(join(root, 'env.ts')));
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });
 
 describe('generateEnvTypes', () => {
-  it('emits a module that augments void/env and void/handler', () => {
-    const { root, outDir, cleanup } = withTempProject((r) => {
-      writeFileSync(join(r, 'env.ts'), 'export default {};');
+  it('emits a module that augments void/env and void/handler', async () => {
+    const { root, outDir, cleanup } = await withTempProject(async (r) => {
+      await writeFile(join(r, 'env.ts'), 'export default {};');
     });
     try {
       const { dts } = generateEnvTypes(join(root, 'env.ts'), outDir);
@@ -100,7 +100,7 @@ describe('generateEnvTypes', () => {
         'type _VoidEnvShape = _VoidEnvSchema extends { default: infer D } ? D : _VoidEnvSchema extends { env: infer E } ? E : {};',
       );
     } finally {
-      cleanup();
+      await cleanup();
     }
   });
 });

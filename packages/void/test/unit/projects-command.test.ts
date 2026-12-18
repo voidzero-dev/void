@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -12,8 +12,8 @@ vi.mock('../../src/cli/auth', async (importOriginal) => ({
   getToken: () => mockGetToken(),
 }));
 
-function createProjectRoot(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'void-project-'));
+async function createProjectRoot(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'void-project-'));
   tempHomes.push(dir);
   return dir;
 }
@@ -29,7 +29,7 @@ describe('runProjectsCommand', () => {
     mockGetToken.mockReset().mockReturnValue(null);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.VOID_PLATFORM_REGISTRY_DIR;
     delete process.env.VOID_TOKEN;
     delete process.env.VOID_API_URL;
@@ -39,13 +39,13 @@ describe('runProjectsCommand', () => {
 
     while (tempHomes.length > 0) {
       const dir = tempHomes.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
   it('prints projects for the authenticated user', async () => {
-    tempHomes.push(setIsolatedHome());
-    const root = createProjectRoot();
+    tempHomes.push(await setIsolatedHome());
+    const root = await createProjectRoot();
     mockGetToken.mockReturnValue('test-token');
     process.env.VOID_API_URL = 'https://api.example.test';
 
@@ -91,8 +91,8 @@ describe('runProjectsCommand', () => {
   });
 
   it('prints a friendly message when there are no projects', async () => {
-    tempHomes.push(setIsolatedHome());
-    const root = createProjectRoot();
+    tempHomes.push(await setIsolatedHome());
+    const root = await createProjectRoot();
     mockGetToken.mockReturnValue('test-token');
     process.env.VOID_API_URL = 'https://api.example.test';
 
@@ -111,8 +111,8 @@ describe('runProjectsCommand', () => {
   });
 
   it('exits with error when not logged in', async () => {
-    tempHomes.push(setIsolatedHome());
-    const root = createProjectRoot();
+    tempHomes.push(await setIsolatedHome());
+    const root = await createProjectRoot();
 
     const capture = captureOutput();
     vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {

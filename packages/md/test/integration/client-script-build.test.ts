@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser } from 'playwright';
@@ -9,7 +9,7 @@ import { waitForIslandsHydrated } from '../../../../test/browser-helpers.ts';
 import { buildIslandApp } from '../../../../test/island-css-build.ts';
 
 it('runs client scripts in a production build with no .island. file in pages/', async () => {
-  const build = buildIslandApp({
+  const build = await buildIslandApp({
     packageDir: join(import.meta.dirname, '../../../react'),
     pluginName: 'voidReact',
     files: {
@@ -44,11 +44,11 @@ document.querySelector('#out').textContent = 'set-by-script';
   let browser: Browser | undefined;
   try {
     const manifest = JSON.parse(
-      readFileSync(join(build.root, 'dist/client/.vite/manifest.json'), 'utf8'),
+      await readFile(join(build.root, 'dist/client/.vite/manifest.json'), 'utf8'),
     );
     expect(manifest).toHaveProperty(['virtual:void-md-client']);
     // A page without client code still ships no JavaScript.
-    expect(build.page('about.html').html).not.toContain('<script');
+    expect((await build.page('about.html')).html).not.toContain('<script');
 
     server = await preview({
       root: build.root,
@@ -79,6 +79,6 @@ document.querySelector('#out').textContent = 'set-by-script';
   } finally {
     await browser?.close();
     await server?.close();
-    build.cleanup();
+    await build.cleanup();
   }
 }, 120_000);

@@ -44,7 +44,7 @@ export type DeployEstimate = {
   upload?: { doneBytes: number; totalBytes: number; remainingMs?: number };
 };
 
-function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) {
     // A started upload never reads as 0 KB, but one yet to start does.
     return `${bytes === 0 ? 0 : Math.max(1, Math.round(bytes / 1024))} KB`;

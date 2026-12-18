@@ -1,15 +1,6 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, stat, symlink, writeFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -24,10 +15,12 @@ import { startFakeMySqlServer } from '../helpers/fake-mysql-server.ts';
 
 const roots: Array<string> = [];
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    }),
+  );
 });
 
 // Half of the integration project's test timeout, which Windows triples. A step that stops
@@ -41,15 +34,21 @@ const STEP_TIMEOUT_MS = (process.platform === 'win32' ? 3 : 1) * 60_000;
 async function withinStepTimeout<T>(
   name: string,
   step: () => Promise<T>,
-  report?: () => string,
+  report?: () => Promise<string>,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       step(),
       new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          const details = report ? `\n${report()}` : '';
+        timer = setTimeout(async () => {
+          let details: string;
+          try {
+            details = report ? `\n${await report()}` : '';
+          } catch (error) {
+            // Still fail with the timeout: a failed report must not leave the step hanging.
+            details = `\nThe step report failed: ${String(error)}`;
+          }
           reject(new Error(`${name} did not finish in ${STEP_TIMEOUT_MS} ms.${details}`));
         }, STEP_TIMEOUT_MS);
       }),
@@ -189,14 +188,17 @@ function createBuildTrace(root: string) {
   };
 
   /** Each file of void's driver builds, with when it was last written. */
-  const driverFiles = () => {
+  const driverFiles = async () => {
     if (driverDir === undefined) {
       return [];
     }
     const dir = driverDir;
     try {
-      const files = readdirSync(dir, { recursive: true, encoding: 'utf8' }).map(
-        (file) => `  [${Math.round(statSync(join(dir, file)).mtimeMs) - startedAt}ms] ${file}`,
+      const files = await Promise.all(
+        (await readdir(dir, { recursive: true, encoding: 'utf8' })).map(
+          async (file) =>
+            `  [${Math.round((await stat(join(dir, file))).mtimeMs) - startedAt}ms] ${file}`,
+        ),
       );
       return [`Files in ${show(dir)}, by last write:`, ...files];
     } catch {
@@ -239,7 +241,7 @@ function createBuildTrace(root: string) {
         ];
       });
     },
-    report: () => {
+    report: async () => {
       const open = [...running].sort((a, b) => a.start - b.start);
       const more = open.length - TRACE_TAIL;
       const list = (title: string, lines: Array<string>) => [
@@ -253,7 +255,7 @@ function createBuildTrace(root: string) {
         ...list('Build steps:', steps),
         ...list('Last parsed modules, and plugin calls that failed or were slow:', records),
         ...list("Last results of void's plugins:", voidResults),
-        ...driverFiles(),
+        ...(await driverFiles()),
         `Active resources: ${resources()}`,
       ].join('\n');
     },
@@ -304,21 +306,21 @@ async function buildNitroWorker(
   devRequests?: (fetch: (request: Request) => Response | Promise<Response>) => Promise<void>,
 ): Promise<string> {
   // Windows runners report a short-name temp path, which the bundler refuses to serve.
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-nitro-worker-')));
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-nitro-worker-')));
   roots.push(root);
-  const write = (path: string, content: string) => {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
+  const write = async (path: string, content: string) => {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
   };
-  write('void.json', JSON.stringify({ database }));
+  await write('void.json', JSON.stringify({ database }));
   const [table, id] = database === 'pg' ? ['pgTable', 'serial'] : ['mysqlTable', 'int'];
-  write(
+  await write(
     'db/schema.ts',
     `import { ${table}, ${id}, text } from 'void/schema-${database}';
 export const users = ${table}('users', { id: ${id}('id').primaryKey(), name: text('name').notNull() });
 `,
   );
-  write(
+  await write(
     'routes/users.ts',
     `${version === 3 ? 'import { defineHandler as defineEventHandler } from "nitro/h3";\n' : ''}import { users } from '@schema';
 import { db } from 'void/db';
@@ -329,7 +331,7 @@ export default defineEventHandler(async () => {
 });
 `,
   );
-  write(
+  await write(
     'routes/hash.ts',
     `${version === 3 ? 'import { defineHandler as defineEventHandler } from "nitro/h3";\n' : ''}import { createHash } from 'node:crypto';
 
@@ -338,7 +340,7 @@ export default defineEventHandler(() => ({ hash: createHash('sha256').update('vo
   );
   // `waitUntil()` from `void` must reach the request's own waitUntil: on workerd, a request
   // without one throws instead of losing the work.
-  write(
+  await write(
     'routes/background.ts',
     `${version === 3 ? 'import { defineHandler as defineEventHandler } from "nitro/h3";\n' : ''}import { waitUntil } from 'void/handler';
 
@@ -352,32 +354,34 @@ export default defineEventHandler(() => {
 });
 `,
   );
-  write(
+  await write(
     'routes/background-result.ts',
     `${version === 3 ? 'import { defineHandler as defineEventHandler } from "nitro/h3";\n' : ''}export default defineEventHandler(() => ({ result: globalThis.__voidBackground ?? null }));
 `,
   );
   // The schema imports Void's SQL helpers by package name, as an app does.
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(
+  await mkdir(join(root, 'node_modules'));
+  await symlink(
     join(import.meta.dirname, '..', '..'),
     join(root, 'node_modules', 'void'),
     'junction',
   );
   if (version === 3) {
-    symlinkSync(
+    await symlink(
       dirname(createRequire(import.meta.url).resolve('nitro/package.json')),
       join(root, 'node_modules/nitro'),
       'junction',
     );
     const require = createRequire(fileURLToPath(import.meta.resolve('@cloudflare/vite-plugin')));
-    for (const dependency of ['miniflare', 'wrangler']) {
-      symlinkSync(
-        dirname(require.resolve(`${dependency}/package.json`)),
-        join(root, 'node_modules', dependency),
-        'junction',
-      );
-    }
+    await Promise.all(
+      ['miniflare', 'wrangler'].map(async (dependency) => {
+        await symlink(
+          dirname(require.resolve(`${dependency}/package.json`)),
+          join(root, 'node_modules', dependency),
+          'junction',
+        );
+      }),
+    );
   }
 
   const trace = createBuildTrace(root);
@@ -426,8 +430,8 @@ export default defineEventHandler(() => {
 }
 
 /** Start the Worker in workerd, with the flags a deploy gives it. */
-function startNitroWorker(serverDir: string, connectionString: string): Miniflare {
-  const modules = readdirSync(serverDir, { recursive: true, encoding: 'utf8' })
+async function startNitroWorker(serverDir: string, connectionString: string): Promise<Miniflare> {
+  const modules = (await readdir(serverDir, { recursive: true, encoding: 'utf8' }))
     .filter((file) => file.endsWith('.mjs'))
     .sort((a, b) => Number(b === 'index.mjs') - Number(a === 'index.mjs'))
     .map((file) => ({ type: 'ESModule' as const, path: join(serverDir, file) }));
@@ -448,7 +452,7 @@ async function fetchNitroWorker(
   connectionString: string,
   paths: Array<string>,
 ): Promise<Array<{ status: number; body: unknown }>> {
-  const miniflare = startNitroWorker(serverDir, connectionString);
+  const miniflare = await startNitroWorker(serverDir, connectionString);
   try {
     await withinStepTimeout('workerd startup', () => miniflare.ready);
     return await Promise.all(
@@ -562,7 +566,10 @@ describe('a Nitro Worker with void/nitro', () => {
     "hands waitUntil() work to Nitro %s's own waitUntil in workerd",
     async (version) => {
       const serverDir = await buildNitroWorker('pg', {}, version);
-      const miniflare = startNitroWorker(serverDir, 'postgresql://postgres@127.0.0.1:1/postgres');
+      const miniflare = await startNitroWorker(
+        serverDir,
+        'postgresql://postgres@127.0.0.1:1/postgres',
+      );
       try {
         await withinStepTimeout('workerd startup', () => miniflare.ready);
         const response = await miniflare.dispatchFetch('http://localhost/background');

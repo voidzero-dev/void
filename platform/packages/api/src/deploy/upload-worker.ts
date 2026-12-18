@@ -1,4 +1,4 @@
-import { cloudflareWorkerMetadata } from '@void/deploy-cloudflare/api';
+import { cloudflareWorkerMetadata, CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
 import type { CloudflareWorkerBinding, CloudflareWorkerScript } from '@void/deploy-cloudflare/api';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -87,7 +87,6 @@ import {
   DEFAULT_WORKER_MAIN_MODULE,
   projectObservability,
 } from './shared.ts';
-import { platformAppUploadUserAgent } from './user-agent.ts';
 
 const UNEXPECTED_UPLOAD_RESPONSE = 'worker upload returned an unexpected Cloudflare response';
 
@@ -794,7 +793,7 @@ export async function uploadDeploymentWorker(input: {
   const maxAttempts = CF_RETRY.maxRetries + 1;
   const cfHeaders = {
     Authorization: `Bearer ${context.env.CF_API_TOKEN}`,
-    'User-Agent': platformAppUploadUserAgent(context.env),
+    'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
   };
   // Set once an attempt fails after Cloudflare may already have saved it.
   let maybeSaved = false;

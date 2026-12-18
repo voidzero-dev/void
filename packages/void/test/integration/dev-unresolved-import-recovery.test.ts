@@ -1,12 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import {
-  appendFileSync,
-  mkdirSync,
-  readlinkSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { appendFile, mkdir, readlink, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterAll, beforeAll, expect, it } from 'vite-plus/test';
 import {
@@ -28,10 +21,10 @@ let fixture: IsolatedPlayground;
 let child: ChildProcess | undefined;
 let base: string;
 
-function write(path: string, content: string): void {
+async function write(path: string, content: string): Promise<void> {
   const file = join(fixture.root, path);
-  mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, content);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, content);
 }
 
 async function render(path: string): Promise<{ status: number; body: string }> {
@@ -40,7 +33,7 @@ async function render(path: string): Promise<{ status: number; body: string }> {
 }
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/react-pages');
+  fixture = await createIsolatedPlayground(ROOT, 'playground/react-pages');
   const server = await startServer(
     (port) => (child = spawnFixtureServer(fixture.root, 'dev', port)),
     60_000,
@@ -53,7 +46,7 @@ afterAll(async () => {
   if (child) {
     await killChild(child);
   }
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 it('renders again once a package removed during a transform is installed again', async () => {
@@ -62,13 +55,13 @@ it('renders again once a package removed during a transform is installed again',
   // Both the layout and `\0virtual:void-islands-renderer` import it. Saving the layout does not
   // invalidate the virtual module, so this only passes if that importer recovers too.
   const link = join(fixture.root, 'node_modules', '@void', 'react');
-  const target = readlinkSync(link);
-  rmSync(link);
+  const target = await readlink(link);
+  await rm(link);
   try {
-    appendFileSync(join(fixture.root, 'pages', 'layout.tsx'), '\n// saved during an install\n');
+    await appendFile(join(fixture.root, 'pages', 'layout.tsx'), '\n// saved during an install\n');
     await expect.poll(async () => (await render('/')).status, { timeout: 20_000 }).toBe(500);
   } finally {
-    symlinkSync(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+    await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
   }
 
   const next = await render('/');
@@ -78,7 +71,7 @@ it('renders again once a package removed during a transform is installed again',
 }, 60_000);
 
 it('renders a page once a file it imports is written', async () => {
-  write(
+  await write(
     'pages/late-import.tsx',
     `import { LateWidget } from './_late-widget';
 
@@ -92,7 +85,7 @@ export default function LateImport() {
     .toBe(500);
 
   // Adding a file also reloads the Worker for the new route, which can fail a request in flight.
-  write('pages/_late-widget.tsx', 'export const LateWidget = () => <p>Late widget</p>;\n');
+  await write('pages/_late-widget.tsx', 'export const LateWidget = () => <p>Late widget</p>;\n');
   await expect
     .poll(async () => (await render('/late-import')).body, { timeout: 15_000 })
     .toContain('Late widget');

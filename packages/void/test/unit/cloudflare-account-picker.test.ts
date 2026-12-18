@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -63,9 +63,9 @@ const deploy = () =>
     runWrangler: () => ({ ...mocks.whoami(), status: 0 }),
   });
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  root = mkdtempSync(join(tmpdir(), 'void-cf-account-picker-'));
+  root = await mkdtemp(join(tmpdir(), 'void-cf-account-picker-'));
   for (const name of [
     'CLOUDFLARE_ACCOUNT_ID',
     'CF_ACCOUNT_ID',
@@ -94,7 +94,7 @@ beforeEach(() => {
   setTerminal(true);
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const { stream, descriptor } of terminals) {
     if (descriptor) {
       Object.defineProperty(stream, 'isTTY', descriptor);
@@ -104,7 +104,7 @@ afterEach(() => {
   }
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 describe.each([
@@ -125,7 +125,7 @@ describe.each([
       `info: ${LOGIN_NOTE}`,
     ]);
     expect(output.filter((line) => line.startsWith('info: Only accounts'))).toHaveLength(1);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toContain('"account_id": "two"');
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toContain('"account_id": "two"');
   });
 
   it('gives the same note when the only account is picked without a prompt', async () => {
@@ -211,10 +211,12 @@ it('keeps each command’s own error when several accounts are listed without a 
 it('tells connect how to reach an account the session cannot access', async () => {
   vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'three');
 
-  const error = await connectCloudflare(root, true).then(
-    () => undefined,
-    (failure: unknown) => failure,
-  );
+  let error: unknown;
+  try {
+    await connectCloudflare(root, true);
+  } catch (failure) {
+    error = failure;
+  }
 
   expect(stripVTControlCharacters(String(error))).toBe(
     `Error: connect: The signed-in Cloudflare session cannot access account three. ${LOGIN_NOTE}`,

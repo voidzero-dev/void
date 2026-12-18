@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -56,9 +56,9 @@ const TEST_PLATFORM_PROJECT_SECRET_KEY = Buffer.alloc(32, 5).toString('base64');
 const directories: Array<string> = [];
 const servers: Array<Server> = [];
 
-beforeEach(() => {
+beforeEach(async () => {
   process.env.VOID_PLATFORM_RECOVERY_KEY = Buffer.alloc(32, 7).toString('base64');
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-install-cutover-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-install-cutover-'));
   directories.push(directory);
   process.env.VOID_PLATFORM_REGISTRY_DIR = directory;
 });
@@ -73,9 +73,11 @@ afterEach(async () => {
       server.closeAllConnections();
     });
   }
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 type FakeVersion = {
@@ -127,19 +129,24 @@ async function createFakeCloudflare() {
   let loseSchedulerActivationResponse = false;
   const schedulerNamespaces = new Set<string>();
 
-  const configOf = (operation: CloudflareOperation): Record<string, unknown> | null => {
+  const configOf = async (
+    operation: CloudflareOperation,
+  ): Promise<Record<string, unknown> | null> => {
     return operation.configPath
-      ? (JSON.parse(readFileSync(operation.configPath, 'utf8')) as Record<string, unknown>)
+      ? (JSON.parse(await readFile(operation.configPath, 'utf8')) as Record<string, unknown>)
       : null;
   };
-  const workerOf = (operation: CloudflareOperation) =>
+  const workerOf = async (operation: CloudflareOperation) =>
     ('workerName' in operation ? operation.workerName : undefined) ??
-    (configOf(operation)?.name as string | undefined) ??
+    ((await configOf(operation))?.name as string | undefined) ??
     null;
   const ok = (data?: unknown) => ({ status: 0, stderr: '', stdout: '', data });
   const failed = (stderr: string) => ({ status: 1, stderr, stdout: '' });
-  const storeVersion = (name: string, operation: CloudflareOperation): FakeVersion => {
-    const config = configOf(operation)!;
+  const storeVersion = async (
+    name: string,
+    operation: CloudflareOperation,
+  ): Promise<FakeVersion> => {
+    const config = (await configOf(operation))!;
     const vars = (config.vars ?? {}) as Record<string, string>;
     const migrations = Array.isArray(config.migrations)
       ? (config.migrations as Array<{ tag: string; new_sqlite_classes?: Array<string> }>)
@@ -192,8 +199,8 @@ async function createFakeCloudflare() {
       consumers: Array<FakeQueueConsumer>;
     }
   >();
-  const publishTriggers = (name: string, operation: CloudflareOperation) => {
-    const config = configOf(operation)!;
+  const publishTriggers = async (name: string, operation: CloudflareOperation) => {
+    const config = (await configOf(operation))!;
     triggers.set(name, {
       crons: ((config.triggers ?? {}) as { crons?: Array<string> }).crons ?? [],
       workersDev: config.workers_dev === true,
@@ -220,8 +227,8 @@ async function createFakeCloudflare() {
   };
 
   // Cloudflare refuses an upload that binds a Worker that does not exist yet.
-  const missingBoundWorker = (operation: CloudflareOperation) => {
-    const config = configOf(operation)!;
+  const missingBoundWorker = async (operation: CloudflareOperation) => {
+    const config = (await configOf(operation))!;
     const services = (config.services ?? []) as Array<{ service: string }>;
     const tails = (config.tail_consumers ?? []) as Array<{ service: string }>;
     const namespaces = (config.dispatch_namespaces ?? []) as Array<{
@@ -245,7 +252,7 @@ async function createFakeCloudflare() {
       upload ? othersInFlight > 0 || uploadsInFlight >= 2 : uploadsInFlight + othersInFlight > 0
     ) {
       throw new Error(
-        `refusing to spawn ${args.type} (${workerOf(args)}) while ${uploadsInFlight} upload(s) and ${othersInFlight} other command(s) are in flight`,
+        `refusing to spawn ${args.type} (${await workerOf(args)}) while ${uploadsInFlight} upload(s) and ${othersInFlight} other command(s) are in flight`,
       );
     }
     if (upload) {
@@ -269,34 +276,37 @@ async function createFakeCloudflare() {
     }
   };
   const runProvider: RunWrangler = async (args, opts) => {
-    const worker = workerOf(args);
+    const worker = await workerOf(args);
     commands.push({ args, worker });
     if (args.type === 'worker.deploy' || args.type === 'versions.upload') {
-      const missing = missingBoundWorker(args);
+      const missing = await missingBoundWorker(args);
       if (missing) {
         return failed(`binding references missing Worker ${missing}`);
       }
     }
     if ('secretsFilePath' in args && args.secretsFilePath) {
       secretUploads.push({
-        secrets: JSON.parse(readFileSync(args.secretsFilePath, 'utf8')),
+        secrets: JSON.parse(await readFile(args.secretsFilePath, 'utf8')),
         worker,
       });
     }
     if (args.type === 'worker.deploy') {
-      const base = `${opts.apiBaseUrl}/accounts/${opts.accountId}/workers/scripts/${worker}`;
+      // The installer deploys only Workers it creates, and never touches one that exists.
+      if (args.createOnly !== true) {
+        return failed(`worker.deploy of ${worker} may change an existing Worker`);
+      }
       if (failBlockedCreate === worker) {
         failBlockedCreate = null;
-        await fetch(`${base}/unexpected-mutation`, { method: 'POST' });
-        return failed('Mutation blocked until conditional Worker creation succeeds');
+        return {
+          ...failed(
+            `Worker ${worker} was created concurrently (HTTP 409); no existing Worker was changed. Re-run to inspect the collision.`,
+          ),
+          failure: 'worker-exists' as const,
+        };
       }
-      const created = await fetch(`${base}?excludeScript=true`, { method: 'PUT', body: '{}' });
-      if (!created.ok) {
-        return failed(`create failed (${created.status})`);
-      }
-      const version = storeVersion(worker!, args);
+      const version = await storeVersion(worker!, args);
       activate(worker!, version.id);
-      publishTriggers(worker!, args);
+      await publishTriggers(worker!, args);
       return ok({ versionId: version.id });
     }
     if (args.type === 'versions.upload') {
@@ -304,7 +314,7 @@ async function createFakeCloudflare() {
         failUpload = null;
         return failed('upload failed');
       }
-      const version = storeVersion(worker!, args);
+      const version = await storeVersion(worker!, args);
       if (version.bindsScheduler && !schedulerNamespaces.has(worker!)) {
         return failed(
           'Durable Object binding SECURITY_SCAN_SCHEDULER references an unprovisioned class',
@@ -339,7 +349,7 @@ async function createFakeCloudflare() {
       return version ? ok(version) : failed('version not found');
     }
     if (args.type === 'triggers.deploy') {
-      publishTriggers(worker!, args);
+      await publishTriggers(worker!, args);
       return ok();
     }
     throw new Error(`Unexpected Cloudflare operation: ${args.type}`);
@@ -1128,7 +1138,9 @@ it('enables traffic when resuming after the first Worker create was refused', as
   const plan = await planInstallation(cloud, null);
   cloud.failBlockedCreate(plan.deployment.resources.apiWorker);
 
-  await expect(runInstall(cloud, null)).rejects.toThrow('unexpected mutation');
+  await expect(runInstall(cloud, null)).rejects.toThrow(
+    `platform: Worker ${plan.deployment.resources.apiWorker} was created concurrently (HTTP 409); no existing Worker was changed. Re-run to inspect the collision.`,
+  );
   const failed = currentManifest();
   expect(failed.status).toBe('failed');
   // The tail Worker binds nothing, so its create ran beside the refused one.
@@ -1569,8 +1581,7 @@ it('publishes triggers only for a Worker whose live triggers differ', async () =
   expect(cloud.liveCrons(apiWorker)).toEqual(crons);
 });
 
-// What a run costs on Cloudflare: Worker uploads, provider commands (each
-// launches the operation process and the Cloudflare CLI), and API calls.
+// What a run costs on Cloudflare: Worker uploads, provider commands and API calls.
 function cloudflareWork(
   cloud: Awaited<ReturnType<typeof createFakeCloudflare>>,
   since: { commands: number; apiCalls: Map<string, number>; checkpointWrites: number },

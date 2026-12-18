@@ -1,8 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:http';
-import type { Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
@@ -68,7 +65,6 @@ import {
   readActivePlatformWorkerSnapshot,
   readPlatformWorkerDeployments,
 } from '../../src/cli/platform-installer-inspection.ts';
-import { withConditionalPlatformWorkerCreate } from '../../src/cli/platform-installer-process.ts';
 import {
   inventoryUnmanagedPlatformWorkerTraffic,
   isolatePlatformWorkerCustomDomains,
@@ -211,15 +207,17 @@ beforeEach(() => {
   process.env.VOID_PLATFORM_RECOVERY_KEY = Buffer.alloc(32, 7).toString('base64');
 });
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_PLATFORM_RECOVERY_KEY;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.CF_ACCESS_CLIENT_ID;
   delete process.env.CF_ACCESS_CLIENT_SECRET;
   delete process.env.VOID_ACCESS_CREDENTIALS;
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 function planningClient() {
@@ -290,8 +288,8 @@ function examplePlan(
   );
 }
 
-function setupRegistryDirectory(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-installer-test-'));
+async function setupRegistryDirectory(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-installer-test-'));
   directories.push(directory);
   process.env.VOID_PLATFORM_REGISTRY_DIR = directory;
   return directory;
@@ -344,25 +342,6 @@ function creatingClient(): TestInstallerDependencies['client'] {
     putKvValue: async () => {},
     putR2Object: async () => {},
   };
-}
-
-async function listen(server: Server): Promise<string> {
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    server.once('error', rejectPromise);
-    server.listen(0, '127.0.0.1', () => {
-      server.off('error', rejectPromise);
-      resolvePromise();
-    });
-  });
-  const address = server.address() as AddressInfo;
-  return `http://127.0.0.1:${address.port}`;
-}
-
-async function close(server: Server): Promise<void> {
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    server.close((error) => (error ? rejectPromise(error) : resolvePromise()));
-    server.closeAllConnections();
-  });
 }
 
 describe('platform installer', () => {
@@ -418,7 +397,7 @@ describe('platform installer', () => {
   ])(
     'installs $kind with Access protection=$protection and initializes auth after deploying the API',
     async ({ kind, protection }) => {
-      setupRegistryDirectory();
+      await setupRegistryDirectory();
       const plan = await createPlatformInstallPlan(
         planningClient(),
         {
@@ -663,7 +642,7 @@ describe('platform installer', () => {
   ])(
     'installs core Workers without a zone and probes the dispatch hostname (draft: $fromDraft, dashboard: $dashboardUrl)',
     async ({ fromDraft, dashboardUrl }) => {
-      setupRegistryDirectory();
+      await setupRegistryDirectory();
       const forbidden = async (): Promise<never> => {
         throw new Error('no zone or DNS access allowed');
       };
@@ -802,7 +781,7 @@ describe('platform installer', () => {
   );
 
   it('lifts a left-over uninstall fence before traffic opens', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -863,7 +842,7 @@ describe('platform installer', () => {
   });
 
   it('publishes AI logging settings after migrations, before the Workers upload, and again after it', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -963,7 +942,7 @@ describe('platform installer', () => {
   });
 
   it('keeps traffic disabled and the verified Worker set when shared email bootstrap blocks', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -1047,7 +1026,7 @@ describe('platform installer', () => {
   });
 
   it('refuses minimal runtime logs on a runtime that cannot honour them', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await examplePlan(null, { runtimeLogs: 'minimal' });
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
     // The built runtime declares support; only the copy below drops it.
@@ -1304,7 +1283,7 @@ describe('platform installer', () => {
   });
 
   it('does not let an email-disable plan bypass an unresolved email secret update', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const currentDeployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       capabilities: { email: true },
@@ -1496,427 +1475,6 @@ describe('platform installer', () => {
 
     expect(events).toEqual(['gate', 'checkpoint', 'rollback']);
     expect(failures).toEqual(['closing the routing gate failed: KV unavailable']);
-  });
-
-  it.each([
-    '',
-    '?excludeScript=true',
-    '?bindings_inherit=strict',
-    '?excludeScript=true&bindings_inherit=strict',
-    '?bindings_inherit=strict&excludeScript=true',
-  ])('creates a new Worker through a conditional API request with %s', async (query) => {
-    const requests: Array<{
-      authorization: string | undefined;
-      body: string;
-      ifNoneMatch: string | undefined;
-      method: string | undefined;
-      path: string | undefined;
-    }> = [];
-    const upstream = createServer((request, response) => {
-      let body = '';
-      request.setEncoding('utf8');
-      request.on('data', (chunk: string) => {
-        body += chunk;
-      });
-      request.on('end', () => {
-        requests.push({
-          authorization: request.headers.authorization,
-          body,
-          ifNoneMatch: request.headers['if-none-match'],
-          method: request.method,
-          path: request.url,
-        });
-        response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end('{"success":true,"result":{"id":"version"}}');
-      });
-    });
-    const upstreamOrigin = await listen(upstream);
-    try {
-      await expect(
-        withConditionalPlatformWorkerCreate(
-          'account',
-          'void-api',
-          async (apiBaseUrl) => {
-            const inspection = await fetch(`${apiBaseUrl}/accounts/account/workers/subdomain`, {
-              headers: { Authorization: 'Bearer secret-token' },
-            });
-            expect(inspection.ok).toBe(true);
-            const created = await fetch(
-              `${apiBaseUrl}/accounts/account/workers/scripts/void-api${query}`,
-              {
-                body: 'worker bundle',
-                headers: {
-                  Authorization: 'Bearer secret-token',
-                  'Content-Type': 'text/plain',
-                  'If-None-Match': 'must-be-replaced-by-the-guard',
-                },
-                method: 'PUT',
-              },
-            );
-            expect(created.ok).toBe(true);
-            return 'created';
-          },
-          `${upstreamOrigin}/client/v4`,
-        ),
-      ).resolves.toBe('created');
-      expect(requests).toEqual([
-        {
-          authorization: 'Bearer secret-token',
-          body: '',
-          ifNoneMatch: undefined,
-          method: 'GET',
-          path: '/client/v4/accounts/account/workers/subdomain',
-        },
-        {
-          authorization: 'Bearer secret-token',
-          body: 'worker bundle',
-          ifNoneMatch: '*',
-          method: 'PUT',
-          path: '/client/v4/accounts/account/workers/scripts/void-api' + query,
-        },
-      ]);
-    } finally {
-      await close(upstream);
-    }
-  });
-
-  it.each([
-    '?excludeScript=false',
-    '?bindings_inherit=loose',
-    '?token=secret-value',
-    '?excludeScript=true&force=true',
-    '?excludeScript=true&excludeScript=true',
-    '?bindings_inherit=strict&bindings_inherit=loose',
-  ])('rejects unsupported or ambiguous create parameters: %s', async (query) => {
-    let forwarded = 0;
-    const upstream = createServer((_request, response) => {
-      forwarded++;
-      response.end('{}');
-    });
-    const origin = await listen(upstream);
-    try {
-      const result = withConditionalPlatformWorkerCreate(
-        'account',
-        'void-api',
-        async (base) => {
-          const response = await fetch(
-            `${base}/accounts/account/workers/scripts/void-api${query}`,
-            {
-              method: 'PUT',
-              body: 'worker bundle',
-            },
-          );
-          expect(response.status).toBe(409);
-        },
-        `${origin}/client/v4`,
-      );
-      await expect(result).rejects.toThrow('unexpected mutation PUT');
-      await expect(result).rejects.not.toThrow('secret-value');
-      expect(forwarded).toBe(0);
-    } finally {
-      await close(upstream);
-    }
-  });
-
-  it('fails a raced Worker create without exposing credentials', async () => {
-    const upstream = createServer((_request, response) => {
-      response.writeHead(412, { 'Content-Type': 'application/json' });
-      response.end('{"success":false,"errors":[{"message":"Bearer secret-token already exists"}]}');
-    });
-    const upstreamOrigin = await listen(upstream);
-    try {
-      const failure = withConditionalPlatformWorkerCreate(
-        'account',
-        'void-api',
-        async (apiBaseUrl) => {
-          await fetch(
-            `${apiBaseUrl}/accounts/account/workers/scripts/void-api?excludeScript=true&bindings_inherit=strict`,
-            {
-              body: 'worker bundle',
-              headers: { Authorization: 'Bearer secret-token' },
-              method: 'PUT',
-            },
-          );
-        },
-        `${upstreamOrigin}/client/v4`,
-      );
-      await expect(failure).rejects.toThrow('created concurrently (HTTP 412)');
-      await expect(failure).rejects.not.toThrow('secret-token');
-    } finally {
-      await close(upstream);
-    }
-  });
-
-  it('blocks mutations before the guarded Worker create and closes the proxy', async () => {
-    let proxyBaseUrl = '';
-    const upstream = createServer((_request, response) => {
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end('{"success":true,"result":{}}');
-    });
-    const upstreamOrigin = await listen(upstream);
-    try {
-      await expect(
-        withConditionalPlatformWorkerCreate(
-          'account',
-          'void-api',
-          async (apiBaseUrl) => {
-            proxyBaseUrl = apiBaseUrl;
-            const response = await fetch(
-              `${apiBaseUrl}/accounts/account/workers/scripts/other-worker?excludeScript=true&bindings_inherit=strict`,
-              { body: 'unconditional bundle', method: 'PUT' },
-            );
-            expect(response.status).toBe(409);
-          },
-          `${upstreamOrigin}/client/v4`,
-        ),
-      ).rejects.toThrow('unexpected mutation PUT');
-      await expect(fetch(`${proxyBaseUrl}/accounts/account/workers/subdomain`)).rejects.toThrow();
-    } finally {
-      await close(upstream);
-    }
-  });
-
-  it("forwards this Worker's asset upload session and uploads before the guarded create", async () => {
-    const hash = '0123456789abcdef0123456789abcdef';
-    const requests: Array<{
-      authorization: string | undefined;
-      ifNoneMatch: string | undefined;
-      request: string;
-    }> = [];
-    const upstream = createServer((request, response) => {
-      request.resume();
-      request.on('end', () => {
-        requests.push({
-          authorization: request.headers.authorization,
-          ifNoneMatch: request.headers['if-none-match'],
-          request: `${request.method} ${request.url}`,
-        });
-        response.writeHead(200, { 'Content-Type': 'application/json' });
-        response.end('{"success":true,"result":{"jwt":"token"}}');
-      });
-    });
-    const upstreamOrigin = await listen(upstream);
-    try {
-      await expect(
-        withConditionalPlatformWorkerCreate(
-          'account',
-          'void-api',
-          async (apiBaseUrl) => {
-            // The order the bundled uploader uses for a new Worker with static assets.
-            const sequence: Array<[string, string, string]> = [
-              ['GET', '/accounts/account/workers/services/void-api', 'secret-token'],
-              ['GET', '/accounts/account/workers/scripts/void-api/deployments', 'secret-token'],
-              [
-                'POST',
-                '/accounts/account/workers/scripts/void-api/assets-upload-session',
-                'secret-token',
-              ],
-              ['POST', '/accounts/account/workers/assets/upload?base64=true', 'session-jwt'],
-              ['POST', `/accounts/account/workers/assets/upload/${hash}`, 'session-jwt'],
-              ['GET', '/accounts/account/workers/scripts/void-api/settings', 'secret-token'],
-              [
-                'PUT',
-                '/accounts/account/workers/scripts/void-api?excludeScript=true&bindings_inherit=strict',
-                'secret-token',
-              ],
-              ['POST', '/accounts/account/workers/scripts/void-api/subdomain', 'secret-token'],
-            ];
-            for (const [method, path, token] of sequence) {
-              const response = await fetch(`${apiBaseUrl}${path}`, {
-                ...(method === 'GET' ? {} : { body: 'payload' }),
-                headers: { Authorization: `Bearer ${token}` },
-                method,
-              });
-              expect(response.status, `${method} ${path}`).toBe(200);
-            }
-            return 'created';
-          },
-          `${upstreamOrigin}/client/v4`,
-        ),
-      ).resolves.toBe('created');
-      expect(requests).toEqual([
-        {
-          authorization: 'Bearer secret-token',
-          ifNoneMatch: undefined,
-          request: 'GET /client/v4/accounts/account/workers/services/void-api',
-        },
-        {
-          authorization: 'Bearer secret-token',
-          ifNoneMatch: undefined,
-          request: 'GET /client/v4/accounts/account/workers/scripts/void-api/deployments',
-        },
-        {
-          authorization: 'Bearer secret-token',
-          ifNoneMatch: undefined,
-          request:
-            'POST /client/v4/accounts/account/workers/scripts/void-api/assets-upload-session',
-        },
-        {
-          authorization: 'Bearer session-jwt',
-          ifNoneMatch: undefined,
-          request: 'POST /client/v4/accounts/account/workers/assets/upload?base64=true',
-        },
-        {
-          authorization: 'Bearer session-jwt',
-          ifNoneMatch: undefined,
-          request: `POST /client/v4/accounts/account/workers/assets/upload/${hash}`,
-        },
-        {
-          authorization: 'Bearer secret-token',
-          ifNoneMatch: undefined,
-          request: 'GET /client/v4/accounts/account/workers/scripts/void-api/settings',
-        },
-        {
-          authorization: 'Bearer secret-token',
-          ifNoneMatch: '*',
-          request:
-            'PUT /client/v4/accounts/account/workers/scripts/void-api?excludeScript=true&bindings_inherit=strict',
-        },
-        {
-          authorization: 'Bearer secret-token',
-          ifNoneMatch: undefined,
-          request: 'POST /client/v4/accounts/account/workers/scripts/void-api/subdomain',
-        },
-      ]);
-    } finally {
-      await close(upstream);
-    }
-  });
-
-  const assetSession = [
-    'POST',
-    '/accounts/account/workers/scripts/void-api/assets-upload-session',
-  ] as const;
-  it.each<{
-    name: string;
-    before: ReadonlyArray<readonly [string, string]>;
-    blocked: readonly [string, string];
-  }>([
-    {
-      name: 'a session for another Worker',
-      before: [],
-      blocked: ['POST', '/accounts/account/workers/scripts/other-worker/assets-upload-session'],
-    },
-    {
-      name: 'a session with a query',
-      before: [],
-      blocked: ['POST', '/accounts/account/workers/scripts/void-api/assets-upload-session?x=1'],
-    },
-    {
-      name: 'a PUT on the session path',
-      before: [],
-      blocked: ['PUT', '/accounts/account/workers/scripts/void-api/assets-upload-session'],
-    },
-    {
-      name: 'a DELETE on the session path',
-      before: [],
-      blocked: ['DELETE', '/accounts/account/workers/scripts/void-api/assets-upload-session'],
-    },
-    {
-      name: 'a dispatch namespace session',
-      before: [],
-      blocked: [
-        'POST',
-        '/accounts/account/workers/dispatch/namespaces/ns/scripts/void-api/assets-upload-session',
-      ],
-    },
-    {
-      name: 'a session under another account',
-      before: [],
-      blocked: ['POST', '/accounts/other/workers/scripts/void-api/assets-upload-session'],
-    },
-    {
-      name: 'an upload before any session',
-      before: [],
-      blocked: ['POST', '/accounts/account/workers/assets/upload?base64=true'],
-    },
-    {
-      name: 'an upload with base64=false',
-      before: [assetSession],
-      blocked: ['POST', '/accounts/account/workers/assets/upload?base64=false'],
-    },
-    {
-      name: 'an upload with an extra query parameter',
-      before: [assetSession],
-      blocked: ['POST', '/accounts/account/workers/assets/upload?base64=true&x=1'],
-    },
-    {
-      name: 'an upload with a short hash',
-      before: [assetSession],
-      blocked: ['POST', `/accounts/account/workers/assets/upload/${'a'.repeat(31)}`],
-    },
-    {
-      name: 'an upload with an uppercase hash',
-      before: [assetSession],
-      blocked: ['POST', `/accounts/account/workers/assets/upload/${'A'.repeat(32)}`],
-    },
-    {
-      name: 'an upload with a nested path',
-      before: [assetSession],
-      blocked: ['POST', '/accounts/account/workers/assets/upload/a/b'],
-    },
-    {
-      name: 'an upload under another account',
-      before: [assetSession],
-      blocked: ['POST', '/accounts/other/workers/assets/upload?base64=true'],
-    },
-    {
-      name: 'a version upload after a session',
-      before: [assetSession],
-      blocked: ['POST', '/accounts/account/workers/scripts/void-api/versions'],
-    },
-    {
-      name: 'a subdomain change after a session',
-      before: [assetSession],
-      blocked: ['POST', '/accounts/account/workers/scripts/void-api/subdomain'],
-    },
-    {
-      name: 'an unrelated account mutation after a session',
-      before: [assetSession],
-      blocked: ['POST', '/accounts/account/storage/kv/namespaces'],
-    },
-    {
-      name: 'another Worker upload after a session',
-      before: [assetSession],
-      blocked: [
-        'PUT',
-        '/accounts/account/workers/scripts/other-worker?excludeScript=true&bindings_inherit=strict',
-      ],
-    },
-    {
-      name: 'an unconditional create after a session',
-      before: [assetSession],
-      blocked: ['PUT', '/accounts/account/workers/scripts/void-api?excludeScript=false'],
-    },
-  ])('blocks $name before the guarded create', async ({ before, blocked }) => {
-    let forwarded = 0;
-    const upstream = createServer((request, response) => {
-      forwarded++;
-      request.resume();
-      response.writeHead(200, { 'Content-Type': 'application/json' });
-      response.end('{"success":true,"result":{"jwt":"token"}}');
-    });
-    const origin = await listen(upstream);
-    try {
-      const result = withConditionalPlatformWorkerCreate(
-        'account',
-        'void-api',
-        async (base) => {
-          for (const [method, path] of before) {
-            const response = await fetch(`${base}${path}`, { body: 'payload', method });
-            expect(response.status).toBe(200);
-          }
-          const [method, path] = blocked;
-          const response = await fetch(`${base}${path}`, { body: 'payload', method });
-          expect(response.status).toBe(409);
-        },
-        `${origin}/client/v4`,
-      );
-      await expect(result).rejects.toThrow(`unexpected mutation ${blocked[0]}`);
-      expect(forwarded).toBe(before.length);
-    } finally {
-      await close(upstream);
-    }
   });
 
   it('accepts only an installer deployment with the expected predecessor', () => {
@@ -2252,14 +1810,14 @@ describe('platform installer', () => {
     expect(config.migrations).toBe(migrations);
   });
 
-  it('reuses a Worker upload digest only for identical code, assets, and bindings', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-platform-worker-fingerprint-'));
+  it('reuses a Worker upload digest only for identical code, assets, and bindings', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'void-platform-worker-fingerprint-'));
     try {
       const main = join(directory, 'worker.js');
       const assets = join(directory, 'assets');
-      mkdirSync(assets);
-      writeFileSync(main, 'export default { fetch() { return new Response("one"); } };');
-      writeFileSync(join(assets, 'index.html'), '<h1>one</h1>');
+      await mkdir(assets);
+      await writeFile(main, 'export default { fetch() { return new Response("one"); } };');
+      await writeFile(join(assets, 'index.html'), '<h1>one</h1>');
       const config = {
         main,
         name: 'void-test-api',
@@ -2271,22 +1829,22 @@ describe('platform installer', () => {
       expect(platformWorkerUploadFingerprint(config)).toBe(original);
       expect(platformWorkerUploadFingerprint(config, ['example.com/*'])).not.toBe(original);
       const sourceMap = join(directory, 'worker.js.map');
-      writeFileSync(sourceMap, '{"sources":["worker.ts"]}');
+      await writeFile(sourceMap, '{"sources":["worker.ts"]}');
       expect(platformWorkerUploadFingerprint(config)).toBe(original);
-      rmSync(sourceMap);
+      await rm(sourceMap);
       expect(
         platformWorkerUploadFingerprint({ ...config, vars: { PLATFORM_VERSION: 'two' } }),
       ).not.toBe(original);
-      writeFileSync(main, 'export default { fetch() { return new Response("two"); } };');
+      await writeFile(main, 'export default { fetch() { return new Response("two"); } };');
       expect(platformWorkerUploadFingerprint(config)).not.toBe(original);
-      writeFileSync(main, 'export default { fetch() { return new Response("one"); } };');
-      writeFileSync(join(assets, 'index.html'), '<h1>two</h1>');
+      await writeFile(main, 'export default { fetch() { return new Response("one"); } };');
+      await writeFile(join(assets, 'index.html'), '<h1>two</h1>');
       expect(platformWorkerUploadFingerprint(config)).not.toBe(original);
       expect(
         platformWorkerUploadFingerprint({ ...config, main: join(directory, 'missing.js') }),
       ).toBeNull();
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -2791,13 +2349,18 @@ describe('platform installer', () => {
           },
           { status: 503 },
         )) as typeof fetch;
-    const failure = (fields: Record<string, unknown>) =>
-      bootstrapPlatformSharedEmail('https://api.example.com', 'probe-token', blocked(fields)).then(
-        () => {
-          throw new Error('Expected readiness failure');
-        },
-        String,
-      );
+    const failure = async (fields: Record<string, unknown>) => {
+      try {
+        await bootstrapPlatformSharedEmail(
+          'https://api.example.com',
+          'probe-token',
+          blocked(fields),
+        );
+      } catch (error) {
+        return String(error);
+      }
+      throw new Error('Expected readiness failure');
+    };
 
     it.each([
       ['routing_enable', 'Zone → Zone Settings → Edit'],
@@ -3807,7 +3370,7 @@ describe('platform installer', () => {
   });
 
   it('stores a restored complete project-secret keyring in encrypted recovery state', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan(null, {
       emailSenderDomain: 'mail.example.com',
       emailSharedZoneId: 'mail-zone',
@@ -3865,7 +3428,10 @@ describe('platform installer', () => {
       projectSecretKey: v1,
       projectSecretKeysJson: JSON.stringify({ v1, v2 }),
     });
-    const envelope = readFileSync(join(directory, 'account', `${manifest.id}.secrets.enc`), 'utf8');
+    const envelope = await readFile(
+      join(directory, 'account', `${manifest.id}.secrets.enc`),
+      'utf8',
+    );
     expect(envelope).not.toContain(v1);
     expect(envelope).not.toContain(v2);
     expect(envelope).not.toContain(TEST_PLATFORM_EMAIL_SIGNING_SECRET);
@@ -3928,8 +3494,8 @@ describe('platform installer', () => {
     expect(platformWorkerSecretPayload('api', resumed, 'account', 'zone', true)).toBeNull();
   });
 
-  it('resumes encrypted per-Worker credential updates without replaying the baseline', () => {
-    setupRegistryDirectory();
+  it('resumes encrypted per-Worker credential updates without replaying the baseline', async () => {
+    await setupRegistryDirectory();
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       displayName: 'Example',
@@ -4261,7 +3827,7 @@ describe('platform installer', () => {
   });
 
   it('does not checkpoint failure when another host owns the lifecycle lock', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     await expect(
       installPlatform(plan, freshSecrets(), null, {
@@ -4280,7 +3846,7 @@ describe('platform installer', () => {
   });
 
   it('validates a resume only after reading the authoritative database checkpoint', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       displayName: 'Example',
@@ -4367,7 +3933,7 @@ describe('platform installer', () => {
     failAppAccess?: boolean;
     failHealthToken?: boolean;
   }) {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       { ...EXAMPLE_PLAN_INPUT, appAccess },
@@ -4591,7 +4157,7 @@ describe('platform installer', () => {
       );
       expect(listInstallationManifests(directory)).toHaveLength(1);
       expect(
-        readdirSync(join(directory, 'account')).some((name) => name.endsWith('.secrets')),
+        (await readdir(join(directory, 'account'))).some((name) => name.endsWith('.secrets')),
       ).toBe(false);
     },
   );
@@ -4623,7 +4189,7 @@ describe('platform installer', () => {
   });
 
   it('closes the routing gate before an ambiguous fresh Worker upload', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     let disabled = false;
 
@@ -4654,7 +4220,7 @@ describe('platform installer', () => {
   });
 
   it('rejects a database URL Hyperdrive cannot use before claiming the database', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     expect(plan.actions.find((action) => action.key === 'hyperdrive')?.action).toBe('create');
     let claims = 0;
@@ -4703,7 +4269,7 @@ describe('platform installer', () => {
   ])(
     'rejects a private certificate authority for a Void-created Hyperdrive before claiming the database: %s',
     async (databaseUrl) => {
-      const directory = setupRegistryDirectory();
+      const directory = await setupRegistryDirectory();
       const plan = await examplePlan();
       expect(plan.actions.find((action) => action.key === 'hyperdrive')?.action).toBe('create');
       const secrets = (url: string) => freshSecrets({ databaseUrl: url });
@@ -4781,7 +4347,7 @@ describe('platform installer', () => {
   );
 
   it('accepts a private certificate authority for an externally managed Hyperdrive', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const databaseUrl =
       'postgres://user:password@db.example.com/void?sslmode=verify-full&sslrootcert=/etc/ssl/private-ca.pem';
     const plan = await createPlatformInstallPlan(
@@ -4828,7 +4394,7 @@ describe('platform installer', () => {
   });
 
   it('rechecks the Workers VPC service before claiming the database on apply', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const databaseUrl = 'postgresql://iam_owner@127.0.0.1/void?sslmode=disable';
     const plan = await createPlatformInstallPlan(
       {
@@ -4886,7 +4452,7 @@ describe('platform installer', () => {
   });
 
   it('resumes a claimed verify-full database URL by creating Hyperdrive with its TLS mode', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const databaseUrl = 'postgresql://user:password@db.example.com:5432/void?sslmode=verify-full';
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
@@ -4980,7 +4546,7 @@ describe('platform installer', () => {
   });
 
   it('keeps a cutover unresolved when the current Worker rollback is incomplete', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     let deployments = 0;
     let previousRollbackRan = false;
@@ -5066,7 +4632,7 @@ describe('platform installer', () => {
   });
 
   it('stops after a newly-created zone until nameservers become active', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       { ...planningClient(), findZone: async () => null },
       {
@@ -5129,7 +4695,7 @@ describe('platform installer', () => {
   });
 
   async function installedPlatform() {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const secrets = freshSecrets();
     const client = creatingClient();
     const installed = await installPlatform(await examplePlan(), secrets, null, {
@@ -5601,40 +5167,42 @@ describe('platform installer', () => {
       };
       const events: Array<string> = [];
       const created: Array<string> = [];
-      const error = await installPlatform(plan, secrets, source, {
-        acquireDatabaseLifecycleLock,
-        claimDatabase,
-        client: {
-          ...upgradeClient,
-          createKvNamespace: async (account, name) => {
-            const namespace = await upgradeClient.createKvNamespace(account, name);
-            created.push(namespace.id);
-            events.push(`create:${name}`);
-            return namespace;
+      let error: Error | null = null;
+      try {
+        await installPlatform(plan, secrets, source, {
+          acquireDatabaseLifecycleLock,
+          claimDatabase,
+          client: {
+            ...upgradeClient,
+            createKvNamespace: async (account, name) => {
+              const namespace = await upgradeClient.createKvNamespace(account, name);
+              created.push(namespace.id);
+              events.push(`create:${name}`);
+              return namespace;
+            },
+            putKvValue: async (_account, _namespace, key) => {
+              events.push(`put:${key}`);
+            },
           },
-          putKvValue: async (_account, _namespace, key) => {
-            events.push(`put:${key}`);
+          deployWorker: async (config) => {
+            events.push(`deploy:${String(config.name)}`);
           },
-        },
-        deployWorker: async (config) => {
-          events.push(`deploy:${String(config.name)}`);
-        },
-        onProgress: (message) => {
-          events.push(`progress:${message}`);
-        },
-        prepareDatabase,
-        replaceOutsideChanges: [deployment.resources.apiWorker],
-        revalidateBeforeWorkerDeploy: async () => {},
-        runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
-        uploadOutsideChanges: async (configs) => {
-          events.push('outside-change-upload');
-          await uploadOutsideChanges(configs);
-        },
-        verifyHealth: async () => {},
-      }).then(
-        () => null,
-        (failure: unknown) => failure as Error,
-      );
+          onProgress: (message) => {
+            events.push(`progress:${message}`);
+          },
+          prepareDatabase,
+          replaceOutsideChanges: [deployment.resources.apiWorker],
+          revalidateBeforeWorkerDeploy: async () => {},
+          runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+          uploadOutsideChanges: async (configs) => {
+            events.push('outside-change-upload');
+            await uploadOutsideChanges(configs);
+          },
+          verifyHealth: async () => {},
+        });
+      } catch (failure) {
+        error = failure as Error;
+      }
       return { created, deployment, directory, error, events, source };
     }
 

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -37,8 +37,8 @@ vi.mock('../../src/cli/keyring.ts', () => ({
   deleteKeyringPassword: keyring.remove,
 }));
 let directory: string;
-beforeEach(() => {
-  directory = mkdtempSync(join(tmpdir(), 'void-operator-'));
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'void-operator-'));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
   vi.stubEnv('VOID_API_URL', '');
   vi.stubEnv('VOID_OPERATOR_TOKEN', '');
@@ -46,12 +46,12 @@ beforeEach(() => {
   keyring.read.mockReturnValue(null);
   keyring.write.mockReturnValue(true);
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   vi.clearAllMocks();
-  rmSync(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true });
 });
 
 function connect(apiUrl: string) {

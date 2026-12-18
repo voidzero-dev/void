@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   parseRootWranglerConfig,
   renderCloudflareStaticEntry,
@@ -39,11 +40,11 @@ describe('Cloudflare static deployment', () => {
     expect(renderCloudflareStaticEntry({})).not.toContain('versionMetadataBinding');
   });
 
-  it('updates target fields, detaches worker-only configuration, and preserves migration history', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-config-'));
+  it('updates target fields, detaches worker-only configuration, and preserves migration history', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-config-'));
     const configPath = join(root, 'wrangler.jsonc');
-    mkdirSync(join(root, 'dist'));
-    writeFileSync(
+    await mkdir(join(root, 'dist'));
+    await writeFile(
       configPath,
       `{
   // keep this comment
@@ -73,7 +74,7 @@ describe('Cloudflare static deployment', () => {
     expect(writeCloudflareStaticDeployConfig(input)).toBe(true);
     expect(writeCloudflareStaticDeployConfig(input)).toBe(false);
 
-    const raw = readFileSync(configPath, 'utf8');
+    const raw = await readFile(configPath, 'utf8');
     expect(raw).toContain('// keep this comment');
     const parsed = parseRootWranglerConfig(configPath);
     expect(parsed).toMatchObject({
@@ -99,10 +100,10 @@ describe('Cloudflare static deployment', () => {
     });
   });
 
-  it('writes authored html_handling instead of the default fallback', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-html-handling-'));
+  it('writes authored html_handling instead of the default fallback', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-html-handling-'));
     const configPath = join(root, 'wrangler.jsonc');
-    writeFileSync(configPath, '{}\n');
+    await writeFile(configPath, '{}\n');
 
     writeCloudflareStaticDeployConfig({
       configPath,
@@ -119,10 +120,10 @@ describe('Cloudflare static deployment', () => {
     });
   });
 
-  it('writes the given run_worker_first and falls back to true', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-run-worker-first-'));
+  it('writes the given run_worker_first and falls back to true', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-run-worker-first-'));
     const configPath = join(root, 'wrangler.jsonc');
-    writeFileSync(configPath, '{}\n');
+    await writeFile(configPath, '{}\n');
     const input = {
       configPath,
       name: 'site',
@@ -147,10 +148,10 @@ describe('Cloudflare static deployment', () => {
     expect(parseRootWranglerConfig(configPath).assets).toMatchObject({ run_worker_first: true });
   });
 
-  it('rejects duplicate keys before an edit can silently target the wrong member', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-duplicate-'));
+  it('rejects duplicate keys before an edit can silently target the wrong member', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-duplicate-'));
     const configPath = join(root, 'wrangler.jsonc');
-    writeFileSync(configPath, '{"main":"first.mjs","main":"last.mjs"}\n');
+    await writeFile(configPath, '{"main":"first.mjs","main":"last.mjs"}\n');
 
     expect(() =>
       writeCloudflareStaticDeployConfig({
@@ -163,11 +164,11 @@ describe('Cloudflare static deployment', () => {
         assetConfig: { not_found_handling: 'none' },
       }),
     ).toThrow(/duplicate key "main"/);
-    expect(readFileSync(configPath, 'utf8')).toBe('{"main":"first.mjs","main":"last.mjs"}\n');
+    expect(await readFile(configPath, 'utf8')).toBe('{"main":"first.mjs","main":"last.mjs"}\n');
   });
 
-  it('preserves a UTF-8 BOM and fails closed rather than dropping nested comments', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-comments-'));
+  it('preserves a UTF-8 BOM and fails closed rather than dropping nested comments', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-comments-'));
     const configPath = join(root, 'wrangler.jsonc');
     const input = {
       configPath,
@@ -178,44 +179,72 @@ describe('Cloudflare static deployment', () => {
       compatibilityDate: '2026-09-11',
       assetConfig: { not_found_handling: 'none' as const },
     };
-    writeFileSync(configPath, '\uFEFF{"name":"old"}\n');
+    await writeFile(configPath, '\uFEFF{"name":"old"}\n');
     writeCloudflareStaticDeployConfig(input);
-    expect(readFileSync(configPath, 'utf8').startsWith('\uFEFF')).toBe(true);
+    expect((await readFile(configPath, 'utf8')).startsWith('\uFEFF')).toBe(true);
 
     const commented = '{"queues":{"consumers":[/* keep */{"queue":"jobs"}]}}\n';
-    writeFileSync(configPath, commented);
+    await writeFile(configPath, commented);
     expect(() => writeCloudflareStaticDeployConfig(input)).toThrow(/without dropping comment/);
-    expect(readFileSync(configPath, 'utf8')).toBe(commented);
+    expect(await readFile(configPath, 'utf8')).toBe(commented);
   });
 
-  it('stages assets without routing files that the thin Worker already consumed', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+  it('stages assets without routing files that the thin Worker already consumed', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-assets-'));
     const sourceDirectory = join(root, 'public');
     const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
-    mkdirSync(join(sourceDirectory, 'nested'), { recursive: true });
-    writeFileSync(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
-    writeFileSync(join(sourceDirectory, '_headers'), '/*\n  X-Test: yes\n');
-    writeFileSync(join(sourceDirectory, '_redirects'), '/* /index.html 200\n');
-    writeFileSync(join(sourceDirectory, '.assetsignore'), 'private/**\n');
-    writeFileSync(join(sourceDirectory, 'nested/_redirects'), 'ordinary nested asset');
+    await mkdir(join(sourceDirectory, 'nested'), { recursive: true });
+    await writeFile(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
+    await writeFile(join(sourceDirectory, '_headers'), '/*\n  X-Test: yes\n');
+    await writeFile(join(sourceDirectory, '_redirects'), '/* /index.html 200\n');
+    await writeFile(join(sourceDirectory, '.assetsignore'), 'private/**\n');
+    await writeFile(join(sourceDirectory, 'nested/_redirects'), 'ordinary nested asset');
 
     stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory });
 
-    expect(readFileSync(join(destinationDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
-    expect(readFileSync(join(destinationDirectory, '.assetsignore'), 'utf8')).toBe('private/**\n');
-    expect(readFileSync(join(destinationDirectory, 'nested/_redirects'), 'utf8')).toBe(
+    expect(await readFile(join(destinationDirectory, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+    expect(await readFile(join(destinationDirectory, '.assetsignore'), 'utf8')).toBe(
+      'private/**\n',
+    );
+    expect(await readFile(join(destinationDirectory, 'nested/_redirects'), 'utf8')).toBe(
       'ordinary nested asset',
     );
-    expect(existsSync(join(destinationDirectory, '_headers'))).toBe(false);
-    expect(existsSync(join(destinationDirectory, '_redirects'))).toBe(false);
+    expect(await pathExists(join(destinationDirectory, '_headers'))).toBe(false);
+    expect(await pathExists(join(destinationDirectory, '_redirects'))).toBe(false);
 
-    writeFileSync(join(destinationDirectory, 'stale.txt'), 'stale');
+    await writeFile(join(destinationDirectory, 'stale.txt'), 'stale');
     stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory });
-    expect(existsSync(join(destinationDirectory, 'stale.txt'))).toBe(false);
+    expect(await pathExists(join(destinationDirectory, 'stale.txt'))).toBe(false);
 
     const headers = '/assets/app.js\n  Cache-Control: public, max-age=31536000, immutable\n';
     stageCloudflareStaticAssets({ sourceDirectory, destinationDirectory, headers });
-    expect(readFileSync(join(destinationDirectory, '_headers'), 'utf8')).toBe(headers);
-    expect(existsSync(join(destinationDirectory, '_redirects'))).toBe(false);
+    expect(await readFile(join(destinationDirectory, '_headers'), 'utf8')).toBe(headers);
+    expect(await pathExists(join(destinationDirectory, '_redirects'))).toBe(false);
+  });
+
+  it('leaves out the files the caller excludes, by path relative to the source', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-static-assets-'));
+    const sourceDirectory = join(root, 'public');
+    const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
+    await mkdir(join(sourceDirectory, 'docs/.git'), { recursive: true });
+    await Promise.all([
+      writeFile(join(sourceDirectory, 'index.html'), '<h1>Home</h1>'),
+      writeFile(join(sourceDirectory, 'docs/index.html'), '<h1>Docs</h1>'),
+      writeFile(join(sourceDirectory, 'docs/.git/HEAD'), 'ref: refs/heads/main'),
+    ]);
+    const seen: Array<string> = [];
+
+    stageCloudflareStaticAssets({
+      sourceDirectory,
+      destinationDirectory,
+      exclude: (path) => {
+        seen.push(path);
+        return path === 'docs/.git';
+      },
+    });
+
+    expect(seen.sort()).toEqual(['docs', 'docs/.git', 'docs/index.html', 'index.html']);
+    expect(await pathExists(join(destinationDirectory, 'docs/index.html'))).toBe(true);
+    expect(await pathExists(join(destinationDirectory, 'docs/.git'))).toBe(false);
   });
 });

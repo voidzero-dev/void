@@ -685,7 +685,7 @@ describe('cfFetch response hook', () => {
 describe('Cloudflare response envelopes', () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it('reports an HTML 502 from the edge with its status, request and body', async () => {
+  it('reports an HTML 502 from the edge with its status, request and page title', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn().mockResolvedValue(
@@ -704,9 +704,7 @@ describe('Cloudflare response envelopes', () => {
       request: `POST /client/v4/accounts/${ACCOUNT}/r2/buckets`,
     });
     // The path holds platform IDs and some routes show the message to tenants.
-    expect((error as Error).message).toBe(
-      'Cloudflare API error: HTTP 502: <html> <head><title>502 Bad Gateway</title></head></html>',
-    );
+    expect((error as Error).message).toBe('Cloudflare API error: HTTP 502: 502 Bad Gateway');
   });
 
   it('reports a failed JSON body without an errors list with its status and request', async () => {

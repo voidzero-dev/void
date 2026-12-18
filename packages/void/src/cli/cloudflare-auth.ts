@@ -1,5 +1,5 @@
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import { runCloudflareAuthOperation } from './cloudflare-session.ts';
 
 export type CloudflareAccount = Readonly<{

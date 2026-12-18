@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deployArtifactDigest } from '@void/deploy-core';
@@ -7,15 +7,15 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
 
 let root: string;
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-prepared-artifact-'));
-  mkdirSync(join(root, 'dist/server'), { recursive: true });
-  mkdirSync(join(root, 'dist/client'), { recursive: true });
-  writeFileSync(
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-prepared-artifact-'));
+  await mkdir(join(root, 'dist/server'), { recursive: true });
+  await mkdir(join(root, 'dist/client'), { recursive: true });
+  await writeFile(
     join(root, 'dist/server/index.js'),
     "export default { fetch() { return new Response('hello') } }",
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'dist/server/wrangler.json'),
     JSON.stringify({
       main: 'index.js',
@@ -23,7 +23,7 @@ beforeEach(() => {
       compatibility_flags: ['nodejs_compat'],
     }),
   );
-  writeFileSync(join(root, 'dist/client/index.html'), '<h1>Hello</h1>');
+  await writeFile(join(root, 'dist/client/index.html'), '<h1>Hello</h1>');
   vi.stubGlobal(
     'fetch',
     vi.fn(() => {
@@ -31,8 +31,8 @@ beforeEach(() => {
     }),
   );
 });
-afterEach(() => {
-  rmSync(root, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
   vi.unstubAllGlobals();
 });
 it('packages real Worker and asset bytes without credentials or provider calls', async () => {
@@ -64,6 +64,14 @@ it('packages real Worker and asset bytes without credentials or provider calls',
     }),
   ).not.toBe(digest);
 });
+it('refuses to package the project root as a static site', async () => {
+  await rm(join(root, 'dist'), { recursive: true });
+  await writeFile(join(root, 'index.html'), '<h1>Home</h1>');
+  await mkdir(join(root, '.git'));
+  await writeFile(join(root, '.git/config'), '[remote "origin"]');
+
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(/is the project root/);
+});
 it.each([
   [{}, 'BROWSER'],
   [{ cloudflare: { browser: { binding: 'SCREENSHOT' } } }, 'SCREENSHOT'],
@@ -71,12 +79,12 @@ it.each([
 ] as const)(
   'packages the image route with its resolved browser binding (%j)',
   async (config, name) => {
-    mkdirSync(join(root, 'routes'));
-    writeFileSync(
+    await mkdir(join(root, 'routes'));
+    await writeFile(
       join(root, 'routes/card.ts'),
       "export { renderOgImage as GET } from 'void/image';",
     );
-    writeFileSync(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
+    await writeFile(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
     const { artifact } = await prepareDeployArtifact(root);
     expect(artifact.manifest.version).toBe(name ? 6 : 3);
     expect(artifact.manifest.bindings.browser).toBe(name);
@@ -84,12 +92,15 @@ it.each([
 );
 
 it('includes configured Worker vars without copying dotenv or generated vars', async () => {
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     "export default { worker: { vars: { API_URL: 'https://api.example.test', EMPTY_SETTING: '' } } };",
   );
-  writeFileSync(join(root, '.env'), 'API_URL=https://local.example.test\nLOCAL_ONLY=local-value\n');
-  writeFileSync(
+  await writeFile(
+    join(root, '.env'),
+    'API_URL=https://local.example.test\nLOCAL_ONLY=local-value\n',
+  );
+  await writeFile(
     join(root, 'dist/server/wrangler.json'),
     JSON.stringify({
       main: 'index.js',
@@ -108,7 +119,7 @@ it('includes configured Worker vars without copying dotenv or generated vars', a
   expect(fetch).not.toHaveBeenCalled();
 });
 it('omits empty configured Worker vars', async () => {
-  writeFileSync(join(root, 'void.config.ts'), 'export default { worker: { vars: {} } };');
+  await writeFile(join(root, 'void.config.ts'), 'export default { worker: { vars: {} } };');
 
   const result = await prepareDeployArtifact(root);
 
@@ -118,7 +129,7 @@ it('omits empty configured Worker vars', async () => {
 it.each([undefined, false, true])(
   'packages the configured D1 replication opt-in %s',
   async (readReplication) => {
-    writeFileSync(
+    await writeFile(
       join(root, 'void.config.ts'),
       `export default { database: { readReplication: ${readReplication}, casing: 'snake_case' }, inference: { bindings: { db: true } } };`,
     );
@@ -131,7 +142,7 @@ it.each([undefined, false, true])(
   },
 );
 it('refuses cloudflare settings a managed deployment cannot honor', async () => {
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     `export default ${JSON.stringify({
       cloudflare: {
@@ -146,7 +157,7 @@ it('refuses cloudflare settings a managed deployment cannot honor', async () => 
   );
 });
 it('refuses only bindings missing from the packaged Worker', async () => {
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     `export default {
     database: 'pg',
@@ -162,7 +173,7 @@ it('refuses only bindings missing from the packaged Worker', async () => {
     "Void platforms don't support cloudflare.kv_namespaces binding KV, cloudflare.hyperdrive binding REPORTING in void.config.ts.",
   );
 
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     `export default {
     database: 'pg',
@@ -183,37 +194,39 @@ it('refuses only bindings missing from the packaged Worker', async () => {
 });
 
 it('refuses explicit static output bindings without scanning unused Durable Objects', async () => {
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     `export default {
     inference: { appType: 'static', outputDir: 'dist/client' },
     cloudflare: { durable_objects: { bindings: [{ name: 'COUNTER', class_name: 'Counter' }] } },
   };`,
   );
-  mkdirSync(join(root, 'durable-objects'));
-  for (const name of ['counter-store.ts', 'counterStore.ts']) {
-    writeFileSync(join(root, 'durable-objects', name), 'export default class Store {}');
-  }
+  await mkdir(join(root, 'durable-objects'));
+  await Promise.all(
+    ['counter-store.ts', 'counterStore.ts'].map(async (name) => {
+      await writeFile(join(root, 'durable-objects', name), 'export default class Store {}');
+    }),
+  );
   await expect(prepareDeployArtifact(root)).rejects.toThrow(
     "Void platforms don't support cloudflare.durable_objects binding COUNTER in void.config.ts.",
   );
 });
 
 it('reports no warnings when a managed deployment honors every setting', async () => {
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     "export default { cloudflare: { name: 'my-app', compatibility_date: '2026-10-08' } };",
   );
   expect((await prepareDeployArtifact(root)).warnings).toEqual([]);
 });
 it('fails when Worker build output is missing', async () => {
-  rmSync(join(root, 'dist/server'), { recursive: true });
+  await rm(join(root, 'dist/server'), { recursive: true });
   await expect(prepareDeployArtifact(root)).rejects.toThrow('Worker output not found');
 });
 it('packages native Durable Objects for managed deployment without namespace authority', async () => {
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-  mkdirSync(join(root, 'durable-objects'));
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+  await mkdir(join(root, 'durable-objects'));
+  await writeFile(
     join(root, 'durable-objects/workspace.ts'),
     "import {defineDurableObject} from 'void/durable'; export default defineDurableObject({name:'workspace',class: class Workspace {}});",
   );
@@ -228,10 +241,10 @@ it('packages native Durable Objects for managed deployment without namespace aut
 });
 
 it('packages a detected Vite SPA as assets without a Worker or provider calls', async () => {
-  rmSync(join(root, 'dist/server'), { recursive: true });
-  rmSync(join(root, 'dist/client'), { recursive: true });
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-  writeFileSync(join(root, 'dist/index.html'), '<div id="root"></div>');
+  await rm(join(root, 'dist/server'), { recursive: true });
+  await rm(join(root, 'dist/client'), { recursive: true });
+  await writeFile(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+  await writeFile(join(root, 'dist/index.html'), '<div id="root"></div>');
   const result = await prepareDeployArtifact(root);
   expect(result.artifact.manifest).toMatchObject({ type: 'spa', bindings: {} });
   expect(result.artifact.manifest.assetConfig).toMatchObject({
@@ -248,14 +261,14 @@ it('packages a detected Vite SPA as assets without a Worker or provider calls', 
 it.each([true, false, undefined])(
   'honors static output directories and HTTPS policy %s without packaging stale Worker output',
   async (alwaysUseHttps) => {
-    writeFileSync(
+    await writeFile(
       join(root, 'void.config.ts'),
       `export default { inference: { appType: 'static', outputDir: 'site' }, routing: { alwaysUseHttps: ${alwaysUseHttps}, notFound: '404-page' }, worker: { vars: { API_URL: 'https://api.example.test' } } };`,
     );
-    mkdirSync(join(root, 'site'));
-    writeFileSync(join(root, 'site/index.html'), '<h1>Static</h1>');
-    writeFileSync(join(root, 'site/_headers'), '/*\n  X-Content-Type-Options: nosniff\n');
-    writeFileSync(join(root, 'site/_redirects'), '/old /new 301\n');
+    await mkdir(join(root, 'site'));
+    await writeFile(join(root, 'site/index.html'), '<h1>Static</h1>');
+    await writeFile(join(root, 'site/_headers'), '/*\n  X-Content-Type-Options: nosniff\n');
+    await writeFile(join(root, 'site/_redirects'), '/old /new 301\n');
     const result = await prepareDeployArtifact(root);
     expect(result.artifact.manifest).toMatchObject({
       type: 'static',
@@ -275,22 +288,22 @@ it.each([true, false, undefined])(
 );
 
 it('allows an explicit asset-only deploy from a project with Workflows', async () => {
-  mkdirSync(join(root, 'workflows'));
+  await mkdir(join(root, 'workflows'));
   const file = join(root, 'workflows/job.ts');
   const definition =
     "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });";
-  writeFileSync(file, definition);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { nuxt: '*' } }));
+  await writeFile(file, definition);
+  await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { nuxt: '*' } }));
   await expect(prepareDeployArtifact(root)).rejects.toThrow('not framework adapter mode');
-  rmSync(join(root, 'package.json'));
+  await rm(join(root, 'package.json'));
   const managed = await prepareDeployArtifact(root);
   expect(managed.artifact.manifest).toMatchObject({
     version: 7,
     workflows: [{ bindingName: 'WORKFLOW_JOB', className: 'JobWorkflow' }],
   });
   // Packaging explicit static output must not even parse the Worker sources.
-  writeFileSync(file, definition + '\nconst broken = );');
-  writeFileSync(
+  await writeFile(file, definition + '\nconst broken = );');
+  await writeFile(
     join(root, 'void.config.ts'),
     "export default { inference: { appType: 'static', outputDir: 'dist/client' } };",
   );
@@ -300,9 +313,9 @@ it('allows an explicit asset-only deploy from a project with Workflows', async (
 });
 
 it('keeps SPA plus API apps on the Worker deployment path', async () => {
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
-  mkdirSync(join(root, 'routes'));
-  writeFileSync(join(root, 'routes/api.ts'), 'export const GET = () => ({ ok: true });');
+  await writeFile(join(root, 'package.json'), JSON.stringify({ devDependencies: { vite: '*' } }));
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/api.ts'), 'export const GET = () => ({ ok: true });');
   const result = await prepareDeployArtifact(root);
   expect(result.artifact.manifest.type).toBe('void');
   expect(result.artifact.workerFiles).toHaveProperty('index.js');
@@ -310,18 +323,18 @@ it('keeps SPA plus API apps on the Worker deployment path', async () => {
 });
 
 it('does not silently drop an SSG backend without an explicit app type', async () => {
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { vitepress: '*' } }));
-  mkdirSync(join(root, 'routes'));
+  await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { vitepress: '*' } }));
+  await mkdir(join(root, 'routes'));
   await expect(prepareDeployArtifact(root)).rejects.toThrow('also has backend code');
 });
 
 it('rejects missing or empty static build output', async () => {
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     `export default { inference: { appType: 'spa', outputDir: 'missing' } };`,
   );
   await expect(prepareDeployArtifact(root)).rejects.toThrow('Static build output is missing');
-  mkdirSync(join(root, 'missing'));
+  await mkdir(join(root, 'missing'));
   await expect(prepareDeployArtifact(root)).rejects.toThrow('Static build output is empty');
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -329,7 +342,7 @@ it('rejects missing or empty static build output', async () => {
 it.each([true, false, undefined])(
   'preserves HTTPS policy %s in a prepared Worker artifact',
   async (alwaysUseHttps) => {
-    writeFileSync(
+    await writeFile(
       join(root, 'void.config.ts'),
       `export default { routing: { alwaysUseHttps: ${alwaysUseHttps} } };`,
     );
@@ -341,12 +354,12 @@ it.each([true, false, undefined])(
   },
 );
 
-function writeConfig(config: Record<string, unknown>): void {
-  writeFileSync(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
+async function writeConfig(config: Record<string, unknown>): Promise<void> {
+  await writeFile(join(root, 'void.config.ts'), `export default ${JSON.stringify(config)};`);
 }
 
 it('passes cloudflare Worker settings to a Void platform', async () => {
-  writeConfig({
+  await writeConfig({
     worker: { vars: { REGION: 'eu' } },
     cloudflare: {
       // Dev binding sync writes __VOID_AI_BINDING for a named AI binding. It never reaches the Worker.
@@ -378,13 +391,13 @@ it('passes cloudflare Worker settings to a Void platform', async () => {
 
 // A variable named like an Object.prototype property has no worker.vars counterpart to differ from.
 it('passes a variable named like an inherited property', async () => {
-  writeConfig({ cloudflare: { vars: { constructor: 'set' } } });
+  await writeConfig({ cloudflare: { vars: { constructor: 'set' } } });
   const { manifest } = (await prepareDeployArtifact(root)).artifact;
   expect(manifest.vars).toEqual({ constructor: 'set' });
 });
 
 it('keeps the manifest version for an app without Worker settings', async () => {
-  writeConfig({ cloudflare: { assets: { binding: 'ASSETS' } } });
+  await writeConfig({ cloudflare: { assets: { binding: 'ASSETS' } } });
   const { manifest } = (await prepareDeployArtifact(root)).artifact;
   expect(manifest.version).toBe(3);
   expect(manifest).not.toHaveProperty('placement');
@@ -408,6 +421,6 @@ it.each([
     'cloudflare.limits.cpu_ms in void.config.ts must be an integer between 1 and 300000',
   ],
 ])('refuses %j', async (config, message) => {
-  writeConfig(config);
+  await writeConfig(config);
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
 });

@@ -168,10 +168,12 @@ it('clears the rollback guard once each limit is set back to the default it name
   );
   await setLimit('standard', 'resourcesPerProject', 5);
 
-  const refusal = await rollbackGuard().then(
-    () => null,
-    (error: unknown) => (error as Error).message,
-  );
+  let refusal: string | null = null;
+  try {
+    await rollbackGuard();
+  } catch (error) {
+    refusal = (error as Error).message;
+  }
   // The copy keeps the 20 it was copied with, which is not its own default of 0.
   expect(refusal).toContain(
     'employee (maxProjects is 20, default 0; resourcesPerProject is 20, default 0), standard (resourcesPerProject is 5, default 20)',

@@ -14,6 +14,7 @@
  * left, so Engine B keeps room to verify, and `x-void-scan-wrap-up` when the next call or
  * two could meet a cap, so it asks for the report while it still fits.
  */
+import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
 import {
   currentSecurityModelId,
   getSecurityModel,
@@ -952,6 +953,7 @@ async function callGateway(
   // Built from nothing: the caller's credentials and `cf-aig-*` headers never pass.
   const headers = new Headers({
     authorization: `Bearer ${deps.apiToken}`,
+    'user-agent': CLOUDFLARE_CLI_USER_AGENT,
     'content-type': 'application/json',
     accept: plan.stream ? 'text/event-stream' : 'application/json',
     'cf-aig-gateway-id': deps.gatewayId,

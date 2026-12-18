@@ -1,7 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import {
-  activateCloudflareVersion,
   encodeCloudflareVersionMessage,
   parseRootWranglerConfig,
   readCloudflareTriggerConfig,
@@ -13,22 +12,21 @@ import {
   assertExistingCloudflareConfig,
   previewStaticWorkerConfig,
 } from '@void/deploy-cloudflare';
-import { basename, dirname, join, relative, resolve } from 'pathslash';
+import { basename, dirname, join, relative } from 'pathslash';
 import { analyzeApplicationSync } from '../application-analysis.ts';
 import { analyzeApplication } from '../application-routing.ts';
 import { edgeRulesNeedWorker, VOID_INTERNAL_WORKER_FIRST } from '../asset-routing.ts';
 import { convertHeadersConfig } from '../config.ts';
 import type { RoutingConfig, VoidConfig } from '../config.ts';
 import { collectRevalidate, hasRevalidate } from '../isr-config.ts';
-import { isPathInside } from '../path-inside.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import type { DetectedFramework } from '../plugin-inference.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { hasEmailHandlers } from '../router/email.ts';
+import { isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
-import { createActiveSecretPinner } from './cf-version-runner.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
@@ -36,9 +34,10 @@ import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
+import { createActiveSecretPinner } from './cloudflare-worker-upload.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
-import { buildOrExit, runDeployBuild } from './deploy-build.ts';
+import { buildOrExit } from './deploy-build.ts';
 import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-auth.ts';
 import {
   discoverRootWranglerConfig,
@@ -48,7 +47,7 @@ import {
   cloudflareCandidateActivationOptions,
   confirmCloudflareDeployAuthentication,
   connectCloudflareDeployAccount,
-  createCfActivationRunner,
+  createCloudflareActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
   describeCloudflareActivationError,
@@ -70,7 +69,7 @@ import {
   scrubWranglerAuthCredentials,
   deployChildEnv,
 } from './deploy-transport.ts';
-import type { RunDeployOptions, CloudflareDeployDeps } from './deploy-types.ts';
+import type { RunDeployOptions, ResolvedCloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedAssetHeadersFile } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
@@ -78,6 +77,7 @@ import { buildStaticManifest, readWranglerHtmlHandling } from './package.ts';
 import { detectPreset } from './preset.ts';
 import type { StaticPreset, FrameworkPreset } from './preset.ts';
 import { deleteEnvVarCaseAware } from './provision.ts';
+import { findStaticOutputProblem } from './static-output.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
@@ -357,61 +357,18 @@ export function planStaticEdgeRouting(options: {
   };
 }
 
-/**
- * Resolve symlinks and, on case-insensitive filesystems, the on-disk spelling. Folders that don't
- * exist yet, such as output the build has not written, keep their spelling below the deepest
- * folder that does.
- */
-function realPathThroughMissing(path: string): string {
-  const missing: Array<string> = [];
-  let existing = resolve(path);
-  while (!existsSync(existing) && dirname(existing) !== existing) {
-    missing.unshift(basename(existing));
-    existing = dirname(existing);
-  }
-  return join(resolve(realpathSync.native(existing)), ...missing);
-}
-
-/**
- * Explain why a static output directory can't be deployed, or return null. Staging replaces
- * folders under `.void/deploy`, so output there would be deleted before it is copied, and output
- * that contains it would publish Void's local state. A project root would also publish files
- * such as package.json and .env. Real paths keep symlinks, case-insensitive spellings and aliases
- * such as /var and /private/var from hiding an overlap.
- */
-export function findCloudflareStaticOutputProblem(root: string, outputDir: string): string | null {
-  const output = realPathThroughMissing(outputDir);
-  if (output === realPathThroughMissing(root)) {
-    return (
-      `deploy: the static site is the project root "${root}", so deploying it would publish ` +
-      "package.json, .env files and .void as public assets. Move the site's files into a folder " +
-      'such as public/ and deploy with `void deploy --dir public`.'
-    );
-  }
-  const staging = join(root, '.void', 'deploy');
-  const realStaging = realPathThroughMissing(staging);
-  if (isPathInside(realStaging, output) || isPathInside(output, realStaging)) {
-    return (
-      `deploy: static output directory "${outputDir}" overlaps the staging directory ` +
-      `"${staging}", which every deploy replaces. Point --dir or inference.outputDir at the ` +
-      'built static folder, such as dist, outside .void.'
-    );
-  }
-  return null;
-}
-
 export async function runCloudflareStaticDeploy(
   root: string,
   options: RunDeployOptions,
   voidConfig: VoidConfig,
   preset: StaticPreset,
   cliLog: CliLogger,
-  deps: CloudflareDeployDeps,
+  deps: ResolvedCloudflareDeployDeps,
   initialCloudflareLink: CloudflareLink | null,
   initialCloudflareCandidate: CloudflareCandidateReceipt | null,
   reporter: CloudflareChildReporter,
 ): Promise<void> {
-  const exit = deps.exit ?? ((code: number): never => process.exit(code));
+  const { exit } = deps;
   // Void writes a static deploy's asset routing, so an app's own rules would be overwritten.
   if (voidConfig.cloudflare?.assets?.run_worker_first !== undefined) {
     log.error(
@@ -420,7 +377,7 @@ export async function runCloudflareStaticDeploy(
     return exit(1);
   }
   // Before any account call or file write, so a refused layout leaves nothing behind.
-  const outputProblem = findCloudflareStaticOutputProblem(root, preset.outputDir);
+  const outputProblem = findStaticOutputProblem(root, preset.outputDir);
   if (outputProblem) {
     log.error(outputProblem);
     return exit(1);
@@ -459,7 +416,7 @@ export async function runCloudflareStaticDeploy(
   const {
     apiBaseUrl,
     complianceRegion,
-    usesCf,
+    stagesBuildOutput,
     cfUploaderIsPinned,
     assertUploaderStillPinned,
     accountId,
@@ -482,7 +439,6 @@ export async function runCloudflareStaticDeploy(
       reuse: options.reuseExistingWorker,
       pinnedLink: initialCloudflareLink,
       runWrangler,
-      readExistingWorker: deps.readExistingWorker,
       flagshipAppId,
     },
     assertUploaderStillPinned,
@@ -496,10 +452,12 @@ export async function runCloudflareStaticDeploy(
   let previousWorkflowVersionId: string | undefined;
   if (options.atomic) {
     try {
-      previousWorkflowVersionId = await activeWorkflowVersionForRemoval(
-        { runWrangler, configPath, workerName, accountId },
-        deps.readExistingWorker,
-      );
+      previousWorkflowVersionId = await activeWorkflowVersionForRemoval({
+        runWrangler,
+        configPath,
+        workerName,
+        accountId,
+      });
     } catch (error) {
       log.error(getErrorMessage(error));
       return exit(1);
@@ -520,20 +478,8 @@ export async function runCloudflareStaticDeploy(
     );
     deleteEnvVarCaseAware(buildChildEnv, 'NODE_ENV');
     buildChildEnv.NODE_ENV = 'production';
-    const runStaticBuild =
-      deps.runStaticBuild ??
-      ((command: string, env: NodeJS.ProcessEnv) =>
-        runDeployBuild({
-          command,
-          label: command,
-          cwd: root,
-          env,
-          cliLog,
-          usualMs: progress.usual('build'),
-          step: progress.step(),
-        }));
     const command = preset.buildCommand;
-    await buildOrExit(() => runStaticBuild(command, buildChildEnv), exit);
+    await buildOrExit(() => deps.runStaticBuild(command, buildChildEnv, progress), exit);
   }
   progress.start('prepare');
   log.step(withDeployStep(progress, 'Preparing deployment...'));
@@ -630,6 +576,9 @@ export async function runCloudflareStaticDeploy(
     sourceDirectory: preset.outputDir,
     destinationDirectory: stagedAssetsDirectory,
     headers: edgeRouting.assetHeaders,
+    // Both uploaders read this staged copy: Wrangler applies only its own ignore rules, which
+    // don't cover these files, and cf --prebuilt uploads the copy too.
+    exclude: isPrivateProjectFile,
   });
 
   const queueConsumerCleanup = readWranglerManagedQueueCleanupCandidates(configPath);
@@ -641,7 +590,7 @@ export async function runCloudflareStaticDeploy(
     accountId,
     workerName,
   });
-  if (usesCf && !cfUploaderIsPinned()) {
+  if (stagesBuildOutput && !cfUploaderIsPinned()) {
     return exit(1);
   }
   const message =
@@ -651,7 +600,7 @@ export async function runCloudflareStaticDeploy(
           ...(existingWorker ? { preserve: true } : {}),
         })
       : '';
-  const cfOutput = usesCf
+  const cfOutput = stagesBuildOutput
     ? await prepareCfStaticBuildOutput({
         projectRoot: root,
         configPath: staticConfigPath,
@@ -660,21 +609,13 @@ export async function runCloudflareStaticDeploy(
         isPreview: options.preview !== undefined,
       })
     : null;
-  if (!cfOutput && usesCf) {
-    log.error('deploy: cf could not prepare the static Worker for deployment.');
+  if (!cfOutput && stagesBuildOutput) {
+    log.error('deploy: Void could not prepare the static Worker for deployment.');
     return exit(1);
   }
-  const activationRunner = createCfActivationRunner({
-    root,
-    cfOutput,
-    accountId,
-    apiBaseUrl,
-    workerName,
-    configPath: staticConfigPath,
+  const activationRunner = createCloudflareActivationRunner({
+    buildOutput: cfOutput,
     runWrangler,
-    cfUploaderIsPinned,
-    verifyCompatibilityRunner: assertUploaderStillPinned,
-    reporter,
   });
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   // A Preview uploads without activating, so it is neither estimated nor saved.
@@ -698,7 +639,6 @@ export async function runCloudflareStaticDeploy(
     });
   }
   const execution = await activateCloudflareVersionWithProgress(
-    deps.activateVersion ?? activateCloudflareVersion,
     {
       ...cloudflareCandidateActivationOptions({
         root,
@@ -711,7 +651,6 @@ export async function runCloudflareStaticDeploy(
         workersDevSubdomain,
         readinessAccessOrigin,
         runWrangler,
-        readExistingWorker: deps.readExistingWorker,
         existingWorker,
         pinnedHandoffLink,
         initialCloudflareCandidate,

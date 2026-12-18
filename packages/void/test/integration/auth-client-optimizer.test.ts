@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'vite';
 import { expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { analyzeApplicationSync } from '../../src/application-analysis.ts';
 import { readConfig } from '../../src/config.ts';
 import { routingPlugin } from '../../src/plugin-routing.ts';
@@ -19,9 +20,9 @@ it.each([
 ] as const)(
   'configures %s auth optimization before the first browser request (auth enabled: %s, excluded: %s)',
   async (framework, authEnabled, excluded) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-optimizer-'));
-    mkdirSync(join(root, 'routes'));
-    writeFileSync(join(root, 'routes', 'health.ts'), 'export const GET = () => new Response();');
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-optimizer-'));
+    await mkdir(join(root, 'routes'));
+    await writeFile(join(root, 'routes', 'health.ts'), 'export const GET = () => new Response();');
     let server: Awaited<ReturnType<typeof createServer>> | undefined;
     try {
       server = await createServer({
@@ -54,10 +55,10 @@ it.each([
       expect(dependency).toBeDefined();
       await dependency.processing;
       expect(optimizer.metadata.optimized).toHaveProperty(specifier);
-      expect(existsSync(optimizer.metadata.optimized[specifier].file)).toBe(true);
+      expect(await pathExists(optimizer.metadata.optimized[specifier].file)).toBe(true);
     } finally {
       await server?.close();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   },
 );

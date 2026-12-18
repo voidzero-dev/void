@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   assetReadTimer,
@@ -265,6 +266,7 @@ async function upload(
         method: 'PUT',
         headers: {
           Authorization: `Bearer ${env.CF_API_TOKEN}`,
+          'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
           'Content-Type': body.contentType,
           ...(create ? { 'If-None-Match': '*' } : {}),
         },

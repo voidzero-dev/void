@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ResolvedConfig } from 'vite';
@@ -12,11 +12,11 @@ vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vi
 
 const roots: Array<string> = [];
 
-function project(framework = false): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-pg-bindings-'));
+async function project(framework = false): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-pg-bindings-'));
   roots.push(root);
-  writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
-  writeFileSync(
+  await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
+  await writeFile(
     join(root, 'package.json'),
     JSON.stringify({
       type: 'module',
@@ -24,41 +24,43 @@ function project(framework = false): string {
     }),
   );
   const route = framework ? 'src/routes/+page.server.ts' : 'routes/api/users.ts';
-  mkdirSync(join(root, framework ? 'src/routes' : 'routes/api'), { recursive: true });
-  writeFileSync(join(root, route), "import { db } from 'void/db'; export const GET = () => db;");
+  await mkdir(join(root, framework ? 'src/routes' : 'routes/api'), { recursive: true });
+  await writeFile(join(root, route), "import { db } from 'void/db'; export const GET = () => db;");
   return root;
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('PostgreSQL binding generation', () => {
   it.each([false, true])(
     'generates custom binding types at startup (framework: %s)',
     async (framework) => {
-      const root = project(framework);
-      writeFileSync(
+      const root = await project(framework);
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ cloudflare: { ratelimits: [{ name: 'CUSTOM_LIMITER' }] } }),
       );
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       const { voidPlugin } = await import('../../src/index.ts');
       voidPlugin();
-      expect(readFileSync(join(root, '.void/bindings.d.ts'), 'utf8')).toContain(
+      expect(await readFile(join(root, '.void/bindings.d.ts'), 'utf8')).toContain(
         '"CUSTOM_LIMITER": RateLimit;',
       );
-      expect(JSON.parse(readFileSync(join(root, '.void/tsconfig.json'), 'utf8')).files).toContain(
+      expect(JSON.parse(await readFile(join(root, '.void/tsconfig.json'), 'utf8')).files).toContain(
         'bindings.d.ts',
       );
     },
   );
 
   it('does not emit a D1 placeholder for a Void app using void/db', async () => {
-    const root = project();
+    const root = await project();
     vi.spyOn(process, 'cwd').mockReturnValue(root);
     const { voidPlugin } = await import('../../src/index.ts');
     const cloudflarePlugin = voidPlugin().find((plugin) => plugin.name === 'mock:cloudflare');
@@ -73,7 +75,7 @@ describe('PostgreSQL binding generation', () => {
   });
 
   it('does not write a D1 placeholder into a SvelteKit project using void/db', async () => {
-    const root = project(true);
+    const root = await project(true);
     vi.spyOn(process, 'cwd').mockReturnValue(root);
     const { voidPlugin } = await import('../../src/index.ts');
     const syncPlugin = voidPlugin().find((plugin) => plugin.name === 'void:wrangler-sync');
@@ -84,7 +86,7 @@ describe('PostgreSQL binding generation', () => {
     }
     await handler.call({} as never, { command: 'serve' } as ResolvedConfig);
 
-    const config = JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')) as Record<
+    const config = JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8')) as Record<
       string,
       unknown
     >;

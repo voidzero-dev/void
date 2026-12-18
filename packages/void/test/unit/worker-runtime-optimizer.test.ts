@@ -1,9 +1,10 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { UserConfig } from 'vite';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import type { DatabaseDialect } from '../../src/config.ts';
 import { createServerRuntimeOptimizerPlugin } from '../../src/plugin-worker-environment.ts';
 import type { WorkerRuntimeFeatures } from '../../src/plugin-worker-environment.ts';
@@ -33,11 +34,16 @@ async function workerIncludes(
   return config.optimizeDeps?.include ?? [];
 }
 
-function resolveSource(specifier: string, importer: string): string {
+async function resolveSource(specifier: string, importer: string): Promise<string> {
   const base = resolve(dirname(importer), specifier);
-  const file = [base, base.replace(/\.js$/, '.ts'), `${base}.ts`, join(base, 'index.ts')].find(
-    (candidate) => candidate.endsWith('.ts') && existsSync(candidate),
-  );
+  const candidates = [
+    base,
+    base.replace(/\.js$/, '.ts'),
+    `${base}.ts`,
+    join(base, 'index.ts'),
+  ].filter((candidate) => candidate.endsWith('.ts'));
+  const exists = await Promise.all(candidates.map((candidate) => pathExists(candidate)));
+  const file = candidates.find((_, index) => exists[index]);
   if (!file) {
     throw new Error(`Cannot resolve ${specifier} from ${importer}`);
   }
@@ -45,7 +51,7 @@ function resolveSource(specifier: string, importer: string): string {
 }
 
 /** The packages that these runtime modules and the modules they import load at runtime. */
-function runtimeImports(modules: Array<string>): Set<string> {
+async function runtimeImports(modules: Array<string>): Promise<Set<string>> {
   const packages = new Set<string>();
   const pending = modules.map((module) => join(runtimeDir, module));
   const seen = new Set<string>();
@@ -54,7 +60,7 @@ function runtimeImports(modules: Array<string>): Set<string> {
       continue;
     }
     seen.add(file);
-    const code = readFileSync(file, 'utf8');
+    const code = await readFile(file, 'utf8');
     const parsed = parseSync(file, code);
     const specifiers = staticModuleReferences(parsed, code).map(({ source }) => source);
     for (const { moduleRequest } of parsed.module.dynamicImports) {
@@ -69,7 +75,7 @@ function runtimeImports(modules: Array<string>): Set<string> {
       if (specifier.startsWith('.')) {
         // Queried imports such as `?raw` load assets, not modules.
         if (!specifier.includes('?')) {
-          pending.push(resolveSource(specifier, file));
+          pending.push(await resolveSource(specifier, file));
         }
       } else if (!/^(?:node:|cloudflare:|#)/.test(specifier)) {
         packages.add(specifier);
@@ -84,8 +90,8 @@ function runtimeImports(modules: Array<string>): Set<string> {
 // source on purpose.
 const NOT_PREBUNDLED = /^(?:@void\/|better-auth(?:$|\/))/;
 
-function expectPrebundled(modules: Array<string>, includes: Array<string>): void {
-  const missing = [...runtimeImports(modules)].filter(
+async function expectPrebundled(modules: Array<string>, includes: Array<string>): Promise<void> {
+  const missing = [...(await runtimeImports(modules))].filter(
     (specifier) => !NOT_PREBUNDLED.test(specifier) && !includes.includes(`void > ${specifier}`),
   );
   expect(missing).toEqual([]);
@@ -95,7 +101,7 @@ describe('Worker runtime dependency optimizer', () => {
   it('prebundles what the routing runtime imports in every Worker', async () => {
     const includes = await workerIncludes({ authContext: false, database: false });
 
-    expectPrebundled(['routing/index.ts', 'env/runtime.ts'], includes);
+    await expectPrebundled(['routing/index.ts', 'env/runtime.ts'], includes);
     expect(includes).not.toContain('void > hono/http-exception');
     expect(includes.filter((include) => include.startsWith('void > drizzle-orm'))).toEqual([]);
   });
@@ -103,7 +109,7 @@ describe('Worker runtime dependency optimizer', () => {
   it("prebundles the auth context's imports for auth, void/live and WebSocket routes", async () => {
     const includes = await workerIncludes({ authContext: true, database: false });
 
-    expectPrebundled(
+    await expectPrebundled(
       [
         'auth/index.ts',
         'auth/cloudflare-access.ts',
@@ -125,7 +131,7 @@ describe('Worker runtime dependency optimizer', () => {
     async (dialect, schema) => {
       const includes = await workerIncludes({ authContext: false, database: true }, dialect);
 
-      expectPrebundled([`db/${schema}`], includes);
+      await expectPrebundled([`db/${schema}`], includes);
     },
   );
 });

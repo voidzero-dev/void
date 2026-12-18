@@ -1,16 +1,9 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { hasDeploySchemaDrift } from '../../src/cli/deploy-drift.ts';
 import { generateStarterMigration } from '../../src/cli/init.ts';
 import { createPagesStarterTemplate } from '../../src/cli/template.ts';
@@ -34,9 +27,9 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 const packageRoot = fileURLToPath(new URL('../..', import.meta.url));
 const tempDirs: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   while (tempDirs.length > 0) {
-    rmSync(tempDirs.pop()!, { recursive: true, force: true });
+    await rm(tempDirs.pop()!, { recursive: true, force: true });
   }
 });
 
@@ -44,29 +37,31 @@ afterEach(() => {
 // Windows CI needs more than the default five seconds to start both processes.
 describe('starter migration generation', { timeout: 30_000 }, () => {
   it('creates a sqlite starter migration that deploy sees as drift-free', async () => {
-    const root = createStarterApp('sqlite');
+    const root = await createStarterApp('sqlite');
 
     await generateStarterMigration(root, 'sqlite');
 
-    expect(readSqlMigrations(root)).toHaveLength(1);
-    expect(existsSync(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(true);
+    expect(await readSqlMigrations(root)).toHaveLength(1);
+    expect(await pathExists(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(true);
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 
   it('creates a postgresql starter migration that deploy sees as drift-free', async () => {
-    const root = createStarterApp('postgresql');
+    const root = await createStarterApp('postgresql');
 
     await generateStarterMigration(root, 'postgresql');
 
-    expect(readSqlMigrations(root)).toHaveLength(1);
-    expect(existsSync(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(true);
+    expect(await readSqlMigrations(root)).toHaveLength(1);
+    expect(await pathExists(join(root, 'db', 'migrations', 'meta', '_journal.json'))).toBe(true);
     expect(hasDeploySchemaDrift(root, 'postgresql')).toBe(false);
   });
 });
 
-function createStarterApp(starterMode: Exclude<ScaffoldStarterMode, 'static'>): string {
-  const root = mkdtempSync(
-    packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-init-starter-'),
+async function createStarterApp(
+  starterMode: Exclude<ScaffoldStarterMode, 'static'>,
+): Promise<string> {
+  const root = await mkdtemp(
+    await packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-init-starter-'),
   );
   tempDirs.push(root);
 
@@ -77,26 +72,26 @@ function createStarterApp(starterMode: Exclude<ScaffoldStarterMode, 'static'>): 
     adapterPackageSpec: 'workspace:*',
   });
 
-  for (const [filePath, content] of Object.entries(template.files)) {
-    const fullPath = join(root, filePath);
-    mkdirSync(dirname(fullPath), { recursive: true });
-    writeFileSync(fullPath, content);
-  }
+  await Promise.all(
+    Object.entries(template.files).map(async ([filePath, content]) => {
+      const fullPath = join(root, filePath);
+      await mkdir(dirname(fullPath), { recursive: true });
+      await writeFile(fullPath, content);
+    }),
+  );
 
   const nodeModulesDir = join(root, 'node_modules');
-  mkdirSync(nodeModulesDir, { recursive: true });
-  symlinkSync(packageRoot, join(nodeModulesDir, 'void'), 'dir');
+  await mkdir(nodeModulesDir, { recursive: true });
+  await symlink(packageRoot, join(nodeModulesDir, 'void'), 'dir');
 
   return root;
 }
 
-function readSqlMigrations(root: string): Array<string> {
+async function readSqlMigrations(root: string): Promise<Array<string>> {
   const migrationsDir = join(root, 'db', 'migrations');
-  if (!existsSync(migrationsDir)) {
+  if (!(await pathExists(migrationsDir))) {
     return [];
   }
 
-  return readdirSync(migrationsDir)
-    .filter((entry) => entry.endsWith('.sql'))
-    .sort();
+  return (await readdir(migrationsDir)).filter((entry) => entry.endsWith('.sql')).sort();
 }

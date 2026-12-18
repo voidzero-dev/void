@@ -1,4 +1,4 @@
-import { mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -9,13 +9,15 @@ import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 import { scanSummary } from '../helpers/security-status.ts';
 
-const linked = () => linkedProject({ slug: 'acme-web' });
+const linked = async () => await linkedProject({ slug: 'acme-web' });
 
-function write(root: string, files: Record<string, string | Uint8Array>) {
-  for (const [path, data] of Object.entries(files)) {
-    mkdirSync(join(root, path, '..'), { recursive: true });
-    writeFileSync(join(root, path), data);
-  }
+async function write(root: string, files: Record<string, string | Uint8Array>) {
+  await Promise.all(
+    Object.entries(files).map(async ([path, data]) => {
+      await mkdir(join(root, path, '..'), { recursive: true });
+      await writeFile(join(root, path), data);
+    }),
+  );
 }
 
 afterEach(() => {
@@ -171,9 +173,9 @@ function args(overrides: Record<string, unknown> = {}) {
 
 describe('void project security check', () => {
   it('keeps secret-like files and links out, previews, uploads, starts, waits and prints', async () => {
-    const root = linked();
-    write(root, { ...APP, '.env': 'SECRET=1', 'pnpm-lock.yaml': 'lockfileVersion: 9' });
-    symlinkSync(join(root, 'src/app.tsx'), join(root, 'link.ts'));
+    const root = await linked();
+    await write(root, { ...APP, '.env': 'SECRET=1', 'pnpm-lock.yaml': 'lockfileVersion: 9' });
+    await symlink(join(root, 'src/app.tsx'), join(root, 'link.ts'));
     let gets = 0;
     const { calls, fetch } = route(
       platform(() => (++gets === 1 ? { check, ended: false, result: null } : ended)),
@@ -201,8 +203,8 @@ describe('void project security check', () => {
   });
 
   it('needs --yes without a terminal, before anything is sent', async () => {
-    const root = linked();
-    write(root, APP);
+    const root = await linked();
+    await write(root, APP);
     const { calls } = route(platform());
     await expect(
       runProjectSecurityCommand(root, args({ yes: false }), deps(Object.keys(APP))),

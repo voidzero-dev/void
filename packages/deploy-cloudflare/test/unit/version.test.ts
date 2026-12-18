@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   activateCloudflareVersion,
   assertCloudflareDurableObjectLifecycleSupported,
@@ -74,8 +75,11 @@ function preservedTriggerMessage(): string {
   return encodeCloudflareVersionMessage([], triggersWith({ preserve: true }));
 }
 
-function readConfigArg(args: Array<string>): Record<string, unknown> {
-  return JSON.parse(readFileSync(args[args.indexOf('-c') + 1], 'utf8')) as Record<string, unknown>;
+async function readConfigArg(args: Array<string>): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(args[args.indexOf('-c') + 1], 'utf8')) as Record<
+    string,
+    unknown
+  >;
 }
 
 function sdkDraftActivation(
@@ -270,9 +274,7 @@ function runner(overrides?: {
       uploaded = true;
       return (
         overrides?.upload ??
-        ok(
-          `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://ready.example.workers.dev`,
-        )
+        ok(`Worker Version ID: ${NEXT}\nVersion Preview URL: https://ready.example.workers.dev`)
       );
     }
     if (args[0] === 'versions' && args[1] === 'deploy') {
@@ -619,7 +621,7 @@ describe('Cloudflare version activation', () => {
     const original = fixture.runWrangler.getMockImplementation()!;
     fixture.runWrangler.mockImplementation(async (op) => {
       if (op.type === 'versions.upload') {
-        expect(JSON.parse(readFileSync(op.secretsFilePath!, 'utf8'))).toEqual({
+        expect(JSON.parse(await readFile(op.secretsFilePath!, 'utf8'))).toEqual({
           TOKEN: 'synthetic replacement',
           NEW_SECRET: 'synthetic new secret',
         });
@@ -749,7 +751,7 @@ describe('Cloudflare version activation', () => {
     return vi.fn(async (operation: CloudflareOperation): Promise<CloudflareCommandResult> => {
       if (operation.type === 'triggers.deploy' && operation.configPath) {
         publishedTriggers.push(
-          JSON.parse(readFileSync(operation.configPath, 'utf8')) as Record<string, unknown>,
+          JSON.parse(await readFile(operation.configPath, 'utf8')) as Record<string, unknown>,
         );
       }
       const result = await fixture.runWrangler(operation);
@@ -1990,9 +1992,9 @@ describe('Cloudflare version activation', () => {
   );
 
   it('links an existing version without publishing routes or Worker settings', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-link-version-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-link-version-'));
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         name: 'my-worker',
@@ -2004,9 +2006,9 @@ describe('Cloudflare version activation', () => {
     try {
       const base = runner();
       const validateUploadedVersion = vi.fn().mockResolvedValue(undefined);
-      const runWrangler = operationFixture((args: Array<string>) => {
+      const runWrangler = operationFixture(async (args: Array<string>) => {
         if (args[0] === 'versions' && args[1] === 'deploy') {
-          expect(readConfigArg(args)).toEqual({ account_id: 'account', name: 'my-worker' });
+          expect(await readConfigArg(args)).toEqual({ account_id: 'account', name: 'my-worker' });
         }
         return base(args);
       });
@@ -2027,7 +2029,7 @@ describe('Cloudflare version activation', () => {
         runWrangler.mock.calls.some(([args]) => ['triggers', 'deploy', 'secret'].includes(args[0])),
       ).toBe(false);
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -2167,9 +2169,9 @@ describe('Cloudflare version activation', () => {
 
   it('does not inherit any remote secret from a failed candidate newer than production', async () => {
     const failed = '44444444-4444-4444-8444-444444444444';
-    const directory = mkdtempSync(join(tmpdir(), 'void-active-secret-inheritance-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-active-secret-inheritance-'));
     const configPath = join(directory, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify({ name: 'my-worker' }));
+    await writeFile(configPath, JSON.stringify({ name: 'my-worker' }));
     try {
       const base = runner({
         versions: ok(
@@ -2209,7 +2211,7 @@ describe('Cloudflare version activation', () => {
       });
       expect(runWrangler.mock.calls.some(([args]) => args[1] === 'upload')).toBe(false);
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -2512,10 +2514,10 @@ describe('Cloudflare version activation', () => {
   });
 
   it('snapshots and restores effective workers.dev and preview URL defaults', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-version-defaults-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-version-defaults-'));
     const configPath = join(directory, 'wrangler.json');
     try {
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify({
           name: 'app',
@@ -2528,7 +2530,7 @@ describe('Cloudflare version activation', () => {
       expect(triggerConfig.workers_dev).toBe(true);
       expect(triggerConfig.preview_urls).toBe(true);
 
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify({
           name: 'app',
@@ -2542,7 +2544,7 @@ describe('Cloudflare version activation', () => {
       let applied: Record<string, unknown> | undefined;
       await deployCloudflareVersionTriggers({
         runWrangler: operationFixture(async (args) => {
-          applied = readConfigArg(args);
+          applied = await readConfigArg(args);
           return ok();
         }),
         workerName: 'app',
@@ -2556,17 +2558,17 @@ describe('Cloudflare version activation', () => {
       expect(applied).not.toHaveProperty('assets');
       expect(applied).not.toHaveProperty('main');
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
-  it('does not infer whole-trigger preservation for an ordinary empty config', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-version-empty-source-'));
+  it('does not infer whole-trigger preservation for an ordinary empty config', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'void-version-empty-source-'));
     const generatedPath = join(directory, 'generated.json');
     const sourcePath = join(directory, 'wrangler.json');
     try {
-      writeFileSync(generatedPath, JSON.stringify({ name: 'app', triggers: { crons: [] } }));
-      writeFileSync(sourcePath, JSON.stringify({ name: 'app' }));
+      await writeFile(generatedPath, JSON.stringify({ name: 'app', triggers: { crons: [] } }));
+      await writeFile(sourcePath, JSON.stringify({ name: 'app' }));
       expect(readCloudflareTriggerConfig(generatedPath, sourcePath)).toMatchObject({
         preserveRoutes: true,
         preserveWorkersDev: true,
@@ -2575,7 +2577,7 @@ describe('Cloudflare version activation', () => {
       });
       expect(readCloudflareTriggerConfig(generatedPath, sourcePath)).not.toHaveProperty('preserve');
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -2607,9 +2609,9 @@ describe('Cloudflare version activation', () => {
   it('uses the last published traffic values while adding an ordinary cron', async () => {
     let applied: Record<string, unknown> | undefined;
     const base = runner();
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (args[0] === 'triggers') {
-        applied = readConfigArg(args);
+        applied = await readConfigArg(args);
         return ok();
       }
       return base(args);
@@ -2736,11 +2738,11 @@ describe('Cloudflare version activation', () => {
     expect(runWrangler.mock.calls.some(([args]) => args[1] === 'upload')).toBe(false);
   });
 
-  it('preserves Wrangler route-aware traffic defaults', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-version-route-defaults-'));
+  it('preserves Wrangler route-aware traffic defaults', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'void-version-route-defaults-'));
     const configPath = join(directory, 'wrangler.json');
     try {
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify({ name: 'app', routes: [{ pattern: 'app.example.com', zone_name: 'x' }] }),
       );
@@ -2749,7 +2751,7 @@ describe('Cloudflare version activation', () => {
         preview_urls: false,
       });
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -2758,7 +2760,7 @@ describe('Cloudflare version activation', () => {
     await deployCloudflareVersionTriggers({
       manageRoutes: false,
       runWrangler: operationFixture(async (args) => {
-        applied = readConfigArg(args);
+        applied = await readConfigArg(args);
         return ok();
       }),
       workerName: 'app',
@@ -2800,13 +2802,13 @@ describe('Cloudflare version activation', () => {
   });
 
   it('replays bound and export-only Workflow settings from version metadata', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-workflow-exports-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-workflow-exports-'));
     const configPath = join(directory, 'wrangler.json');
     const bound = { binding: 'JOB', class_name: 'Job', name: 'app_job' };
     const settings = { schedules: ['0 0 * * *'], default_retention: { error_retention: '7 days' } };
     const daily = { type: 'workflow', name: 'daily', limits: { steps: 2000 } };
     try {
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify({
           name: 'app',
@@ -2824,8 +2826,8 @@ describe('Cloudflare version activation', () => {
         throw new Error('Missing trigger snapshot');
       }
       const runWrangler = vi.fn(
-        operationFixture((args) => {
-          expect(readConfigArg(args)).toMatchObject({
+        operationFixture(async (args) => {
+          expect(await readConfigArg(args)).toMatchObject({
             workflows: [{ ...bound, ...settings }],
             exports: { Daily: daily },
           });
@@ -2840,7 +2842,7 @@ describe('Cloudflare version activation', () => {
       });
       expect(runWrangler).toHaveBeenCalledOnce();
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -3024,7 +3026,7 @@ describe('Cloudflare version activation', () => {
             return ok();
           }
           if (operation.type === 'triggers.deploy') {
-            expect(JSON.parse(readFileSync(operation.configPath!, 'utf8')).workflows).toEqual([
+            expect(JSON.parse(await readFile(operation.configPath!, 'utf8')).workflows).toEqual([
               replacement,
               steady,
             ]);
@@ -3239,7 +3241,7 @@ describe('Cloudflare version activation', () => {
   // snapshot's addresses verbatim — and carry NOTHING when the snapshot has none, because an
   // absent key skips the plan while `[]` deletes every rule the Worker owns.
   it('snapshots explicit observability and restores it without borrowing local settings', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-version-observability-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-version-observability-'));
     const configPath = join(directory, 'wrangler.json');
     const sourcePath = join(directory, 'source.json');
     const observability = {
@@ -3249,7 +3251,7 @@ describe('Cloudflare version activation', () => {
       traces: { enabled: true, head_sampling_rate: 0.1 },
     };
     try {
-      writeFileSync(configPath, JSON.stringify({ name: 'app', observability }));
+      await writeFile(configPath, JSON.stringify({ name: 'app', observability }));
       const snapshot = readCloudflareTriggerConfig(configPath);
       expect(snapshot).toMatchObject({ observability });
       expect(parseCloudflareVersionMessage(encodeCloudflareVersionMessage([], snapshot))).toEqual({
@@ -3258,12 +3260,15 @@ describe('Cloudflare version activation', () => {
         triggerConfig: snapshot,
       });
 
-      writeFileSync(configPath, JSON.stringify({ name: 'app', observability: { enabled: false } }));
+      await writeFile(
+        configPath,
+        JSON.stringify({ name: 'app', observability: { enabled: false } }),
+      );
       let applied: Record<string, unknown> | undefined;
       const publish = async (triggerConfig: CloudflareTriggerConfig, preserveTriggers = false) =>
         deployCloudflareVersionTriggers({
           runWrangler: operationFixture(async (args) => {
-            applied = readConfigArg(args);
+            applied = await readConfigArg(args);
             return ok();
           }),
           workerName: 'app',
@@ -3277,7 +3282,7 @@ describe('Cloudflare version activation', () => {
       expect(applied).toMatchObject({ observability: { enabled: false } });
 
       // Generated defaults must not turn an omitted source setting into an update.
-      writeFileSync(sourcePath, JSON.stringify({ name: 'app' }));
+      await writeFile(sourcePath, JSON.stringify({ name: 'app' }));
       const omitted = readCloudflareTriggerConfig(configPath, sourcePath);
       expect(omitted).not.toHaveProperty('observability');
       await publish(omitted);
@@ -3291,18 +3296,18 @@ describe('Cloudflare version activation', () => {
         ),
       ).toBeNull();
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
   it.each([false, true])(
     'carries explicit Logpush through the version snapshot and trigger config: %s',
     async (logpush) => {
-      const directory = mkdtempSync(join(tmpdir(), 'void-version-logpush-'));
+      const directory = await mkdtemp(join(tmpdir(), 'void-version-logpush-'));
       const configPath = join(directory, 'wrangler.json');
       const sourcePath = join(directory, 'source.json');
       try {
-        writeFileSync(configPath, JSON.stringify({ name: 'app', logpush }));
+        await writeFile(configPath, JSON.stringify({ name: 'app', logpush }));
         const snapshot = readCloudflareTriggerConfig(configPath);
         expect(snapshot.logpush).toBe(logpush);
         expect(
@@ -3314,7 +3319,7 @@ describe('Cloudflare version activation', () => {
         const publish = (triggerConfig: CloudflareTriggerConfig) =>
           deployCloudflareVersionTriggers({
             runWrangler: operationFixture(async (args) => {
-              applied = readConfigArg(args);
+              applied = await readConfigArg(args);
               return ok();
             }),
             workerName: 'app',
@@ -3323,12 +3328,12 @@ describe('Cloudflare version activation', () => {
           });
         await publish(snapshot);
         expect(applied?.logpush).toBe(logpush);
-        writeFileSync(sourcePath, JSON.stringify({ name: 'app' }));
+        await writeFile(sourcePath, JSON.stringify({ name: 'app' }));
         const omitted = readCloudflareTriggerConfig(configPath, sourcePath);
         expect(omitted).not.toHaveProperty('logpush');
         await publish(omitted);
         expect(applied).not.toHaveProperty('logpush');
-        writeFileSync(sourcePath, JSON.stringify({ name: 'app', logpush: !logpush }));
+        await writeFile(sourcePath, JSON.stringify({ name: 'app', logpush: !logpush }));
         expect(readCloudflareTriggerConfig(configPath, sourcePath).logpush).toBe(!logpush);
         applied = undefined;
         await publish({ ...snapshot, preserve: true });
@@ -3339,7 +3344,7 @@ describe('Cloudflare version activation', () => {
           ),
         ).toBeNull();
       } finally {
-        rmSync(directory, { recursive: true, force: true });
+        await rm(directory, { recursive: true, force: true });
       }
     },
   );
@@ -3347,11 +3352,11 @@ describe('Cloudflare version activation', () => {
   it.each([[[{ service: 'tail-worker' }]], [[]]])(
     'carries explicit tail consumers through the version snapshot and trigger config: %j',
     async (tailConsumers) => {
-      const directory = mkdtempSync(join(tmpdir(), 'void-version-tail-consumers-'));
+      const directory = await mkdtemp(join(tmpdir(), 'void-version-tail-consumers-'));
       const configPath = join(directory, 'wrangler.json');
       const sourcePath = join(directory, 'source.json');
       try {
-        writeFileSync(configPath, JSON.stringify({ name: 'app', tail_consumers: tailConsumers }));
+        await writeFile(configPath, JSON.stringify({ name: 'app', tail_consumers: tailConsumers }));
         const snapshot = readCloudflareTriggerConfig(configPath);
         expect(snapshot.tailConsumers).toEqual(tailConsumers);
         expect(
@@ -3361,7 +3366,7 @@ describe('Cloudflare version activation', () => {
         const publish = (triggerConfig: CloudflareTriggerConfig) =>
           deployCloudflareVersionTriggers({
             runWrangler: operationFixture(async (args) => {
-              applied = readConfigArg(args);
+              applied = await readConfigArg(args);
               return ok();
             }),
             workerName: 'app',
@@ -3371,7 +3376,7 @@ describe('Cloudflare version activation', () => {
         await publish(snapshot);
         expect(applied?.tail_consumers).toEqual(tailConsumers);
         // Only authored tail consumers update the live Worker.
-        writeFileSync(sourcePath, JSON.stringify({ name: 'app' }));
+        await writeFile(sourcePath, JSON.stringify({ name: 'app' }));
         const omitted = readCloudflareTriggerConfig(configPath, sourcePath);
         expect(omitted).not.toHaveProperty('tailConsumers');
         await publish(omitted);
@@ -3385,13 +3390,13 @@ describe('Cloudflare version activation', () => {
           ),
         ).toBeNull();
       } finally {
-        rmSync(directory, { recursive: true, force: true });
+        await rm(directory, { recursive: true, force: true });
       }
     },
   );
 
   it('carries Email Routing addresses through the trigger snapshot and the trigger config', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-version-addresses-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-version-addresses-'));
     const configPath = join(directory, 'wrangler.json');
     const applied = async (
       triggerConfig: Parameters<typeof deployCloudflareVersionTriggers>[0]['triggerConfig'],
@@ -3399,7 +3404,7 @@ describe('Cloudflare version activation', () => {
       let config: Record<string, unknown> | undefined;
       await deployCloudflareVersionTriggers({
         runWrangler: operationFixture(async (args) => {
-          config = readConfigArg(args);
+          config = await readConfigArg(args);
           return ok();
         }),
         workerName: 'app',
@@ -3409,7 +3414,7 @@ describe('Cloudflare version activation', () => {
       return config!;
     };
     try {
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify({
           name: 'app',
@@ -3429,13 +3434,13 @@ describe('Cloudflare version activation', () => {
       ).toEqual({ schema: 2, migrations: [], triggerConfig: withAddresses });
 
       // An explicit empty array is a destructive plan and must survive as `[]`, not vanish.
-      writeFileSync(configPath, JSON.stringify({ name: 'app', addresses: [] }));
+      await writeFile(configPath, JSON.stringify({ name: 'app', addresses: [] }));
       const emptied = readCloudflareTriggerConfig(configPath);
       expect(emptied.addresses).toEqual([]);
       expect(await applied(emptied)).toMatchObject({ addresses: [] });
 
       // No `addresses` at all — the key must not reach Wrangler, or it would plan on it.
-      writeFileSync(configPath, JSON.stringify({ name: 'app', account_id: 'account' }));
+      await writeFile(configPath, JSON.stringify({ name: 'app', account_id: 'account' }));
       const without = readCloudflareTriggerConfig(configPath);
       expect(without).not.toHaveProperty('addresses');
       expect(await applied(without)).not.toHaveProperty('addresses');
@@ -3444,7 +3449,7 @@ describe('Cloudflare version activation', () => {
       let rollbackConfig: Record<string, unknown> | undefined;
       await deployCloudflareVersionTriggers({
         runWrangler: operationFixture(async (args) => {
-          rollbackConfig = readConfigArg(args);
+          rollbackConfig = await readConfigArg(args);
           return ok();
         }),
         workerName: 'app',
@@ -3454,7 +3459,7 @@ describe('Cloudflare version activation', () => {
       });
       expect(rollbackConfig).not.toHaveProperty('addresses');
       // A malformed array is not an address list; treat it as absent rather than planning on it.
-      writeFileSync(configPath, JSON.stringify({ name: 'app', addresses: [{ bad: true }] }));
+      await writeFile(configPath, JSON.stringify({ name: 'app', addresses: [{ bad: true }] }));
       expect(readCloudflareTriggerConfig(configPath)).not.toHaveProperty('addresses');
       expect(
         parseCloudflareVersionMessage(
@@ -3462,7 +3467,7 @@ describe('Cloudflare version activation', () => {
         ),
       ).toBeNull();
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -3565,7 +3570,7 @@ describe('Cloudflare version activation', () => {
         );
       }
       if (args[0] === 'triggers') {
-        appliedTriggerConfig = readConfigArg(args);
+        appliedTriggerConfig = await readConfigArg(args);
         return ok();
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
@@ -3679,7 +3684,7 @@ describe('Cloudflare version activation', () => {
           );
         }
         if (args[0] === 'triggers') {
-          appliedTriggerConfig = readConfigArg(args);
+          appliedTriggerConfig = await readConfigArg(args);
           return ok();
         }
         if (args[0] === 'queues') {
@@ -3765,7 +3770,7 @@ describe('Cloudflare version activation', () => {
           triggerStarted.resolve(undefined);
           return failedTriggers.promise;
         }
-        repairedConfig = readConfigArg(args);
+        repairedConfig = await readConfigArg(args);
         return ok();
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
@@ -3840,12 +3845,12 @@ describe('Cloudflare version activation', () => {
     const base = runner();
     let secretsPath: string | undefined;
     let uploadedSecrets: unknown;
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (args[0] === 'versions' && args[1] === 'upload') {
         secretsPath = args[args.indexOf('--secrets-file') + 1];
-        uploadedSecrets = JSON.parse(readFileSync(secretsPath, 'utf8'));
+        uploadedSecrets = JSON.parse(await readFile(secretsPath, 'utf8'));
         if (process.platform !== 'win32') {
-          expect(statSync(secretsPath).mode & 0o777).toBe(0o600);
+          expect((await stat(secretsPath)).mode & 0o777).toBe(0o600);
         }
       }
       return base(args);
@@ -3870,14 +3875,14 @@ describe('Cloudflare version activation', () => {
     });
     expect(uploadedSecrets).toEqual({ API_TOKEN: 'next-secret' });
     expect(runWrangler.mock.calls.flatMap(([args]) => args)).not.toContain('next-secret');
-    expect(secretsPath && existsSync(secretsPath)).toBe(false);
+    expect(secretsPath && (await pathExists(secretsPath))).toBe(false);
     expect(runWrangler.mock.calls.some(([args]) => args[1] === 'deploy')).toBe(false);
   });
 
   it('sends Access service-token headers only to the matching Workers preview host', async () => {
     const runWrangler = runner({
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
       ),
     });
     const fetcher = vi.fn(async () => Response.json({ ready: true }));
@@ -3911,7 +3916,7 @@ describe('Cloudflare version activation', () => {
 
   it('never forwards Access service-token headers to an unrelated readiness host', async () => {
     const runWrangler = runner({
-      upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://attacker.example`),
+      upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview URL: https://attacker.example`),
     });
     const fetcher = vi.fn(async () => Response.json({ ready: true }));
 
@@ -3932,10 +3937,10 @@ describe('Cloudflare version activation', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it('falls back from an Access-blocked preview alias to the stable Worker hostname', async () => {
+  it('falls back from an Access-blocked version preview to the stable Worker hostname', async () => {
     const runWrangler = runner({
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
       ),
     });
     const fetcher = vi
@@ -4022,7 +4027,7 @@ describe('Cloudflare version activation', () => {
   it('restores the prior deployment when Access blocks both readiness hostnames', async () => {
     const runWrangler = runner({
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
       ),
     });
     const fetcher = vi.fn(async () => new Response('error code: 1050', { status: 403 }));
@@ -4050,11 +4055,11 @@ describe('Cloudflare version activation', () => {
     expect(runWrangler.mock.calls.some(([args]) => args[0] === 'triggers')).toBe(false);
   });
 
-  it('leaves a first uploaded version inactive when its preview alias is Access-blocked', async () => {
+  it('leaves a first uploaded version inactive when its version preview is Access-blocked', async () => {
     const runWrangler = runner({
       status: { stdout: '', stderr: 'The Worker first has no deployments.', status: 1 },
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-first.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-first.developer-platform-experience.workers.dev`,
       ),
     });
 
@@ -4919,7 +4924,7 @@ describe('Cloudflare version activation', () => {
       }
       if (args[0] === 'versions' && args[1] === 'upload') {
         return ok(
-          `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+          `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
         );
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
@@ -5264,9 +5269,9 @@ describe('Cloudflare version activation', () => {
       triggers: { ...ok(), status: 1 },
     });
     const publications: Array<Record<string, unknown>> = [];
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (args[0] === 'triggers') {
-        publications.push(readConfigArg(args));
+        publications.push(await readConfigArg(args));
       }
       return base(args);
     });
@@ -5866,13 +5871,14 @@ describe('Cloudflare version activation', () => {
       expect(probeCalls(fetcher)[0][1].headers).toMatchObject(accessHeaders);
     });
 
-    it('sends Access headers when a denied preview alias falls back to the opted-in custom route', async () => {
-      const alias = 'https://void-ready-abc-private-app.developer-platform-experience.workers.dev';
+    it('sends Access headers when a denied version preview falls back to the opted-in custom route', async () => {
+      const previewUrl =
+        'https://void-ready-abc-private-app.developer-platform-experience.workers.dev';
       const runWrangler = runner({
-        upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview Alias URL: ${alias}`),
+        upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview URL: ${previewUrl}`),
       });
       const fetcher = vi.fn(async (input: string | URL | Request) =>
-        String(input).startsWith(alias)
+        String(input).startsWith(previewUrl)
           ? new Response('error code: 1050', { status: 403 })
           : Response.json({ ready: true }),
       );
@@ -6071,7 +6077,7 @@ describe('Cloudflare version activation', () => {
       let bootstrapped = false;
       let superseded = false;
       const published: Array<unknown> = [];
-      const runWrangler = operationFixture((args: Array<string>) => {
+      const runWrangler = operationFixture(async (args: Array<string>) => {
         if (superseded && args[0] === 'deployments') {
           return ok(JSON.stringify({ versions: [{ version_id: CONCURRENT, percentage: 100 }] }));
         }
@@ -6088,7 +6094,7 @@ describe('Cloudflare version activation', () => {
           );
         }
         if (args[0] === 'triggers') {
-          published.push(readConfigArg(args));
+          published.push(await readConfigArg(args));
         }
         const result = base(args);
         if (args[0] === 'deploy') {
@@ -6148,14 +6154,14 @@ describe('Cloudflare version activation', () => {
     });
     const secretPayloads: Array<unknown> = [];
     const secretPaths: Array<string> = [];
-    const runWrangler = operationFixture((args: Array<string>) => {
+    const runWrangler = operationFixture(async (args: Array<string>) => {
       if (
         (args[0] === 'deploy' || (args[0] === 'versions' && args[1] === 'upload')) &&
         args.includes('--secrets-file')
       ) {
         const path = args[args.indexOf('--secrets-file') + 1];
         secretPaths.push(path);
-        secretPayloads.push(JSON.parse(readFileSync(path, 'utf8')));
+        secretPayloads.push(JSON.parse(await readFile(path, 'utf8')));
       }
       return base(args);
     });
@@ -6195,7 +6201,8 @@ describe('Cloudflare version activation', () => {
     expect(deployArgs).toContain('/app/.void/deploy/cloudflare/assets');
     expect(secretPayloads).toEqual([{ API_TOKEN: 'first-secret' }, { API_TOKEN: 'first-secret' }]);
     expect(new Set(secretPaths).size).toBe(1);
-    expect(secretPaths.every((path) => !existsSync(path))).toBe(true);
+    const secretPathsExist = await Promise.all(secretPaths.map((path) => pathExists(path)));
+    expect(secretPathsExist.every((exists) => !exists)).toBe(true);
     expect(fetcher).toHaveBeenCalledWith(
       'https://first.example.workers.dev/__void/ready',
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
@@ -6544,9 +6551,9 @@ describe('Cloudflare version activation', () => {
           }),
         ),
       );
-      const root = mkdtempSync(join(tmpdir(), 'void-secret-lifecycle-retry-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-secret-lifecycle-retry-'));
       const configPath = join(root, 'wrangler.jsonc');
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify({
           migrations: [{ tag: 'live-v1', new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
@@ -6580,7 +6587,7 @@ describe('Cloudflare version activation', () => {
         expect(runWrangler.mock.calls.some(([args]) => args[1] === 'view')).toBe(true);
         expect(runWrangler.mock.calls.some(([args]) => args[0] === 'deploy')).toBe(true);
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );

@@ -51,10 +51,11 @@ import {
 import { migrateLegacyVoidConfig } from './migrate.ts';
 import { listPlatformConnections } from './platform-registry.ts';
 import { detectPreset, FRAMEWORK_PRESETS } from './preset.ts';
-import type { FrameworkPreset } from './preset.ts';
+import type { FrameworkPreset, StaticPreset } from './preset.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
 import type { DeploymentPlatform, ProjectConfig } from './project.ts';
 import { getRequestedProjectSlug } from './resolve-project.ts';
+import { findStaticOutputProblem } from './static-output.ts';
 import type { DeployManifest, DeployTarget } from './types.ts';
 
 export function resolveDeploymentPlatform(
@@ -180,6 +181,14 @@ async function runDeployInner(
   }
 }
 
+/** What a managed deploy reads from the project before it creates a project or builds. */
+type ManagedDeployConfig = {
+  voidConfig: VoidConfig;
+  /** The static output to publish, or null for a Worker or framework deploy. */
+  staticPreset: StaticPreset | null;
+  framework: ReturnType<typeof detectFramework>;
+};
+
 async function runManagedDeploy(
   root: string,
   options: RunDeployOptions,
@@ -192,9 +201,10 @@ async function runManagedDeploy(
   let displayedProject: string | undefined;
   // Loaded once the reader check passes, and before the deploy creates a project or builds:
   // the platform cannot honor refused keys, so the deploy would ship with their bindings
-  // undefined. The config alone decides, so a refused deploy leaves the platform untouched.
-  let loadedConfig: VoidConfig | undefined;
-  function loadDeployConfig(): VoidConfig {
+  // undefined, and a static output that is the project root would publish the project. The
+  // config and project layout alone decide, so a refused deploy leaves the platform untouched.
+  let loadedConfig: ManagedDeployConfig | undefined;
+  function loadDeployConfig(): ManagedDeployConfig {
     if (loadedConfig) {
       return loadedConfig;
     }
@@ -223,7 +233,26 @@ async function runManagedDeploy(
     for (const note of managedCloudflareSkipNotes(config)) {
       log.info(note);
     }
-    loadedConfig = managedVoidConfig(config);
+    const voidConfig = managedVoidConfig(config);
+    // Static overrides win over a detected framework.
+    const framework = detectFramework(root);
+    let staticPreset = resolveStaticDeployPreset(root, voidConfig, options);
+    if (!staticPreset && !framework && !voidConfig.inference?.appType) {
+      // No configured app type and no detected framework — detect from project structure.
+      // `strictBackend` only here: this is the branch where the user has said
+      // NOTHING about the app type, so an SSG project that also has a backend is
+      // genuinely ambiguous and must be refused rather than silently deployed as
+      // static. The explicit-intent paths (`--dir`, configured
+      // `inference.appType`) resolve through `resolveStaticDeployPreset` above
+      // and keep working without the guard.
+      staticPreset = detectPreset(root, { spa: options?.spa, strictBackend: true });
+    }
+    // `runStaticDeploy` checks again for the output a full deploy hands it.
+    const outputProblem = staticPreset && findStaticOutputProblem(root, staticPreset.outputDir);
+    if (outputProblem) {
+      throw new Error(outputProblem);
+    }
+    loadedConfig = { voidConfig, staticPreset, framework };
     return loadedConfig;
   }
   while (true) {
@@ -346,7 +375,7 @@ async function runManagedDeploy(
         printDeployContext(config.slug, destination);
         displayedProject = config.slug;
       }
-      const voidConfig = loadDeployConfig();
+      const { voidConfig, staticPreset: preset, framework: detected } = loadDeployConfig();
 
       // Once packaged: entries of keys the platform provides, beyond what it binds for this app.
       function assertCloudflareBindingsProvided(manifest: DeployManifest): void {
@@ -362,9 +391,6 @@ async function runManagedDeploy(
         }
       }
 
-      let preset = resolveStaticDeployPreset(root, voidConfig, options);
-      // Check for known framework after static overrides.
-      const detected = detectFramework(root);
       // Detect git commit before build (only when not skipping build). Same scrub as
       // `getGitCommit`: these git children can reach repo-configured hooks/credential helpers.
       const gitMetadata = collectGitDeployMetadata(
@@ -420,32 +446,21 @@ async function runManagedDeploy(
         }
         return;
       }
-      if (!preset && !voidConfig.inference?.appType) {
-        // No configured app type and no detected framework — detect from project structure.
-        // `strictBackend` only here: this is the branch where the user has said
-        // NOTHING about the app type, so an SSG project that also has a backend is
-        // genuinely ambiguous and must be refused rather than silently deployed as
-        // static. The explicit-intent paths (`--dir`, configured
-        // `inference.appType`) resolve through `resolveStaticDeployPreset` above
-        // and keep working without the guard.
-        preset = detectPreset(root, { spa: options?.spa, strictBackend: true });
-      }
       // appType === "void" or "framework" without a detected framework → full deploy.
 
       if (preset) {
-        preset = {
-          ...preset,
-          buildCommand: resolveStaticBuildCommand(
-            preset,
-            voidConfig.inference?.build,
-            Boolean(options?.dir),
-          ),
-        };
         await runStaticDeploy(
           root,
           config,
           client,
-          preset,
+          {
+            ...preset,
+            buildCommand: resolveStaticBuildCommand(
+              preset,
+              voidConfig.inference?.build,
+              Boolean(options?.dir),
+            ),
+          },
           options?.skipBuild,
           gitMetadata,
           undefined,

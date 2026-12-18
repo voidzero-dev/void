@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
 
 describe('client package exports', () => {
-  it('publishes framework-specific client subpaths', () => {
+  it('publishes framework-specific client subpaths', async () => {
     const packageJson = JSON.parse(
-      readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8'),
+      await readFile(join(import.meta.dirname, '../../package.json'), 'utf8'),
     );
 
     for (const framework of ['react', 'vue', 'svelte', 'solid']) {

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -6,7 +6,7 @@ import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 
 const root = join(import.meta.dirname, '..', '..', '..', '..');
-const temporary = mkdtempSync(join(tmpdir(), 'void-sandbox-rpc-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-sandbox-rpc-'));
 const output = join(temporary, 'dist');
 type Runtime = { dispatchFetch(url: string): Promise<Response>; dispose(): Promise<void> };
 let runtime: Runtime;
@@ -15,7 +15,7 @@ describe('Sandbox 1.0 through actual Workers RPC', () => {
   beforeAll(async () => {
     const controller = join(temporary, 'controller.ts');
     const application = join(temporary, 'application.ts');
-    writeFileSync(
+    await writeFile(
       controller,
       `
 import { RpcTarget, WorkerEntrypoint } from 'cloudflare:workers';
@@ -57,7 +57,7 @@ export default class extends WorkerEntrypoint {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       application,
       `
 import { getSandbox } from ${JSON.stringify(join(root, 'packages/void/src/runtime/sandbox/index.ts'))};
@@ -160,7 +160,7 @@ export default { async fetch(request) {
   }, 30_000);
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
   it('returns native byte output and exit codes', async () => {
     expect(await (await runtime.dispatchFetch('http://localhost/output')).json()).toEqual({

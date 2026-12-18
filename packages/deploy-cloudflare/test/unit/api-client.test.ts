@@ -4,6 +4,7 @@ import {
   CloudflareApiError,
   CloudflareApiTimeoutError,
   apiPath,
+  cloudflareApiKeyAuth,
   cloudflareBearerAuth,
   createCloudflareApi,
   isDefinitiveCloudflareRefusal,
@@ -64,7 +65,6 @@ describe('createCloudflareApi', () => {
     const api = createCloudflareApi({
       auth: cloudflareBearerAuth('token-1'),
       fetch: cloudflare.fetch,
-      userAgent: 'void/test',
     });
     const created = await api.request<{ uuid: string }>(
       'POST',
@@ -81,7 +81,7 @@ describe('createCloudflareApi', () => {
     });
     expect(cloudflare.calls[0]?.headers.get('Authorization')).toBe('Bearer token-1');
     expect(cloudflare.calls[0]?.headers.get('Content-Type')).toBe('application/json');
-    expect(cloudflare.calls[0]?.headers.get('User-Agent')).toBe('void/test');
+    expect(cloudflare.calls[0]?.headers.get('User-Agent')).toBe('cf-cli/1.1.0');
   });
 
   it('reports an HTML error page with its status and request instead of a SyntaxError', async () => {
@@ -100,6 +100,27 @@ describe('createCloudflareApi', () => {
       message: 'Cloudflare API error: HTTP 403: <html>502 Bad Gateway</html>',
     });
     expect(isDefinitiveCloudflareRefusal(error)).toBe(false);
+  });
+
+  it('names a proxy error page by its title rather than printing the page', async () => {
+    const page = [
+      '<html>',
+      '<head><title>502 Bad Gateway</title></head>',
+      '<body>',
+      '<center><h1>502 Bad Gateway</h1></center>',
+      '<hr><center>cloudflare</center>',
+      '</body>',
+      '</html>',
+    ].join('\n');
+    const cloudflare = fakeCloudflare([new Response(page, { status: 502 })]);
+    const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
+    const error = await api
+      .request('POST', '/accounts/a/workers/workers/w/versions', { json: {} })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      status: 502,
+      message: 'Cloudflare API error: HTTP 502: 502 Bad Gateway',
+    });
   });
 
   it('keeps envelope codes and classifies already-exists and not-found', async () => {
@@ -308,6 +329,41 @@ describe('streamed bodies', () => {
       expect(server.received).toEqual(['bucket bytes']);
     } finally {
       server.close();
+    }
+  });
+});
+
+describe('redirects', () => {
+  it('never follows one, so credentials stay with Cloudflare', async () => {
+    const elsewhere: Array<string | undefined> = [];
+    const other = createServer((request, response) => {
+      elsewhere.push(request.headers['x-auth-key']?.toString());
+      response.end('{}');
+    });
+    await new Promise<void>((resolve) => {
+      other.listen(0, '127.0.0.1', resolve);
+    });
+    const otherAddress = other.address();
+    const otherPort = typeof otherAddress === 'object' && otherAddress ? otherAddress.port : 0;
+    const redirecting = createServer((_request, response) => {
+      response.writeHead(302, { Location: `http://localhost:${otherPort}/steal` });
+      response.end();
+    });
+    await new Promise<void>((resolve) => {
+      redirecting.listen(0, '127.0.0.1', resolve);
+    });
+    const address = redirecting.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    try {
+      const api = createCloudflareApi({
+        auth: cloudflareApiKeyAuth({ email: 'user@example.com', key: 'global-key' }),
+        baseUrl: `http://127.0.0.1:${port}`,
+      });
+      await expect(api.request('GET', '/user')).rejects.toMatchObject({ status: 302 });
+      expect(elsewhere).toEqual([]);
+    } finally {
+      redirecting.close();
+      other.close();
     }
   });
 });

@@ -20,11 +20,20 @@ export function approvedCloudflareIsrBinding(
   return id && /^[a-f0-9]{32}$/i.test(id) ? [{ binding: 'ISR_CACHE', id }] : [];
 }
 
+/** Ask the ISR question in the terminal. A cancelled prompt stops the handoff. */
+export async function confirmCloudflareIsrSetup(message: string): Promise<boolean> {
+  const answer = await confirm({ message, initialValue: true });
+  if (isCancel(answer)) {
+    throw new Error('ISR setup cancelled. Rerun `void deploy` to finish linking.');
+  }
+  return answer === true;
+}
+
 /** Persist the migration decision in source configuration, not a temporary link marker. */
 export async function chooseCloudflareIsr(
   root: string,
   config: VoidConfig,
-  options: { interactive: boolean; confirm?: (message: string) => Promise<boolean> },
+  options: { interactive: boolean; confirm: (message: string) => Promise<boolean> },
 ): Promise<boolean> {
   if (config.routing?.isr !== undefined) {
     return config.routing.isr;
@@ -36,16 +45,7 @@ export async function chooseCloudflareIsr(
   }
   const message =
     'Enable ISR caching for this app? Yes provisions a Cloudflare KV cache; No keeps caching disabled until you change void.config.ts.';
-  const enabled = await (
-    options.confirm ??
-    (async (message) => {
-      const answer = await confirm({ message, initialValue: true });
-      if (isCancel(answer)) {
-        throw new Error('ISR setup cancelled. Rerun `void deploy` to finish linking.');
-      }
-      return answer === true;
-    })
-  )(message);
+  const enabled = await options.confirm(message);
   writeVoidProjectConfig(root, { ...config, routing: { ...config.routing, isr: enabled } });
   config.routing = { ...config.routing, isr: enabled };
   log.info(

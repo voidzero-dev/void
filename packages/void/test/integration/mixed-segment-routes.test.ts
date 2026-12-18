@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -32,19 +32,19 @@ let runtime: Miniflare;
 let clientMatch: (path: string) => string | null;
 
 beforeAll(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'void-mixed-segments-'));
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(join(directory, path, '..'), { recursive: true });
-    writeFileSync(join(directory, path), content);
-  }
-  for (const path of ['middleware', 'client']) {
-    mkdirSync(join(directory, path));
-  }
+  directory = await mkdtemp(join(tmpdir(), 'void-mixed-segments-'));
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(join(directory, path, '..'), { recursive: true });
+      await writeFile(join(directory, path), content);
+    }),
+  );
+  await Promise.all(['middleware', 'client'].map((path) => mkdir(join(directory, path))));
   const { scan } = await analyzeApplication(directory, { config: readConfig(directory) });
   const routeTable = join(directory, 'generated-routes.ts');
   const entry = join(directory, 'generated-worker.ts');
   const output = join(directory, 'output');
-  writeFileSync(
+  await writeFile(
     routeTable,
     compileRouteTable(
       scan,
@@ -68,7 +68,7 @@ beforeAll(async () => {
       },
     ),
   );
-  writeFileSync(entry, compileWorkerEntry({ runtimeEnvPath: source('env/runtime.ts') }));
+  await writeFile(entry, compileWorkerEntry({ runtimeEnvPath: source('env/runtime.ts') }));
   await build({
     configFile: false,
     logLevel: 'silent',
@@ -137,7 +137,7 @@ renderPage.preamble = () => '';`;
 afterAll(async () => {
   await runtime?.dispose();
   if (directory) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 

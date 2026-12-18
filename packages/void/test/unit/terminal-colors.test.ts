@@ -1,7 +1,7 @@
-import { execFileSync } from 'node:child_process';
 import { expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 
-function renderLogger(color: boolean): string {
+async function renderLogger(color: boolean): Promise<string> {
   const env = { ...process.env };
   delete env.FORCE_COLOR;
   delete env.NO_COLOR;
@@ -11,7 +11,7 @@ function renderLogger(color: boolean): string {
     env.NO_COLOR = '1';
   }
   const logger = new URL('../../src/log.ts', import.meta.url).href;
-  return execFileSync(
+  return await execFileAsync(
     process.execPath,
     [
       '--input-type=module',
@@ -24,12 +24,14 @@ function renderLogger(color: boolean): string {
   );
 }
 
-it('honors NO_COLOR for dev messages and severity output', () => {
-  expect(renderLogger(false)).toBe('[void] Ready\n[void] Missing cache\n[void] Missing secret\n');
+it('honors NO_COLOR for dev messages and severity output', async () => {
+  expect(await renderLogger(false)).toBe(
+    '[void] Ready\n[void] Missing cache\n[void] Missing secret\n',
+  );
 });
 
-it('uses blue branding while keeping warnings and errors distinct', () => {
-  const output = renderLogger(true);
+it('uses blue branding while keeping warnings and errors distinct', async () => {
+  const output = await renderLogger(true);
   expect(output).toContain('\u001b[34m[void]');
   expect(output).toContain('\u001b[33mMissing cache');
   expect(output).toContain('\u001b[31mMissing secret');

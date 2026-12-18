@@ -21,7 +21,6 @@ import {
   hasSandboxSqliteMigration,
 } from '../sandbox/config.ts';
 import type { BindingIdentitySnapshot, DeployVerification } from './deploy-types.ts';
-import { resolveCloudflareOperationArgv } from './preset.ts';
 import type { DesiredResourceSet, ProvisionDriftEntry } from './provision.ts';
 import {
   readExistingLiveBindingConfig,
@@ -350,13 +349,13 @@ export function reconstructExpectedDurableObjectState(
 }
 
 /**
- * Content hash of the directory holding the Cloudflare operation-process entry that the
- * credentialed deploy runs (the last element of {@link resolveCloudflareOperationArgv}). Returns
- * `undefined` when it cannot be resolved or read, so the caller fails closed.
+ * Content hash of the directory holding Void's CLI code, which runs the credentialed
+ * Cloudflare operations in-process (the last element of `resolveArgv`). Returns `undefined`
+ * when it cannot be resolved or read, so the caller fails closed.
  */
 export function hashWranglerUploader(
   root: string,
-  resolveArgv: (root: string) => Array<string> = resolveCloudflareOperationArgv,
+  resolveArgv: (root: string) => Array<string> = () => [import.meta.filename],
 ): string | undefined {
   let entry: string | undefined;
   try {
@@ -371,11 +370,11 @@ export function hashWranglerUploader(
   return hashDirectoryContents(dirname(entry));
 }
 
-/** Pin the cf uploader and prebuilt-artifact builders before project code runs. */
+/** Pin the prebuilt-artifact builders the upload loads before project code runs. */
 export function hashCfUploader(): string | undefined {
   try {
     const hash = createHash('sha256');
-    for (const name of ['cf', '@cloudflare/config', '@cloudflare/build-output-utils', 'vite']) {
+    for (const name of ['@cloudflare/config', '@cloudflare/build-output-utils', 'vite']) {
       let path = dirname(fileURLToPath(import.meta.resolve(name)));
       while (!existsSync(join(path, 'package.json'))) {
         const parent = dirname(path);
@@ -400,10 +399,50 @@ export function hashCfUploader(): string | undefined {
 }
 
 /**
- * sha256 over every file under `dir` in name-sorted order, with relative paths folded in.
- * Returns `undefined` on any read error.
+ * The last content hash of each pinned directory, with the stat fingerprint taken just before
+ * it was read. Deploys re-check their pins before every credentialed call. A write or a
+ * replaced file changes the file's inode, size, mtime or ctime, and only root can set a ctime
+ * back, so an unchanged fingerprint means the contents need not be read again.
  */
+const pinnedDirectoryHashes = new Map<string, { fingerprint: string; hash: string }>();
+
+/** Files changed this recently may share a timestamp with a later write, so they are reread. */
+const RACY_CHANGE_MS = 2000;
+
+/** sha256 over every file under `dir`, rereading the contents only when a file changed. */
 function hashDirectoryContents(dir: string): string | undefined {
+  const startedAt = Date.now();
+  let newestChange = 0;
+  const fingerprint = walkDirectory(dir, (path) => {
+    const stat = statSync(path, { bigint: true });
+    newestChange = Math.max(newestChange, Number(stat.ctimeMs), Number(stat.mtimeMs));
+    return `${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  });
+  const pinned = pinnedDirectoryHashes.get(dir);
+  if (fingerprint !== undefined && pinned?.fingerprint === fingerprint) {
+    return pinned.hash;
+  }
+  const hash = walkDirectory(dir, (path) => readFileSync(path));
+  if (
+    fingerprint === undefined ||
+    hash === undefined ||
+    newestChange > startedAt - RACY_CHANGE_MS
+  ) {
+    pinnedDirectoryHashes.delete(dir);
+  } else {
+    pinnedDirectoryHashes.set(dir, { fingerprint, hash });
+  }
+  return hash;
+}
+
+/**
+ * sha256 over every file under `dir` in name-sorted order, with relative paths folded in and
+ * each file contributing `fileDigest`. Returns `undefined` on any read error.
+ */
+function walkDirectory(
+  dir: string,
+  fileDigest: (path: string) => string | Uint8Array,
+): string | undefined {
   try {
     const hash = createHash('sha256');
     const visiting = new Set<string>();
@@ -434,7 +473,7 @@ function hashDirectoryContents(dir: string): string | undefined {
               if (target.isDirectory()) {
                 walk(childRel);
               } else if (target.isFile()) {
-                hash.update(readFileSync(childPath));
+                hash.update(fileDigest(childPath));
               } else {
                 throw new Error(`Unsupported uploader symlink target: ${childRel}`);
               }
@@ -445,7 +484,7 @@ function hashDirectoryContents(dir: string): string | undefined {
               hash.update('missing');
             }
           } else {
-            hash.update(readFileSync(childPath));
+            hash.update(fileDigest(childPath));
           }
           hash.update('\0');
         }

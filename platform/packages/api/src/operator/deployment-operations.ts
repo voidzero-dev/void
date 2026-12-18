@@ -1,5 +1,4 @@
 import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
-import { isRecord } from '@void/deploy-core';
 import { and, count, desc, eq, getTableColumns, ilike, or } from 'drizzle-orm';
 import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { PlatformBusyError, readBudget } from '../cloudflare-read-budget.ts';
@@ -283,7 +282,8 @@ export async function deploymentLogs(
     ORDER BY ${order}, outcome ${direction}, logData ${direction}, exceptionData ${direction}, url ${direction}, method ${direction}, statusCode ${direction} LIMIT ${limit + 1} OFFSET ${offset}`;
   // One unit from the shared Cloudflare read budget; busy answers 503 `platform busy`.
   const budget = readBudget(env);
-  let result: unknown;
+  // Analytics Engine answers with its own JSON, not an envelope: the selected columns as rows.
+  let result: { data?: ReadonlyArray<LogRow> } | undefined;
   try {
     await budget.spend(1);
     const response = await platformCloudflareApi(env.CF_API_TOKEN).requestResponse(
@@ -296,8 +296,7 @@ export async function deploymentLogs(
         inspectResponse: (answer) => budget.checkAnalyticsResponse(answer),
       },
     );
-    // Analytics Engine answers with its own JSON, not an envelope; anything else is a failure.
-    result = await response.json().catch(() => undefined);
+    result = await response.json<{ data?: ReadonlyArray<LogRow> }>().catch(() => undefined);
   } catch (error) {
     if (error instanceof PlatformBusyError) {
       throw operatorBusyError(error);
@@ -307,11 +306,10 @@ export async function deploymentLogs(
     }
     throw error;
   }
-  if (!isRecord(result) || (result.data !== undefined && !Array.isArray(result.data))) {
+  if (!result) {
     throw new OperatorError(502, 'Log query returned an unreadable response.');
   }
-  // Analytics Engine returns the selected columns; the row fields are read as such below.
-  const rows = (result.data ?? []) as ReadonlyArray<LogRow>;
+  const rows = result.data ?? [];
   const nextCursor =
     rows.length > limit
       ? btoa(JSON.stringify({ id, since, until, offset: offset + limit, clock }))

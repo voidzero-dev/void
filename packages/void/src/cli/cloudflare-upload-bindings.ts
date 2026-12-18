@@ -9,14 +9,8 @@ type BuildOutputBinding = NonNullable<ParsedBuildOutputWorkerConfig['env']>[stri
 type UnsafeBuildOutputBinding = Extract<BuildOutputBinding, { type: `unsafe:${string}` }>;
 type KnownBuildOutputBinding = Exclude<BuildOutputBinding, UnsafeBuildOutputBinding>;
 
-/**
- * A binding in the Workers upload metadata: one of the shared binding model, or a cf
- * `unsafe:` binding passed through as written.
- */
-export type CloudflareUploadBinding = CloudflareWorkerBinding | CloudflareUnsafeWorkerBinding;
-
 /** Whether a Build Output binding is cf's `unsafe:` escape hatch, sent as written. */
-function isUnsafeBuildOutputBinding(
+export function isUnsafeBuildOutputBinding(
   binding: BuildOutputBinding,
 ): binding is UnsafeBuildOutputBinding {
   return binding.type.startsWith('unsafe:');
@@ -34,27 +28,23 @@ function snakeCase(key: string): string {
   return key.replaceAll(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
 }
 
+/** A cf `unsafe:` binding, passed through as written. `dev` configures only local development. */
+export function unsafeUploadBinding(
+  name: string,
+  binding: UnsafeBuildOutputBinding,
+): CloudflareUnsafeWorkerBinding {
+  const { type, dev: _dev, ...fields } = binding;
+  return { ...fields, name, type: type.slice('unsafe:'.length) };
+}
+
 /**
  * The upload binding cf sends for a Build Output binding. cf does not export this conversion,
  * so this mirrors its `createWorkerUploadForm` after `@cloudflare/config`'s
  * `convertToWranglerConfig`. The switch is exhaustive over `@cloudflare/config`'s binding union,
  * so a new binding type fails type checking when the pinned dependency is updated instead of
- * failing a deploy. `unsafe:` bindings are cf's escape hatch and pass through unchanged.
+ * failing a deploy.
  */
-export function cloudflareUploadBinding(
-  name: string,
-  binding: BuildOutputBinding,
-  workerName: string,
-): CloudflareUploadBinding {
-  if (isUnsafeBuildOutputBinding(binding)) {
-    // `dev` configures only local development.
-    const { type, dev: _dev, ...fields } = binding;
-    return { ...fields, name, type: type.slice('unsafe:'.length) };
-  }
-  return knownUploadBinding(name, binding, workerName);
-}
-
-function knownUploadBinding(
+export function knownUploadBinding(
   name: string,
   binding: KnownBuildOutputBinding,
   workerName: string,

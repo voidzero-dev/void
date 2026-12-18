@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
@@ -774,7 +774,7 @@ describe('runLocalVoidAuthMigrations', () => {
   it(
     'creates the local D1 directory on the first dev run',
     async () => {
-      const root = mkdtempSync(join(tmpdir(), 'void-auth-migrations-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-auth-migrations-'));
       try {
         const persistRoot = join(root, '.void');
         await runLocalVoidAuthMigrations(root, 'sqlite', persistRoot, 'local', null);
@@ -795,7 +795,7 @@ describe('runLocalVoidAuthMigrations', () => {
           db.close();
         }
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
     process.platform === 'win32' ? 60_000 : undefined,
@@ -803,15 +803,15 @@ describe('runLocalVoidAuthMigrations', () => {
 
   // An empty DATABASE_URL in the shell counts as unset, so the one in .env is used.
   it('uses DATABASE_URL from .env when the shell value is empty', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-migrations-'));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://localhost/app\n');
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-migrations-'));
+    await writeFile(join(root, '.env'), 'DATABASE_URL=postgres://localhost/app\n');
     vi.stubEnv('DATABASE_URL', '');
     state.connections.length = 0;
     try {
       await runLocalVoidAuthMigrations(root, 'postgresql', join(root, '.void'), 'local', null);
     } finally {
       vi.unstubAllEnvs();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
 
     expect(state.connections).toEqual(['postgres://localhost/app']);
@@ -827,10 +827,10 @@ describe('runLocalVoidAuthMigrations', () => {
   });
 
   it('gives a function-form config the DATABASE_URL that the migration uses', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-migrations-'));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://localhost/app\n');
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-migrations-'));
+    await writeFile(join(root, '.env'), 'DATABASE_URL=postgres://localhost/app\n');
     const configPath = join(root, 'auth.mjs');
-    writeFileSync(
+    await writeFile(
       configPath,
       'export default ({ defaults, env }) => { globalThis.authConfigDatabaseUrl = env.DATABASE_URL; return defaults; };',
     );
@@ -848,7 +848,7 @@ describe('runLocalVoidAuthMigrations', () => {
     } finally {
       delete recorded.authConfigDatabaseUrl;
       vi.unstubAllEnvs();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

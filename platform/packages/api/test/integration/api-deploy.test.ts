@@ -1,9 +1,9 @@
+import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import {
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   createDeployArtifact,
   createDeployUploadPayload,
 } from '@void/deploy-core';
-import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
@@ -2566,10 +2566,8 @@ describe('POST /projects/:id/deploy', () => {
     });
     // Shorten the Cloudflare client's 60 second request deadline so the hung DELETE times out.
     const realSetTimeout = globalThis.setTimeout;
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      handler: () => void,
-      ms?: number,
-    ) => realSetTimeout(handler, ms === CLOUDFLARE_API_DEADLINE_MS ? 20 : ms)) as typeof setTimeout);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) =>
+      realSetTimeout(handler, ms === CLOUDFLARE_API_DEADLINE_MS ? 20 : ms)) as typeof setTimeout);
 
     const res = await app.fetch(
       await buildDeployRequest(env, project.id, user.jwt, {
@@ -7661,33 +7659,28 @@ describe('POST /projects/:id/deploy/preflight', () => {
     expect((await getProject(env.db, project.id))?.active_deployment_id).toBeNull();
   });
 
-  it.each([undefined, 'installation-one'])(
-    'attributes platform app uploads for installation %s',
-    async (installationId) => {
-      const user = await createTestUser(env.db);
-      const project = await createTestProject(env.db, user.id, 'attributed-proj');
-      const capturedHeaders: Array<Headers> = [];
-      mockCfApi({
-        uploadWorker: async (_url: string, init?: RequestInit) => {
-          capturedHeaders.push(new Headers(init?.headers));
-          return new Response('ok', { status: 200 });
-        },
-      });
-      const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), {
-        ...env,
-        PLATFORM_VERSION: '0.27.0',
-        PLATFORM_ENV: 'production',
-        PLATFORM_INSTALLATION_ID: installationId,
-      });
-      await res.text();
-      expect((await getProject(env.db, project.id))?.active_deployment_id).not.toBeNull();
-      expect(capturedHeaders).toHaveLength(1);
-      expect(capturedHeaders[0]?.get('User-Agent')).toBe(
-        `void-platform/0.27.0 void-installation/${installationId ?? 'hosted-production'}`,
-      );
-      expect(capturedHeaders[0]?.get('Authorization')).toBe(`Bearer ${env.CF_API_TOKEN}`);
-    },
-  );
+  it('sends the cf CLI User-Agent on platform app uploads', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'attributed-proj');
+    const capturedHeaders: Array<Headers> = [];
+    mockCfApi({
+      uploadWorker: async (_url: string, init?: RequestInit) => {
+        capturedHeaders.push(new Headers(init?.headers));
+        return new Response('ok', { status: 200 });
+      },
+    });
+    const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), {
+      ...env,
+      PLATFORM_VERSION: '0.27.0',
+      PLATFORM_ENV: 'production',
+      PLATFORM_INSTALLATION_ID: 'installation-one',
+    });
+    await res.text();
+    expect((await getProject(env.db, project.id))?.active_deployment_id).not.toBeNull();
+    expect(capturedHeaders).toHaveLength(1);
+    expect(capturedHeaders[0]?.get('User-Agent')).toBe('cf-cli/1.1.0');
+    expect(capturedHeaders[0]?.get('Authorization')).toBe(`Bearer ${env.CF_API_TOKEN}`);
+  });
 
   it('includes observability metadata in worker upload', async () => {
     const user = await createTestUser(env.db);

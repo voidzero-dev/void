@@ -1,3 +1,4 @@
+import { CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
 import { EmailMessage } from 'cloudflare:email';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -993,6 +994,7 @@ export async function requestSendRaw(
         method: 'POST',
         headers: {
           authorization: `Bearer ${input.bearer}`,
+          'user-agent': CLOUDFLARE_CLI_USER_AGENT,
           'content-type': 'application/json',
         },
         body: requestBody,

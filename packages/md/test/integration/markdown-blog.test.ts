@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -247,12 +247,12 @@ describe('markdown-blog playground', () => {
   // Dev, build and preview share one isolated copy of the playground, never its source.
   let fixture: IsolatedPlayground;
 
-  beforeAll(() => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/markdown-blog');
+  beforeAll(async () => {
+    fixture = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
   });
 
-  afterAll(() => {
-    fixture?.cleanup();
+  afterAll(async () => {
+    await fixture?.cleanup();
   });
 
   describe('dev', () => {
@@ -309,7 +309,7 @@ describe('markdown-blog playground', () => {
     let child: ChildProcess | undefined;
 
     beforeAll(async () => {
-      execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+      await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
 
       const server = await startServer(
         (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
@@ -385,14 +385,14 @@ describe('markdown-blog under csp', () => {
   let base: string;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/markdown-blog');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/markdown-blog');
     // Served by the Worker, so the policy applies to every page.
     const configPath = join(fixture.root, 'void.config.ts');
-    writeFileSync(
+    await writeFile(
       configPath,
-      readFileSync(configPath, 'utf8').replace("output: 'static',", 'csp: true,'),
+      (await readFile(configPath, 'utf8')).replace("output: 'static',", 'csp: true,'),
     );
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
       20_000,
@@ -404,7 +404,7 @@ describe('markdown-blog under csp', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it("runs the copy button's inline script by its hash, with no violations", async () => {

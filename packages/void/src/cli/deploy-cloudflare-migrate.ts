@@ -2,8 +2,6 @@ import {
   encodeCloudflareVersionMessage,
   readCloudflareTriggerConfig,
 } from '@void/deploy-cloudflare';
-import { runMySqlMigrations } from '../migrations/runner-mysql.ts';
-import { runPgMigrations } from '../migrations/runner-pg.ts';
 import {
   verifyGeneratedDeployConfig,
   verifyCloudflareDeployArtifact,
@@ -14,7 +12,7 @@ import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloud
 import { log } from './deploy-helpers.ts';
 import { applyAndVerifyRemoteD1Migrations } from './deploy-migrations.ts';
 import { CloudflareAuthSecretError } from './deploy-resources.ts';
-import type { CloudflareDeployDeps } from './deploy-types.ts';
+import type { ResolvedCloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { readDeploymentPlatform } from './project.ts';
@@ -23,7 +21,7 @@ export type CloudflareMigration = Awaited<ReturnType<typeof prepareCloudflareWor
 
 type MigrationInput = {
   readonly root: string;
-  readonly deps: CloudflareDeployDeps;
+  readonly deps: ResolvedCloudflareDeployDeps;
   readonly exit: (code: number) => never;
   readonly cliLog: CliLogger;
   readonly source: CloudflareDeploySource;
@@ -40,7 +38,7 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
   applyMigrations: (() => Promise<number>) | undefined;
   message: string;
 }> {
-  const { root, deps, exit, cliLog } = input;
+  const { root, exit, cliLog } = input;
   const { configPath, authEnabled, dialect } = input.source;
   const { accountId, workerName, verification, runWrangler, assertUploaderStillPinned } =
     input.preflight;
@@ -60,7 +58,7 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
   // before the first remote migration or upload.
   if (authEnabled) {
     // Without `secrets.required`, the next upload could drop a newly written secret.
-    const inheritance = (deps.verifyDeployConfig ?? verifyGeneratedDeployConfig)(root, {
+    const inheritance = verifyGeneratedDeployConfig(root, {
       ...verification,
       preparedConfigPath: input.build.preparedConfigPath,
     });
@@ -76,7 +74,7 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
       return exit(1);
     }
     try {
-      const authSecret = await (deps.ensureAuthSecret ?? ensureCloudflareAuthSecret)({
+      const authSecret = await ensureCloudflareAuthSecret({
         root,
         configPath,
         accountId,
@@ -118,11 +116,11 @@ export async function prepareCloudflareWorkerMigrations(input: MigrationInput): 
 }
 
 function verifyMigrationArtifact(
-  { root, preflight, build, deps, exit }: MigrationInput,
+  { root, preflight, build, exit }: MigrationInput,
   generatedConfigPath = build.preparedConfigPath,
 ): void {
   if (
-    !verifyCloudflareDeployArtifact(root, deps, {
+    !verifyCloudflareDeployArtifact(root, {
       ...preflight.verification,
       requiredSecretNames: preflight.schemaFacts.requiredKeys,
       preparedConfigPath: generatedConfigPath,
@@ -152,9 +150,7 @@ async function migrateCloudflareWorker(input: MigrationInput): Promise<number> {
       return exit(1);
     }
     try {
-      const applyMigrations = mysql
-        ? (deps.applyMySqlMigrations ?? runMySqlMigrations)
-        : (deps.applyPostgresMigrations ?? runPgMigrations);
+      const applyMigrations = mysql ? deps.applyMySqlMigrations : deps.applyPostgresMigrations;
       const applied = await applyMigrations(migrationsDir, databaseUrl);
       appliedMigrations = applied.length;
       cliLog.info(mysql ? 'cloudflare_mysql_migrations' : 'cloudflare_postgres_migrations', {

@@ -4,6 +4,7 @@
  */
 export {
   CLOUDFLARE_API_BASE_URL,
+  CLOUDFLARE_CLI_USER_AGENT,
   CLOUDFLARE_API_DEADLINE_MS,
   DEFAULT_CLOUDFLARE_RETRY_POLICY,
   apiPath,
@@ -35,6 +36,7 @@ export {
   isDefinitiveRefusalStatus,
   type CloudflareApiMessage,
 } from './errors.ts';
+export type { CloudflareApiResult } from './schema.ts';
 export { runCloudflareUploads } from './upload-pool.ts';
 export {
   CLOUDFLARE_ASSET_UPLOAD_CONCURRENCY,
@@ -85,6 +87,7 @@ export {
   type CloudflareUnsafeWorkerBinding,
   type CloudflareWorkerAssets,
   type CloudflareWorkerBinding,
+  type CloudflareWorkerCodeUpdateStrategy,
   type CloudflareWorkerContainer,
   type CloudflareWorkerMetadata,
   type CloudflareWorkerMigrations,

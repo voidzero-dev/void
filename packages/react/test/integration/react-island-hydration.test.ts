@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -14,14 +14,17 @@ declare global {
 }
 
 it('marks a React island hydrated only after its first commit', async () => {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '__tmp_hydration_');
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    '__tmp_hydration_',
+  );
   const pages = join(root, 'pages');
-  mkdirSync(pages);
-  writeFileSync(
+  await mkdir(pages);
+  await writeFile(
     join(pages, 'index.island.tsx'),
     'import Counter from "./Counter" with { island: "load" }; export default function Page() { return <Counter />; }',
   );
-  writeFileSync(
+  await writeFile(
     join(pages, 'Counter.tsx'),
     `import { createElement, useState } from 'react';
 let ready = false;
@@ -35,11 +38,11 @@ export default function Counter() {
   return createElement('button', { onClick: () => setCount(count + 1) }, 'Count: ' + count);
 }`,
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'index.html'),
     '<div data-island="pages/Counter" data-props="{}" data-hydrate="load"><button>Count: 0</button></div><script type="module" src="/entry.js"></script>',
   );
-  writeFileSync(join(root, 'entry.js'), 'import "virtual:void-islands-client";');
+  await writeFile(join(root, 'entry.js'), 'import "virtual:void-islands-client";');
 
   const browser = await chromium.launch();
   const server = await createServer({
@@ -68,6 +71,6 @@ export default function Counter() {
   } finally {
     await server.close();
     await browser.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

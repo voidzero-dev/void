@@ -37,13 +37,13 @@ import Probe from ${JSON.stringify(join(root, 'src/Probe.svelte').replaceAll('\\
 });
 
 it('hydrates the original DOM in Svelte layout and Markdown islands', async () => {
-  const build = buildIslandApp({
+  const build = await buildIslandApp({
     packageDir: join(import.meta.dirname, '../..'),
     pluginName: 'voidSvelte',
     files,
   });
   try {
-    const assets = build.output('client');
+    const assets = await build.output('client');
     const browser = await launchPagesBrowser();
     try {
       const page = await browser.newPage({ viewport: { width: 800, height: 600 } });
@@ -88,6 +88,6 @@ it('hydrates the original DOM in Svelte layout and Markdown islands', async () =
       await browser.close();
     }
   } finally {
-    build.cleanup();
+    await build.cleanup();
   }
 }, 120_000);

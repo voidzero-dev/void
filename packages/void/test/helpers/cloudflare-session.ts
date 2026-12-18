@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -54,9 +54,9 @@ export function bindCfProfile(profile: string, directory: string): void {
  */
 export function isolateCloudflareSessionHome(): { home: string; project: string } {
   const paths = { home: '', project: '' };
-  beforeEach(() => {
-    paths.home = mkdtempSync(join(tmpdir(), 'void-cf-home-'));
-    paths.project = realpathSync(mkdtempSync(join(tmpdir(), 'void-cf-project-')));
+  beforeEach(async () => {
+    paths.home = await mkdtemp(join(tmpdir(), 'void-cf-home-'));
+    paths.project = await realpath(await mkdtemp(join(tmpdir(), 'void-cf-project-')));
     for (const key of ['HOME', 'USERPROFILE', 'XDG_CONFIG_HOME', 'APPDATA', 'LOCALAPPDATA']) {
       vi.stubEnv(key, paths.home);
     }
@@ -94,12 +94,12 @@ export function isolateCloudflareSessionHome(): { home: string; project: string 
       };
     });
   });
-  afterEach(() => {
+  afterEach(async () => {
     setKeyProviderFactoryForTesting(undefined);
     clearCredentialStorageState();
     vi.unstubAllEnvs();
-    rmSync(paths.home, { recursive: true, force: true });
-    rmSync(paths.project, { recursive: true, force: true });
+    await rm(paths.home, { recursive: true, force: true });
+    await rm(paths.project, { recursive: true, force: true });
   });
   return paths;
 }

@@ -9,6 +9,7 @@
  */
 import { apiPath } from './client.ts';
 import type { CloudflareApi } from './client.ts';
+import { parseCloudflareEnvelope } from './envelope.ts';
 import { CloudflareApiError, CloudflareApiTimeoutError } from './errors.ts';
 import { runCloudflareUploads } from './upload-pool.ts';
 import { encodeBase64 } from './worker-upload.ts';
@@ -128,19 +129,15 @@ function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
+/** What an upload session or a bucket upload answers with. */
+type CloudflareAssetUploadAnswer = Readonly<{ jwt?: string; buckets?: Array<Array<string>> }>;
 
-/** The `result` object of an envelope, or undefined for any other body, such as plain text. */
-function envelopeResult(text: string): Record<string, unknown> | undefined {
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-  return isRecord(body) && isRecord(body.result) ? body.result : undefined;
+/**
+ * The envelope's `result`, or undefined for any other body, such as plain text. Like Wrangler,
+ * only `result` is read: the status already said whether the request succeeded.
+ */
+function envelopeResult(text: string): CloudflareAssetUploadAnswer | undefined {
+  return parseCloudflareEnvelope<CloudflareAssetUploadAnswer | null>(text)?.result ?? undefined;
 }
 
 function isTimeout(error: unknown): boolean {
@@ -203,13 +200,7 @@ export async function createCloudflareAssetSession(
       continue;
     }
     const session = envelopeResult(body);
-    if (
-      typeof session?.jwt === 'string' &&
-      Array.isArray(session.buckets) &&
-      session.buckets.every(
-        (bucket) => Array.isArray(bucket) && bucket.every((hash) => typeof hash === 'string'),
-      )
-    ) {
+    if (session?.jwt !== undefined && session.buckets !== undefined) {
       return { jwt: session.jwt, buckets: session.buckets };
     }
     if (!last) {
@@ -294,8 +285,10 @@ export type CloudflareAssetBucketUploadInit = Readonly<{
 function isJwtExpired(jwt: string): boolean {
   try {
     const payload = jwt.split('.')[1].replaceAll('-', '+').replaceAll('_', '/');
-    const claims: unknown = JSON.parse(atob(payload));
-    return isRecord(claims) && typeof claims.exp === 'number' && claims.exp < Date.now() / 1000;
+    // The session JWT is Cloudflare's own; only its expiry is read.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const claims = JSON.parse(atob(payload)) as { exp?: number };
+    return claims.exp !== undefined && claims.exp < Date.now() / 1000;
   } catch {
     return false;
   }
@@ -430,7 +423,7 @@ export async function uploadCloudflareAssetBuckets(
         `Cloudflare answered an asset upload without a result: ${text.slice(0, 200)}`,
       );
     }
-    return typeof uploaded.jwt === 'string' ? uploaded.jwt : undefined;
+    return uploaded.jwt;
   }
 
   async function uploadBucket(bucket: ReadonlyArray<string>, index: number): Promise<void> {

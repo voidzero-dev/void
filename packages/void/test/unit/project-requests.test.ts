@@ -89,7 +89,7 @@ describe('void project requests', () => {
   });
 
   it('sends --range, --limit and --status, and notes when paths are not recorded', async () => {
-    const root = linkedProject({ slug: 'oxc' });
+    const root = await linkedProject({ slug: 'oxc' });
     const fetchMock = vi.fn(async (_input: unknown) =>
       Response.json({
         data: [entry({ path: '', userAgent: '' })],
@@ -121,7 +121,7 @@ describe('void project requests', () => {
   });
 
   it('says when the list stops at --limit', async () => {
-    const root = linkedProject({ slug: 'oxc' });
+    const root = await linkedProject({ slug: 'oxc' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(vi.fn(async () => Response.json({ data: [entry(), entry()] }))),
@@ -142,7 +142,7 @@ describe('void project requests', () => {
   });
 
   it('prints the API rows as JSON with --json', async () => {
-    const root = linkedProject({ slug: 'oxc' });
+    const root = await linkedProject({ slug: 'oxc' });
     const data = [entry(), entry({ status: '404', path: '/missing' })];
     vi.stubGlobal(
       'fetch',

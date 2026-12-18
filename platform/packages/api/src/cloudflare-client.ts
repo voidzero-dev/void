@@ -11,7 +11,6 @@ export type PlatformCloudflareApiInit = Readonly<{
   /** Defaults to the global `fetch`, read at call time so test doubles apply. */
   fetch?: typeof fetch;
   deadlineMs?: number;
-  userAgent?: string;
 }>;
 
 /** The platform's Cloudflare REST client for one API token, built on Void's shared client core. */
@@ -24,6 +23,5 @@ export function platformCloudflareApi(
     retry: NO_RETRIES,
     ...(init.fetch ? { fetch: init.fetch } : {}),
     ...(init.deadlineMs !== undefined ? { deadlineMs: init.deadlineMs } : {}),
-    ...(init.userAgent ? { userAgent: init.userAgent } : {}),
   });
 }
