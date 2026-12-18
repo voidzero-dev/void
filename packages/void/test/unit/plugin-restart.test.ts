@@ -24,6 +24,7 @@ function createFakeViteServer(plugin: Plugin = restartPlugin()) {
   const restart = vi.fn();
   const server = {
     restart,
+    close: vi.fn(async () => {}),
     middlewares: {
       use(route: string, handle: NodeHandler) {
         stack.push({ route, handle });

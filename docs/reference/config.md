@@ -46,7 +46,7 @@ TypeScript provides editor completion and checks. Void validates the config agai
 
 Use relative imports or package names inside `void.config.ts`. TypeScript path aliases such as `@/lib/theme` are not supported.
 
-Each command evaluates `void.config.ts` once, then again only when it or a file it imports by relative path changes. Read environment variables there, but don't assign them: an assignment runs once per command, not each time Void reads the config. A change inside an imported package takes effect the next time you run a command.
+Each command evaluates `void.config.ts` once, then again only when it or a file it imports or `require()`s by relative path changes. `void dev` also evaluates it again each time the dev server restarts, such as after you edit `.env`, so a config that reads environment variables or other files picks up their new values then. Read environment variables there, but don't assign them: an assignment runs once per evaluation, not each time Void reads the config. A change inside an imported package takes effect the next time you run a command.
 
 The shorter JSON fragments below show individual fields to place inside `defineConfig({ ... })`.
 
