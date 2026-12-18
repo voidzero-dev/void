@@ -9,6 +9,7 @@ import { loadUserEnvFile } from './host/load-user-env.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { afterServerReady } from './plugin-dev-config.ts';
 import { loadEnvPublic } from './plugin-env-client-guard.ts';
+import { onProjectChange } from './project/index.ts';
 import { scanWranglerDotenvKeys } from './shared/dotenv.ts';
 import {
   findLegacyEnvFiles,
@@ -402,8 +403,8 @@ export function envSchemaPlugin(root: string, options: EnvSchemaPluginOptions = 
         void validateAndWarn();
       });
       server.watcher.add(envFile);
-      server.watcher.on('change', async (file) => {
-        if (file === envFile) {
+      onProjectChange(server, async ({ event, path }) => {
+        if (event === 'change' && path === envFile) {
           voidLog('env.ts changed — regenerating types');
           regenerateTypes();
           await importUserEnv();

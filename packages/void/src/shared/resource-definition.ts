@@ -1,7 +1,5 @@
-import { parseSync } from 'vite';
 import { bindingNames } from './ast-bindings.ts';
 import {
-  asAstProgram,
   isCallExpression,
   isIdentifier,
   isMemberExpression,
@@ -9,42 +7,34 @@ import {
   moduleExportName,
 } from './ast.ts';
 import type { AstNode, AstVariableDeclaration } from './ast.ts';
+import { readModuleExports } from './module-exports.ts';
 import { isResourceName, isWorkflowName } from './resource-name.ts';
 import { staticLiteral, unwrapStaticExpression } from './static-exports.ts';
 
 /** Inspect default helper definitions without running application code. */
 export function readResourceDefinition<Helper extends string>(
   filename: string,
-  source: string,
   module: 'void/ws' | 'void/durable' | 'void/workflows',
   helpers: ReadonlyArray<Helper>,
 ): { helper: Helper; options?: AstNode; name?: string } | null {
   const isWorkflow = module === 'void/workflows';
-  let parsed: ReturnType<typeof parseSync>;
-  try {
-    parsed = parseSync(filename, source);
-  } catch (error) {
-    if (isWorkflow && source.includes('void/workflows')) {
-      throw new Error(`workflows: could not parse ${filename}`, { cause: error });
-    }
-    return null;
-  }
+  const analysis = readModuleExports(filename);
+  const { program } = analysis;
   // A fatal parse error can leave the AST empty and even stop before the import.
   // Keep unrelated scripts in workflows/ outside the convention.
   if (
     isWorkflow &&
-    parsed.errors.length > 0 &&
-    (parsed.module.staticImports.some(
+    analysis.errors.length > 0 &&
+    (analysis.module.staticImports.some(
       ({ moduleRequest }) => moduleRequest.value === 'void/workflows',
     ) ||
-      /\bfrom\s*['"]void\/workflows['"]/.test(source))
+      /\bfrom\s*['"]void\/workflows['"]/.test(analysis.source))
   ) {
     const hint = filename.endsWith('.cjs') ? ' Use .mjs for ES module syntax.' : '';
     throw new SyntaxError(
-      `workflows: could not parse ${filename}.${hint}\n${parsed.errors[0].codeframe}`,
+      `workflows: could not parse ${filename}.${hint}\n${analysis.errors[0].codeframe}`,
     );
   }
-  const program = asAstProgram(parsed.program);
 
   const constants = new Map<string, AstNode>();
   const definitions = new Map<string, AstNode>();
@@ -60,7 +50,7 @@ export function readResourceDefinition<Helper extends string>(
     isIdentifier(node.callee) &&
     node.callee.name === 'require' &&
     staticLiteral(node.arguments?.[0]) === 'void/workflows';
-  for (const { moduleRequest, entries } of parsed.module.staticImports) {
+  for (const { moduleRequest, entries } of analysis.module.staticImports) {
     for (const { importName, localName } of entries) {
       bindings.add(localName.value);
       if (moduleRequest.value !== module) {
@@ -236,7 +226,7 @@ export function readResourceDefinition<Helper extends string>(
   // A local export list can alias a definition to default without a default declaration.
   const alias =
     isWorkflow &&
-    parsed.module.staticExports
+    analysis.module.staticExports
       .flatMap(({ entries }) => entries)
       .find((entry) => !entry.isType && !entry.moduleRequest && entry.exportName.name === 'default')
       ?.localName.name;

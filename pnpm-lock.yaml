@@ -697,9 +697,6 @@ importers:
       pathslash:
         specifier: 'catalog:'
         version: 0.1.0
-      tinyglobby:
-        specifier: ^0.2.17
-        version: 0.2.17
     devDependencies:
       '@types/node':
         specifier: 'catalog:'

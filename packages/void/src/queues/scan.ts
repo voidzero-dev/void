@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import { voidWarn } from '../log.ts';
 import type { AstNode } from '../shared/ast.ts';
 import { listConventionFiles } from '../shared/convention-files.ts';
-import { mayExportAll, readStaticExports, staticLiteral } from '../shared/static-exports.ts';
+import { readModuleExports } from '../shared/module-exports.ts';
+import { staticExports, staticLiteral } from '../shared/static-exports.ts';
 
 export type QueueDefinition = {
   /** Relative file path from queues/ */
@@ -49,15 +49,8 @@ const warnedExportAll = new Set<string>();
  * read from the source. Reject exports whose value the source does not show,
  * instead of deploying Cloudflare's defaults.
  */
-function readOptionInitializers(
-  absPath: string,
-  filePath: string,
-  source: string,
-): Map<string, AstNode> {
-  if (!OPTION_NAMES.some((option) => source.includes(option)) && !mayExportAll(source)) {
-    return new Map();
-  }
-  const exports = readStaticExports(absPath, source, OPTION_NAME_SET);
+function readOptionInitializers(absPath: string, filePath: string): Map<string, AstNode> {
+  const exports = staticExports(readModuleExports(absPath), OPTION_NAME_SET);
   const unreadable = OPTION_NAMES.find((option) => exports.unreadable.has(option));
   if (unreadable) {
     throw new Error(
@@ -82,9 +75,8 @@ export function scanQueuesSync(queuesDir: string): Array<QueueDefinition> {
     .sort()
     .map((filePath) => {
       const absPath = join(queuesDir, filePath);
-      const source = readFileSync(absPath, 'utf8');
       const name = extractName(filePath);
-      const options = readOptionInitializers(absPath, filePath, source);
+      const options = readOptionInitializers(absPath, filePath);
       const optionValue = (option: (typeof OPTION_NAMES)[number]): number | undefined => {
         const initializer = options.get(option);
         if (!initializer) {

@@ -8,9 +8,9 @@ import { scanJobsSync } from './crons/scan.ts';
 import { scanDurableObjectModules } from './durable/scan.ts';
 import type { InferredBindings } from './inference/walk.ts';
 import { collectMigrations } from './migrations/collect.ts';
-import { scanPages } from './pages/scan.ts';
 import { detectFramework, FRAMEWORK_SCAN_DIRS, inferProjectBindings } from './plugin-inference.ts';
 import { resolveProjectPaths } from './project-paths.ts';
+import { readProjectPages } from './project/pages.ts';
 import { scanQueuesSync } from './queues/scan.ts';
 import { scanDirectoryMiddleware } from './router/directory-middleware.ts';
 import type { DirectoryMiddlewareScan } from './router/directory-middleware.ts';
@@ -60,8 +60,8 @@ export async function getNativeWorkerSourceFiles(
 ): Promise<Array<string>> {
   const { paths } = analysis;
   const envFile = findEnvFileForPaths(analysis.root, paths);
-  const { pages, boundaries = [] } = await scanPages(analysis.root, {
-    paths,
+  const { pages, boundaries = [] } = await readProjectPages(analysis.root, {
+    pagesDir: paths.pagesDir,
     trailingSlash: analysis.config.routing?.trailingSlash,
     output: analysis.config.output,
     environment: 'dev',
