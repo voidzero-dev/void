@@ -145,6 +145,16 @@ function createLatestNavigationStore() {
   };
 }
 
+// A prerendered page hydrates with the URL its HTML was built for. Its hydration commit moves it
+// to the browser URL in a transition, which renders after the page's mount effects run. Until the
+// next route change, the router that page reads reports the browser URL, so those effects see the
+// visitor's query.
+let hydratedRoute: { page: RenderedReactPage; url: string } | null = null;
+
+function renderedRouteUrl(page: RenderedReactPage, url: string): string {
+  return hydratedRoute?.page === page ? hydratedRoute.url : url;
+}
+
 // Memoized so a navigation state update re-renders only the components that read it.
 const RouteView = React.memo(function RouteView({
   view,
@@ -177,11 +187,11 @@ const RouteView = React.memo(function RouteView({
     // its own until the next one commits.
     return createRouterFacade(
       outerRouter,
-      () => url,
+      () => renderedRouteUrl(page, url),
       () => routeParams,
       () => routeQuery,
     );
-  }, [outerRouter, url, routeParams, routeQuery]);
+  }, [outerRouter, page, url, routeParams, routeQuery]);
 
   const boundaries = pageBoundarySlots(
     config.boundaryManifest,
@@ -341,6 +351,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
       }),
     },
     onRouteChange(url) {
+      hydratedRoute = committingHydration ? { page: initialPage, url } : null;
       updateView((view) => (view.url === url ? view : { ...view, url }));
     },
     onNavigationChange(navigation) {
@@ -375,6 +386,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
   }
 
   let initialRenderCommitted = false;
+  let committingHydration = false;
   const onRendered = (page: RenderedReactPage) => {
     if (pendingRender?.page === page) {
       const { resolve } = pendingRender;
@@ -388,7 +400,9 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
       // A transition waits for Suspense boundaries that are still dehydrated, where an urgent
       // update would replace their server HTML with the fallback. Those boundaries hydrate
       // with the browser URL, so one that renders the query falls back to a client render.
+      committingHydration = true;
       startTransition(commitInitialRender);
+      committingHydration = false;
     }
   };
 
@@ -420,7 +434,10 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
       return { ...lastNavigation, state: 'loading' };
     }, [isTransitionPending, lastNavigation, navigation]);
 
-    const routerValue = useMemo(() => createRouterFacade(router, () => view.url), [view.url]);
+    const routerValue = useMemo(
+      () => createRouterFacade(router, () => renderedRouteUrl(view.page, view.url)),
+      [view.page, view.url],
+    );
 
     return React.createElement(
       RouterContext.Provider,
