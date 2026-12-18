@@ -17,6 +17,8 @@
  * served while the platform records minimal runtime logs. Deploy tokens
  * cannot reach these routes (they are not in the deploy-token allowlist).
  */
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
+import { BodyTooLarge } from '@void/deploy-core/async';
 import { and, desc, eq, gt, inArray, isNotNull, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -84,12 +86,7 @@ import type { InsightTier } from '../analytics/insights/capacity.ts';
 import { REPORT_SQL_MAX_BYTES } from '../analytics/report-sql/index.ts';
 import type { CompileReportResult } from '../analytics/report-sql/index.ts';
 import { apiError } from '../api-error.ts';
-import {
-  PlatformBusyError,
-  busyResponse,
-  readBoundedText,
-  readBudgetFor,
-} from '../cloudflare-read-budget.ts';
+import { PlatformBusyError, busyResponse, readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
@@ -518,36 +515,38 @@ app.post(
     let error: string | null = null;
     let built: ReturnType<typeof buildSnapshot> | null = null;
     try {
-      const response = await budget.checkAnalyticsResponse(
-        await queryAnalyticsEngine(
-          context.env.CF_ACCOUNT_ID,
-          context.env.CF_API_TOKEN,
-          compiled.sql,
-          AbortSignal.timeout(PREVIEW_TIMEOUT_MS),
-        ),
+      const text = await queryAnalyticsEngine(
+        context.env.CF_ACCOUNT_ID,
+        context.env.CF_API_TOKEN,
+        compiled.sql,
+        {
+          signal: AbortSignal.timeout(PREVIEW_TIMEOUT_MS),
+          limit: PREVIEW_MAX_ANSWER_BYTES,
+          inspectResponse: (response) => budget.checkAnalyticsResponse(response),
+        },
       );
-      if (response.status === 429) {
-        await response.body?.cancel();
-        error =
-          'The result is too large or the query used too much memory or time. Add a LIMIT or narrow the WHERE.';
-      } else if (!response.ok) {
-        await response.body?.cancel();
-        error = `Analytics Engine could not run the query (HTTP ${response.status}).`;
+      const data = (JSON.parse(text) as { data?: unknown }).data;
+      if (!Array.isArray(data)) {
+        error = 'Analytics Engine returned no rows.';
       } else {
-        const text = await readBoundedText(response, PREVIEW_MAX_ANSWER_BYTES, PREVIEW_TIMEOUT_MS);
-        const data = text === undefined ? undefined : (JSON.parse(text) as { data?: unknown }).data;
-        if (!Array.isArray(data)) {
-          error = 'Analytics Engine returned no rows.';
-        } else {
-          built = buildSnapshot(compiled.columns, data);
-        }
+        built = buildSnapshot(compiled.columns, data);
       }
     } catch (failure) {
       if (failure instanceof PlatformBusyError) {
         throw failure;
       }
-      error = 'Analytics Engine could not be reached. Try again in a minute.';
-      console.warn('[reports] preview failed', { reportId: report.id, failure });
+      if (
+        failure instanceof BodyTooLarge ||
+        (failure instanceof CloudflareApiError && failure.status === 429)
+      ) {
+        error =
+          'The result is too large or the query used too much memory or time. Add a LIMIT or narrow the WHERE.';
+      } else if (failure instanceof CloudflareApiError) {
+        error = `Analytics Engine could not run the query (HTTP ${failure.status}).`;
+      } else {
+        error = 'Analytics Engine could not be reached. Try again in a minute.';
+        console.warn('[reports] preview failed', { reportId: report.id, failure });
+      }
     }
     const [run] = await db
       .insert(customReportRuns)

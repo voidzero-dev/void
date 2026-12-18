@@ -71,8 +71,7 @@ Use this page as a command reference. If you are setting up a project for the fi
 | `void connect <url>`                                       | Connect the CLI to a Void platform; hostnames default to HTTPS                |
 | `void project link`                                        | Link directory to a project                                                   |
 | `void project logs`                                        | Show runtime logs from deployed project                                       |
-| `void project analytics`                                   | Show page views, referrers, bots, errors and more (`--report`, `on`/`off`)    |
-| `void project reports`                                     | Save SQL reports, run them on a schedule, export results                      |
+| `void project analytics`                                   | Show page views, top pages, referrers, and AI & bot traffic (`on`/`off`)      |
 | `void project requests`                                    | Show recent requests (status, timing, path, user agent)                       |
 | `void project rollback`                                    | Roll back to a previous deployment                                            |
 | `void project cancel`                                      | Cancel an active deployment                                                   |
@@ -124,7 +123,7 @@ A group run without a command, such as `void db`, opens a menu of its commands i
 
 ## Options and Errors {#errors}
 
-Options take a value as `--name value` or `--name=value`. If an option is repeated, the last value wins. A repeat is an error where it is likely a mistake: for options such as `void deploy --project`, and for every option of `void project team`, `void project zero-trust`, `void project security`, `void project analytics`, `void project reports`, `void platform config` and the platform operator commands. Free text may start with `-`, as in `--reason "-scanner down"` or `void flags set beta -off`, and so may negative numbers. Any other value that starts with `-` needs the `=` form, as in `--output=-x`; put `--` before such an argument.
+Options take a value as `--name value` or `--name=value`. If an option is repeated, the last value wins. A repeat is an error where it is likely a mistake: for options such as `void deploy --project`, and for every option of `void project team`, `void project zero-trust`, `void project security`, `void project analytics`, `void platform config` and the platform operator commands. Free text may start with `-`, as in `--reason "-scanner down"` or `void flags set beta -off`, and so may negative numbers. Any other value that starts with `-` needs the `=` form, as in `--output=-x`; put `--` before such an argument. An empty argument, such as an unset variable in `void project delete "$NAME"`, is an error rather than a missing one, except where the argument is free text, as in `void flags set label ""`.
 
 `void` prints error messages on stderr and exits with status 1. A failed `void deploy` build exits with the build's own status instead, and interrupting `void deploy` while it follows a Void platform deploy exits with 130. With `--json` anywhere on the command line, a mistake in the command line is one JSON object on stderr, and so is a failure of a command that has JSON output, so scripts can read it. A command without JSON output rejects `--json` the same way. Progress and warnings may also appear on stderr; the error is its last line. One exception remains: `void deploy --preview --json` prints some deploy failures as text, so read its exit status.
 

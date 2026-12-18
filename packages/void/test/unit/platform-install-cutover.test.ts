@@ -1024,7 +1024,9 @@ it('upgrades to Insights after a dashboard change, creating the class only in th
     'versions.upload',
   ]);
   const review = apiUploads[0].args;
-  expect(review.type === 'versions.upload' && review.interactive).toBe(true);
+  expect(review.type === 'versions.upload' && review.message).toBe(
+    'Void: replace changes made outside Void',
+  );
   expect(cloud.provisionedOnUpdate).toEqual(['InsightsScheduler']);
   for (const className of SCHEDULER_CLASSES) {
     expect(await binds(cloud, apiWorker, className)).toBe(true);

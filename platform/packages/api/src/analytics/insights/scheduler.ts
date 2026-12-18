@@ -1,3 +1,4 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 /**
  * `InsightsScheduler`: the single SQLite Durable Object that reads the newest
  * window from Analytics Engine for all projects at once and keeps the
@@ -1548,6 +1549,9 @@ function takeQueuedBoosts(
 
 const QUEUE_MESSAGE = 'Too many queries queued';
 
+/** A documented one-query 429; the message says whether it was the queue or the query. */
+class QueryRejected extends Error {}
+
 /**
  * One scheduled Analytics Engine call. A token 429 records the block for
  * every capped read and throws `PlatformBusyError`; the documented one-query
@@ -1561,28 +1565,24 @@ async function queryInsightsAnalytics(
   sql: string,
 ): Promise<InsightsAnswer> {
   using signal = deadline(QUERY_TIMEOUT_MS);
-  let ratelimit: string | null = null;
+  // Read off the answer before its body; the shared client returns only the 2xx body.
+  const seen = { ratelimit: null as string | null, multiplier: null as string | null };
   try {
-    const response = await budget.checkAnalyticsResponse(
-      await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, signal),
-    );
-    ratelimit = response.headers.get('ratelimit');
-    if (response.status === 429) {
-      const message = await readText(response, { limit: 16 * 1024, signal });
-      return message.includes(QUEUE_MESSAGE)
-        ? { kind: 'queue', ratelimit }
-        : { kind: 'split', reason: message, ratelimit };
-    }
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      return {
-        kind: 'failed',
-        reason: `http_${response.status}`,
-        status: response.status,
-        ratelimit,
-      };
-    }
-    const text = await readText(response, { limit: MAX_ANSWER_BYTES, signal });
+    const text = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, {
+      signal,
+      limit: MAX_ANSWER_BYTES,
+      inspectResponse: async (answer, bodySignal) => {
+        const response = await budget.checkAnalyticsResponse(answer);
+        seen.ratelimit = response.headers.get('ratelimit');
+        seen.multiplier = response.headers.get('x-abr-multiplier');
+        if (response.status === 429) {
+          const message = await readText(response, { limit: 16 * 1024, signal: bodySignal });
+          throw new QueryRejected(message);
+        }
+        return response;
+      },
+    });
+    const { ratelimit } = seen;
     let data: unknown;
     try {
       data = (JSON.parse(text) as { data?: unknown }).data;
@@ -1592,7 +1592,7 @@ async function queryInsightsAnalytics(
     if (!Array.isArray(data)) {
       return { kind: 'failed', reason: 'no data array', ratelimit };
     }
-    const multiplier = Number(response.headers.get('x-abr-multiplier'));
+    const multiplier = Number(seen.multiplier);
     return {
       kind: 'ok',
       data,
@@ -1601,8 +1601,22 @@ async function queryInsightsAnalytics(
       abrMultiplier: Number.isFinite(multiplier) && multiplier > 0 ? multiplier : null,
     };
   } catch (error) {
+    const { ratelimit } = seen;
     if (error instanceof PlatformBusyError) {
       throw error;
+    }
+    if (error instanceof QueryRejected) {
+      return error.message.includes(QUEUE_MESSAGE)
+        ? { kind: 'queue', ratelimit }
+        : { kind: 'split', reason: error.message, ratelimit };
+    }
+    if (error instanceof CloudflareApiError) {
+      return {
+        kind: 'failed',
+        reason: `http_${error.status}`,
+        status: error.status,
+        ratelimit,
+      };
     }
     if (error instanceof BodyTooLarge) {
       return { kind: 'split', reason: 'answer over 16 MiB', ratelimit };
