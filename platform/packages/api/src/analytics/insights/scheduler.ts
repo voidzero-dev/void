@@ -10,7 +10,7 @@
  *     CORE > bundle (SETTLE + D1-D5, shard slot) > daily pass (hour 0 UTC)
  *     > fast provisional passes > new projects > deploy boost > catch-up/backfill
  *   each call: 1 `scheduled` unit ─▶ AE (25 s over headers and body) ─▶ one Postgres
- *   transaction ─▶ watermark moves only after the commit
+ *   transaction ─▶ watermark moves only after the commit; no new call after 10 min
  *   then Postgres only: 30d/90d list rebuilds, daily prune
  *   minimal mode, every alarm until done (paused or not): strip stored path
  *   data and Tier 2 sensitive results
@@ -112,6 +112,12 @@ const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
 export const QUERY_TIMEOUT_MS = 25_000;
 /** A shard of 2+ projects whose calls run out of time this many times in a row splits. */
 const SLOW_SPLIT_AFTER = 2;
+/**
+ * No new Analytics Engine call starts after this much of a tick; the rest waits for the
+ * next one. Calls in flight (25 s) and the Postgres-only work still fit the 15-minute
+ * Durable Object alarm limit.
+ */
+const TICK_TIME_MS = 10 * 60_000;
 const CONCURRENCY = 3;
 /** While the platform is disabled or staged, the alarm looks again this often. */
 const PAUSED_RECHECK_MS = 10 * 60_000;
@@ -176,8 +182,8 @@ export type InsightsTickReport = {
   /** The busiest window of the hour by the plan (after the degrade ladder). */
   plannedPeak: number;
   overSoftCap: boolean;
-  /** Why the tick stopped early: the per-tick cap, the budget window, or a token 429. */
-  held: 'cap' | 'budget' | 'blocked' | null;
+  /** Why the tick stopped early: the per-tick cap, the budget window, a token 429 or its time. */
+  held: 'cap' | 'budget' | 'blocked' | 'time' | null;
 } & Record<Lane, LaneCount> & {
     /** Tier 2 custom reports: estimates and scheduled runs. */
     tier2: Tier2LaneCounts;
@@ -296,6 +302,8 @@ type InsightsTickDeps = Readonly<{
   db(): Db;
   /** The last Tier 2 poke (a route or the hourly cron); the lane reads Postgres after one. */
   tier2PokedAt?: number | null;
+  /** The wall clock for the tick's time limit (`Date.now`). */
+  clock?: () => number;
 }>;
 
 type InsightsTickResult = Readonly<{
@@ -544,6 +552,8 @@ function holdsSeveralProjects(data: ReadonlyArray<unknown>): boolean {
  */
 export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsTickResult> {
   const { now } = deps;
+  const clock = deps.clock ?? Date.now;
+  const startedAt = clock();
   const minimal = deps.minimal === true;
   const state = normalizeInsightsState(structuredClone(deps.state));
   const lag = insightsAlarmLag(state);
@@ -641,6 +651,10 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   const take = async (): Promise<boolean> => {
     if (report.calls >= cap.cap) {
       report.held ??= 'cap';
+      return false;
+    }
+    if (clock() - startedAt >= TICK_TIME_MS) {
+      report.held ??= 'time';
       return false;
     }
     report.calls++;

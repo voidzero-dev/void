@@ -1042,6 +1042,34 @@ describe('Tier 2 lane in the scheduler', () => {
     });
   });
 
+  it('starts no Analytics Engine call after 10 minutes of a tick', async () => {
+    const fake = fakeAnalytics();
+    // Every call takes 25 s.
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) => {
+      vi.setSystemTime(Date.now() + 25_000);
+      return answer(input, init);
+    });
+    const h = harness();
+    const { project } = await owner('pro');
+    for (let index = 0; index < 60; index++) {
+      await seedReport(env.db, project.id, { tier: '1h', nextRunAt: HOUR });
+    }
+    await h.poke();
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    // 24 calls of 25 s fill the 10 minutes: CORE and the bundle (7), then 17 reports.
+    expect(fake.insights).toHaveLength(7);
+    expect(fake.tier2).toHaveLength(17);
+    expect(h.state().lastTick).toMatchObject({ held: 'time', tier2: { calls: 17, ok: 17 } });
+    // The other reports stay due for the next tick.
+    const due = await env.db
+      .select()
+      .from(customReports)
+      .where(eq(customReports.next_run_at, new Date(HOUR).toISOString()));
+    expect(due).toHaveLength(43);
+  });
+
   it('retries an estimate that met Analytics Engine trouble, then auto-approves it', async () => {
     let calls = 0;
     const fake = fakeAnalytics(() =>

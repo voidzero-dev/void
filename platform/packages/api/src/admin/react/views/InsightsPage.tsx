@@ -292,6 +292,7 @@ const HELD_TEXT = {
   cap: 'stopped at the per-tick cap',
   budget: 'stopped: the 5-minute scheduled window was full',
   blocked: 'stopped: Cloudflare answered 429',
+  time: 'stopped: it ran for 10 minutes; the rest waits for the next tick',
 } as const;
 
 function MeterCard({ status, capacity }: { status: Status; capacity: Capacity }) {
