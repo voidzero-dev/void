@@ -599,17 +599,27 @@ export const live = defineLiveStream({
   `missed` event, and the client reports `live` with `missed: true` again. Every reconnect is
   checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
   `callers` or `allowApps` takes effect within 15 minutes plus the routing cache. A refusal, from
-  the gate or from the dashboard's `onSubscribe` or limit, stops the relay until a tab subscribes to
-  the topic again: only the dashboard's deploy changes the answer, and each retry would be a
-  request it pays for. The relay backs off only while the dashboard is unavailable or the stream
-  dropped, and stops once its last tab leaves.
+  the gate or from the dashboard's `onSubscribe` or limits, stops the relay until a tab subscribes
+  to the topic again: only the dashboard's deploy changes the answer, and each retry would be a
+  request it pays for. The topic stores the refusal with its relay, so its prune alarm doesn't
+  start the relay again after the object restarts. The relay backs off only while the dashboard is
+  unavailable or the stream dropped, and stops once its last tab leaves.
 - **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
-  subscriptions from one calling app; past that it refuses with `SUBSCRIPTION_LIMIT`. A Durable
-  Object per stream and calling app counts them, since they're spread over one connection per
-  relayed topic. Each upstream connection is metered as one `app` request to the dashboard when it
-  opens, and its subscribe, a control request, as another.
+  subscriptions and 1,000 open connections from one calling app; past either it refuses with
+  `SUBSCRIPTION_LIMIT`, the connection at connect. A Durable Object per stream and calling app
+  counts both, since they're spread over one connection per relayed topic. (Added in
+  implementation: the connection cap. Without it a listed caller could open connections with no
+  subscriptions, each holding a dashboard Durable Object for 15 minutes. A relay is one connection
+  with one subscription, so the same 1,000 never refuses a relay the subscription cap would allow.
+  A connection gives its slot back when its stream ends, the 15-minute close included, and the
+  counter asks the connections it holds which are gone once the cap is reached.) A topic large
+  enough to have parts keeps its root's prune alarm while it relays, since a part's last
+  unsubscribe doesn't reach the root. Each upstream connection is metered as one `app` request to
+  the dashboard when it opens, and its subscribe, a control request, as another.
 - **Cost.** A relay holds an outgoing stream, so its Durable Object stays in memory while any tab
-  is subscribed: one per relayed topic.
+  is subscribed: one per relayed topic. The relay and the live client it subscribes through load
+  with a dynamic `import()` when a topic first relays, so a stream without `relay` never loads
+  them. The build still emits them as a separate module.
 - **Tests.** `createTestApp().fetch('/live', { caller })` opens an app subscription through the
   built Worker. `testLiveApp()` from `void/testing` stands in for the dashboard's stream in
   `createTestEnv({ apps })`, and its `publish()` sends events to whatever subscribed through
