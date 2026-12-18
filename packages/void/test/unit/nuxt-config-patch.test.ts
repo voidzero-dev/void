@@ -143,6 +143,8 @@ it.each([
   ['an internal option', config('_nitroMajor: 3')],
   ['a root for Vite', config("vite: { root: 'site' }")],
   ['an older compatibility date', config("compatibilityDate: '2025-07-14'")],
+  // Nuxt reads it as 2025-07-01, and as text it sorts after the date that the bindings need.
+  ['an older compatibility date without padding', config("compatibilityDate: '2025-7-1'")],
   [
     'a compatibility date for each provider',
     config("compatibilityDate: { default: '2026-01-01' }"),

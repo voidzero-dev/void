@@ -31,6 +31,17 @@ export default defineNuxtConfig({
 `;
 }
 
+/**
+ * Whether a compatibility date gives `nuxt dev` the bindings. Init compares a date in the padded
+ * form, which sorts as text: Nuxt also reads forms such as `2025-7-1`, which do not.
+ */
+function givesBindings(date: unknown): boolean {
+  return (
+    date === 'latest' ||
+    (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && date >= NUXT_BINDINGS_DATE)
+  );
+}
+
 export type NuxtConfigPatch = {
   /** The config with the setup. */
   code: string;
@@ -98,15 +109,13 @@ export function patchNuxtConfig(filePath: string, code: string): NuxtConfigPatch
   const modules = nitroKeys?.get('modules');
   const path = devKeys?.get('configPath');
   // With an older date, for Nuxt or for Nitro alone, development runs without the Cloudflare
-  // bindings and says nothing. `latest` sorts after every date.
+  // bindings and says nothing.
   const dates = [keys.get('compatibilityDate'), nitroKeys?.get('compatibilityDate')];
   if (
     !nitroKeys ||
     !cloudflareKeys ||
     !devKeys ||
-    dates.some(
-      (date) => date && !(typeof date.value === 'string' && date.value >= NUXT_BINDINGS_DATE),
-    ) ||
+    dates.some((date) => date && !givesBindings(date.value)) ||
     // Void deploys the Worker from `.output` in this folder, and a static site has none.
     ['static', 'rootDir', 'output'].some((key) => nitroKeys.has(key)) ||
     // Nitro reads `cloudflare_module`, the spelling of its own docs, as the same preset.

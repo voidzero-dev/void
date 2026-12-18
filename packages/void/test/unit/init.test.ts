@@ -3792,7 +3792,10 @@ jobs:
     ['its build script prerenders every page', { build: 'nuxt build --prerender' }],
     ['its build script generates a static site', { build: 'nuxt generate' }],
     ['a directory follows the value of an option', { build: 'nuxt build --logLevel silent site' }],
-    ['a directory follows an option without a value', { build: 'nuxi build --prerender site' }],
+    [
+      'a directory follows an option without a value',
+      { scripts: { dev: 'nuxt dev --no-fork site' } },
+    ],
     [
       'its Wrangler is older than the setup works with',
       {
