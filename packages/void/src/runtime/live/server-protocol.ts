@@ -25,6 +25,8 @@ export type LiveAppCallTerms = {
   lifetimeMs: number;
   /** The most open subscriptions the calling app may hold on this stream, across connections. */
   maxSubscriptions: number;
+  /** The most connections the calling app may hold open to this stream at once. */
+  maxConnections: number;
 };
 
 /** Where a relayed topic comes from: another app's stream route, and the topic there. */
@@ -146,7 +148,26 @@ export type AppSlotRelease = {
   subscriptions: Array<Pick<SubscriberRow, 'subscriptionId' | 'generation' | 'revision'>>;
 };
 
-export type ConnectionRows = Array<{ key: string; row: SubscriberRow }>;
+/** One open connection from a calling app, as its counter holds it. */
+export type AppConnectionSlot = Pick<SubscriberRow, 'streamId' | 'connectionId'> & {
+  /** The connection's stream generation, so a stream it replaced can't give back its slot. */
+  generation: number;
+};
+
+/** Asks a calling app's counter for a slot for one connection from that app. */
+export type AppConnectionSlotRequest = {
+  slot: AppConnectionSlot;
+  caller: string;
+  maxConnections: number;
+};
+
+/** The connections a fan-out reaches: each row names one. */
+type ConnectionTarget = Pick<SubscriberRow, 'streamId' | 'connectionId'>;
+
+export type ConnectionRows<Row extends ConnectionTarget = SubscriberRow> = Array<{
+  key: string;
+  row: Row;
+}>;
 
 const LIVE_FANOUT_CONCURRENCY = 6;
 const textEncoder = new TextEncoder();
@@ -184,13 +205,13 @@ export function callerStub(
  * each bounded by `timeoutMs`. `handle` sees each answer as it arrives (null when it timed out
  * or failed) and returns true to stop: no connection is sent to after that.
  */
-export async function fanOutToConnections(
+export async function fanOutToConnections<Row extends ConnectionTarget>(
   env: LiveDurableObjectEnv,
-  entries: Iterable<[string, SubscriberRow]>,
+  entries: Iterable<[string, Row]>,
   path: string,
-  body: (subscriptions: Array<SubscriberRow>) => unknown,
+  body: (subscriptions: Array<Row>) => unknown,
   timeoutMs: number,
-  handle?: (response: Response | null, items: ConnectionRows) => Promise<boolean>,
+  handle?: (response: Response | null, items: ConnectionRows<Row>) => Promise<boolean>,
 ): Promise<void> {
   let stopped = false;
   await mapPool(
@@ -213,10 +234,10 @@ export async function fanOutToConnections(
   );
 }
 
-function groupByConnection(
-  entries: Iterable<[string, SubscriberRow]>,
-): Map<string, ConnectionRows> {
-  const grouped = new Map<string, ConnectionRows>();
+function groupByConnection<Row extends ConnectionTarget>(
+  entries: Iterable<[string, Row]>,
+): Map<string, ConnectionRows<Row>> {
+  const grouped = new Map<string, ConnectionRows<Row>>();
   for (const [key, row] of entries) {
     const list = grouped.get(row.connectionId) ?? [];
     list.push({ key, row });

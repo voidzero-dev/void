@@ -653,6 +653,24 @@ describe('live subscriptions between two built apps', () => {
     expect((await stats()).attempts).toBe(refused);
   }, 90_000);
 
+  it("stops a relay past the dashboard's connections for the inbox, until the next subscribe", async () => {
+    await control({ limits: { maxConnectionsPerCaller: 1 } });
+    onTestFinished(() => control({ limits: { maxConnectionsPerCaller: 1000 } }).then(() => {}));
+    const presence = await openTab(inboxUrl.href).subscribe('dashboard:presence');
+    await waitFor(stats, (s) => s.open === 1, 'the first relay');
+    const start = (await stats()).attempts;
+    // Alice's record check is one call, and the refused relay's stream one more.
+    await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:capped');
+    await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
+    await delay(500);
+    const refused = await stats();
+    expect(refused.open).toBe(1);
+    await delay(6000);
+    expect((await stats()).attempts).toBe(refused.attempts);
+    await presence.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
   it('relays a testLiveApp() publish to the tabs', async () => {
     expect(await route('stand-in')).toBe('stand-in');
     onTestFinished(async () => {
@@ -707,10 +725,18 @@ describe('the dashboard taking app subscriptions', () => {
       text += decoder.decode(value);
     }
     onTestFinished(() => reader.cancel().catch(() => {}));
+    const ended = (async () => {
+      while (!(await reader.read()).done) {
+        // Events after ready aren't read here.
+      }
+    })().catch(() => {});
     const generation = (
       JSON.parse(/event: ready\ndata: (.*)\n/.exec(text)![1]) as { generation: number }
     ).generation;
     return {
+      /** Settles once the stream ends, from either side. */
+      ended,
+      close: () => reader.cancel(),
       async send(operations: Array<Record<string, unknown>>) {
         const answer = await app.fetch(path, {
           method: 'POST',
@@ -764,6 +790,58 @@ describe('the dashboard taking app subscriptions', () => {
       person: null,
     });
   });
+
+  const setLimits = (limits: Record<string, number>) =>
+    app.fetch('/api/stats', { method: 'POST', body: JSON.stringify({ limits }) });
+
+  /** Connects as the inbox until the dashboard has a connection slot for it. */
+  async function connectWhenFree(path: string, timeoutMs: number): Promise<Response> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const { response } = await connect(path, { caller: { app: 'inbox' } });
+      if (response.status !== 409 || Date.now() > deadline) {
+        onTestFinished(() => response.body?.cancel().catch(() => {}));
+        return response;
+      }
+      await response.body?.cancel();
+      await delay(100);
+    }
+  }
+
+  it('refuses past the connections one calling app may hold, until one closes on time', async () => {
+    await setLimits({ maxConnectionsPerCaller: 1, lifetimeMs: 1000 });
+    onTestFinished(async () => {
+      await setLimits({ maxConnectionsPerCaller: 1000, lifetimeMs: 15 * 60_000 });
+    });
+    const first = await openStream('/capped');
+    const { response } = await connect('/capped', { caller: { app: 'inbox' } });
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      accepted: false,
+      error: {
+        code: 'SUBSCRIPTION_LIMIT',
+        message:
+          'live: app "inbox" already holds 1 open connections to this stream, the most one calling app may hold.',
+      },
+    });
+    // The first stream closes after its lifetime and gives its slot back.
+    await first.ended;
+    expect((await connectWhenFree('/capped', 5000)).status).toBe(200);
+  }, 30_000);
+
+  it('gives a connection slot back when the calling app closes the stream', async () => {
+    await setLimits({ maxConnectionsPerCaller: 1 });
+    onTestFinished(async () => {
+      await setLimits({ maxConnectionsPerCaller: 1000 });
+    });
+    const first = await openStream('/capped');
+    const { response } = await connect('/capped', { caller: { app: 'inbox' } });
+    expect(response.status).toBe(409);
+    await response.body?.cancel();
+    await first.close();
+    // The dashboard notices the closed stream at its next keep-alive, within 15 seconds.
+    expect((await connectWhenFree('/capped', 20_000)).status).toBe(200);
+  }, 40_000);
 
   it('refuses past the open subscriptions one calling app may hold, across connections', async () => {
     await app.fetch('/api/stats', {
