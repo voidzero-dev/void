@@ -7,7 +7,9 @@ const projectMenu = subcommandMenu(projectCommand);
 
 describe('parseProjectArgs', () => {
   it('only defaults to deleting the linked project when the name is omitted', () => {
-    expect(() => parseProjectArgs(['delete', '', '--force'])).toThrow('empty project name');
+    expect(() => parseProjectArgs(['delete', '', '--force'])).toThrow(
+      "project: [name] can't be empty. Usage: void project delete [name] [--force].",
+    );
     expect(parseProjectArgs(['delete', '--force'])).toEqual({
       subcommand: 'delete',
       name: '',
@@ -533,8 +535,8 @@ describe('security', () => {
     );
   });
 
-  it('shows the comment command in its own form when the text is empty', () => {
-    expect(() => parseProjectArgs(['security', 'comment', 'F-4', ' '])).toThrow(
+  it.each(['', ' '])('shows the comment command in its own form when the text is %j', (text) => {
+    expect(() => parseProjectArgs(['security', 'comment', 'F-4', text])).toThrow(
       'project: A comment is required. Say why, for example: void project security comment F-4 "Checked with the team"',
     );
   });

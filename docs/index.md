@@ -14,9 +14,6 @@ hero:
     - theme: alt
       text: View on GitHub
       link: https://github.com/voidzero-dev/void
-    - theme: alt
-      text: Read the Announcement
-      link: https://blog.cloudflare.com/deploy-with-void
 features:
   - iconify: lucide:layers
     visual: stack

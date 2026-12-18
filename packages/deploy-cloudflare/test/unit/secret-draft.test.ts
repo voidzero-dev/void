@@ -6,7 +6,8 @@ describe('immutable SDK secret draft proof', () => {
   it('recognizes the placeholder that the secret transport deploys in one request', () => {
     const draft = apiSecretDraftVersion();
     expect(isVoidSecretOnlyDraft(draft)).toBe(true);
-    expect(isVoidSecretOnlyDraft({ ...draft, source: 'cf_cli' })).toBe(false);
+    // Void's shared client sends cf's User-Agent, so Cloudflare labels its upload `cf_cli`.
+    expect(isVoidSecretOnlyDraft({ ...draft, source: 'cf_cli' })).toBe(true);
     expect(isVoidSecretOnlyDraft({ ...draft, source: 'dash' })).toBe(false);
     expect(
       isVoidSecretOnlyDraft({

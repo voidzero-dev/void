@@ -34,6 +34,7 @@ import type { RestoredScroll } from './scroll-restoration.ts';
 import { decodePageData, deserializePageData, serializePageData } from './serialize.ts';
 import { PAGES_SESSION_CHANGE_EVENT } from './session-change.ts';
 import { decodePagePath, isSameOrigin, pageUrlQuery } from './url.ts';
+import type { VisitDestination } from './url.ts';
 
 /**
  * The server leaves a named action's key out of the page URL. When the page URL
@@ -193,8 +194,8 @@ export type PageNavigationResource<Component = unknown> = {
   url: string;
   fetchUrl: string;
   hash: string;
-  /** Destination after redirects, including its query and hash. */
-  readonly resolvedUrl?: string;
+  /** Destination after redirects. */
+  readonly destination: VisitDestination;
   method: string;
   options: VisitOptions;
   immediate: boolean;
@@ -2215,6 +2216,7 @@ export async function createPageNavigationEngine<Component>(
           url,
           fetchUrl: effectiveFetchUrl,
           hash,
+          destination: { fetchUrl: effectiveFetchUrl, hash },
           method,
           options,
           immediate: true,
@@ -2255,6 +2257,7 @@ export async function createPageNavigationEngine<Component>(
           url,
           fetchUrl: effectiveFetchUrl,
           hash,
+          destination: { fetchUrl: effectiveFetchUrl, hash },
           method,
           options,
           immediate: true,
@@ -2305,9 +2308,7 @@ export async function createPageNavigationEngine<Component>(
         url,
         fetchUrl: effectiveFetchUrl,
         hash,
-        get resolvedUrl() {
-          return commitTarget.fetchUrl + commitTarget.hash;
-        },
+        destination: commitTarget,
         method,
         options,
         immediate: false,

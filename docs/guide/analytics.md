@@ -83,7 +83,7 @@ As the owner or a project administrator, run `void project analytics off` to sto
 
 ## Platforms that record no paths
 
-If your platform uses [minimal runtime logs](/guide/platform/installation/setup#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths, referrers, and user agents, so there is no **Top pages** list, `--path` filter, or `--by` list. Request rows keep no path or user agent either.
+If your platform uses [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), you can still see traffic totals, countries, devices, browsers, and bots. The platform omits paths, referrers, and user agents, so there is no **Top pages** list, `--path` filter, or `--by` list. Request rows keep no path or user agent either.
 
 ## Direct Cloudflare deploys
 
