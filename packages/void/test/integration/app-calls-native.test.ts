@@ -141,10 +141,21 @@ export const GET = defineHandler((c) => {
     connectingIp: c.req.header('cf-connecting-ip') ?? null,
     forwardedFor: c.req.header('x-forwarded-for') ?? null,
     realIp: c.req.header('x-real-ip') ?? null,
+    country: c.req.raw.cf?.country ?? null,
   });
   response.headers.append('Set-Cookie', 'inbox-own=1; Path=/');
   return response;
 });
+`,
+    // Calls this Worker's own VoidAppCall entrypoint as the dashboard's Worker would, with a cf
+    // of the caller's choosing, which the test harness's caller can't send.
+    'routes/loopback.ts': `import { exports } from 'cloudflare:workers';
+import { defineHandler } from 'void';
+export const GET = defineHandler(() =>
+  exports.VoidAppCall({ props: { caller: 'dashboard-prod' } }).fetch(
+    new Request('https://inbox.invalid/api/client', { cf: { country: 'ZZ' } }),
+  ),
+);
 `,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
@@ -381,11 +392,22 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
       caller: dashboard(KNOWN),
     });
     expect(response.headers.getSetCookie()).toEqual([]);
-    expect(await response.json()).toEqual({ connectingIp: null, forwardedFor: null, realIp: null });
+    expect(await response.json()).toMatchObject({
+      connectingIp: null,
+      forwardedFor: null,
+      realIp: null,
+    });
     // A browser request keeps both.
     const visit = await app.fetch('/api/client', { headers: { 'X-Real-IP': '203.0.113.9' } });
     expect(visit.headers.getSetCookie()).toEqual(['inbox-own=1; Path=/']);
     expect(await visit.json()).toMatchObject({ realIp: '203.0.113.9' });
+  });
+
+  it('gives the callee no cf the calling Worker set', async () => {
+    const response = await app.fetch('/loopback');
+    const text = await response.text();
+    expect(response.status, text).toBe(200);
+    expect(JSON.parse(text)).toMatchObject({ country: null });
   });
 
   it('skips routing rules on an app call, as dispatch does on a platform', async () => {
