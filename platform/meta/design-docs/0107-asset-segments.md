@@ -51,6 +51,18 @@ URL lifetime and inserts its `asset_locations`: (segment, hash) → offset and s
 them `stored`, and binds them to the deployment in `deployment_segments`. A hash can live in more
 than one segment; every reader picks the most recently stored one.
 
+One step, `admitSegments`, is the only way a location becomes part of a deployment. Deploy
+admission, the per-project backfill and the operator asset migration all call it. Under the
+project lock it marks stored the uploads its caller verified, unless GC revoked them meanwhile,
+finds the newest stored location of every hash, and binds the deployment to exactly those
+segments. That replaces whatever the deployment was bound to before: the stored segments it
+reuses, bound when the deployment is created so GC keeps them until admission, and segments a
+repack superseded. GC protection follows from that binding alone. Each caller verifies its own
+way: a HEAD for an upload, a full read-back for the migration, and a protected deployment's
+listing for the backfill. The HEAD runs outside the lock, so a wave of R2 round trips does not
+hold GC or the project's other deploys; that is safe because GC deletes only revoked segments
+and `admitSegments` never stores one.
+
 Each deployment row keeps `asset_count`, `asset_bytes` and `asset_index`, the SHA-256 of its index
 object. History queries read those columns, never `asset_hashes` or `manifest`.
 
@@ -64,8 +76,10 @@ until the rest plus the new segments fit. This keeps the Worker upload's read co
 old single-asset objects into segments on the next deploy, and needs no background compaction. An
 older CLI never gets the rule, since it would upload to the same per-asset keys again.
 
-Admission is one query for the same locations. A hash whose only location is pending is checked
-with a HEAD of its segment. When an older CLI uploaded more than six per-asset objects, admission
+Admission is one query for the same locations. Every unexpired pending segment holding a declared
+hash is checked with a HEAD, including repacks of hashes already stored elsewhere, so the bundle
+the segment rule asked for replaces the objects it packs and the next preflight asks for nothing.
+When an older CLI uploaded more than six per-asset objects, admission
 lists `assets/{projectId}/` instead, as before, so a large upload stays within the subrequest
 budget. That is the slow path older CLIs keep.
 
@@ -110,6 +124,11 @@ FNV-1a of the path modulo the shard count, and a header `manifest:{d}` = `{"v":2
 written after its shards. Dispatch keeps each deployment's shard count and its parsed shards in
 per-isolate caches, since neither key ever changes, and serves an asset with one ranged GET.
 
+Deleting an index takes the shard count from the header, or from the index object when the
+header is missing or unreadable, deletes the shards, then the header, then the object. The object
+is written first and deleted last, so a publish or a cleanup that stops partway leaves enough to
+finish on a retry. A Worker deploy records the index for compensation before it publishes it.
+
 The routing record does not carry the shard count. About ten callers rebuild routing JSON
 (suspension, Zero Trust, rollback, recovery, domains), and each would have to thread the count
 through. Reading the immutable header once per isolate costs one cached KV read per deployment. Legacy `manifest:{id}` maps are still read as before, without the isolate cache.
@@ -133,10 +152,15 @@ An object R2 holds that no row names is never deleted, except by project teardow
 
 The first preflight or admission of a project after the upgrade registers, under the project lock,
 every `assets/{projectId}/{hash}` object its protected deployments list in `asset_hashes` as a
-single-asset segment, without copying, binds it to those deployments, skips hashes with a
+single-asset segment, without copying, admits it for those deployments, skips hashes with a
 `revoked-assets/` marker from 0099, and records `asset_locations_backfilled_at`. GC stays off for a
 project until then. Objects uploaded before the upgrade that no deployment lists are never
 collected.
+
+The operator asset migration copies a legacy deployment's KV and shared R2 assets to
+`assets/{projectId}/{hash}`, or reads back an object already there, such as one an older CLI
+uploaded and abandoned. In the transaction that publishes the page, it admits those objects for
+the deployment, so GC keeps every object its serving manifest names.
 
 Projects with more than 256 assets then re-upload them once, as segments, on their first deploy
 with a new CLI. Old deployments keep their single `manifest:{id}` key and `asset_hashes`.
