@@ -153,7 +153,7 @@ The validator in `index.server.ts` supplies the types for `name` and `email`. Wi
 | `wasSuccessful`                  | `true` after a successful submission. Stays `true` until the next submission.                                                                                                                            |
 | `recentlySuccessful`             | `true` for 2 seconds after a successful submission, counted from when the page shows the result. Useful for flash messages.                                                                              |
 | `result`                         | The return value of a `reload: false` action, or `undefined` when the action answered with a page: a reload, a redirect, or an older server.                                                             |
-| `reset(...fields)`               | Reset form data to the current defaults (last submitted values after success). Field names autocomplete. Pass `{ initial: true }` first to reset to the values passed to `useForm`.                      |
+| `reset(...fields)`               | Reset form data to the current defaults (last submitted values after success), clearing errors on fields it changes. Pass `{ initial: true }` first to reset to the values passed to `useForm`.          |
 | `resetOnSuccess` (option)        | When `true`, a successful submit resets defaults to the mount-time values, and form data too unless it was edited during the submit. Useful for create forms that should clear after save.               |
 | `setError(field, message)`       | Set a client-side validation error on a field, including a nested path such as `profile.name`.                                                                                                           |
 | `clearErrors(...fields)`         | Clear validation errors. Field names autocomplete. Clearing a parent field also clears the errors of its nested fields.                                                                                  |
@@ -164,6 +164,17 @@ For a nested field, call `form.setError('profile.name', 'Please enter a name')`.
 Resetting a field clears its validation error only if the value changes. For example, if `form.reset('password')` empties the password field, it also clears the “Incorrect password” message. To keep the message, call `form.setError` after the reset.
 
 A submission clears `errors` when it starts. Its validation errors then replace every error, including one set with `setError` while the request was in flight.
+
+Validation errors stay until you edit their field, a newer response with errors replaces them, or you clear them as described above: with a new submission, `clearErrors`, or a `reset` that changes the field. A response without errors leaves them in place, whether it comes from a refresh, a navigation that keeps the page, or another form's successful submit:
+
+```ts
+import { useRouter } from '@void/react'; // or "@void/vue", "@void/svelte", "@void/solid"
+
+const router = useRouter();
+// After a failed submit, form.errors is { title: 'Title is required' }.
+await router.refresh();
+// form.errors still holds the title error until the title is edited.
+```
 
 For a native React form, use `form.post`, `form.put`, `form.patch`, or `form.delete` as a native form action. For an awaitable mutation, use `action()`. In Vue, Svelte, and Solid, form submissions return `Promise<void>`; catch thrown errors or use your framework's error handling.
 

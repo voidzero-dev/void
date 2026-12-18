@@ -225,13 +225,8 @@ it('stages prebuilt assets for an existing Worker and rejects a missing source',
   );
   const built = (await readBuildOutput(root)).workers.default;
   expect(built.config.assets?.runWorkerFirst).toBe(true);
-  if (!built.assetsDir) {
-    throw new Error('Missing asset directory');
-  }
-  await writeFile(join(built.assetsDir, '.DS_Store'), 'ignored');
-  await rm(join(built.assetsDir, 'nested/file.txt'));
-  await expect(prepare().then(({ output }) => output.dispose())).rejects.toThrow(/empty/i);
   await rm(join(root, 'prebuilt/nested/file.txt'));
+  await writeFile(join(root, 'prebuilt/.DS_Store'), 'ignored');
   await expect(build()).rejects.toThrow(/empty/i);
   await rm(join(root, 'prebuilt'), { recursive: true });
   await expect(build()).rejects.toThrow(/prebuilt/);

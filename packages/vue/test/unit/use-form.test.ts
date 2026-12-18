@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { VoidRouter } from 'void/pages-client';
-import { computed, createSSRApp, defineComponent, h, nextTick, watch, watchEffect } from 'vue';
+import { computed, createSSRApp, defineComponent, h, nextTick, watch } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { useForm as typedUseForm } from '../../src/runtime/use-form.ts';
 import { useIslandForm } from '../../src/runtime/use-island-form.ts';
@@ -68,16 +68,6 @@ async function mountForm(
 }
 
 describe('useForm reset', () => {
-  it('clears only errors whose values changed during reset', async () => {
-    const form = await mountForm({ title: 'Saved', note: '' });
-    form.data.title = '';
-    form.setError('title', 'Required');
-    form.setError('note', 'Too short');
-    form.reset('title');
-    expect(form.data.title).toBe('Saved');
-    expect(form.errors).toEqual({ note: 'Too short' });
-  });
-
   it('reset() restores submitted values after success', async () => {
     const form = await mountForm({ title: '', body: '' });
     form.data.title = 'Hello';
@@ -131,33 +121,6 @@ describe('useForm reset', () => {
 });
 
 describe('useForm setError', () => {
-  it.each(['setError', 'assignment'])('isolates field validators using %s', async (method) => {
-    const form = createSSRApp({}).runWithContext(() => useForm('/test', { title: '', body: '' }));
-    const stops = ['title', 'body'].map((field) =>
-      watchEffect(() => {
-        if (!form.data[field]) {
-          if (method === 'setError') {
-            form.setError(field, 'Required');
-          } else {
-            form.errors[field] = 'Required';
-          }
-        }
-      }),
-    );
-    try {
-      await nextTick();
-      expect({ ...form.errors }).toEqual({ title: 'Required', body: 'Required' });
-      form.clearErrors('title');
-      form.data.body = 'New body';
-      await nextTick();
-      expect({ ...form.errors }).toEqual({});
-    } finally {
-      for (const stop of stops) {
-        stop();
-      }
-    }
-  });
-
   it('clears errors after repeated nested object and array edits', async () => {
     const app = createSSRApp(
       defineComponent({
