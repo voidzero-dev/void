@@ -11,11 +11,6 @@ import { userActor } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 
 /** Some `ProjectOperationInProgressError` text is a lowercase phrase; answer with a sentence. */
-function operationInProgressMessage(text: string): string {
-  const sentence = `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
-  return sentence.endsWith('.') ? sentence : `${sentence}. Retry when it finishes.`;
-}
-
 const app = new Hono<ApiEnv>();
 
 app.delete('/:id', projectAccess('delete'), async (context) => {
@@ -39,12 +34,7 @@ app.delete('/:id', projectAccess('delete'), async (context) => {
       return projectAccessErrorResponse(context, error);
     }
     if (error instanceof ProjectOperationInProgressError) {
-      return apiError(
-        context,
-        409,
-        'project_operation_in_progress',
-        operationInProgressMessage(error.message),
-      );
+      return apiError(context, 409, 'project_operation_in_progress', error.message);
     }
     throw error;
   }

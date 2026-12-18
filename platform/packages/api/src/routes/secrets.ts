@@ -34,7 +34,7 @@ import { deleteWorkerSecret, encryptProjectSecret, putWorkerSecret } from '../pr
 import { cfFetch, flagshipAppUrl } from '../provisioning/cloudflare-api.ts';
 import { isReservedBindingName } from '../reserved-bindings.ts';
 import type { Project } from '../types.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 /** The body of `PUT /projects/:id/flags/:key`. `replaceDefinition` is checked on its own below. */
 const FlagValueRequest = object({
@@ -72,7 +72,7 @@ async function withProjectConfiguration(
     }
     const project = access.project;
     if (project.status === 'deleting') {
-      return apiError(context, 410, 'project_deleting', 'This project is being deleted.');
+      return projectDeleting(context, 410);
     }
     const pending = await getActiveDeployment(tx, projectId);
     if (pending) {

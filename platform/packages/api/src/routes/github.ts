@@ -50,7 +50,7 @@ import { authMiddleware } from '../middleware/auth.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { githubConnections, githubInstallations, oauthAccounts, projects } from '../schema.ts';
 import type { GitHubConnection } from '../types.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2026-03-10';
@@ -1807,7 +1807,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         return lockedAccess;
       }
       if (lockedAccess.project.status === 'deleting') {
-        return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+        return projectDeleting(context, 409);
       }
       // Re-derive ownership from the LOCKED row, not the stale pre-tx snapshot. If
       // the personal owner pointer changed while we waited on the lock, the
@@ -2016,7 +2016,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         return lockedAccess;
       }
       if (lockedAccess.project.status === 'deleting') {
-        return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+        return projectDeleting(context, 409);
       }
       await tx
         .select({ id: githubConnections.id })
@@ -2124,7 +2124,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         return lockedAccess;
       }
       if (lockedAccess.project.status === 'deleting') {
-        return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+        return projectDeleting(context, 409);
       }
       // Lock the connection row(s) so an in-flight OIDC exchange (which re-reads +
       // FOR UPDATE-locks the same row before inserting its build) is serialized:

@@ -8,11 +8,7 @@ import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
 import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
 import { getProject, getUser, getDeployment, updateDeploymentStatus } from '../db.ts';
 import type { Db } from '../db.ts';
-import {
-  handleManifestOnlyDeploy,
-  projectDeleting,
-  WRONG_PROJECT_CREDENTIAL_MESSAGE,
-} from '../deploy/execute.ts';
+import { handleManifestOnlyDeploy, WRONG_PROJECT_CREDENTIAL_MESSAGE } from '../deploy/execute.ts';
 import { requireActiveDeployAccess } from '../deploy/recovery.ts';
 import {
   CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
@@ -48,6 +44,7 @@ import {
 import type { StoredWorkerModule } from '../worker-modules.ts';
 import { listR2Objects } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
+import { projectDeleting } from './project-access.ts';
 
 export {
   MAX_REVALIDATE_QUERY_ALLOWLIST_ENTRIES,
@@ -538,7 +535,11 @@ async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
   // teardown that already committed before we acquired the lock will be
   // observed by the in-tx re-read and surface as a 410.
   if (project.status === 'deleting') {
-    return projectDeleting(context);
+    return projectDeleting(
+      context,
+      410,
+      'Wait for deletion to finish before creating a replacement.',
+    );
   }
   // CLI version gate runs BEFORE body parsing so a stale CLI sending a
   // multipart body gets the friendly 426 upgrade message instead of an
@@ -680,7 +681,11 @@ async function presignUnderProjectLock(
       return apiError(context, 409, err.code, err.message);
     }
     if (err instanceof Error && err.message === UPLOAD_URLS_PROJECT_DELETING) {
-      return projectDeleting(context);
+      return projectDeleting(
+        context,
+        410,
+        'Wait for deletion to finish before creating a replacement.',
+      );
     }
     logger.error(step, 'presign_error', err, logFields);
     return apiError(
@@ -933,7 +938,11 @@ app.post('/:id/deploy/preflight', projectAccess('deploy'), async (context) => {
   // deleting project should see "project is being deleted", not "upgrade
   // your CLI" — upgrading won't make the project come back.
   if (project.status === 'deleting') {
-    return projectDeleting(context);
+    return projectDeleting(
+      context,
+      410,
+      'Wait for deletion to finish before creating a replacement.',
+    );
   }
   // CLI version gate runs AFTER project authz + status so a stale CLI
   // hitting a missing/foreign/deleting project gets the more specific

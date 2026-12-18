@@ -66,6 +66,7 @@ import {
 } from '../provisioning/durable-objects.ts';
 import { assertManagedSandboxEntitlement } from '../provisioning/sandbox-controller.ts';
 import { requestRotationIfReplacingUntrustedCode } from '../proxy-token-rotation.ts';
+import { projectDeleting } from '../routes/project-access.ts';
 import { deploymentOperations } from '../schema.ts';
 import { enqueueSecurityScanInTx, finishSecurityScanEnqueue } from '../security/enqueue.ts';
 import type { SecurityScanEnqueued } from '../security/enqueue.ts';
@@ -140,16 +141,6 @@ const ADMISSION_CONFLICTS = {
 
 export const WRONG_PROJECT_CREDENTIAL_MESSAGE =
   'This deploy credential belongs to a different project. Use a credential issued for the project you want to deploy.';
-
-/** The 410 for a project that is being torn down. */
-export function projectDeleting(context: Context) {
-  return apiError(
-    context,
-    410,
-    'project_deleting',
-    'This project is being deleted. Wait for deletion to finish before creating a replacement.',
-  );
-}
 
 /** Prose from validators shared with other callers, as a sentence for an error message. */
 /**
@@ -250,7 +241,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
     }
   }
   if (project.status === 'deleting') {
-    return projectDeleting(context);
+    return projectDeleting(
+      context,
+      410,
+      'Wait for deletion to finish before creating a replacement.',
+    );
   }
   // CLI version gate runs AFTER project authz so a stale CLI hitting a
   // missing/foreign/deleting project still gets the more specific
@@ -1520,7 +1515,11 @@ export async function handleManifestOnlyDeploy(context: Context<ApiEnv>): Promis
       return apiError(context, 409, conflict.code, conflict.message);
     }
     if (err instanceof Error && err.message === PROJECT_DELETING_ERROR_MESSAGE) {
-      return projectDeleting(context);
+      return projectDeleting(
+        context,
+        410,
+        'Wait for deletion to finish before creating a replacement.',
+      );
     }
     throw err;
   }

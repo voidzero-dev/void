@@ -944,7 +944,7 @@ async function detachProjectUsage(
 }
 
 export class ProjectOperationInProgressError extends Error {
-  constructor(message = 'project operation in progress') {
+  constructor(message = 'Project operation in progress. Retry when it finishes.') {
     super(message);
     this.name = 'ProjectOperationInProgressError';
   }

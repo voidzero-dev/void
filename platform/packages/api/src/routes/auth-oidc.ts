@@ -20,6 +20,7 @@ import { verifyGithubOidcToken } from '../github/oidc-verify.ts';
 import { resolvePlanLimits } from '../plans.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
 import { isAdminSuspended } from '../suspension.ts';
+import { projectDeleting } from './project-access.ts';
 
 const app = new Hono<ApiEnv>();
 
@@ -438,7 +439,7 @@ app.post('/github-oidc', async (context) => {
     // The project is being torn down (or already gone) concurrently with this
     // exchange; do not mint a deploy token for a deleting project. 409: a
     // concurrent lifecycle change, same class as the other concurrency rejects.
-    return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+    return projectDeleting(context, 409);
   }
   if (result.outcome === 'owner-suspended') {
     return projectOwnerSuspended(context);

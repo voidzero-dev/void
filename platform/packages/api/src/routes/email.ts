@@ -64,7 +64,7 @@ import {
 import type { CfDestinationAddress } from '../provisioning/email-routing.ts';
 import { projects } from '../schema.ts';
 import type { EmailDestination } from '../types.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 /**
  * Per-project rate-limit on POST /destinations to prevent abuse where a
@@ -249,7 +249,7 @@ const app = new Hono<ApiEnv>()
     // destination registered after that snapshot but before the cascade drops
     // our rows leaves an account-level CF address no row points at any more.
     if (project.status === 'deleting') {
-      return projectDeleting(context);
+      return projectDeleting(context, 409);
     }
 
     // Malformed JSON is user input, not a server fault — 400 it here rather
@@ -493,7 +493,7 @@ const app = new Hono<ApiEnv>()
     const projectId = project.id;
     const destId = context.req.param('destId');
     if (project.status === 'deleting') {
-      return projectDeleting(context);
+      return projectDeleting(context, 409);
     }
 
     const rows = await getEmailDestinationsByProjectId(context.get('db'), projectId);
@@ -822,10 +822,6 @@ async function aliasResponse(
     address: `${alias}@${senderDomain.toLowerCase()}`,
     sharedInbound: await getSharedEmailRecipientReadiness(db, context.env, projectId),
   });
-}
-
-function projectDeleting(context: Context<ApiEnv>) {
-  return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
 }
 
 function invalidEmailAddress(context: Context<ApiEnv>) {

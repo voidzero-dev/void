@@ -148,7 +148,7 @@ import {
 } from '../zero-trust/routing.ts';
 import { publicProjectZeroTrustState } from '../zero-trust/state.ts';
 import { rollbackCfDestination } from './email.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview } from './usage.ts';
 
 /**
@@ -241,20 +241,6 @@ function sandboxRedeployRequired(context: Context<ApiEnv>) {
     'sandbox_redeploy_required',
     'This deployment predates managed Sandbox controllers. Redeploy the app before rolling back to it.',
   );
-}
-
-/** Installed CLIs print this text for the old `project is being deleted` rollback error. */
-function rollbackProjectDeleting(context: Context<ApiEnv>) {
-  return apiError(
-    context,
-    409,
-    'project_deleting',
-    'This project is being deleted. Wait for deletion to finish before creating a replacement.',
-  );
-}
-
-function projectDeleting(context: Context<ApiEnv>) {
-  return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
 }
 
 function invalidSince(context: Context<ApiEnv>) {
@@ -926,7 +912,13 @@ const app = new Hono<ApiEnv>()
         }
         const lockedProject = lockedAccess.project;
         if (lockedProject.status === 'deleting') {
-          throw new RollbackError(rollbackProjectDeleting(context));
+          throw new RollbackError(
+            projectDeleting(
+              context,
+              409,
+              'Wait for deletion to finish before creating a replacement.',
+            ),
+          );
         }
         try {
           await requireNormalizedProject(tx, lockedProject);
@@ -1138,7 +1130,13 @@ const app = new Hono<ApiEnv>()
           // consistent with the exact row the flip will reference.
           const lockedProject = lockedAccess.project;
           if (lockedProject.status === 'deleting') {
-            throw new RollbackError(rollbackProjectDeleting(context));
+            throw new RollbackError(
+              projectDeleting(
+                context,
+                409,
+                'Wait for deletion to finish before creating a replacement.',
+              ),
+            );
           }
           const pendingOperation = await getPendingDeploymentOperation(tx, projectId);
           if (pendingOperation) {
@@ -2917,7 +2915,7 @@ const app = new Hono<ApiEnv>()
     // Fast rejection; the transaction below rechecks status and capability
     // under the project lock before touching Cloudflare.
     if (project.status === 'deleting') {
-      return projectDeleting(context);
+      return projectDeleting(context, 409);
     }
 
     const { connectionString } = await context.req.json<{ connectionString: string }>();
@@ -2953,7 +2951,7 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return projectDeleting(context);
+          return projectDeleting(context, 409);
         }
 
         // Re-read after acquiring the lock. Membership changes, teardown, and
@@ -3022,7 +3020,7 @@ const app = new Hono<ApiEnv>()
     const projectId = project.id;
     // Fast rejection; the transaction below performs the authoritative check.
     if (project.status === 'deleting') {
-      return projectDeleting(context);
+      return projectDeleting(context, 409);
     }
 
     const { connectionString } = await context.req.json<{ connectionString: string }>();
@@ -3048,7 +3046,7 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return projectDeleting(context);
+          return projectDeleting(context, 409);
         }
 
         // Resolve the resource only after taking the lock. This prevents two

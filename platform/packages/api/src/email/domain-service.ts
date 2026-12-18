@@ -8,6 +8,7 @@ import { apiError, apiErrorSentence } from '../api-error.ts';
 import { PlatformBusyError, readBudgetFor } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectDeleting } from '../routes/project-access.ts';
 import type { Project } from '../types.ts';
 import { createCfCustomerClient } from './cf-customer.ts';
 import { emailDomainRoutes, emailOperations, emailZoneConnections } from './connection-schema.ts';
@@ -161,7 +162,7 @@ export async function addEmailDomainForProject(
 ): Promise<Response> {
   try {
     if (project.status === 'deleting') {
-      return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+      return projectDeleting(context, 409);
     }
     if (
       input.managedBy === 'owner' &&

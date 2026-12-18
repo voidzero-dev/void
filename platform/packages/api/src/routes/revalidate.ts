@@ -1,10 +1,9 @@
 import { sql } from 'drizzle-orm';
 import { Hono } from 'hono';
-import { apiError } from '../api-error.ts';
 import type { ApiEnv } from '../env.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { runRevalidate } from '../revalidate-core.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const app = new Hono<ApiEnv>();
 
@@ -23,7 +22,7 @@ app.post('/:id/revalidate', projectAccess('deploy'), async (context) => {
       return lockedAccess;
     }
     if (lockedAccess.project.status === 'deleting') {
-      return apiError(context, 409, 'project_deleting', 'This project is being deleted.');
+      return projectDeleting(context, 409);
     }
     return runRevalidate(context, projectId, lockedAccess.project, body, tx);
   });

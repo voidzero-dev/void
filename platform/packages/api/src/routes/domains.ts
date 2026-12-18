@@ -37,7 +37,7 @@ import {
   markProjectCustomDomainsChanged,
   MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT,
 } from '../zero-trust/state.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const ORPHAN_ADOPTION_MIN_AGE_MS = 60_000;
 const DOMAIN_LIMIT_MESSAGE = `Protected projects support at most ${MAX_ZERO_TRUST_CUSTOM_DOMAINS_PER_PROJECT} custom domains.`;
@@ -275,7 +275,7 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return apiError(context, 410, 'project_deleting', 'This project is being deleted.');
+          return projectDeleting(context, 410);
         }
 
         // Recheck after waiting for the project lock. A prior request for this

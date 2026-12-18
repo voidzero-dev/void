@@ -12,6 +12,7 @@ import type { ApiEnv } from '../env.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
 import { projectCredentials, projects } from '../schema.ts';
 import type { Project } from '../types.ts';
+import { projectDeleting } from './project-access.ts';
 
 const app = new Hono<ApiEnv>();
 
@@ -73,15 +74,6 @@ function projectNotFound(context: Context<ApiEnv>) {
 
 function tokensForbidden(context: Context<ApiEnv>) {
   return apiError(context, 403, 'forbidden', PROJECT_PERMISSION_MESSAGES.tokens);
-}
-
-function projectDeleting(context: Context<ApiEnv>) {
-  return apiError(
-    context,
-    409,
-    'project_deleting',
-    'This project is being deleted. Wait for deletion to finish and select another project.',
-  );
 }
 
 function credentialNotFound(context: Context<ApiEnv>) {
@@ -169,7 +161,7 @@ app.post('/:projectId/tokens', async (context) => {
     return tokensForbidden(context);
   }
   if (row === 'project-deleting') {
-    return projectDeleting(context);
+    return projectDeleting(context, 409, 'Wait for deletion to finish and select another project.');
   }
   if (!row) {
     return projectNotFound(context);
@@ -239,7 +231,7 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
     return tokensForbidden(context);
   }
   if (result === 'project-deleting') {
-    return projectDeleting(context);
+    return projectDeleting(context, 409, 'Wait for deletion to finish and select another project.');
   }
   if (!result) {
     return credentialNotFound(context);
