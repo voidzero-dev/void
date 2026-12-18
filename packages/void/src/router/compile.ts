@@ -1,5 +1,5 @@
 import { fileURLToPath } from 'node:url';
-import type { AppCallerGrant } from '@void/deploy-core';
+import type { AppCallGate } from '@void/deploy-core';
 import { basename, relative } from 'pathslash';
 import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
@@ -126,11 +126,12 @@ export type CompileOptions = {
    */
   devAccessEmail?: string;
   /**
-   * `callers` with the routes whose `allowApps` names each, which the dev server and the native
-   * `VoidAppCall` entrypoint check calls against. Unset without `callers`, and on a managed build,
-   * where dispatch checks calls. Exported as `__voidAppCallGate`.
+   * `callers` and the routes in router order with the names each grants (`appCallGate`), which
+   * the dev server and the native `VoidAppCall` entrypoint check calls against. Unset without
+   * `callers`, and on a managed build, where dispatch checks calls. Exported as
+   * `__voidAppCallGate`.
    */
-  appCallGate?: Record<string, AppCallerGrant>;
+  appCallGate?: AppCallGate;
   /** The other apps' dev servers that `callApp()` reaches. Only emitted when `dev` is true. */
   devAppCalls?: DevAppCallTargets;
   /** Auth configuration (null = disabled) */

@@ -11,25 +11,45 @@ import {
 import { VoidHeader } from '../../src/void-headers.ts';
 
 describe('matchAppCallRoute', () => {
-  const routes = ['/api/notifications', '/api/notifications/:id/read', '/files/:path{.+}'];
+  // In the router's order: static before dynamic, catch-alls last.
+  const routes = [
+    { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
+    { pattern: '/api/notifications', methods: ['GET', 'POST'], apps: ['dashboard'] },
+    { pattern: '/api/notifications/:id/read', methods: ['POST'], apps: ['dashboard'] },
+    { pattern: '/api/items/:id', methods: ['GET', 'POST'], apps: ['dashboard'] },
+    { pattern: '/files/admin', apps: [] },
+    { pattern: '/files/:path{.+}', apps: ['dashboard', 'feeds'] },
+  ];
+  const match = (method: string, pathname: string, app = 'dashboard') =>
+    matchAppCallRoute(routes, { method, pathname }, app);
 
-  it('matches a route file pattern and returns it', () => {
-    expect(matchAppCallRoute(routes, '/api/notifications')).toBe('/api/notifications');
-    expect(matchAppCallRoute(routes, '/api/notifications/42/read')).toBe(
-      '/api/notifications/:id/read',
-    );
-    expect(matchAppCallRoute(routes, '/files/a/b.png')).toBe('/files/:path{.+}');
+  it('returns the pattern of the route that runs, when it grants the app', () => {
+    expect(match('GET', '/api/notifications')).toBe('/api/notifications');
+    expect(match('POST', '/api/notifications/42/read')).toBe('/api/notifications/:id/read');
+    expect(match('GET', '/files/a/b.png', 'feeds')).toBe('/files/:path{.+}');
+    expect(match('HEAD', '/api/items/7')).toBe('/api/items/:id');
   });
 
-  it('refuses paths outside the listed routes', () => {
-    expect(matchAppCallRoute(routes, '/api/notifications/42')).toBeNull();
-    expect(matchAppCallRoute(routes, '/api/notifications/')).toBeNull();
-    expect(matchAppCallRoute(routes, '/api/admin')).toBeNull();
-    expect(matchAppCallRoute([], '/api/notifications')).toBeNull();
+  it('refuses a route that runs ahead of a dynamic route granting the app', () => {
+    expect(match('GET', '/api/items/secret')).toBeNull();
+    expect(match('HEAD', '/api/items/secret')).toBeNull();
+    expect(match('DELETE', '/files/admin')).toBeNull();
   });
 
-  it('keeps a parameter to one segment', () => {
-    expect(matchAppCallRoute(routes, '/api/notifications/1/2/read')).toBeNull();
+  it('skips a route that does not answer the method, as the router does', () => {
+    // secret.ts has no POST, so [id].ts runs it.
+    expect(match('POST', '/api/items/secret')).toBe('/api/items/:id');
+    expect(match('DELETE', '/api/items/7')).toBeNull();
+  });
+
+  it('refuses paths and apps outside the grants', () => {
+    expect(match('GET', '/api/notifications/42')).toBeNull();
+    expect(match('GET', '/api/notifications/')).toBeNull();
+    expect(match('GET', '/api/notifications', 'feeds')).toBeNull();
+    expect(match('POST', '/api/notifications/1/2/read')).toBeNull();
+    expect(
+      matchAppCallRoute([], { method: 'GET', pathname: '/api/notifications' }, 'dashboard'),
+    ).toBeNull();
   });
 });
 

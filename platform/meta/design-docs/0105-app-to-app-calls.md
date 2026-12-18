@@ -419,10 +419,14 @@ chose to accept it:
   app calls.
 - **Checked in dispatch, before the callee runs.** The callee's deploy resolves each `callers`
   value to a project ID. At cutover the API writes the result into the callee's routing entry as a
-  new field, `appCallers: { [projectId]: { app, routes: AppRoute[] } }`, where `routes` are the
-  patterns of the route files whose `allowApps` names that app. Dispatch refuses an unlisted
-  project and an unlisted route. The matcher lives in `packages/edge`, so the native entrypoint and
-  the dev server run the same code.
+  new field, `appCallers: { [projectId]: app }`, beside `appCallRoutes: Array<{ pattern,
+  methods?, apps }>`: the deployment's routes in the order its router tries them (Better Auth's
+  first, then route files by specificity), each with the `callers` names its `allowApps` grants.
+  Dispatch finds the first route that answers the method and path, which is the route that would
+  run, and refuses an unlisted project or a call that route doesn't grant. Checking only the
+  routes that grant a name would let `allowApps` on `[id].ts` open the static `secret.ts` beside
+  it. Pages are registered after every route file and take no calls, so they aren't listed. The
+  matcher lives in `packages/edge`, so the native entrypoint and the dev server run the same code.
 - **Patterns** come from the route files' paths, in Void's route syntax (`:param`, a catch-all),
   matched on the decoded path as dispatch decodes `/__void/` (`dispatch/src/index.ts:828-844`).
 - **A deploy whose `callers` names an unknown project fails** and says which project to deploy

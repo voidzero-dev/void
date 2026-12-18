@@ -1,11 +1,11 @@
 /**
  * App-to-app calls on the platform (record 0105): the bindings a caller's production Worker gets,
- * and the `appCallers` a callee's routing entry carries. Both name projects by ID, resolved from the
+ * and the `appCallers` and `appCallRoutes` a callee's routing entry carries. Both name projects by ID, resolved from the
  * slugs in the manifest at deploy, so a slug that is later deleted and taken by another project
  * fails closed instead of reaching the new owner.
  */
 import { appCallBindingName } from '@void/deploy-core';
-import type { AppCallBindingProps, AppCallers } from '@void/edge/app-call';
+import type { AppCallBindingProps, AppCallRoutes } from '@void/edge/app-call';
 import type { Db } from './db.ts';
 import { getProjectBySlug } from './db/projects.ts';
 import { ensurePersonGrantKey } from './person-grant-key.ts';
@@ -74,26 +74,31 @@ export async function appCallBindings(
 }
 
 /** The routing entry's app-call fields. */
-export type AppCallRouting = { callsApps?: true; appCallers?: AppCallers };
+export type AppCallRouting = {
+  callsApps?: true;
+  appCallers?: Record<string, string>;
+  appCallRoutes?: AppCallRoutes;
+};
 
 /**
  * The routing entry's app-call fields for a deployment: `callsApps` when it declares apps, so
- * dispatch issues person grants on its requests, and `appCallers`, each allowed project by ID
- * with the routes whose `allowApps` names it. Both only for production. A new deploy fails on a
- * project the platform doesn't have (`unknown: 'fail'`). Publishing an existing deployment again,
- * as a rollback does, leaves such a caller out (`'skip'`): it can no longer call anyway.
+ * dispatch issues person grants on its requests, `appCallers`, each allowed project by ID with
+ * its name in `callers`, and the manifest's `appCallRoutes`, which dispatch checks that name
+ * against. All only for production. A new deploy fails on a project the platform doesn't have
+ * (`unknown: 'fail'`). Publishing an existing deployment again, as a rollback does, leaves such a
+ * caller out (`'skip'`): it can no longer call anyway.
  */
 export async function resolveAppCallRouting(
   db: Db,
   project: Pick<Project, 'preview_client_id'>,
-  manifest: Pick<DeployManifest, 'apps' | 'callers'> | null,
+  manifest: Pick<DeployManifest, 'apps' | 'callers' | 'appCallRoutes'> | null,
   unknown: 'fail' | 'skip',
 ): Promise<AppCallRouting> {
   if (!manifest || !isProduction(project)) {
     return {};
   }
-  const callers: Record<string, { app: string; routes: Array<string> }> = {};
-  for (const [app, { project: slug, routes }] of Object.entries(manifest.callers ?? {})) {
+  const callers: Record<string, string> = {};
+  for (const [app, { project: slug }] of Object.entries(manifest.callers ?? {})) {
     const caller =
       unknown === 'fail'
         ? await resolveProject(db, slug, `callers.${app}`)
@@ -103,14 +108,17 @@ export async function resolveAppCallRouting(
     }
     if (callers[caller.id]) {
       throw new AppCallProjectError(
-        `callers.${app} and callers.${callers[caller.id].app} both name "${slug}". Give each project one name.`,
+        `callers.${app} and callers.${callers[caller.id]} both name "${slug}". Give each project one name.`,
       );
     }
-    callers[caller.id] = { app, routes };
+    callers[caller.id] = app;
   }
   return {
     ...(manifest.apps && Object.keys(manifest.apps).length > 0 ? { callsApps: true } : {}),
     ...(Object.keys(callers).length > 0 ? { appCallers: callers } : {}),
+    ...(Object.keys(callers).length > 0 && manifest.appCallRoutes
+      ? { appCallRoutes: manifest.appCallRoutes }
+      : {}),
   };
 }
 
@@ -123,7 +131,7 @@ export async function publishAppCallRouting(
   db: Db,
   env: Readonly<{ ROUTING: KVNamespace; JWT_SECRET: string }>,
   project: Pick<Project, 'preview_client_id'>,
-  manifest: Pick<DeployManifest, 'apps' | 'callers'> | null,
+  manifest: Pick<DeployManifest, 'apps' | 'callers' | 'appCallRoutes'> | null,
 ): Promise<AppCallRouting> {
   const routing = await resolveAppCallRouting(db, project, manifest, 'skip');
   if (routing.callsApps) {

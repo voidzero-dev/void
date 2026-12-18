@@ -1,3 +1,4 @@
+import type { AppCallRoute, AppCaller } from './app-calls.ts';
 import type { WorkflowDefinition } from './workflows.ts';
 export { isWorkflowSettings, type WorkflowDefinition, type WorkflowSettings } from './workflows.ts';
 import type { StorageConfig } from './storage.ts';
@@ -14,6 +15,7 @@ export {
   appCallBindingName,
   appCallDevUrlVariable,
 } from './app-calls.ts';
+export type { AppCallGate, AppCallRoute, AppCaller } from './app-calls.ts';
 
 export {
   APP_CALLS_MANIFEST_VERSION,
@@ -381,17 +383,20 @@ export type DeployManifest = {
    */
   apps?: Record<string, AppCallTarget>;
   /**
-   * The projects that may call this Worker, by the name its route files use in `allowApps`, each
-   * with the route patterns whose `allowApps` names it. Requires manifest version 12 or later.
+   * The projects that may call this Worker, by the name its route files use in `allowApps`.
+   * Requires manifest version 12 or later, and comes with `appCallRoutes`.
    */
-  callers?: Record<string, AppCallerGrant>;
+  callers?: Record<string, AppCaller>;
+  /**
+   * The Worker's routes in the order its router tries them, each with the `callers` names it
+   * grants, so a call is checked against the route that would run it. Routes past the last one
+   * that grants a name are left off: they can only refuse. Requires manifest version 12 or later.
+   */
+  appCallRoutes?: Array<AppCallRoute>;
 };
 
 /** An app a Worker calls: the platform project's slug. */
 export type AppCallTarget = { project: string };
-
-/** A project allowed to call a Worker, and the route-file patterns it may call. */
-export type AppCallerGrant = { project: string; routes: Array<string> };
 
 export type DeployEvent =
   | { event: 'start'; deploymentId: string }

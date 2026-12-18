@@ -59,9 +59,16 @@ function createInstallation(overrides: Record<string, unknown> = {}) {
       projectId: 'prj_inbox',
       userId: 'usr_owner',
       zeroTrust: protection,
-      appCallers: {
-        prj_dashboard: { app: 'dashboard', routes: ['/api/notifications', '/api/n/:id/read'] },
-      },
+      appCallers: { prj_dashboard: 'dashboard' },
+      // In router order, as the inbox's manifest lists them.
+      appCallRoutes: [
+        { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
+        { pattern: '/api/notifications', methods: ['GET'], apps: ['dashboard'] },
+        { pattern: '/api/n/:id/read', apps: ['dashboard'] },
+        { pattern: '/api/items/:id', methods: ['GET', 'POST'], apps: ['dashboard'] },
+        { pattern: '/files/admin', apps: [] },
+        { pattern: '/files/:path{.+}', apps: ['dashboard'] },
+      ],
     }),
     ...Object.fromEntries(
       Object.entries(overrides).map(([key, value]) => [
@@ -315,6 +322,22 @@ describe('AppCallDispatcher', () => {
     ],
     ['an unlisted route', (i) => i.call('/api/admin'), 'refused'],
     [
+      'a method the route does not answer',
+      (i) => i.call('/api/notifications', { method: 'DELETE' }),
+      'refused',
+    ],
+    // The router runs secret.ts and admin.ts here, and neither lists the dashboard.
+    [
+      'a static route beside a dynamic route that lists the caller',
+      (i) => i.call('/api/items/secret'),
+      'refused',
+    ],
+    [
+      'a static route beside a catch-all that lists the caller',
+      (i) => i.call('/files/admin'),
+      'refused',
+    ],
+    [
       'a suspended caller owner',
       (i) => {
         i.kv['project-suspended:prj_dashboard'] = '1';
@@ -401,6 +424,20 @@ describe('AppCallDispatcher', () => {
     const response = await send(installation);
     expect(response.headers.get(VoidHeader.AppError.name)).toBe(code);
     expect(installation.received['worker-inbox']).toBeUndefined();
+  });
+
+  it('delivers to the dynamic route beside a static one that the router runs instead', async () => {
+    const installation = createInstallation();
+    for (const [path, init] of [
+      ['/api/items/7', {}],
+      ['/files/a/b', {}],
+      // secret.ts answers GET only, so the router runs [id].ts for a POST.
+      ['/api/items/secret', { method: 'POST', body: 'x' }],
+    ] as const) {
+      const response = await installation.call(path, init);
+      expect(response.status, path).toBe(200);
+    }
+    expect(installation.received['worker-inbox']).toHaveLength(3);
   });
 
   it('refuses an expired grant', async () => {

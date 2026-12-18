@@ -18,7 +18,7 @@ import {
   prerenderPages,
   prerenderPagesNode,
 } from '../prerender.ts';
-import { appCallRoutes, appCallTargets } from '../router/app-callers.ts';
+import { appCallGate, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
 import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
@@ -474,7 +474,7 @@ export async function runFullDeploy(
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(voidConfig.cloudflare, analysis.workflows),
       apps: appCallTargets(voidConfig),
-      callers: appCallRoutes(voidConfig, routeScan.routes),
+      appCallGate: appCallGate(voidConfig, routeScan.routes, { auth: authEnabled }),
     },
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,

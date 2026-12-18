@@ -8,7 +8,7 @@
  * - on `void dev`, another app's dev server, whose `Void-Caller-*` headers this dev server checks
  *   against its own `callers`.
  */
-import type { AppCallerGrant } from '@void/deploy-core';
+import type { AppCallGate } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
 import {
   APP_CALL_DEPTH_LIMIT,
@@ -22,9 +22,6 @@ import type { DeliveredAppCall } from '@void/edge/app-call';
 import { getPath } from 'hono/utils/url';
 import type { AppCallScope } from './state.ts';
 
-/** The projects allowed to call this app, by their `callers` name, with the routes that name each. */
-export type AppCallGate = Readonly<Record<string, AppCallerGrant>>;
-
 // Every copy of the runtime shares one map, so the entrypoint and the Worker's fetch agree.
 const IN_PROCESS_SYMBOL: unique symbol = Symbol.for('void.inProcessAppCalls.v1');
 const shared = globalThis as { [IN_PROCESS_SYMBOL]?: WeakMap<Request, DeliveredAppCall> };
@@ -37,22 +34,26 @@ const inProcessCalls: WeakMap<Request, DeliveredAppCall> = shared[IN_PROCESS_SYM
  * Returns the call to deliver, with the depth this hop adds, or the refusal to answer with.
  */
 export function admitAppCall(
-  gate: AppCallGate | undefined,
+  gate: AppCallGate,
   caller: string | null | undefined,
   request: Request,
   target: string,
 ): DeliveredAppCall | Response {
-  const granted = Object.entries(gate ?? {}).find(([, grant]) => grant.project === caller);
+  const app = Object.entries(gate.callers).find(([, { project }]) => project === caller)?.[0];
   const depth = readAppCallDepth(request.headers) + 1;
   if (
-    granted === undefined ||
-    matchAppCallRoute(granted[1].routes, getPath(request)) === null ||
+    app === undefined ||
+    matchAppCallRoute(
+      gate.appCallRoutes,
+      { method: request.method, pathname: getPath(request) },
+      app,
+    ) === null ||
     depth > APP_CALL_DEPTH_LIMIT ||
     request.headers.get('upgrade')?.toLowerCase() === 'websocket'
   ) {
     return appCallErrorResponse('refused');
   }
-  return { target, app: granted[0], depth, person: readAppCallPerson(request.headers) };
+  return { target, app, depth, person: readAppCallPerson(request.headers) };
 }
 
 /** Hands `call` to the Worker's fetch with `request`, with no header a client could forge. */
@@ -85,8 +86,8 @@ export function enterAppCall(
     const grant = incoming ? null : request.headers.get(VoidHeader.PersonAuth.name);
     return { incoming, outgoing: grant ? { grant } : null };
   }
-  const devCaller = devGate ? request.headers.get(VoidHeader.CallerProject.name) : null;
-  if (devCaller !== null) {
+  const devCaller = request.headers.get(VoidHeader.CallerProject.name);
+  if (devGate && devCaller !== null) {
     const admitted = admitAppCall(devGate, devCaller, request, '');
     return admitted instanceof Response ? admitted : { incoming: admitted, outgoing: null };
   }

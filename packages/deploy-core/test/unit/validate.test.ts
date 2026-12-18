@@ -506,7 +506,12 @@ describe('app-to-app calls', () => {
         version: 12,
         bindings: {},
         apps: { inbox: { project: 'inbox-prod' } },
-        callers: { dashboard: { project: 'dashboard-prod', routes: ['/api/notifications'] } },
+        callers: { dashboard: { project: 'dashboard-prod' } },
+        appCallRoutes: [
+          { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
+          { pattern: '/api/items/:id', methods: ['GET', 'POST'], apps: ['dashboard'] },
+          { pattern: '/files/:path{.+}', apps: ['dashboard'] },
+        ],
       }),
     ).toBeNull();
   });
@@ -519,18 +524,30 @@ describe('app-to-app calls', () => {
       validateManifestShape({
         version: 11,
         bindings: {},
-        callers: { dashboard: { project: 'dashboard', routes: [] } },
+        callers: { dashboard: { project: 'dashboard' } },
       }),
     ).toContain('callers requires manifest version 12');
+    expect(validateManifestShape({ version: 11, bindings: {}, appCallRoutes: [] })).toContain(
+      'appCallRoutes requires manifest version 12',
+    );
   });
 
-  it.each([
+  it.each<[Record<string, unknown>, string]>([
     [{ apps: { '1inbox': { project: 'inbox' } } }, 'apps name "1inbox"'],
     [{ apps: { inbox: { project: 'Inbox Prod' } } }, 'apps.inbox.project'],
     [{ apps: { inbox: { project: 'inbox', routes: [] } } }, 'apps.inbox.project'],
     [{ apps: { 'feed-app': { project: 'a' }, feed_app: { project: 'b' } } }, 'differ by more'],
-    [{ callers: { dashboard: { project: 'dashboard' } } }, 'callers.dashboard.routes'],
-    [{ callers: { dashboard: { project: 'dashboard', routes: ['api'] } } }, 'routes'],
+    [{ callers: { dashboard: { project: 'dashboard', routes: [] } } }, 'callers.dashboard.project'],
+    [{ appCallRoutes: [] }, 'appCallRoutes requires callers'],
+    ...[
+      { pattern: 'api', apps: [] },
+      { pattern: '/api', apps: ['stranger'] },
+      { pattern: '/api', methods: ['HEAD'], apps: [] },
+      { pattern: '/api' },
+    ].map((route): [Record<string, unknown>, string] => [
+      { callers: { dashboard: { project: 'dashboard' } }, appCallRoutes: [route] },
+      'appCallRoutes entries',
+    ]),
   ])('rejects %j', (fields, message) => {
     expect(validateManifestShape({ version: 12, bindings: {}, ...fields })).toContain(message);
   });

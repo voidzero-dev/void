@@ -49,7 +49,7 @@ import {
 } from './void-header-boundary.ts';
 import { intentionalNotFoundRequests } from './worker.ts';
 export { admitAppCall, deliverInProcessAppCall } from '../app-call/entry.ts';
-import type { AppCallGate } from '../app-call/entry.ts';
+import type { AppCallGate } from '@void/deploy-core';
 import { recordAppCallScope } from '../app-call/state.ts';
 export { createErrorRenderer } from './errors.ts';
 
