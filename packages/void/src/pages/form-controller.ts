@@ -124,13 +124,18 @@ export function createFormController(init: {
   }
 
   function writeData(values: FormValues, replace: boolean) {
+    // An adapter may still have a pending edit when reset runs. Compare with the
+    // values immediately before the reset, even when it restores the last observed value.
+    if (Object.keys(snapshot.errors).length) {
+      observed = cloneFormValue(init.data.read());
+    }
     writing = true;
     try {
       init.data.write(values, replace);
     } finally {
       writing = false;
     }
-    observed = cloneFormValue(init.data.read());
+    dataChanged();
   }
 
   async function submit(

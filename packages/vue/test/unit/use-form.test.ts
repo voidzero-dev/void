@@ -68,6 +68,16 @@ async function mountForm(
 }
 
 describe('useForm reset', () => {
+  it('clears only errors whose values changed during reset', async () => {
+    const form = await mountForm({ title: 'Saved', note: '' });
+    form.data.title = '';
+    form.setError('title', 'Required');
+    form.setError('note', 'Too short');
+    form.reset('title');
+    expect(form.data.title).toBe('Saved');
+    expect(form.errors).toEqual({ note: 'Too short' });
+  });
+
   it('reset() restores submitted values after success', async () => {
     const form = await mountForm({ title: '', body: '' });
     form.data.title = 'Hello';
