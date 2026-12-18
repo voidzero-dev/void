@@ -14,6 +14,8 @@ import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts
 // A config can read more than the files it imports, such as an env file it opens itself. Vite
 // restarts the dev server when an env file changes, and the restarted server must evaluate the
 // config again rather than reuse the one the old server loaded.
+// The config reads .env itself: neither Vite nor Void loads it into process.env, so
+// process.env.SOURCE_DIR would stay unset before and after the restart.
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
