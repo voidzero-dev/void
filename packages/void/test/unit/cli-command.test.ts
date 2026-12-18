@@ -111,8 +111,10 @@ describe('parseCliArgs', () => {
     ['project', 'token', 'revoke', ''],
     ['platform', 'config', 'auth', 'disable', ''],
     ['secret', 'sync', '', '--yes'],
-  ])('rejects an empty required argument in void %s', (...argv) => {
-    expect(() => parseCliArgs(voidCommand, argv)).toThrow('Usage: void');
+    ['project', 'delete', '', '--force'],
+    ['project', 'security', 'resolve', 'F-1', '', '--reason', 'fixed'],
+  ])('rejects an empty argument in void %s', (...argv) => {
+    expect(() => parseCliArgs(voidCommand, argv)).toThrow(/can't be empty\. Usage: void/);
   });
 
   it('keeps an empty string as a valid flag value', () => {

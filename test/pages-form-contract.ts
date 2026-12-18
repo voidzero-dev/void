@@ -102,6 +102,27 @@ export function registerSharedFormTests({
     }
   });
 
+  it('reset clears errors only for fields whose values change', async ({ expect }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-contract/errors');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      const title = page.getByLabel('Title', { exact: true });
+      await title.fill('Draft');
+      await page.getByRole('button', { name: 'Set title error' }).click();
+      await page.getByRole('button', { name: 'Set note error' }).click();
+      expect(await readJson(page.getByTestId('errors'))).toEqual({
+        title: 'Invalid',
+        note: 'Set while saving',
+      });
+      await page.getByRole('button', { name: 'Reset' }).click();
+      expect(await title.inputValue()).toBe('');
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ note: 'Set while saving' });
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('useForm replaces errors set during a submit with the validation errors it answers with', async ({
     expect,
   }) => {
@@ -218,7 +239,9 @@ export default function FormContractErrors() {
         Title
         <input value={form.data.title} onChange={(event) => form.setData('title', event.currentTarget.value)} />
       </label>
+      <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
+      <button type="button" onClick={() => form.reset()}>Reset</button>
       <button type="submit">Save</button>
     </Form>
   );
@@ -266,7 +289,9 @@ onMounted(() => {
     <output data-testid="other-errors">{{ JSON.stringify(other.errors) }}</output>
     <output data-testid="pending">{{ String(form.pending) }}</output>
     <label>Title<input v-model="form.data.title" /></label>
+    <button type="button" @click="form.setError('title', 'Invalid')">Set title error</button>
     <button type="button" @click="form.setError('note', 'Set while saving')">Set note error</button>
+    <button type="button" @click="form.reset()">Reset</button>
     <button type="submit">Save</button>
   </Form>
 </template>
@@ -310,7 +335,9 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
   <output data-testid="pending">{String(form.pending)}</output>
   <label>Title<input bind:value={form.data.title} /></label>
+  <button type="button" onclick={() => form.setError('title', 'Invalid')}>Set title error</button>
   <button type="button" onclick={() => form.setError('note', 'Set while saving')}>Set note error</button>
+  <button type="button" onclick={() => form.reset()}>Reset</button>
   <button type="submit">Save</button>
 </Form>
 `,
@@ -353,7 +380,9 @@ export default function FormContractErrors() {
         Title
         <input value={form.data.title} onInput={(event) => form.setData('title', event.currentTarget.value)} />
       </label>
+      <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
+      <button type="button" onClick={() => form.reset()}>Reset</button>
       <button type="submit">Save</button>
     </Form>
   );
