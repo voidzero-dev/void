@@ -344,4 +344,86 @@ describe('hashed assets of another recent deployment', () => {
     expect(await response.text()).toBe(`// ${OLD_ASSET}`);
     expect(response.headers.get('Cache-Control')).toContain('immutable');
   });
+
+  describe('a fallback page in another shard, on the default budget', () => {
+    const shards = 4;
+    const files = deployment(NEW_ASSET);
+    // A hashed file this deployment lacks, whose shard is not the fallback page's.
+    let gone = 0;
+    while (
+      assetIndexShardOf(`/assets/gone-${gone}.js`, shards) ===
+      assetIndexShardOf('/index.html', shards)
+    ) {
+      gone++;
+    }
+    const missing = `/assets/gone-${gone}.js`;
+
+    /**
+     * Dispatch over a deployment whose reads take `delays(key)` ms each, on fake
+     * timers. With `stalledHistory`, the recent-deployments list never arrives,
+     * so the history lookup gives up at its own deadline.
+     */
+    function slowEnv(id: string, delays: (key: string) => number, stalledHistory = false) {
+      const store = createAssetStore();
+      writeShardedDeployment(store, PROJECT, id, files, { shards });
+      const { env } = createAssetStoreEnv(store, {
+        ...staticRouting(id),
+        fallbackRules: [{ source: '/*', destination: '/index.html', status: 200 }],
+      });
+      const after = <T>(key: string, read: () => Promise<T>) =>
+        new Promise<T>((resolve, reject) => {
+          setTimeout(() => read().then(resolve, reject), delays(key));
+        });
+      const r2 = env.STATIC_ASSETS_R2.get.bind(env.STATIC_ASSETS_R2);
+      return {
+        ...env,
+        ROUTING: {
+          get: (key: string, options?: KVNamespaceGetOptions<'text'>) =>
+            after(key, () => env.ROUTING.get(key, options)),
+        },
+        STATIC_ASSETS_R2: {
+          get: (key: string, options?: R2GetOptions) =>
+            stalledHistory && key === `recent-deployments/${PROJECT}.json`
+              ? new Promise<never>(() => {})
+              : after(key, () => r2(key, options)),
+        },
+      } as Env;
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('serves it when the history lookup stalls after a slow index read', async () => {
+      const id = deploymentId('fallback-slow-index');
+      const env = slowEnv(id, (key) => (key === `manifest:${id}` ? 9200 : 0), true);
+
+      const pending = get(env, missing, { Cookie: 'session=1' });
+      await vi.advanceTimersByTimeAsync(11_000);
+      const response = await pending;
+
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe(files['/index.html']);
+    });
+
+    it('charges its shard read to the time left for the file', async () => {
+      const id = deploymentId('fallback-slow-shard');
+      const fallbackShard = assetIndexShardKey(id, assetIndexShardOf('/index.html', shards));
+      const env = slowEnv(id, (key) =>
+        key === fallbackShard || key.startsWith('asset-segments/') ? 8000 : 0,
+      );
+
+      let settled = false;
+      const pending = get(env, missing, { Cookie: 'session=1' }).finally(() => {
+        settled = true;
+      });
+      await vi.advanceTimersByTimeAsync(10_100);
+
+      expect(settled).toBe(true);
+      expect((await pending).status).toBe(503);
+    });
+  });
 });

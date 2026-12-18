@@ -1764,7 +1764,13 @@ const dispatcher = {
         }
         throw err;
       };
+      // Capture pathname before the fallback rewrite potentially mutates it.
+      // The edge cache must be keyed on the path seen here (what the client
+      // requested, post any pre-asset rewrites), not the rewrite target —
+      // otherwise future requests to this path miss the cache entry.
+      const fallbackOriginPathname = pathname;
       let assetIndex: DeploymentAssetIndex | null;
+      let requested: ResolvedDeploymentAsset | null;
       let resolved: ResolvedDeploymentAsset | null;
       let routedAssetTimeoutMs: number;
       try {
@@ -1774,9 +1780,25 @@ const dispatcher = {
           routing.projectId,
           timeoutMs,
         );
-        resolved = assetIndex && (await assetIndex.resolve(pathname, assetConfig));
-        // The index and routed file share a budget. An advisory history read between them
-        // has its own deadline so it cannot exhaust the time left to serve the routed file.
+        requested = assetIndex && (await assetIndex.resolve(pathname, assetConfig));
+        resolved = requested;
+        // Fallback rules run on an asset miss, before serving a custom 404 page.
+        // Single-pass: re-resolve with rewritten path, no further fallbacks.
+        // `fallbackRules` are status-200-only (enforced at API ingest), so
+        // `applyRoutingRules` only ever yields `type: 'rewrite'` here.
+        if (assetIndex && (!resolved || resolved.notFound) && routing.fallbackRules?.length) {
+          const fallback = applyRoutingRules(pathname, routing.fallbackRules, url.hostname);
+          if (fallback?.type === 'rewrite') {
+            // Same trust model as the redirectRules rewrite above — framework +
+            // API both validate destination shape before the manifest lands here.
+            pathname = fallback.destination;
+            url.pathname = pathname;
+            resolved = await assetIndex.resolve(pathname, assetConfig);
+          }
+        }
+        // The index, the fallback's shard and the routed file share a budget.
+        // The advisory history read below runs after the index lookups, on its
+        // own deadline, so it cannot exhaust the time left for any of them.
         routedAssetTimeoutMs = remainingTimeoutBudget(staticAssetStartedAt, timeoutMs);
       } catch (err) {
         return assetIndexFailure(err);
@@ -1785,37 +1807,17 @@ const dispatcher = {
         return meterStaticAssetFailure(PLATFORM_STATIC_ASSET_MISSING);
       }
 
-      // Capture pathname before the fallback rewrite potentially mutates it.
-      // The edge cache must be keyed on the path seen here (what the client
-      // requested, post any pre-asset rewrites), not the rewrite target —
-      // otherwise future requests to this path miss the cache entry.
-      const fallbackOriginPathname = pathname;
-
       // Requests the shared cache skips (credentials, Range) reach here. The
       // manifest does not list the path when it resolves to nothing or a shell.
-      if (hashedAssetRequest && (!resolved || resolved.notFound || resolved.spa)) {
-        const recent = await serveRecentDeploymentAsset(env, routing, pathname, timeoutMs);
+      if (hashedAssetRequest && (!requested || requested.notFound || requested.spa)) {
+        const recent = await serveRecentDeploymentAsset(
+          env,
+          routing,
+          fallbackOriginPathname,
+          timeoutMs,
+        );
         if (recent) {
-          return meter(applyHeaderRules(recent, pathname, routing.headerRules));
-        }
-      }
-
-      // Fallback rules run on an asset miss, before serving a custom 404 page.
-      // Single-pass: re-resolve with rewritten path, no further fallbacks.
-      // `fallbackRules` are status-200-only (enforced at API ingest), so
-      // `applyRoutingRules` only ever yields `type: 'rewrite'` here.
-      if ((!resolved || resolved.notFound) && routing.fallbackRules?.length) {
-        const fallback = applyRoutingRules(pathname, routing.fallbackRules, url.hostname);
-        if (fallback?.type === 'rewrite') {
-          // Same trust model as the redirectRules rewrite above — framework +
-          // API both validate destination shape before the manifest lands here.
-          pathname = fallback.destination;
-          url.pathname = pathname;
-          try {
-            resolved = await assetIndex.resolve(pathname, assetConfig);
-          } catch (err) {
-            return assetIndexFailure(err);
-          }
+          return meter(applyHeaderRules(recent, fallbackOriginPathname, routing.headerRules));
         }
       }
 
