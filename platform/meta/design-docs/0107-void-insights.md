@@ -470,7 +470,9 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
 - Freshness comes from the scheduler DO, not Postgres: `generatedAt` = the last tick that
   committed CORE data, `dataThrough` = the end of the shard's committed data,
   `nextUpdateAt` = next CORE or bundle slot plus the alarm lag. Without the DO (tests, older
-  installs) the meta falls back to the capacity tiers and `generatedAt: null`.
+  installs) the meta falls back to the capacity tiers and `generatedAt: null`. Gaps carry the shard range they were recorded for,
+  and a project sees only the gaps of the range that holds it, so one shard's outage does not
+  show on every project.
 - `stale` (legacy shape) is set only when the scheduler is held back: a token 429 pause
   (`retryAfterSeconds`), an administrator pause, CORE calls that keep failing, or a degrade
   step above 0. `gaps` include the spans still queued for catch-up.

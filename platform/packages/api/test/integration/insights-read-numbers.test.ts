@@ -34,6 +34,7 @@ import type { TestEnv } from './helpers.ts';
 import {
   HOUR,
   TODAY,
+  backfilledState,
   fakeAnalytics,
   schedulerHarness,
   seedCore,
@@ -286,5 +287,35 @@ describe('provisional rows', () => {
     await seedDims(env.db, id, 'd5', failing(12), { bucketStart: HOUR });
     await pass(13, HOUR + HOUR_MS);
     expect(await shown()).toBe(12);
+  });
+});
+
+describe('gaps', () => {
+  it("shows a project only its own shard's gaps", async () => {
+    fakeAnalytics();
+    const state = backfilledState({
+      shards: [
+        { lo: null, hi: 'proj_m' },
+        { lo: 'proj_m', hi: null },
+      ],
+    });
+    // The second shard's CORE fell 2 days behind, past the 24 h catch-up horizon.
+    state.shards[1].coreThrough = HOUR - 2 * DAY_MS;
+    const h = schedulerHarness(env, { state });
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    const gapsOf = async (projectId: string) => {
+      const response = await h.scheduler.fetch(
+        new Request(`https://insights-scheduler/freshness?project=${projectId}`),
+      );
+      return (await response.json<{ gaps: Array<{ family: string; from: number }> }>()).gaps;
+    };
+
+    expect(h.state().gaps).toMatchObject([
+      { family: 'core', from: HOUR - 2 * DAY_MS, lo: 'proj_m', hi: null },
+    ]);
+    expect(await gapsOf('proj_aaaaaaaaaaaa')).toEqual([]);
+    expect(await gapsOf('proj_zzzzzzzzzzzz')).toMatchObject([
+      { family: 'core', from: HOUR - 2 * DAY_MS },
+    ]);
   });
 });

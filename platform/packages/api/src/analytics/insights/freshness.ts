@@ -62,6 +62,13 @@ function shardHolds(shard: ShardState, projectId: string): boolean {
   );
 }
 
+/** A gap of the shard range that holds `projectId`; one recorded without a range holds all. */
+function gapHolds(gap: InsightsGap, projectId: string): boolean {
+  const lo = gap.lo ?? null;
+  const hi = gap.hi ?? null;
+  return (lo === null || projectId >= lo) && (hi === null || projectId < hi);
+}
+
 function oldest(values: ReadonlyArray<number | null>): number | null {
   let result: number | null = null;
   for (const value of values) {
@@ -165,7 +172,12 @@ export function computeInsightsFreshness(
     nextCoreAt,
     nextDimsAt,
     heldBack,
-    gaps: [...state.gaps, ...pendingGaps(shards, now)],
+    // One shard's gap is not missing data of a project in another shard; pending gaps come
+    // from `shards`, which is already the project's own shard.
+    gaps: [
+      ...(projectId === null ? state.gaps : state.gaps.filter((gap) => gapHolds(gap, projectId))),
+      ...pendingGaps(shards, now),
+    ],
   };
 }
 

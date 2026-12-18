@@ -172,6 +172,9 @@ export type InsightsGap = Readonly<{
   to: number;
   /** Queued for catch-up: no data yet, but a later tick may still fill it. */
   pending?: boolean;
+  /** The shard range it was recorded for; a gap without one holds every project. */
+  lo?: string | null;
+  hi?: string | null;
 }>;
 
 const LANES = [
@@ -408,7 +411,7 @@ function trimToHorizon(state: InsightsState, shard: ShardState, horizon: number)
     const { kept, dropped } = trimSpans(shard[key], horizonOf(family, horizon));
     shard[key] = kept;
     for (const [from, to] of dropped) {
-      state.gaps.push({ family, from, to });
+      state.gaps.push({ family, from, to, lo: shard.lo, hi: shard.hi });
     }
   }
 }
@@ -503,7 +506,7 @@ function markMissed(
       if (done !== null && done < target) {
         const from = Math.max(done, horizonOf(family, horizon));
         if (done < from) {
-          state.gaps.push({ family, from: done, to: from });
+          state.gaps.push({ family, from: done, to: from, lo: shard.lo, hi: shard.hi });
         }
         shard[missing] = addSpan(shard[missing], [from, target]);
         shard[through] = target;
