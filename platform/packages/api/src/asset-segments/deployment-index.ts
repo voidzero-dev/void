@@ -7,7 +7,7 @@
  */
 import { sha256Hex } from '@void/deploy-core';
 import { mapPool } from '@void/deploy-core/async';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import {
   assetIndexShardCount,
   assetIndexShardKey,
@@ -183,17 +183,25 @@ export async function republishAssetIndexKv(
 }
 
 /**
- * Delete a deployment's asset index: its KV shards, then the header or the
- * legacy map at `manifest:{id}`, then the index object. The header says how
- * many shards there are; when it is missing or unreadable, the index object
- * says, since it is written first and deleted last. So a caller needs nothing
- * but the id, even after a publish or a cleanup that stopped partway.
+ * Delete a deployment's asset index: its digest on the row, its KV shards,
+ * then the header or the legacy map at `manifest:{id}`, then the index
+ * object. The digest goes first, so a deployment that stays protected, say by
+ * a bundle a later step fails to delete, no longer claims an index GC would
+ * find missing; its bindings protect its segments instead. The header says
+ * how many shards there are; when it is missing or unreadable, the index
+ * object says, since it is written first and deleted last. So a caller needs
+ * nothing but the id, even after a publish or a cleanup that stopped partway.
  */
 export async function deleteDeploymentAssetIndex(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket; ROUTING: KVNamespace }>,
+  db: DbOrTx,
   projectId: string,
   deploymentId: string,
 ): Promise<void> {
+  await db
+    .update(deployments)
+    .set({ asset_index: null })
+    .where(and(eq(deployments.id, deploymentId), eq(deployments.project_id, projectId)));
   const header = readAssetIndexHeader(
     await env.ROUTING.get<AssetManifestKeyValue>(assetManifestKey(deploymentId), 'json').catch(
       () => null,

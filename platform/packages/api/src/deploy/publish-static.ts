@@ -300,7 +300,7 @@ export async function publishStaticDeployment(input: {
           dispatchNamespace,
           `user-${project.slug}-${old.id}`,
         ).catch(warnStep('evicted_dispatch_script_delete_failed', old.id));
-        await deleteDeploymentAssetIndex(context.env, projectId, old.id).catch(
+        await deleteDeploymentAssetIndex(context.env, context.get('db'), projectId, old.id).catch(
           warnStep('evicted_asset_index_delete_failed', old.id),
         );
         // Every Worker deployment may hold a module index (design doc 0097), so

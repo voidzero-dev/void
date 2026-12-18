@@ -154,11 +154,12 @@ export async function recoverFailedDeployment(input: {
   if (!routingSwitched && input.wfpMirroredManifestDeploymentId) {
     const id = input.wfpMirroredManifestDeploymentId;
     input.wfpMirroredManifestDeploymentId = null;
-    await deleteDeploymentAssetIndex(context.env, projectId, id).catch((e: unknown) =>
-      logger.warn('catch', 'mirrored_manifest_evict_failed', {
-        deploymentId: id,
-        err: e instanceof Error ? e.message : String(e),
-      }),
+    await deleteDeploymentAssetIndex(context.env, context.get('db'), projectId, id).catch(
+      (e: unknown) =>
+        logger.warn('catch', 'mirrored_manifest_evict_failed', {
+          deploymentId: id,
+          err: e instanceof Error ? e.message : String(e),
+        }),
     );
   }
 

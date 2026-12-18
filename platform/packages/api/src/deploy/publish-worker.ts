@@ -658,12 +658,14 @@ export async function publishWorkerDeployment(input: {
             err: e instanceof Error ? e.message : String(e),
           });
         });
-        await deleteDeploymentAssetIndex(context.env, projectId, old.id).catch((e: unknown) => {
-          input.logger.warn('retention_cleanup', 'evicted_asset_index_delete_failed', {
-            evictedDeploymentId: old.id,
-            err: errorMessage(e),
-          });
-        });
+        await deleteDeploymentAssetIndex(context.env, context.get('db'), projectId, old.id).catch(
+          (e: unknown) => {
+            input.logger.warn('retention_cleanup', 'evicted_asset_index_delete_failed', {
+              evictedDeploymentId: old.id,
+              err: errorMessage(e),
+            });
+          },
+        );
         if (old.manifest) {
           try {
             const oldManifest = JSON.parse(old.manifest) as DeployManifest;

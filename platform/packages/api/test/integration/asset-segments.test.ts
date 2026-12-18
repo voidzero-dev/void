@@ -420,6 +420,43 @@ describe('asset segment collection', () => {
     }
   }, 60_000);
 
+  it('keeps collecting after evicting a deployment whose stored bundle could not be deleted', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'stuck-bundle-owner');
+    const project = await createTestProject(env.db, user.id, 'stuck-bundle');
+    const client = deployClient(project, user.jwt);
+    const evicted = makeAssets(3, 'old');
+    const kept = makeAssets(2, 'new');
+    const first = await client.deployObjects(evicted);
+    // A Durable Object app stores a release bundle with each deployment.
+    await env.db.execute(sql`UPDATE deployments SET bundle_stored = true WHERE id = ${first}`);
+    await client.deployObjects(kept);
+    // Eviction deletes the index, then fails to delete the bundle.
+    const list = env.STATIC_ASSETS_R2.list.bind(env.STATIC_ASSETS_R2);
+    vi.spyOn(env.STATIC_ASSETS_R2, 'list').mockImplementation(async (options) => {
+      if (options?.prefix?.startsWith(`worker-bundles/${project.id}/${first}/`)) {
+        throw new Error('R2 list failed');
+      }
+      return await list(options);
+    });
+    await client.deployObjects(kept);
+    expect(await getDeployment(env.db, first)).toMatchObject({
+      retained: false,
+      bundle_stored: true,
+    });
+    const [abandoned] = makeAssets(1, 'abandoned');
+    await client.uploadObjects([abandoned]);
+    await expirePendingUploads();
+
+    await collectAssetSegments(env, env.db, project.id);
+
+    expect(hasObject(`assets/${project.id}/${abandoned.hash}`)).toBe(false);
+    // The deployment keeps its bundle, so its bindings keep its assets.
+    for (const asset of evicted) {
+      expect(hasObject(`assets/${project.id}/${asset.hash}`)).toBe(true);
+    }
+  });
+
   it('asks for assets again when deleting their segments fails part way', async () => {
     mockCfApi(cloudflareAssets());
     const user = await createTestUser(env.db, 'failed-delete-owner');

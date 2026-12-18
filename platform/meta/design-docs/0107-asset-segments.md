@@ -124,8 +124,11 @@ FNV-1a of the path modulo the shard count, and a header `manifest:{d}` = `{"v":2
 written after its shards. Dispatch keeps each deployment's shard count and its parsed shards in
 per-isolate caches, since neither key ever changes, and serves an asset with one ranged GET.
 
-Deleting an index takes the shard count from the header, or from the index object when the
-header is missing or unreadable, deletes the shards, then the header, then the object. The object
+Deleting an index first clears `asset_index` on the row, so a deployment that stays protected,
+such as one whose stored bundle a later step fails to delete, is protected by its bindings instead
+of naming an index GC would find missing. It then takes the shard count from the header, or from
+the index object when the header is missing or unreadable, deletes the shards, then the header,
+then the object. The object
 is written first and deleted last, so a publish or a cleanup that stops partway leaves enough to
 finish on a retry. Worker and static deploys record the index for compensation before they
 publish it.

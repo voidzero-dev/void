@@ -159,7 +159,7 @@ export async function settleExpiredDeployment(
         progress('sandbox controller deleted');
       }
       progress('deleting candidate bundle');
-      await deleteDeploymentAssetIndex(env, project.id, deployment.id);
+      await deleteDeploymentAssetIndex(env, tx, project.id, deployment.id);
       await deleteWorkerBundle(env.STATIC_ASSETS_R2, project.id, deployment.id);
       await tx
         .update(deployments)
