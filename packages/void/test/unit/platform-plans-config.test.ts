@@ -151,6 +151,14 @@ describe('platform config plans', () => {
   ])('rejects invalid arguments %j', (...args) => {
     expect(() => parsePlatformPlansArgs(args)).toThrow();
   });
+  it('refuses any repeated option, as config auth does', () => {
+    expect(() =>
+      parsePlatformPlansArgs(['plans', 'set', 'free', '--name', 'A', '--name', 'B']),
+    ).toThrow('platform: --name can only be specified once.');
+    expect(() => parsePlatformPlansArgs(['plans', 'sync', '--yes', '--yes'])).toThrow(
+      'platform: --yes can only be specified once.',
+    );
+  });
   it('prints a read-only preview with partial numeric limits and preserved plan identity', async () => {
     const file = join(directory, 'limits.json');
     await writeFile(

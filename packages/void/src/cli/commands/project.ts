@@ -1,10 +1,10 @@
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import type { VisitTraffic } from '../analytics-api-types.ts';
-import { defineCommand } from '../cli-command.ts';
+import { defineCommand, refuseRepeatedOptions } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
 
 const projectOption = {
-  project: { type: 'string', value: '<name>', once: true, description: 'Project name override' },
+  project: { type: 'string', value: '<name>', description: 'Project name override' },
 } as const satisfies Record<string, CliOption>;
 
 const jsonOption = {
@@ -84,350 +84,354 @@ const tokenCommand = defineCommand({
   ],
 });
 
-const teamCommand = defineCommand({
-  description: 'Manage members and project invitations',
-  summary: 'Manage members and invitations for Void platform projects.',
-  subcommands: {
-    list: defineCommand({
-      description: 'List project members and roles',
-      options: projectOption,
-      run: runProject,
-    }),
-    invite: defineCommand({
-      description: 'Invite a registered user by email',
-      summary: 'Invite an existing Void platform user by registered email address.',
-      args: ['<email>'],
-      usage: ['void project team invite <email> --role <role> [--project <name>]'],
-      options: {
-        role: {
-          type: 'string',
-          value: '<role>',
-          choices: ['reader', 'collaborator', 'admin'],
-          description: 'reader, collaborator, or admin',
+// A repeated option is refused in team, zero-trust, security and analytics, where the last
+// --reason, --comment or --role silently replacing an earlier one would lose what was typed.
+const teamCommand = refuseRepeatedOptions(
+  defineCommand({
+    description: 'Manage members and project invitations',
+    summary: 'Manage members and invitations for Void platform projects.',
+    subcommands: {
+      list: defineCommand({
+        description: 'List project members and roles',
+        options: projectOption,
+        run: runProject,
+      }),
+      invite: defineCommand({
+        description: 'Invite a registered user by email',
+        summary: 'Invite an existing Void platform user by registered email address.',
+        args: ['<email>'],
+        usage: ['void project team invite <email> --role <role> [--project <name>]'],
+        options: {
+          role: {
+            type: 'string',
+            value: '<role>',
+            choices: ['reader', 'collaborator', 'admin'],
+            description: 'reader, collaborator, or admin',
+          },
+          ...projectOption,
         },
-        ...projectOption,
-      },
-      run: runProject,
-    }),
-    invitations: defineCommand({
-      description: 'List invitations sent for a project',
-      options: projectOption,
-      run: runProject,
-    }),
-    role: defineCommand({
-      description: "Change a member's role",
-      summary: "Change a member's role to reader, collaborator, or admin.",
-      args: ['<user-id>', '<role>'],
-      options: projectOption,
-      run: runProject,
-    }),
-    remove: defineCommand({
-      description: 'Remove a project member',
-      summary: 'Remove a member from the project.',
-      args: ['<user-id>'],
-      options: projectOption,
-      run: runProject,
-    }),
-    revoke: defineCommand({
-      description: 'Revoke a project invitation',
-      summary: 'Revoke a pending project invitation.',
-      args: ['<invitation-id>'],
-      options: projectOption,
-      run: runProject,
-    }),
-    leave: defineCommand({
-      description: 'Leave a shared project',
-      options: projectOption,
-      run: runProject,
-    }),
-    pending: defineCommand({
-      description: 'List invitations awaiting your response',
-      summary: 'List invitations on the active platform connection (VOID_API_URL overrides it).',
-      run: runProject,
-    }),
-    accept: defineCommand({
-      description: 'Accept your invitation',
-      summary:
-        'Accept your invitation on the active platform connection, preserving project links.',
-      args: ['<invitation-id>'],
-      run: runProject,
-    }),
-    decline: defineCommand({
-      description: 'Decline your invitation',
-      summary:
-        'Decline your invitation on the active platform connection (VOID_API_URL overrides it).',
-      args: ['<invitation-id>'],
-      run: runProject,
-    }),
-  },
-});
+        run: runProject,
+      }),
+      invitations: defineCommand({
+        description: 'List invitations sent for a project',
+        options: projectOption,
+        run: runProject,
+      }),
+      role: defineCommand({
+        description: "Change a member's role",
+        summary: "Change a member's role to reader, collaborator, or admin.",
+        args: ['<user-id>', '<role>'],
+        options: projectOption,
+        run: runProject,
+      }),
+      remove: defineCommand({
+        description: 'Remove a project member',
+        summary: 'Remove a member from the project.',
+        args: ['<user-id>'],
+        options: projectOption,
+        run: runProject,
+      }),
+      revoke: defineCommand({
+        description: 'Revoke a project invitation',
+        summary: 'Revoke a pending project invitation.',
+        args: ['<invitation-id>'],
+        options: projectOption,
+        run: runProject,
+      }),
+      leave: defineCommand({
+        description: 'Leave a shared project',
+        options: projectOption,
+        run: runProject,
+      }),
+      pending: defineCommand({
+        description: 'List invitations awaiting your response',
+        summary: 'List invitations on the active platform connection (VOID_API_URL overrides it).',
+        run: runProject,
+      }),
+      accept: defineCommand({
+        description: 'Accept your invitation',
+        summary:
+          'Accept your invitation on the active platform connection, preserving project links.',
+        args: ['<invitation-id>'],
+        run: runProject,
+      }),
+      decline: defineCommand({
+        description: 'Decline your invitation',
+        summary:
+          'Decline your invitation on the active platform connection (VOID_API_URL overrides it).',
+        args: ['<invitation-id>'],
+        run: runProject,
+      }),
+    },
+  }),
+);
 
-const zeroTrustCommand = defineCommand({
-  description: 'Inspect or override Cloudflare Zero Trust protection',
-  summary: 'Inspect and manage Zero Trust protection for a Void platform project.',
-  subcommands: {
-    status: defineCommand({
-      description: 'Show desired and effective protection state',
-      summary: 'Show desired and effective Zero Trust protection and any open public request.',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-    protect: defineCommand({
-      description: 'Protect the project',
-      summary: 'Protect the project with the platform Access policy.',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-    public: defineCommand({
-      description: 'Make the project public (may wait for a security scan)',
-      summary:
-        'Make the project public with a managed Access bypass. When the platform scans projects before they go public, the project stays protected until the scan passes.',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-    bypass: defineCommand({
-      description: 'Skip the security scan for a waiting request (admin or owner)',
-      summary:
-        'Skip the security scan for the open public request and make the project public. Not allowed while urgent findings are open. Platform admins are emailed with your reason, and the bypass is recorded.',
-      usage: ['void project zero-trust bypass --reason "<text>" [--yes] [options]'],
-      options: {
-        reason: {
-          type: 'string',
-          value: '<text>',
-          dashValue: true,
-          description: 'Why the scan is skipped (required)',
+const zeroTrustCommand = refuseRepeatedOptions(
+  defineCommand({
+    description: 'Inspect or override Cloudflare Zero Trust protection',
+    summary: 'Inspect and manage Zero Trust protection for a Void platform project.',
+    subcommands: {
+      status: defineCommand({
+        description: 'Show desired and effective protection state',
+        summary: 'Show desired and effective Zero Trust protection and any open public request.',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      protect: defineCommand({
+        description: 'Protect the project',
+        summary: 'Protect the project with the platform Access policy.',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      public: defineCommand({
+        description: 'Make the project public (may wait for a security scan)',
+        summary:
+          'Make the project public with a managed Access bypass. When the platform scans projects before they go public, the project stays protected until the scan passes.',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      bypass: defineCommand({
+        description: 'Skip the security scan for a waiting request (admin or owner)',
+        summary:
+          'Skip the security scan for the open public request and make the project public. Not allowed while urgent findings are open. Platform admins are emailed with your reason, and the bypass is recorded.',
+        usage: ['void project zero-trust bypass --reason "<text>" [--yes] [options]'],
+        options: {
+          reason: {
+            type: 'string',
+            value: '<text>',
+            dashValue: true,
+            description: 'Why the scan is skipped (required)',
+          },
+          yes: { type: 'boolean', description: 'Skip the confirmation prompt (needed in CI)' },
+          ...projectJsonOptions,
         },
-        yes: { type: 'boolean', description: 'Skip the confirmation prompt (needed in CI)' },
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    reconcile: defineCommand({
-      description: 'Repair Cloudflare Access configuration drift',
-      summary: 'Repair Cloudflare Access configuration drift for the project.',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-  },
-});
+        run: runProject,
+      }),
+      reconcile: defineCommand({
+        description: 'Repair Cloudflare Access configuration drift',
+        summary: 'Repair Cloudflare Access configuration drift for the project.',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+    },
+  }),
+);
 
-const securityCommand = defineCommand({
-  description: 'Review security audit findings and settings',
-  summary: 'Review security audit findings, scans, model and budget for a Void platform project.',
-  subcommands: {
-    status: defineCommand({
-      description: 'Show urgent findings, policy, model, budget and last scan',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-    list: defineCommand({
-      description: 'List findings',
-      options: {
-        urgent: { type: 'boolean', description: 'Only urgent findings' },
-        state: {
-          type: 'string',
-          value: '<state>',
-          choices: ['open', 'resolved', 'all'],
-          description: 'open, resolved or all (default: open)',
+const securityCommand = refuseRepeatedOptions(
+  defineCommand({
+    description: 'Review security audit findings and settings',
+    summary: 'Review security audit findings, scans, model and budget for a Void platform project.',
+    subcommands: {
+      status: defineCommand({
+        description: 'Show urgent findings, policy, model, budget and last scan',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      list: defineCommand({
+        description: 'List findings',
+        options: {
+          urgent: { type: 'boolean', description: 'Only urgent findings' },
+          state: {
+            type: 'string',
+            value: '<state>',
+            choices: ['open', 'resolved', 'all'],
+            description: 'open, resolved or all (default: open)',
+          },
+          severity: {
+            type: 'string',
+            value: '<level>',
+            choices: ['critical', 'high', 'medium', 'low', 'informational'],
+            description: 'critical, high, medium, low or informational',
+          },
+          leads: { type: 'boolean', description: 'Include leads that need a human look' },
+          format: {
+            type: 'string',
+            choices: ['text', 'sarif'],
+            description: 'sarif prints a SARIF 2.1.0 file for code scanning tools (default: text)',
+          },
+          ...projectJsonOptions,
         },
-        severity: {
-          type: 'string',
-          value: '<level>',
-          choices: ['critical', 'high', 'medium', 'low', 'informational'],
-          description: 'critical, high, medium, low or informational',
+        run: runProject,
+      }),
+      show: defineCommand({
+        description: 'Show one finding with its history',
+        args: ['<F-id>'],
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      comment: defineCommand({
+        description: 'Add a comment (collaborator or higher)',
+        args: ['<F-id>', '<text>'],
+        dashArgs: ['text'],
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      resolve: defineCommand({
+        description: 'Resolve findings with --reason and --comment',
+        args: ['<F-id...>'],
+        usage: [
+          'void project security resolve <F-id...> --reason <reason> --comment <text> [options]',
+        ],
+        options: {
+          reason: {
+            type: 'string',
+            value: '<reason>',
+            choices: ['fixed', 'false-positive', 'accepted-risk'],
+            description: 'fixed, false-positive or accepted-risk (required)',
+          },
+          ...commentOption,
+          ...projectJsonOptions,
         },
-        leads: { type: 'boolean', description: 'Include leads that need a human look' },
-        format: {
-          type: 'string',
-          choices: ['text', 'sarif'],
-          description: 'sarif prints a SARIF 2.1.0 file for code scanning tools (default: text)',
+        run: runProject,
+      }),
+      reopen: defineCommand({
+        description: 'Reopen a resolved finding with --comment',
+        args: ['<F-id>'],
+        usage: ['void project security reopen <F-id> --comment <text> [options]'],
+        options: { ...commentOption, ...projectJsonOptions },
+        run: runProject,
+      }),
+      severity: defineCommand({
+        description: 'Set the severity of an open finding with --comment',
+        summary:
+          'Set the severity of an open finding with --comment. Pass scan as the level to use the scan value again.',
+        args: ['<F-id>', '<level>'],
+        usage: ['void project security severity <F-id> <level|scan> --comment <text> [options]'],
+        options: { ...commentOption, ...projectJsonOptions },
+        run: runProject,
+      }),
+      scans: defineCommand({
+        description: 'Show scan history',
+        options: {
+          limit: { type: 'string', value: '<n>', description: 'How many scans, 1 to 100' },
+          ...projectJsonOptions,
         },
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    show: defineCommand({
-      description: 'Show one finding with its history',
-      args: ['<F-id>'],
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-    comment: defineCommand({
-      description: 'Add a comment (collaborator or higher)',
-      args: ['<F-id>', '<text>'],
-      dashArgs: ['text'],
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-    resolve: defineCommand({
-      description: 'Resolve findings with --reason and --comment',
-      args: ['<F-id...>'],
-      usage: [
-        'void project security resolve <F-id...> --reason <reason> --comment <text> [options]',
+        run: runProject,
+      }),
+      scan: defineCommand({
+        description:
+          'Scan the live deployment, or its next part while it is reviewed in parts (asks first; it costs money)',
+        options: {
+          ...yesOption,
+          'client-assets': {
+            type: 'boolean',
+            description: 'Also review client bundle sources from their source maps',
+          },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      check: defineCommand({
+        description:
+          'Scan the git-tracked code in this folder before you deploy (asks first; uploads it), or show an earlier check',
+        args: ['[check-id]'],
+        options: {
+          ...yesOption,
+          'no-wait': { type: 'boolean', description: 'Queue it and return without waiting' },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      model: defineCommand({
+        description: 'Show or set the scan model',
+        args: ['[id]'],
+        options: {
+          default: { type: 'boolean', description: 'Use the platform default model' },
+          'accept-provider-notice': {
+            type: 'boolean',
+            description: 'Accept the third-party provider notice',
+          },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      budget: defineCommand({
+        description: "Show or set this project's monthly scan budget",
+        options: {
+          usd: { type: 'string', value: '<amount>', description: 'Monthly cap in dollars' },
+          off: { type: 'boolean', description: "Clear this project's own cap" },
+          ...projectJsonOptions,
+        },
+        run: runProject,
+      }),
+      open: defineCommand({
+        description: 'Open the read-only security page (link works for 15 minutes)',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+    },
+    examples: [
+      ['void project security list --urgent', 'Show findings to fix first'],
+      [
+        'void project security resolve F-12 --reason fixed --comment "Bound params in 4e1b9a3"',
+        'Resolve a finding',
       ],
-      options: {
-        reason: {
-          type: 'string',
-          value: '<reason>',
-          choices: ['fixed', 'false-positive', 'accepted-risk'],
-          description: 'fixed, false-positive or accepted-risk (required)',
-        },
-        ...commentOption,
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    reopen: defineCommand({
-      description: 'Reopen a resolved finding with --comment',
-      args: ['<F-id>'],
-      usage: ['void project security reopen <F-id> --comment <text> [options]'],
-      options: { ...commentOption, ...projectJsonOptions },
-      run: runProject,
-    }),
-    severity: defineCommand({
-      description: 'Set the severity of an open finding with --comment',
-      summary:
-        'Set the severity of an open finding with --comment. Pass scan as the level to use the scan value again.',
-      args: ['<F-id>', '<level>'],
-      usage: ['void project security severity <F-id> <level|scan> --comment <text> [options]'],
-      options: { ...commentOption, ...projectJsonOptions },
-      run: runProject,
-    }),
-    scans: defineCommand({
-      description: 'Show scan history',
-      options: {
-        limit: { type: 'string', value: '<n>', description: 'How many scans, 1 to 100' },
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    scan: defineCommand({
-      description:
-        'Scan the live deployment, or its next part while it is reviewed in parts (asks first; it costs money)',
-      options: {
-        ...yesOption,
-        'client-assets': {
-          type: 'boolean',
-          description: 'Also review client bundle sources from their source maps',
-        },
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    check: defineCommand({
-      description:
-        'Scan the git-tracked code in this folder before you deploy (asks first; uploads it), or show an earlier check',
-      args: ['[check-id]'],
-      options: {
-        ...yesOption,
-        'no-wait': { type: 'boolean', description: 'Queue it and return without waiting' },
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    model: defineCommand({
-      description: 'Show or set the scan model',
-      args: ['[id]'],
-      options: {
-        default: { type: 'boolean', description: 'Use the platform default model' },
-        'accept-provider-notice': {
-          type: 'boolean',
-          description: 'Accept the third-party provider notice',
-        },
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    budget: defineCommand({
-      description: "Show or set this project's monthly scan budget",
-      options: {
-        usd: { type: 'string', value: '<amount>', description: 'Monthly cap in dollars' },
-        off: { type: 'boolean', description: "Clear this project's own cap" },
-        ...projectJsonOptions,
-      },
-      run: runProject,
-    }),
-    open: defineCommand({
-      description: 'Open the read-only security page (link works for 15 minutes)',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-  },
-  examples: [
-    ['void project security list --urgent', 'Show findings to fix first'],
-    [
-      'void project security resolve F-12 --reason fixed --comment "Bound params in 4e1b9a3"',
-      'Resolve a finding',
+      ['void project security check', 'Check the code in this folder before you deploy it'],
     ],
-    ['void project security check', 'Check the code in this folder before you deploy it'],
-  ],
-});
+  }),
+);
 
-const analyticsCommand = defineCommand({
-  description: 'Show page views, top pages, referrers, and AI & bot traffic',
-  summary:
-    'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
-  options: {
-    range: {
-      type: 'string',
-      value: '<range>',
-      once: true,
-      choices: ['24h', '7d', '30d', '90d'] satisfies ReadonlyArray<VisitRangeId>,
-      description: 'Time range: 24h|7d|30d|90d (default: 7d; 90d is Void hosting only)',
+const analyticsCommand = refuseRepeatedOptions(
+  defineCommand({
+    description: 'Show page views, top pages, referrers, and AI & bot traffic',
+    summary:
+      'Show page views for a project hosted on a Void platform: totals, a trend line, top pages, referrers, countries, devices, browsers, and AI & bots. `--by` instead lists views per path, user agent, or both. `on` and `off` start or stop collecting page views. For a direct Cloudflare deploy it reads your zone analytics instead: page loads only, no referrers, up to 30d, and only for custom domains and zone routes. There, `--traffic human` drops only bots Cloudflare verified from the top lists, and `bots` shows only those; the human count also leaves out bots Void recognizes by user agent.',
+    options: {
+      range: {
+        type: 'string',
+        value: '<range>',
+        choices: ['24h', '7d', '30d', '90d'] satisfies ReadonlyArray<VisitRangeId>,
+        description: 'Time range: 24h|7d|30d|90d (default: 7d; 90d is Void hosting only)',
+      },
+      host: {
+        type: 'string',
+        value: '<host>',
+        description: 'Only count views of one of the project hosts',
+      },
+      path: {
+        type: 'string',
+        value: '<path>',
+        description: 'Only count views of one page, such as /pricing',
+      },
+      traffic: {
+        type: 'string',
+        value: '<kind>',
+        choices: ['human', 'bots', 'all'] satisfies ReadonlyArray<VisitTraffic>,
+        description: 'Top lists count human|bots|all (default: human); totals show both',
+      },
+      by: {
+        type: 'string',
+        value: '<columns>',
+        description: 'List views per path|ua|path,ua instead of the report',
+      },
+      limit: {
+        type: 'string',
+        value: '<n>',
+        description: 'Rows of the --by list, 1-1000 (default: 100)',
+      },
+      ...projectJsonOptions,
     },
-    host: {
-      type: 'string',
-      value: '<host>',
-      once: true,
-      description: 'Only count views of one of the project hosts',
+    examples: [
+      ['void project analytics --range 30d', 'Show the last 30 days'],
+      ['void project analytics --traffic bots', 'See which pages AI & bots read'],
+      ['void project analytics --by path,ua --traffic all', 'See which user agents read each page'],
+      ['void project analytics off', 'Stop collecting page views'],
+    ],
+    subcommands: {
+      on: defineCommand({
+        description: 'Start collecting page views',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
+      off: defineCommand({
+        description: 'Stop collecting page views',
+        options: projectJsonOptions,
+        run: runProject,
+      }),
     },
-    path: {
-      type: 'string',
-      value: '<path>',
-      once: true,
-      description: 'Only count views of one page, such as /pricing',
-    },
-    traffic: {
-      type: 'string',
-      value: '<kind>',
-      once: true,
-      choices: ['human', 'bots', 'all'] satisfies ReadonlyArray<VisitTraffic>,
-      description: 'Top lists count human|bots|all (default: human); totals show both',
-    },
-    by: {
-      type: 'string',
-      value: '<columns>',
-      once: true,
-      description: 'List views per path|ua|path,ua instead of the report',
-    },
-    limit: {
-      type: 'string',
-      value: '<n>',
-      once: true,
-      description: 'Rows of the --by list, 1-1000 (default: 100)',
-    },
-    ...projectJsonOptions,
-  },
-  examples: [
-    ['void project analytics --range 30d', 'Show the last 30 days'],
-    ['void project analytics --traffic bots', 'See which pages AI & bots read'],
-    ['void project analytics --by path,ua --traffic all', 'See which user agents read each page'],
-    ['void project analytics off', 'Stop collecting page views'],
-  ],
-  subcommands: {
-    on: defineCommand({
-      description: 'Start collecting page views',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-    off: defineCommand({
-      description: 'Stop collecting page views',
-      options: projectJsonOptions,
-      run: runProject,
-    }),
-  },
-  run: runProject,
-});
+    run: runProject,
+  }),
+);
 
 export const projectCommand: CliCommand = defineCommand({
   description: 'Manage Void projects and deployments',

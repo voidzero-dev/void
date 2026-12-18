@@ -564,6 +564,15 @@ describe('operator argument and help coverage', () => {
         '--token-stdin',
       ]),
     ).toThrow("platform: Unknown option '--account'.");
+    for (const [args, flag] of [
+      [['user', 'list', '--limit', '1', '--limit', '2'], 'limit'],
+      [['user', 'role', 'u1', 'admin', '--yes', '--yes'], 'yes'],
+      [['auth', 'status', '--connection', 'a', '--connection', 'b'], 'connection'],
+    ] as const) {
+      expect(() => parseOperatorArgs(args)).toThrow(
+        `platform: --${flag} can only be specified once.`,
+      );
+    }
     expect(parseOperatorArgs(['zero-trust', 'status'])).toMatchObject({
       method: 'GET',
       path: '/zero-trust',

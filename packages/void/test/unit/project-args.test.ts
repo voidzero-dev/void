@@ -344,6 +344,43 @@ describe('parseProjectArgs', () => {
     });
   });
 
+  describe('repeated options', () => {
+    it('refuses a repeat where the last value would silently replace text or a choice', () => {
+      for (const [args, flag] of [
+        [['zero-trust', 'bypass', '--reason', 'a', '--reason', 'b'], 'reason'],
+        [['zero-trust', 'bypass', '--reason', 'a', '--yes', '--yes'], 'yes'],
+        [['zero-trust', 'status', '--json', '--json'], 'json'],
+        [['team', 'invite', 'a@example.com', '--role', 'reader', '--role', 'admin'], 'role'],
+        [['team', 'list', '--project', 'a', '--project', 'b'], 'project'],
+        [['analytics', '--json', '--json'], 'json'],
+        [['analytics', 'on', '--project', 'a', '--project', 'b'], 'project'],
+        [
+          ['security', 'resolve', 'F-1', '--reason', 'fixed', '--comment', 'x', '--comment', 'y'],
+          'comment',
+        ],
+        [
+          ['security', 'resolve', 'F-1', '--reason', 'fixed', '--reason', 'accepted-risk'],
+          'reason',
+        ],
+        [['security', 'list', '--urgent', '--urgent'], 'urgent'],
+      ] as const) {
+        expect(() => parseProjectArgs(args)).toThrow(
+          `project: --${flag} can only be specified once.`,
+        );
+      }
+    });
+
+    it('keeps the last --project for token and purge-cache, as before', () => {
+      expect(
+        parseProjectArgs(['token', 'list', '--project', 'one', '--project', 'two']),
+      ).toMatchObject({ projectSlug: 'two' });
+      expect(parseProjectArgs(['purge-cache', '--project', 'one', '--project', 'two'])).toEqual({
+        subcommand: 'purge-cache',
+        projectSlug: 'two',
+      });
+    });
+  });
+
   describe('unknown-flag rejection', () => {
     // status/link/rollback/cancel previously captured a leading flag as the positional id.
     it('rejects an unknown flag for status instead of capturing it as the name', () => {

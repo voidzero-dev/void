@@ -1,4 +1,4 @@
-import { defineCommand } from '../cli-command.ts';
+import { defineCommand, refuseRepeatedOptions } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
 import { platformOperatorCommands } from './platform-operator.ts';
 
@@ -218,7 +218,6 @@ const connection = {
 } as const satisfies CliOption;
 const json = {
   type: 'boolean',
-  once: true,
   description: 'Print structured output',
 } as const satisfies CliOption;
 const configYes = { type: 'boolean', description: 'Apply without prompting' } as const;
@@ -435,7 +434,6 @@ const plansCommand = defineCommand({
         copy: {
           type: 'string',
           value: '<id>',
-          once: true,
           description: 'Copy this plan when adding a new one',
         },
         name: planName,
@@ -525,7 +523,11 @@ export const platformCommand: CliCommand = defineCommand({
     config: defineCommand({
       description: 'Configure login methods, protection, plans, or limits',
       prompt: { hint: 'Authentication, plans, and limits' },
-      subcommands: { auth: authCommand, plans: plansCommand },
+      // Both refuse any repeated option.
+      subcommands: {
+        auth: refuseRepeatedOptions(authCommand),
+        plans: refuseRepeatedOptions(plansCommand),
+      },
     }),
     list: defineCommand({
       description: 'List installed and connected platforms',

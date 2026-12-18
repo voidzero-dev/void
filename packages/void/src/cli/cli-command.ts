@@ -70,6 +70,27 @@ export type CliCommand = Omit<
   run?(input: CliInput): Promise<void>;
 };
 
+/**
+ * Mark every option of a command and its subcommands `once`, for a group where any repeated
+ * option is refused, such as the platform operator commands.
+ */
+export function refuseRepeatedOptions(command: CliCommand): CliCommand {
+  const { options, subcommands } = command;
+  return {
+    ...command,
+    ...(options && {
+      options: Object.fromEntries(
+        Object.entries(options).map(([name, option]) => [name, { ...option, once: true }]),
+      ),
+    }),
+    ...(subcommands && {
+      subcommands: Object.fromEntries(
+        Object.entries(subcommands).map(([name, sub]) => [name, refuseRepeatedOptions(sub)]),
+      ),
+    }),
+  };
+}
+
 type OptionValue<Option extends CliOption> = Option['type'] extends 'boolean'
   ? boolean
   : Option['multiple'] extends true

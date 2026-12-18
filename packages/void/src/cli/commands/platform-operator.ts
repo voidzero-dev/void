@@ -1,7 +1,7 @@
 // `void platform <group> <command>`: the platform administration commands. Each sends one request
 // to the platform's operator API. `operator-args.ts` maps a parsed command to its request.
 
-import { defineCommand } from '../cli-command.ts';
+import { defineCommand, refuseRepeatedOptions } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
 
 async function runOperator(input: CliInput): Promise<void> {
@@ -22,7 +22,6 @@ const OPERATOR_OPTIONS = {
   },
   json: {
     type: 'boolean',
-    once: true,
     description: 'Write structured JSON to stdout (JSON Lines while following logs)',
   },
 } satisfies Record<string, CliOption>;
@@ -73,8 +72,7 @@ type PlatformOperatorGroup =
   | 'email'
   | 'worker';
 
-/** The operator groups, spread into `void platform`'s subcommands. */
-export const platformOperatorCommands: Record<PlatformOperatorGroup, CliCommand> = {
+const operatorGroups: Record<PlatformOperatorGroup, CliCommand> = {
   auth: defineCommand({
     description: 'Administer platform auth',
     summary:
@@ -1219,3 +1217,9 @@ export const platformOperatorCommands: Record<PlatformOperatorGroup, CliCommand>
     },
   }),
 };
+
+/** The operator groups, spread into `void platform`'s subcommands. Any repeated option is refused. */
+export const platformOperatorCommands: Record<PlatformOperatorGroup, CliCommand> =
+  Object.fromEntries(
+    Object.entries(operatorGroups).map(([name, group]) => [name, refuseRepeatedOptions(group)]),
+  ) as Record<PlatformOperatorGroup, CliCommand>;
