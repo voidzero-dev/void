@@ -583,6 +583,21 @@ describe('useForm action results', () => {
 });
 
 describe('useForm errors kept in a variable', () => {
+  it('supports watching the errors object directly', async () => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { email: '' }));
+    const seen: Array<Record<string, string>> = [];
+    const stop = watch(form.errors, (errors) => seen.push({ ...errors }));
+    try {
+      form.setError('email', 'Required');
+      await nextTick();
+      form.data.email = 'user@example.com';
+      await nextTick();
+      expect(seen).toEqual([{ email: 'Required' }, {}]);
+    } finally {
+      stop();
+    }
+  });
+
   it('reads and lists the latest errors after an edit or a reply', async () => {
     const { form, visits } = await mountOverlappingForm();
     const errors = form.errors;

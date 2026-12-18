@@ -14,7 +14,7 @@ type FormBinding = {
   /** The state `useForm()` and `useIslandForm()` share, to return in a reactive object. */
   shared: {
     data: Record<string, unknown>;
-    errors: ShallowRef<Record<string, string>>;
+    errors: Record<string, string>;
     error: ComputedRef<VoidActionError | null>;
     pending: ComputedRef<boolean>;
     hasChanges: ComputedRef<boolean>;
@@ -38,21 +38,33 @@ export function useFormController(
     data: { read: () => data, write: (values) => Object.assign(data, values) },
   });
   const snapshot = shallowRef(controller.getSnapshot());
+  // Keep a stable reactive object for watch(form.errors). Diff the plain snapshots so
+  // a validator writing one error doesn't subscribe to the other fields.
+  let previous = snapshot.value.errors;
+  const errors = reactive<Record<string, string>>({ ...previous });
   controller.subscribe(() => {
-    snapshot.value = controller.getSnapshot();
+    const next = controller.getSnapshot();
+    if (next.errors !== previous) {
+      for (const field of Object.keys(previous)) {
+        if (!Object.hasOwn(next.errors, field)) {
+          delete errors[field];
+        }
+      }
+      Object.assign(errors, next.errors);
+      previous = next.errors;
+    }
+    snapshot.value = next;
   });
   watch(data, () => controller.dataChanged(), { deep: true, flush: 'sync' });
   if (pageErrors) {
     watch(pageErrors, (errors) => controller.syncPageErrors(errors));
   }
-  const currentErrors = computed(() => snapshot.value.errors);
   return {
     controller,
     snapshot,
     shared: {
       data,
-      // Keep Vue from wrapping the editable proxy and tracking its reads during assignment.
-      errors: shallowRef(editableFormErrors(() => currentErrors.value, controller)),
+      errors: editableFormErrors(() => errors, controller),
       error: computed(() => snapshot.value.error),
       pending: computed(() => snapshot.value.pending),
       hasChanges: computed(() => formHasChanges(data, snapshot.value.defaults)),
