@@ -1,6 +1,6 @@
-import { toBase64Url } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
+import { encodeBase64Url } from '../base64url.ts';
 import type { Db } from '../db.ts';
 import {
   platformHumanSessions,
@@ -36,7 +36,7 @@ export const SESSION_BEARER_PREFIX = 'void_s_';
 /** A new bearer: the prefix and 32 random bytes, base64url. Only its hash is stored. */
 export async function newBearer(prefix: string): Promise<{ token: string; hash: string }> {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const token = prefix + toBase64Url(bytes);
+  const token = prefix + encodeBase64Url(bytes);
   return { token, hash: await hashLoginProof(token) };
 }
 
