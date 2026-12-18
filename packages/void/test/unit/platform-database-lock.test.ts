@@ -3,9 +3,7 @@ import { getPlatformRuntimeDirectory, readPlatformRuntimeManifest } from '@void/
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { createTestPostgres, pgQueryConnection } from '../../../../test/postgres.ts';
 import {
-  assertFlagsRollbackSafe,
-  assertProjectLimitsRollbackSafe,
-  assertWorkflowRollbackSafe,
+  assertRollbackSafe,
   claimPlatformDatabase,
 } from '../../src/cli/platform-installer-database.ts';
 import { acquirePlatformDatabaseLifecycleLock } from '../../src/cli/platform-installer.ts';
@@ -182,7 +180,7 @@ it('allows downgrades without feature flag support once the last app and pending
     INSERT INTO resources VALUES ('kv'), ('flagship');
     INSERT INTO project_cleanup_jobs VALUES ('cf-resource', '{"type":"flagship"}');
   `);
-  const check = () => assertFlagsRollbackSafe({ query: (text) => database.query(text) });
+  const check = () => assertRollbackSafe({ query: (text) => database.query(text) }, ['flagship']);
   await expect(check()).rejects.toThrow('feature flag resources');
   await database.exec("DELETE FROM resources WHERE type='flagship'");
   await expect(check()).rejects.toThrow('feature flag resources');
@@ -196,7 +194,8 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
     CREATE TABLE project_cleanup_jobs (kind text, payload jsonb);
     CREATE TABLE platform_settings (key text, value jsonb);
   `);
-  const check = () => assertWorkflowRollbackSafe({ query: (text) => database.query(text) });
+  const check = () =>
+    assertRollbackSafe({ query: (text) => database.query(text) }, ['managedWorkflows']);
   await check();
   await database.exec("INSERT INTO resources VALUES ('workflow')");
   await expect(check()).rejects.toThrow('supports managed Workflows');
@@ -215,7 +214,7 @@ it('allows an additive schema rollback until a Workflow, cleanup job or saved Wo
 it('refuses a rollback past project limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
   const check = () =>
-    assertProjectLimitsRollbackSafe(
+    assertRollbackSafe(
       { query: (text, values) => database.query(text, values as Array<unknown>) },
       ['projectLimits'],
     );
@@ -241,8 +240,8 @@ it('refuses a rollback past project limits only while the catalog saves one', as
 
 it('refuses a rollback past Sandbox snapshot limits only while the catalog saves one', async () => {
   await database.exec('CREATE TABLE platform_settings (key text, value jsonb)');
-  const check = (flags: Parameters<typeof assertProjectLimitsRollbackSafe>[1]) =>
-    assertProjectLimitsRollbackSafe(
+  const check = (flags: Parameters<typeof assertRollbackSafe>[1]) =>
+    assertRollbackSafe(
       { query: (text, values) => database.query(text, values as Array<unknown>) },
       flags,
     );

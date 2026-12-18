@@ -3,12 +3,22 @@ import type { R2LocationHint } from '@void/deploy-core';
 import type { PlatformApplication } from './application.ts';
 import { isPlatformLoginKind, PLATFORM_LOGIN_KINDS } from './authentication.ts';
 import type { PlatformLoginKind } from './authentication.ts';
+import {
+  assertPlatformDeploymentSchemaVersion,
+  isPlatformDeploymentSchemaVersion,
+  mapPlatformCapabilities,
+  PLATFORM_CAPABILITY_NAMES,
+  PLATFORM_FEATURES,
+  platformDeploymentSchemaVersion,
+} from './features.ts';
+import type { PlatformDeploymentSchemaVersion } from './features.ts';
 import { parsePlatformOutboundDenyEntry } from './network.ts';
 import type { PlatformOutboundPolicy } from './network.ts';
 import { assertRecord, requiredString } from './validate.ts';
 
 export const PLATFORM_DEPLOYMENT_SCHEMA_VERSION = 1 as const;
 
+/** One boolean per `PLATFORM_FEATURES` entry. */
 export type PlatformCapabilities = Readonly<{
   ai: boolean;
   customDomains: boolean;
@@ -18,19 +28,13 @@ export type PlatformCapabilities = Readonly<{
   googleOAuth: boolean;
   managedBuilds: boolean;
   sandbox: boolean;
-  /**
-   * The installation may run security audits. Optional in stored documents:
-   * missing means `false`. `true` requires deployment schema version 7.
-   */
+  /** Optional in stored documents: missing means `false`. */
   securityAudits: boolean;
-  /** Missing means off. Enabling feature flags requires deployment schema version 8. */
+  /** Missing means off. */
   flagship?: boolean;
-  /** Missing means off. Enabling Cloudflare Images requires deployment schema version 9. */
+  /** Missing means off. */
   images?: boolean;
-  /**
-   * Missing means off. Gives each project an Artifacts namespace per binding. Requires deployment
-   * schema version 11.
-   */
+  /** Missing means off. Gives each project an Artifacts namespace per binding. */
   artifacts?: boolean;
 }>;
 
@@ -75,7 +79,14 @@ function isPlatformAppAccess(value: unknown): value is PlatformAppAccess {
  */
 export type PlatformRuntimeLogs = 'minimal';
 
-export type PlatformDeploymentManifest = Readonly<{
+export type PlatformDeploymentManifest = PlatformDeploymentManifestContent &
+  Readonly<{
+    /** The newest `PLATFORM_FEATURES` or `PLATFORM_DEPLOYMENT_SETTINGS` entry the document enables. */
+    schemaVersion: PlatformDeploymentSchemaVersion;
+  }>;
+
+/** A deployment manifest without its schema version, which is derived from the content. */
+export type PlatformDeploymentManifestContent = Readonly<{
   /** Initial app-access choice. Omitted on installations created before guided setup. */
   appAccess?: PlatformAppAccess;
   application: PlatformApplication;
@@ -99,23 +110,6 @@ export type PlatformDeploymentManifest = Readonly<{
   runtimeLogs?: PlatformRuntimeLogs;
   /** Requires schema version 6 so older CLIs cannot silently drop this setting. */
   storageLocationHint?: R2LocationHint;
-  /**
-   * Enabling security audits requires version 7 or later. Feature flags require version 8,
-   * Cloudflare Images version 9, the outbound network policy version 10, and Cloudflare Artifacts
-   * version 11.
-   */
-  schemaVersion:
-    | typeof PLATFORM_DEPLOYMENT_SCHEMA_VERSION
-    | 2
-    | 3
-    | 4
-    | 5
-    | 6
-    | 7
-    | 8
-    | 9
-    | 10
-    | 11;
 }>;
 
 export type PlatformNetworkSettings = Readonly<{ outbound: PlatformOutboundPolicy }>;
@@ -151,28 +145,14 @@ export type PlatformApplicationRoute = Readonly<{
   zoneName: string;
 }>;
 
-const CORE_CAPABILITIES: PlatformCapabilities = {
-  ai: true,
-  customDomains: false,
-  email: false,
-  githubActions: false,
-  githubOAuth: true,
-  googleOAuth: false,
-  managedBuilds: false,
-  sandbox: false,
-  securityAudits: false,
-  flagship: false,
-  images: false,
-  artifacts: false,
-};
+const CORE_CAPABILITIES: PlatformCapabilities = mapPlatformCapabilities(
+  (name) => PLATFORM_FEATURES[name].default,
+);
 
 /** Capabilities that older documents may omit; a missing value means `false`. */
-const OPTIONAL_CAPABILITIES = new Set<string>([
-  'securityAudits',
-  'flagship',
-  'images',
-  'artifacts',
-] satisfies ReadonlyArray<keyof PlatformCapabilities>);
+const OPTIONAL_CAPABILITIES = new Set<string>(
+  PLATFORM_CAPABILITY_NAMES.filter((name) => PLATFORM_FEATURES[name].schemaVersion > 1),
+);
 
 /**
  * Reads one capability from an untrusted record. An optional capability that
@@ -186,6 +166,23 @@ export function readPlatformCapability(
 ): unknown {
   const value = record[name];
   return value === undefined && OPTIONAL_CAPABILITIES.has(name) ? false : value;
+}
+
+/**
+ * Reads every capability from an untrusted record, filling optional ones older documents omit.
+ * `label` prefixes the error for a value that is not a boolean.
+ */
+export function readPlatformCapabilities(
+  record: Readonly<Record<string, unknown>>,
+  label: string,
+): PlatformCapabilities {
+  return mapPlatformCapabilities((name) => {
+    const value = readPlatformCapability(record, name);
+    if (typeof value !== 'boolean') {
+      throw new Error(`${label}.${name} must be a boolean.`);
+    }
+    return value;
+  });
 }
 
 /**
@@ -418,7 +415,7 @@ export function createPlatformDeploymentManifest(
     input.controlPlane?.dashboardUrl === undefined
       ? undefined
       : normalizePlatformDashboardUrl(input.controlPlane.dashboardUrl);
-  const manifest: PlatformDeploymentManifest = {
+  const content: PlatformDeploymentManifestContent = {
     ...(input.appAccess !== undefined ? { appAccess: input.appAccess } : {}),
     application: {
       baseDomain,
@@ -466,27 +463,11 @@ export function createPlatformDeploymentManifest(
       : {}),
     ...(input.runtimeLogs ? { runtimeLogs: input.runtimeLogs } : {}),
     ...(input.storageLocationHint ? { storageLocationHint: input.storageLocationHint } : {}),
-    schemaVersion: capabilities.artifacts
-      ? 11
-      : input.network
-        ? 10
-        : capabilities.images
-          ? 9
-          : capabilities.flagship
-            ? 8
-            : capabilities.securityAudits
-              ? 7
-              : input.storageLocationHint
-                ? 6
-                : input.runtimeLogs
-                  ? 5
-                  : input.appAccess !== undefined
-                    ? 4
-                    : configurable
-                      ? 3
-                      : workersDev
-                        ? 2
-                        : PLATFORM_DEPLOYMENT_SCHEMA_VERSION,
+  };
+  // Last, so the persisted key order stays the same.
+  const manifest: PlatformDeploymentManifest = {
+    ...content,
+    schemaVersion: platformDeploymentSchemaVersion(content),
   };
   createApplicationRoutes(manifest.application);
   for (const [key, value] of Object.entries(manifest.controlPlane)) {
@@ -511,19 +492,8 @@ export function createPlatformDeploymentManifest(
 
 export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploymentManifest {
   assertRecord(value, 'Platform deployment manifest');
-  if (
-    value.schemaVersion !== PLATFORM_DEPLOYMENT_SCHEMA_VERSION &&
-    value.schemaVersion !== 2 &&
-    value.schemaVersion !== 3 &&
-    value.schemaVersion !== 4 &&
-    value.schemaVersion !== 5 &&
-    value.schemaVersion !== 6 &&
-    value.schemaVersion !== 7 &&
-    value.schemaVersion !== 8 &&
-    value.schemaVersion !== 9 &&
-    value.schemaVersion !== 10 &&
-    value.schemaVersion !== 11
-  ) {
+  const schemaVersion = value.schemaVersion;
+  if (!isPlatformDeploymentSchemaVersion(schemaVersion)) {
     throw new Error(
       `Unsupported platform deployment schema version: ${String(value.schemaVersion)}.`,
     );
@@ -535,10 +505,7 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   const rawResources = value.resources;
   assertRecord(application, 'application');
   let workersDev: PlatformApplication['workersDev'];
-  if (
-    value.schemaVersion === 2 ||
-    (Number(value.schemaVersion) >= 3 && application.workersDev !== undefined)
-  ) {
+  if (application.workersDev !== undefined) {
     assertRecord(application.workersDev, 'application.workersDev');
     workersDev = {
       subdomain: requiredString(application.workersDev.subdomain, 'workersDev.subdomain'),
@@ -547,52 +514,12 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
         'workersDev.installationId',
       ),
     };
-  } else if (application.workersDev !== undefined) {
-    throw new Error('workers.dev requires platform deployment schema version 2.');
   }
   assertRecord(rawCapabilities, 'capabilities');
   assertRecord(controlPlane, 'controlPlane');
   assertRecord(authentication, 'authentication');
   assertRecord(rawResources, 'resources');
-  const capabilities = Object.fromEntries(
-    Object.keys(CORE_CAPABILITIES).map((key) => {
-      const entry = readPlatformCapability(rawCapabilities, key);
-      if (typeof entry !== 'boolean') {
-        throw new Error(`capabilities.${key} must be a boolean.`);
-      }
-      return [key, entry];
-    }),
-  );
-  if (capabilities.securityAudits && Number(value.schemaVersion) < 7) {
-    throw new Error('Security audits require deployment schema version 7.');
-  }
-  if (value.schemaVersion === 7 && !capabilities.securityAudits) {
-    throw new Error('Deployment schema version 7 requires capabilities.securityAudits.');
-  }
-  if (capabilities.flagship && Number(value.schemaVersion) < 8) {
-    throw new Error('Feature flags require deployment schema version 8.');
-  }
-  if (value.schemaVersion === 8 && !capabilities.flagship) {
-    throw new Error('Deployment schema version 8 requires capabilities.flagship.');
-  }
-  if (capabilities.images && Number(value.schemaVersion) < 9) {
-    throw new Error('Cloudflare Images requires deployment schema version 9.');
-  }
-  if (value.schemaVersion === 9 && !capabilities.images) {
-    throw new Error('Deployment schema version 9 requires capabilities.images.');
-  }
-  if (capabilities.artifacts && Number(value.schemaVersion) < 11) {
-    throw new Error('Cloudflare Artifacts requires deployment schema version 11.');
-  }
-  if (value.schemaVersion === 11 && !capabilities.artifacts) {
-    throw new Error('Deployment schema version 11 requires capabilities.artifacts.');
-  }
-  if (value.network !== undefined && Number(value.schemaVersion) < 10) {
-    throw new Error('The outbound network policy requires deployment schema version 10.');
-  }
-  if (value.schemaVersion === 10 && value.network === undefined) {
-    throw new Error('Deployment schema version 10 requires network.');
-  }
+  const capabilities = readPlatformCapabilities(rawCapabilities, 'capabilities');
   let network: PlatformNetworkSettings | undefined;
   if (value.network !== undefined) {
     assertRecord(value.network, 'network');
@@ -606,31 +533,17 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   const providers = authentication.providers;
   if (
     !Array.isArray(providers) ||
-    !providers.every(
-      (provider: unknown): provider is PlatformLoginKind =>
-        isPlatformLoginKind(provider) &&
-        (Number(value.schemaVersion) >= 3 || provider === 'github' || provider === 'google'),
+    !providers.every((provider: unknown): provider is PlatformLoginKind =>
+      isPlatformLoginKind(provider),
     )
   ) {
     throw new Error('authentication.providers must contain only github or google.');
   }
-  if (
-    (value.schemaVersion === 3 && authentication.configurable !== true) ||
-    (Number(value.schemaVersion) < 3 &&
-      (authentication.configurable !== undefined ||
-        authentication.accessProtection !== undefined)) ||
-    (authentication.accessProtection !== undefined && authentication.accessProtection !== true)
-  ) {
+  if (authentication.accessProtection !== undefined && authentication.accessProtection !== true) {
     throw new Error('Configurable authentication requires deployment schema version 3.');
   }
   const appAccess = isPlatformAppAccess(value.appAccess) ? value.appAccess : undefined;
-  if (
-    value.schemaVersion === 4
-      ? appAccess === undefined
-      : Number(value.schemaVersion) >= 5
-        ? value.appAccess !== undefined && appAccess === undefined
-        : value.appAccess !== undefined
-  ) {
+  if (value.appAccess !== undefined && appAccess === undefined) {
     throw new Error(
       'Guided app access requires deployment schema version 4 and a valid appAccess choice.',
     );
@@ -638,25 +551,13 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
   if (authentication.configurable !== undefined && authentication.configurable !== true) {
     throw new Error('Invalid configurable authentication flag.');
   }
-  if (
-    value.schemaVersion === 5
-      ? value.runtimeLogs !== 'minimal'
-      : Number(value.schemaVersion) >= 6
-        ? value.runtimeLogs !== undefined && value.runtimeLogs !== 'minimal'
-        : value.runtimeLogs !== undefined
-  ) {
+  if (value.runtimeLogs !== undefined && value.runtimeLogs !== 'minimal') {
     throw new Error('Minimal runtime logs require deployment schema version 5.');
   }
   const storageLocationHint = isR2LocationHint(value.storageLocationHint)
     ? value.storageLocationHint
     : undefined;
-  if (
-    value.schemaVersion === 6
-      ? storageLocationHint === undefined
-      : Number(value.schemaVersion) >= 7
-        ? value.storageLocationHint !== undefined && storageLocationHint === undefined
-        : value.storageLocationHint !== undefined
-  ) {
+  if (value.storageLocationHint !== undefined && storageLocationHint === undefined) {
     throw new Error(
       'storageLocationHint requires deployment schema version 6 and a valid R2 location hint.',
     );
@@ -682,7 +583,7 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     const hostname = controlPlane[key];
     return hostname === null ? null : requiredString(hostname, `controlPlane.${key}`);
   };
-  return createPlatformDeploymentManifest({
+  const manifest = createPlatformDeploymentManifest({
     ...(appAccess === undefined ? {} : { appAccess }),
     application: {
       baseDomain: requiredString(application.baseDomain, 'application.baseDomain'),
@@ -721,4 +622,8 @@ export function parsePlatformDeploymentManifest(value: unknown): PlatformDeploym
     ...(value.runtimeLogs === 'minimal' ? { runtimeLogs: 'minimal' as const } : {}),
     ...(storageLocationHint === undefined ? {} : { storageLocationHint }),
   });
+  // Each version from 2 belongs to one entry, so this holds exactly when the stored version
+  // is the one the content needs.
+  assertPlatformDeploymentSchemaVersion(manifest, schemaVersion);
+  return manifest;
 }

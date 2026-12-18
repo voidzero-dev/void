@@ -26,7 +26,7 @@ export async function setupGit(root: string, git?: boolean): Promise<boolean> {
   if (git === undefined) {
     // Match vp create: prompt with Yes selected in a terminal, but require an
     // explicit --git in CI or when stdin is not a terminal.
-    if (process.env.CI || !process.stdin.isTTY) {
+    if (process.env.CI || !process.stdin.isTTY || isRunByVpCreate()) {
       return false;
     }
     const selected = await confirm({
@@ -56,6 +56,16 @@ export async function setupGit(root: string, git?: boolean): Promise<boolean> {
     return false;
   }
   return true;
+}
+
+/**
+ * `vp create void` asks about Git before it runs create-void, then runs
+ * `git init` itself after the template finishes. Leave Git to it instead of
+ * asking a second time. vp sets VP_RAW_SUBCOMMAND for the commands it hands to
+ * JavaScript, and its children inherit it. Older vp versions do not set it.
+ */
+function isRunByVpCreate(): boolean {
+  return process.env.VP_RAW_SUBCOMMAND === 'create';
 }
 
 export function initialCommitCommand(root: string): string {

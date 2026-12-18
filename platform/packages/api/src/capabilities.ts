@@ -1,26 +1,17 @@
-import { readPlatformCapability } from '@void/platform';
-import type { PlatformCapabilities } from '@void/platform';
+import {
+  mapPlatformCapabilities,
+  PLATFORM_CAPABILITY_NAMES,
+  PLATFORM_FEATURES,
+  readPlatformCapabilities,
+} from '@void/platform';
+import type { PlatformCapabilities, PlatformDeployCapability } from '@void/platform';
 import type { Context, MiddlewareHandler } from 'hono';
 import { apiError } from './api-error.ts';
 import type { ApiEnv } from './env.ts';
 
-const HOSTED_CAPABILITIES: PlatformCapabilities = {
-  ai: true,
-  customDomains: true,
-  email: true,
-  githubActions: true,
-  githubOAuth: true,
-  googleOAuth: true,
-  managedBuilds: true,
-  sandbox: true,
-  // The admin Security page turns scanning on (Scan defaults to Off).
-  securityAudits: true,
-  flagship: false,
-  images: false,
-  artifacts: false,
-};
-
-const CAPABILITY_NAMES = Object.keys(HOSTED_CAPABILITIES) as Array<keyof PlatformCapabilities>;
+const HOSTED_CAPABILITIES: PlatformCapabilities = mapPlatformCapabilities(
+  (name) => PLATFORM_FEATURES[name].hosted,
+);
 
 export function getPlatformCapabilities(
   env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
@@ -37,17 +28,26 @@ export function getPlatformCapabilities(
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('PLATFORM_CAPABILITIES must be an object.');
   }
-  const record = parsed as Record<string, unknown>;
-  const capabilities: Partial<Record<keyof PlatformCapabilities, boolean>> = {};
-  for (const name of CAPABILITY_NAMES) {
-    // Older installers leave optional capabilities out; missing means off.
-    const value = readPlatformCapability(record, name);
-    if (typeof value !== 'boolean') {
-      throw new Error(`PLATFORM_CAPABILITIES.${name} must be a boolean.`);
+  // Older installers leave optional capabilities out; missing means off.
+  return readPlatformCapabilities(parsed as Record<string, unknown>, 'PLATFORM_CAPABILITIES');
+}
+
+/**
+ * The capability fields of the deploy `/capabilities` response: each feature with a
+ * `deployCapability` reports whether this installation enables it.
+ */
+export function deployCapabilities(
+  env: Pick<ApiEnv['Bindings'], 'PLATFORM_CAPABILITIES'>,
+): Partial<Record<PlatformDeployCapability, boolean>> {
+  const capabilities = getPlatformCapabilities(env);
+  const fields: Partial<Record<PlatformDeployCapability, boolean>> = {};
+  for (const name of PLATFORM_CAPABILITY_NAMES) {
+    const field = PLATFORM_FEATURES[name].deployCapability;
+    if (field) {
+      fields[field] = capabilities[name] === true;
     }
-    capabilities[name] = value;
   }
-  return capabilities as PlatformCapabilities;
+  return fields;
 }
 
 /** The `securityAudits` capability; unreadable capabilities count as off. */
@@ -60,15 +60,6 @@ export function securityAuditsEnabled(env: Pick<ApiEnv['Bindings'], 'PLATFORM_CA
 }
 
 /** The standard 501 body of a route whose capability is off. */
-const CAPABILITY_LABELS: Partial<Record<keyof PlatformCapabilities, string>> = {
-  ai: 'Workers AI',
-  flagship: 'feature flags',
-  images: 'Cloudflare Images',
-  artifacts: 'Cloudflare Artifacts',
-  sandbox: 'sandbox deployments',
-  securityAudits: 'security audits',
-};
-
 export function capabilityUnavailable(
   context: Context<ApiEnv>,
   capability: keyof PlatformCapabilities,
@@ -77,7 +68,7 @@ export function capabilityUnavailable(
     context,
     501,
     'capability_unavailable',
-    `This Void platform does not enable ${CAPABILITY_LABELS[capability] ?? capability}.`,
+    `This Void platform does not enable ${PLATFORM_FEATURES[capability].label}.`,
     { capability },
   );
 }

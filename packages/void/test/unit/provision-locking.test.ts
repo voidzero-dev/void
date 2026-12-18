@@ -31,7 +31,7 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
       setTimeout(resolve, ms);
     });
 
-  it('a SECOND in-process provision of the same config waits for the first, then reuses its resource', async () => {
+  it('concurrent in-process provisions of the same config create once and reuse the resource', async () => {
     await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
@@ -51,21 +51,21 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     const opts = {
       runWrangler: run,
       log: silentLog,
-      // Keep the first provision ACTIVE long enough that the second starts while it runs.
+      // Keep the lock held while the other provision starts.
       listHyperdriveConfigs: async (): Promise<Array<never>> => {
         await delay(60);
         return [];
       },
     };
-    const [first, second] = await Promise.all([
+    const results = await Promise.all([
       provisionCloudflareResources(tmpDir, wranglerPath, desired, opts),
       provisionCloudflareResources(tmpDir, wranglerPath, desired, opts),
     ]);
-    expect(
-      [first, second].map(
-        (result) => result.resources.find((r) => r.kind === 'hyperdrive')?.action,
-      ),
-    ).toEqual(['created', 'reused']);
+    // Either call can acquire the lock first.
+    const actions = results
+      .map((result) => result.resources.find((r) => r.kind === 'hyperdrive')?.action)
+      .sort((a, b) => String(a).localeCompare(String(b)));
+    expect(actions).toEqual(['created', 'reused']);
     expect(createCalls).toBe(1);
     expect(await pathExists(lockMutex)).toBe(false);
   });

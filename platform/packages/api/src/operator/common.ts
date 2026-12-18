@@ -1,3 +1,4 @@
+import type { PlanLimitCapability } from '@void/platform/plans';
 import type { Context } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { busyBody } from '../cloudflare-read-budget.ts';
@@ -27,7 +28,7 @@ export type OperatorErrorCode =
   | 'deployment_unprotected'
   | 'email_domain_error'
   | 'forbidden'
-  | 'images_disabled'
+  | `${PlanLimitCapability}_disabled`
   | 'invalid_argument'
   | 'invalid_content_type'
   | 'invalid_cursor'

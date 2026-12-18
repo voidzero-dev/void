@@ -6200,7 +6200,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
     expect(deploy?.slice(0, 4)).toEqual([
       'deploy',
       '-c',
-      join(root, 'dist/ssr/wrangler.json'),
+      toSlash(join(root, 'dist/ssr/wrangler.json')),
       '--env=',
     ]);
     expect(deploy?.slice(-3)).toEqual([
@@ -7471,7 +7471,7 @@ describe('runCloudflareDeploy — wrangler implicit provisioning disabled on dep
     expect(deploy?.slice(0, 4)).toEqual([
       'deploy',
       '-c',
-      join(root, 'dist/ssr/wrangler.json'),
+      toSlash(join(root, 'dist/ssr/wrangler.json')),
       '--env=',
     ]);
     expect(deploy?.slice(-3)).toEqual([

@@ -1,9 +1,12 @@
 import { createDeployResourcePlan } from '@void/deploy-core';
 import type { DeployManifest, DeployResource, WorkflowDefinition } from '@void/deploy-core';
+import type { PlatformCapabilities } from '@void/platform';
 import {
   createDefaultPlanCatalog,
+  editablePlanLimitKeys,
   missingPlanLimitDefaults,
   parsePlatformPlanCatalog,
+  planLimitsIntroducedBy,
   REMOVED_PLAN_LIMITS,
 } from '@void/platform/plans';
 import type {
@@ -106,50 +109,46 @@ export function parseSavedPlanCatalog(
 }
 
 /**
- * Limits that runtimes an installation can still roll back to don't know. Those
- * runtimes require exactly their own limit keys, so a plan saves one of these only
- * when it differs from the value reads fill in, and built-in or untouched plans stay
- * readable there. While a plan saves one, the CLI refuses that rollback (see
- * `assertProjectLimitsRollbackSafe`); keep the two lists in step.
+ * Limits that runtimes an installation can still roll back to don't know. A plan saves
+ * one only when it differs from the value reads fill in, so built-in or untouched plans
+ * stay readable there (see `PlanLimitField.runtimeProtocol`).
  */
-const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set([
-  'maxProjects',
-  'resourcesPerProject',
-  'sandboxMaxSnapshots',
-  'sandboxMaxSnapshotBytes',
-]);
+const ROLLBACK_OMITTED_LIMITS: ReadonlySet<string> = new Set(
+  planLimitsIntroducedBy(['projectLimits', 'sandboxSnapshotLimits']),
+);
 
 /**
- * The limits a plan saves. While Cloudflare Images is off, the Images limit stays
- * out too: a runtime from before Images can still be a rollback target. With Images
- * on, the runtime's `images` flag blocks that rollback. Reads fill omitted limits
- * back in from the defaults. The removed storage limits are saved as 0 because
- * those runtimes require them; nothing reads them.
+ * The limits a plan saves. A limit whose capability is off, such as the Images limit
+ * while Cloudflare Images is off, stays out too: a runtime from before that capability
+ * can still be a rollback target. With the capability on, the runtime's flag for it
+ * blocks that rollback. Reads fill omitted limits back in from the defaults. The
+ * removed storage limits are saved as 0 because those runtimes require them; nothing
+ * reads them.
  */
-function savedPlanLimits(plan: PlatformPlanDefinition, images: boolean) {
+function savedPlanLimits(plan: PlatformPlanDefinition, kept: ReadonlyArray<string>) {
   const defaults: Record<string, number> = missingPlanLimitDefaults(plan);
   return {
     ...Object.fromEntries(REMOVED_PLAN_LIMITS.map((key) => [key, 0])),
     ...Object.fromEntries(
       Object.entries(plan.limits).filter(
         ([key, value]) =>
-          !(key === 'imageTransformationsPerMonth' && !images) &&
-          !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
+          kept.includes(key) && !(ROLLBACK_OMITTED_LIMITS.has(key) && value === defaults[key]),
       ),
     ),
   };
 }
 
-/** Saves the catalog. `images` is the installation's `images` capability. */
+/** Saves the catalog with the installation's capabilities, which decide the limits it keeps. */
 export async function writePlanCatalog(
   db: DbOrTx,
   catalog: PlatformPlanCatalog,
-  { images }: { images: boolean },
+  capabilities: Partial<PlatformCapabilities>,
 ): Promise<void> {
   const parsed = parsePlatformPlanCatalog(catalog);
+  const kept = editablePlanLimitKeys(capabilities);
   const saved = {
     ...parsed,
-    plans: parsed.plans.map((plan) => ({ ...plan, limits: savedPlanLimits(plan, images) })),
+    plans: parsed.plans.map((plan) => ({ ...plan, limits: savedPlanLimits(plan, kept) })),
   };
   await db.transaction(async (tx) => {
     await guardWorkflowStateWrite(tx);

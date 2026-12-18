@@ -75,6 +75,7 @@ beforeEach(() => {
   vi.mocked(resolvePlanLimits).mockImplementation(async (_db, plan) => getPlanLimits(plan));
 });
 import { SANDBOX_USAGE_RETENTION_MS } from '../../src/usage-auth.ts';
+import type { UsageEvent } from '../../src/usage-auth.ts';
 import {
   evaluateRequestLimit,
   evaluateAiLimit,
@@ -83,7 +84,7 @@ import {
   evaluateMeteredLimit,
   UsageCounter,
 } from '../../src/usage-counter.ts';
-import type { CounterState, UsageEvent } from '../../src/usage-counter.ts';
+import type { CounterState } from '../../src/usage-counter.ts';
 
 vi.mock('../../src/routes/usage.ts', () => ({
   queryProjectAiUsage: vi.fn(async () => ({ neurons: 0 })),
