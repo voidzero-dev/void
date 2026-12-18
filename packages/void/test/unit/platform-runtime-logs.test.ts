@@ -1,8 +1,8 @@
 import { createPlatformDeploymentManifest } from '@void/platform';
 import { describe, expect, it } from 'vite-plus/test';
 import { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
+import { assertPlatformRuntimeSupportsDeployment } from '../../src/cli/platform-features.ts';
 import {
-  assertPlatformRuntimeLogsSupported,
   projectWorkerObservability,
   shouldUpdateProjectWorkerRuntimeLogs,
   updateProjectWorkerRuntimeLogs,
@@ -112,11 +112,14 @@ describe('project Worker runtime logs', () => {
   });
 
   it('requires a runtime that honours minimal runtime logs', () => {
-    expect(() => assertPlatformRuntimeLogsSupported(minimal, {})).toThrow(
-      'This platform runtime cannot keep runtime logs minimal',
+    // Install and upgrade can't run `void platform upgrade --runtime-logs full` first.
+    expect(() => assertPlatformRuntimeSupportsDeployment(minimal, {})).toThrow(
+      'platform: This platform runtime cannot keep runtime logs minimal. Upgrade Void or use a current platform runtime.',
     );
-    expect(() => assertPlatformRuntimeLogsSupported(minimal, { runtimeLogs: 1 })).not.toThrow();
-    expect(() => assertPlatformRuntimeLogsSupported(full, {})).not.toThrow();
+    expect(() =>
+      assertPlatformRuntimeSupportsDeployment(minimal, { runtimeLogs: 1 }),
+    ).not.toThrow();
+    expect(() => assertPlatformRuntimeSupportsDeployment(full, {})).not.toThrow();
   });
 
   it('sends the settings as a multipart part without replacing bindings', async () => {

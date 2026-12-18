@@ -1,29 +1,17 @@
 import { isCloudflareAlreadyExists } from '@void/deploy-cloudflare/api';
 import { createDeployIntent, isR2LocationHint } from '@void/deploy-core';
-import type { R2LocationHint } from '@void/deploy-core';
 import { ACCESS_IDENTITY_BINDING } from '@void/edge';
 import { ACCESS_IDENTITY_DISPATCH_STRIPS } from '@void/edge/void-header-strip';
 import { getProjectResources, createResource } from '../db.ts';
 import type { Db } from '../db.ts';
-import { getProjectQueueName } from '../naming.ts';
 import type { DeployManifest, Resource } from '../types.ts';
-import {
-  createD1Database,
-  deleteFlagshipApp,
-  ensureFlagshipApp,
-  createKVNamespace,
-  createR2Bucket,
-  createQueue,
-  deleteD1Database,
-  deleteKVNamespace,
-  deleteQueue,
-  deleteR2Bucket,
-  setD1ReadReplication,
-  ensureHyperdriveCachingDisabled,
-  getD1DatabaseByName,
-  getKVNamespaceByTitle,
-  getQueueByName,
-} from './cloudflare-api.ts';
+import { ensureHyperdriveCachingDisabled } from './cloudflare-api.ts';
+import { RESOURCE_DRIVERS } from './resource-drivers.ts';
+import type {
+  EnsuredDeployResources,
+  EnsuredResourceKind,
+  ResourceProvisioning,
+} from './resource-drivers.ts';
 
 export type WorkerBinding = Readonly<{
   type:
@@ -99,98 +87,32 @@ export async function provisionBindings(
     throw new Error('Invalid R2 storage location hint.');
   }
 
+  const provisioning: ResourceProvisioning = { accountId, apiToken, projectId, locationHint };
   const tasks: Array<Promise<WorkerBinding>> = [];
 
   for (const resource of plan.resources) {
-    switch (resource.type) {
-      case 'd1':
-        tasks.push(
-          ensureResource(db, accountId, apiToken, projectId, 'd1', resource.bindingName, existing, {
-            readReplication: resource.readReplication,
-          }).then((r): WorkerBinding => ({ type: 'd1', name: resource.bindingName, id: r.cf_id })),
+    // The database endpoint provisions Hyperdrive (`void db set-url`); a deploy only binds it.
+    if (resource.type === 'hyperdrive') {
+      const found = existing.find(
+        (r) => r.type === 'hyperdrive' && r.binding_name === resource.bindingName,
+      );
+      if (!found) {
+        throw new Error(
+          `Hyperdrive not provisioned for binding "${resource.bindingName}". Run \`void db set-url\` first.`,
         );
-        break;
-      case 'kv':
-        tasks.push(
-          ensureResource(
-            db,
-            accountId,
-            apiToken,
-            projectId,
-            'kv',
-            resource.bindingName,
-            existing,
-          ).then((r): WorkerBinding => ({
-            type: 'kv_namespace',
+      }
+      tasks.push(
+        ensureHyperdriveCachingDisabled(accountId, apiToken, found.cf_id).then(
+          (): WorkerBinding => ({
+            type: 'hyperdrive',
             name: resource.bindingName,
-            namespace_id: r.cf_id,
-          })),
-        );
-        break;
-      case 'flagship': {
-        const { type, bindingName: name } = resource;
-        const app = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
-        tasks.push(app.then((row) => ({ type, name, app_id: row.cf_id })));
-        break;
-      }
-      case 'artifacts': {
-        const { type, bindingName: name } = resource;
-        const namespace = ensureResource(db, accountId, apiToken, projectId, type, name, existing);
-        tasks.push(namespace.then((row) => ({ type, name, namespace: row.cf_id })));
-        break;
-      }
-      case 'r2':
-        tasks.push(
-          ensureResource(db, accountId, apiToken, projectId, 'r2', resource.bindingName, existing, {
-            locationHint,
-          }).then((r): WorkerBinding => ({
-            type: 'r2_bucket',
-            name: resource.bindingName,
-            bucket_name: r.cf_id,
-          })),
-        );
-        break;
-      case 'queue': {
-        const queueName = getProjectQueueName(projectId, resource.resourceName);
-        tasks.push(
-          ensureResource(
-            db,
-            accountId,
-            apiToken,
-            projectId,
-            'queue',
-            resource.resourceName,
-            existing,
-          ).then((r): WorkerBinding => ({
-            type: 'queue',
-            name: resource.bindingName,
-            queue_name: queueName,
-            queue_id: r.cf_id,
-          })),
-        );
-        break;
-      }
-      case 'hyperdrive': {
-        const found = existing.find(
-          (r) => r.type === 'hyperdrive' && r.binding_name === resource.bindingName,
-        );
-        if (!found) {
-          throw new Error(
-            `Hyperdrive not provisioned for binding "${resource.bindingName}". Run \`void db set-url\` first.`,
-          );
-        }
-        tasks.push(
-          ensureHyperdriveCachingDisabled(accountId, apiToken, found.cf_id).then(
-            (): WorkerBinding => ({
-              type: 'hyperdrive',
-              name: resource.bindingName,
-              id: found.cf_id,
-            }),
-          ),
-        );
-        break;
-      }
+            id: found.cf_id,
+          }),
+        ),
+      );
+      continue;
     }
+    tasks.push(ensureResource(db, provisioning, existing, resource.type, resource));
   }
 
   const bindings = await Promise.all(tasks);
@@ -278,25 +200,23 @@ export async function provisionBindings(
   return bindings;
 }
 
-async function ensureResource(
+async function ensureResource<Kind extends EnsuredResourceKind>(
   db: Db,
-  accountId: string,
-  apiToken: string,
-  projectId: string,
-  type: Resource['type'],
-  bindingName: string,
+  provisioning: ResourceProvisioning,
   existing: ReadonlyArray<Resource>,
-  options: { locationHint?: R2LocationHint; readReplication?: boolean } = {},
-): Promise<Resource> {
+  kind: Kind,
+  resource: EnsuredDeployResources[Kind],
+): Promise<WorkerBinding> {
+  const driver = RESOURCE_DRIVERS[kind];
+  const { projectId } = provisioning;
+  const bindingName = driver.rowName(resource);
   // Normalize: R2 bucket names only allow lowercase alphanumeric + hyphens
   const resourceName = `${projectId}-${bindingName}`.toLowerCase().replaceAll('_', '-');
 
-  const found = existing.find((r) => r.type === type && r.binding_name === bindingName);
+  const found = existing.find((r) => r.type === kind && r.binding_name === bindingName);
   if (found) {
-    if (type === 'd1' && options.readReplication !== undefined) {
-      await setD1ReadReplication(accountId, apiToken, found.cf_id, options.readReplication);
-    }
-    return found;
+    await driver.reconcile?.(provisioning, found.cf_id, resource);
+    return driver.binding(found, resource, provisioning);
   }
   let cfId: string;
   // Track whether WE created the CF object. Only a self-created object is safe to
@@ -305,34 +225,23 @@ async function ensureResource(
   let createdByUs = false;
 
   try {
-    if (type === 'artifacts') {
-      // Cloudflare creates the namespace with its first repository, and each project's name is
-      // its own, so recording the row is the whole provisioning step. Nothing to roll back.
-      // validateManifestShape limits binding names to ones whose namespace Cloudflare accepts.
-      cfId = resourceName;
-    } else if (type === 'flagship') {
-      ({ id: cfId, created: createdByUs } = await ensureFlagshipApp(
-        accountId,
-        apiToken,
-        resourceName,
-      ));
-    } else {
-      cfId = await createCfResource(type, accountId, apiToken, resourceName, options);
-      createdByUs = true;
-    }
+    ({ id: cfId, created: createdByUs } = await driver.create(
+      provisioning,
+      resourceName,
+      resource,
+    ));
   } catch (err) {
-    if (type !== 'flagship' && type !== 'artifacts' && isCloudflareAlreadyExists(err)) {
-      cfId = await lookupCfResource(type, accountId, apiToken, resourceName);
-      if (type === 'd1' && options.readReplication !== undefined) {
-        await setD1ReadReplication(accountId, apiToken, cfId, options.readReplication);
-      }
+    if (driver.lookup && isCloudflareAlreadyExists(err)) {
+      cfId = await driver.lookup(provisioning, resourceName);
+      await driver.reconcile?.(provisioning, cfId, resource);
     } else {
       throw err;
     }
   }
 
+  let row: Resource;
   try {
-    return await createResource(db, projectId, type, cfId, bindingName);
+    row = await createResource(db, projectId, kind, cfId, bindingName);
   } catch (err) {
     // The CF object exists but its `resources` row did not persist — most often a
     // FK violation because teardown deleted the project concurrently (the project
@@ -343,109 +252,9 @@ async function ensureResource(
     // falls back to the same orphan we're trying to avoid. (Pre-existing objects
     // adopted via the already-exists lookup are left alone — not ours to delete.)
     if (createdByUs) {
-      await deleteCfResource(type, accountId, apiToken, cfId).catch(() => {});
+      await driver.delete(provisioning, cfId).catch(() => {});
     }
     throw err;
   }
-}
-
-/** Delete a CF resource by type — the rollback dual of {@link createCfResource}. */
-function deleteCfResource(
-  type: Resource['type'],
-  accountId: string,
-  apiToken: string,
-  cfId: string,
-): Promise<void> {
-  switch (type) {
-    case 'd1':
-      return deleteD1Database(accountId, apiToken, cfId);
-    case 'kv':
-      return deleteKVNamespace(accountId, apiToken, cfId);
-    case 'flagship':
-      return deleteFlagshipApp(accountId, apiToken, cfId);
-    case 'r2':
-      return deleteR2Bucket(accountId, apiToken, cfId);
-    case 'queue':
-      return deleteQueue(accountId, apiToken, cfId);
-    case 'workflow':
-    case 'durable-object':
-    case 'hyperdrive':
-    case 'container':
-    case 'artifacts':
-      // ensureResource never creates these (createCfResource throws first), so a
-      // rollback can't reach here. Resolve so the type switch stays exhaustive.
-      return Promise.resolve();
-  }
-}
-
-async function createCfResource(
-  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
-  accountId: string,
-  apiToken: string,
-  resourceName: string,
-  options: { locationHint?: R2LocationHint; readReplication?: boolean },
-): Promise<string> {
-  switch (type) {
-    case 'd1': {
-      const result = await createD1Database(accountId, apiToken, resourceName, {
-        readReplication: options.readReplication,
-      });
-      return result.uuid;
-    }
-    case 'kv': {
-      const result = await createKVNamespace(accountId, apiToken, resourceName);
-      return result.id;
-    }
-    case 'r2': {
-      const result = await createR2Bucket(accountId, apiToken, resourceName, options.locationHint);
-      return result.name;
-    }
-    case 'queue': {
-      const result = await createQueue(accountId, apiToken, resourceName);
-      return result.queue_id;
-    }
-    case 'hyperdrive':
-      throw new Error(
-        'Hyperdrive resources are provisioned via the database endpoint, not ensureResource',
-      );
-    case 'workflow':
-    case 'durable-object':
-      throw new Error('Custom Durable Objects are provisioned during Worker deployment');
-    case 'container':
-      throw new Error('Container resources are provisioned during sandbox deployment');
-  }
-}
-
-async function lookupCfResource(
-  type: Exclude<Resource['type'], 'flagship' | 'artifacts'>,
-  accountId: string,
-  apiToken: string,
-  resourceName: string,
-): Promise<string> {
-  switch (type) {
-    case 'd1': {
-      const result = await getD1DatabaseByName(accountId, apiToken, resourceName);
-      return result.uuid;
-    }
-    case 'kv': {
-      const result = await getKVNamespaceByTitle(accountId, apiToken, resourceName);
-      return result.id;
-    }
-    case 'r2':
-      // R2 bucket name IS the cf_id — no lookup API needed
-      return resourceName;
-    case 'queue': {
-      const result = await getQueueByName(accountId, apiToken, resourceName);
-      return result.queue_id;
-    }
-    case 'hyperdrive':
-      throw new Error(
-        'Hyperdrive resources are provisioned via the database endpoint, not ensureResource',
-      );
-    case 'workflow':
-    case 'durable-object':
-      throw new Error('Custom Durable Objects are provisioned during Worker deployment');
-    case 'container':
-      throw new Error('Container resources are provisioned during sandbox deployment');
-  }
+  return driver.binding(row, resource, provisioning);
 }

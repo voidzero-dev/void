@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import type { PlatformDeploymentManifest } from '@void/platform';
 import type {
   PlatformRuntime,
   PlatformRuntimeDatabaseManifest,
@@ -14,28 +13,6 @@ export function loadPlatformRuntime(customRuntimeDirectory: string): PlatformRun
   const runtime = resolvePlatformRuntime(customRuntimeDirectory || undefined);
   verifyRuntimeArtifacts(runtime.directory, runtime.manifest);
   return runtime;
-}
-
-export function assertPlatformFlagsSupported(
-  deployment: PlatformDeploymentManifest,
-  runtime: PlatformRuntimeManifest,
-): void {
-  if (deployment.capabilities.flagship && runtime.flagship !== 1) {
-    throw new Error('platform: Feature flags are enabled. Choose a runtime that supports them.');
-  }
-  if (deployment.capabilities.images && runtime.images !== 1) {
-    throw new Error('platform: Cloudflare Images is enabled. Choose a runtime that supports it.');
-  }
-  if (deployment.capabilities.artifacts && runtime.cloudflareArtifacts !== 1) {
-    throw new Error(
-      'platform: Cloudflare Artifacts is enabled. Choose a runtime that supports it.',
-    );
-  }
-  if (deployment.network && runtime.outboundPolicy !== 1) {
-    throw new Error(
-      'platform: The outbound network policy is on. Choose a runtime that supports it.',
-    );
-  }
 }
 
 export function verifyRuntimeArtifacts(

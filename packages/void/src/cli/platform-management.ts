@@ -3,6 +3,7 @@ import {
   parsePlatformInstallationManifest,
   PLATFORM_DISABLED_KEY,
   PLATFORM_DISABLED_VALUE,
+  PLATFORM_FEATURES,
   PLATFORM_R2_OWNERSHIP_MARKER_KEY,
   recordInstallationResource,
   recordInstallationStep,
@@ -12,6 +13,7 @@ import {
 import type {
   InstallationResource,
   InstallationResourceKind,
+  PlatformCapabilityName,
   PlatformInstallationManifest,
 } from '@void/platform';
 import { ensurePlatformAccessToken } from './cf-access.ts';
@@ -37,6 +39,13 @@ import {
   verifyPlatformRuntimeTokenPermissions,
 } from './platform-cloudflare.ts';
 import {
+  assertPlatformRuntimeSupportsDeployment,
+  assertRollbackTargetSupportsDeployment,
+  enabledPlatformCapabilities,
+  platformFeatureFlagArguments,
+  requestedPlatformFeatures,
+} from './platform-features.ts';
+import {
   authenticationSetupRequestHash,
   readLoginReplacementFile,
   replacePendingInstallationAuthentication,
@@ -47,7 +56,6 @@ import {
   reviewPlatformWorkerOutsideChanges,
   uploadPlatformWorkerOutsideChanges,
 } from './platform-installer-outside-changes.ts';
-import { assertPlatformFlagsSupported } from './platform-installer-runtime.ts';
 import {
   acquirePlatformDatabaseLifecycleLock,
   createPlatformHealthProbeToken,
@@ -92,16 +100,11 @@ import {
   writePendingInstallationSecrets,
 } from './platform-registry.ts';
 import {
-  assertPlatformRuntimeLogsSupported,
   shouldUpdateProjectWorkerRuntimeLogs,
   updateProjectWorkerRuntimeLogs,
 } from './platform-runtime-logs.ts';
-import {
-  assertPlatformSecurityAuditsSupported,
-  deletePlatformSecurityScanner,
-} from './platform-security-audits.ts';
+import { deletePlatformSecurityScanner } from './platform-security-audits.ts';
 import type { SecurityScannerTeardown } from './platform-security-audits.ts';
-import { assertPlatformStorageSupported } from './platform-storage.ts';
 import {
   assertPlatformProjectsGone,
   checkPurgeResourcesCredentials,
@@ -285,17 +288,8 @@ export function platformLifecycleResumeCommand(
   if (args.subcommand === 'upgrade' && args.controlPlaneDomain) {
     command.push('--control-plane-domain', commandArgument(args.controlPlaneDomain));
   }
-  if ('customDomains' in args && args.customDomains) {
-    command.push('--custom-domains');
-  }
-  if ('securityAudits' in args && args.securityAudits) {
-    command.push('--security-audits');
-  }
-  if ('images' in args && args.images) {
-    command.push('--images');
-  }
-  if ('artifacts' in args && args.artifacts) {
-    command.push('--artifacts');
+  if (args.subcommand === 'upgrade' || args.subcommand === 'repair') {
+    command.push(...platformFeatureFlagArguments(requestedPlatformFeatures(args), args.subcommand));
   }
   if ('runtimeLogs' in args && args.runtimeLogs) {
     command.push('--runtime-logs', args.runtimeLogs);
@@ -518,10 +512,7 @@ export async function runInstalledPlatformCommand(
       ...(args.subcommand !== 'rollback' && args.dashboardUrl !== undefined
         ? { dashboardUrl: args.dashboardUrl }
         : {}),
-      ...(args.subcommand !== 'rollback' && args.customDomains ? { customDomains: true } : {}),
-      ...(args.subcommand !== 'rollback' && args.securityAudits ? { securityAudits: true } : {}),
-      ...(args.subcommand !== 'rollback' && args.images ? { images: true } : {}),
-      ...(args.subcommand !== 'rollback' && args.artifacts ? { artifacts: true } : {}),
+      ...(args.subcommand === 'rollback' ? {} : { features: requestedPlatformFeatures(args) }),
       ...(args.subcommand === 'upgrade' && args.storageLocation !== undefined
         ? { storageLocation: args.storageLocation }
         : {}),
@@ -558,10 +549,7 @@ export async function runInstalledPlatformCommand(
         allowUnverifiedAiGateway: args.plan,
       }),
     );
-    assertPlatformRuntimeLogsSupported(plan.deployment, runtime.manifest);
-    assertPlatformFlagsSupported(plan.deployment, runtime.manifest);
-    assertPlatformSecurityAuditsSupported(plan.deployment, runtime.manifest);
-    assertPlatformStorageSupported(plan.deployment, runtime.manifest);
+    assertPlatformRuntimeSupportsDeployment(plan.deployment, runtime.manifest);
     markPhase('plan');
     note(
       formatPlatformInstallPlan(plan, manifest.deployment),
@@ -713,12 +701,10 @@ export async function runInstalledPlatformCommand(
       ...replacedLogin,
     });
     const runtimeTokenToPreflight = resolvePlatformRuntimeTokenToPreflight(plan, secrets, {
-      enablingCustomDomains:
-        plan.deployment.capabilities.customDomains &&
-        !manifest.deployment.capabilities.customDomains,
-      enablingArtifacts:
-        plan.deployment.capabilities.artifacts === true &&
-        manifest.deployment.capabilities.artifacts !== true,
+      enabling: enabledPlatformCapabilities(
+        manifest.deployment.capabilities,
+        plan.deployment.capabilities,
+      ),
     });
     // Shared email setup runs after traffic pauses and uses the runtime token,
     // also when this run keeps the saved token. Check its email access first.
@@ -844,9 +830,7 @@ export async function runInstalledPlatformCommand(
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           checkpoint: databaseLock?.checkpoint,
-          assertWorkflowRollbackSafe: databaseLock?.assertWorkflowRollbackSafe,
-          assertFlagsRollbackSafe: databaseLock?.assertFlagsRollbackSafe,
-          assertProjectLimitsRollbackSafe: databaseLock?.assertProjectLimitsRollbackSafe,
+          assertRollbackSafe: databaseLock?.assertRollbackSafe,
           liftProjectZeroTrustFence: databaseLock?.liftProjectZeroTrustFence,
           prepareDatabase: databaseLock?.prepareDatabase,
           prepareSandboxDrain: databaseLock?.prepareSandboxDrain,
@@ -1092,13 +1076,7 @@ export function assertPlatformRollbackCompatibility(
       'platform: The rollback target predates the email gateway and cannot safely replace this installation. Use a runtime with email protocol version 1.',
     );
   }
-  assertPlatformStorageSupported(installation.deployment, target.manifest);
-  assertPlatformFlagsSupported(installation.deployment, target.manifest);
-  if (installation.deployment.runtimeLogs && target.manifest.runtimeLogs !== 1) {
-    throw new Error(
-      'platform: The rollback target cannot keep runtime logs minimal. Run `void platform upgrade --runtime-logs full` first, then roll back.',
-    );
-  }
+  assertRollbackTargetSupportsDeployment(installation.deployment, target.manifest);
   if (!installation.runtime) {
     throw new Error(
       'platform: The installed runtime has no artifact provenance, so post-success rollback cannot identify its compatibility manifest.',
@@ -1209,27 +1187,23 @@ export function resolvePlatformRuntimeTokenToPreflight(
     ReturnType<typeof createPlatformInstallationSecrets>,
     'cloudflareApiToken' | 'workerSecretUpdates'
   >,
-  options: { enablingCustomDomains?: boolean; enablingArtifacts?: boolean } = {},
+  options: { enabling?: ReadonlyArray<PlatformCapabilityName> } = {},
 ): string {
   const explicitUpdate = secrets.workerSecretUpdates?.CF_API_TOKEN;
   if (explicitUpdate) {
     return explicitUpdate;
   }
-  // Enabling custom hostnames adds a runtime permission even when the Workers
-  // retain their token. Check it before the installer can pause traffic.
-  if (options.enablingCustomDomains) {
-    if (!secrets.cloudflareApiToken) {
-      throw new Error(
-        'platform: Before enabling project custom domains, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Zone → SSL and Certificates → Edit on the application zone so Void can check its access.',
-      );
+  // A feature can add a runtime permission even when the Workers retain their
+  // token, such as custom hostnames or Artifacts cleanup. Check it before the
+  // installer can pause traffic.
+  for (const name of options.enabling ?? []) {
+    const { label, runtimeTokenCheck } = PLATFORM_FEATURES[name];
+    if (!runtimeTokenCheck) {
+      continue;
     }
-    return secrets.cloudflareApiToken;
-  }
-  // The API deletes Artifacts namespaces and revokes their tokens with the runtime token.
-  if (options.enablingArtifacts) {
     if (!secrets.cloudflareApiToken) {
       throw new Error(
-        'platform: Before enabling Cloudflare Artifacts, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with Account → Artifacts → Write so Void can check its access.',
+        `platform: Before enabling ${label}, set VOID_PLATFORM_RUNTIME_CLOUDFLARE_API_TOKEN to the platform runtime token with ${runtimeTokenCheck} so Void can check its access.`,
       );
     }
     return secrets.cloudflareApiToken;

@@ -144,6 +144,35 @@ async function uploadedBindings(provider: ReturnType<typeof mockCfApi>) {
 }
 
 describe('managed feature flag deployments', () => {
+  it('reports each deploy capability from the installation capabilities', async () => {
+    const test = await fixture();
+    const capabilities = async (installed: Record<string, boolean>) => {
+      const response = await request('/capabilities', test.jwt, 'GET', undefined, {
+        ...env,
+        PLATFORM_CAPABILITIES: JSON.stringify({ ...BASE_CAPABILITIES, ...installed }),
+      });
+      const body = await response.json<Record<string, unknown>>();
+      return {
+        artifacts: body.artifacts,
+        flagship: body.flagship,
+        images: body.images,
+        workersAi: body.workersAi,
+      };
+    };
+    expect(await capabilities({ ai: false, images: true, artifacts: true })).toEqual({
+      artifacts: true,
+      flagship: false,
+      images: true,
+      workersAi: false,
+    });
+    expect(await capabilities({ flagship: true })).toEqual({
+      artifacts: false,
+      flagship: true,
+      images: false,
+      workersAi: true,
+    });
+  });
+
   it('manifest v8 advertises explicit readiness and rejects unset readiness, missing modules and reserved names', async () => {
     const test = await fixture();
     const provider = mockCfApi();

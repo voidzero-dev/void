@@ -6192,7 +6192,7 @@ describe('platform installer', () => {
       installPlatform(upgradedPlan, secrets, upgraded.manifest, {
         acquireDatabaseLifecycleLock: async () =>
           Object.assign(async () => {}, {
-            assertWorkflowRollbackSafe: guard,
+            assertRollbackSafe: guard,
           }),
         claimDatabase,
         client: upgradeClient,
@@ -6201,7 +6201,7 @@ describe('platform installer', () => {
         runtime: { ...current, manifest: withoutWorkflows, manifestSha256: 'f'.repeat(64) },
       }),
     ).rejects.toThrow('existing Workflow resources');
-    expect(guard).toHaveBeenCalledOnce();
+    expect(guard).toHaveBeenCalledExactlyOnceWith(['managedWorkflows']);
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
@@ -6215,7 +6215,7 @@ describe('platform installer', () => {
     const rollBack = (runtime: typeof current) =>
       installPlatform(upgradedPlan, secrets, upgraded.manifest, {
         acquireDatabaseLifecycleLock: async () =>
-          Object.assign(async () => {}, { assertProjectLimitsRollbackSafe: guard }),
+          Object.assign(async () => {}, { assertRollbackSafe: guard }),
         claimDatabase,
         client: upgradeClient,
         deployWorker,
@@ -6246,7 +6246,7 @@ describe('platform installer', () => {
     await expect(
       installPlatform(upgradedPlan, secrets, installed, {
         acquireDatabaseLifecycleLock: async () =>
-          Object.assign(async () => {}, { assertProjectLimitsRollbackSafe: guard }),
+          Object.assign(async () => {}, { assertRollbackSafe: guard }),
         claimDatabase,
         client: upgradeClient,
         deployWorker,
@@ -6270,7 +6270,7 @@ describe('platform installer', () => {
     await expect(
       installPlatform(upgradedPlan, secrets, upgraded.manifest, {
         acquireDatabaseLifecycleLock: async () =>
-          Object.assign(async () => {}, { assertFlagsRollbackSafe: guard }),
+          Object.assign(async () => {}, { assertRollbackSafe: guard }),
         claimDatabase,
         client: upgradeClient,
         deployWorker,
@@ -6278,7 +6278,7 @@ describe('platform installer', () => {
         runtime: { ...current, manifest: { ...current.manifest, flagship: undefined } },
       }),
     ).rejects.toThrow('existing Flagship app');
-    expect(guard).toHaveBeenCalledOnce();
+    expect(guard).toHaveBeenCalledExactlyOnceWith(['flagship']);
     expect(deployWorker).not.toHaveBeenCalled();
   });
 
@@ -6330,7 +6330,7 @@ describe('platform installer', () => {
       acquireDatabaseLifecycleLock: async () =>
         Object.assign(async () => {}, {
           prepareSandboxDrain: async () => sandboxDrainPreparation('complete'),
-          assertWorkflowRollbackSafe: checkWorkflows,
+          assertRollbackSafe: checkWorkflows,
           verifyDatabase: async (
             _runtimeDirectory: string,
             database: PlatformRuntimeDatabaseManifest,
