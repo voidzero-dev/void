@@ -39,11 +39,11 @@ The proxy cannot check a bearer itself: it holds no root key and no session
 store. Every bearer goes to the API's `POST /internal/authorize-proxy`, signed
 with `x-void-proxy-internal` over the exact request body. The API answers with
 a grant or a refusal `{ error, message }`, which the proxy relays with its
-status (401 `invalid-token` or `session-ended`; 403 `forbidden`,
-`credential-ended`, `build-inactive`, `parent-inactive`, `scope-missing`,
-`project-mismatch` or `company-identity-required`). If the route cannot be
+status (401 `invalid_token` or `session_revoked`; 403 `forbidden`,
+`credential_revoked`, `deploy_build_inactive`, `parent_credential_inactive`, `credential_scope_missing`,
+`credential_project_mismatch` or `company_identity_required`). If the route cannot be
 reached or answers anything else, the proxy fails closed with 503
-`authorization-unavailable`.
+`authorization_unavailable`.
 
 HTTPS callers must send `Authorization: Bearer`. A request to a public hostname
 without it gets 401 unread, and the bearer is checked (without a project)
@@ -54,7 +54,7 @@ the platform is protected; a `Cf-Access-Jwt-Assertion` header is forwarded.
 Project-scoped POST routes require `projectId` in the JSON body. The public
 `GET /health` route has no project body, and `/email/verify-receipt` checks a
 separate internal proof. A credential grant names its project, and the proxy
-refuses any other `projectId` with 403 `project-mismatch`. A session is checked
+refuses any other `projectId` with 403 `credential_project_mismatch`. A session is checked
 again with the `projectId` for deploy access; long streamed responses repeat
 that check as they deliver, so a removed member's stream ends. Credentials are
 not valid at deployment or project-management APIs, and one minted for a

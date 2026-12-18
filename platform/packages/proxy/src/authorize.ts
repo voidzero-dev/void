@@ -18,7 +18,7 @@ export type ProxyAuthorization =
 const UNAVAILABLE: ProxyAuthorization = {
   ok: false,
   status: 503,
-  error: 'authorization-unavailable',
+  error: 'authorization_unavailable',
   message: 'The platform could not authorize this request. Retry shortly.',
 };
 

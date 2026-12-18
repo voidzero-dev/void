@@ -100,13 +100,13 @@ async function authorizeResponse(
   const body = String(init?.body);
   const mac = new Headers(init?.headers).get('x-void-proxy-internal') ?? '';
   if (!(await verifyProxyAuthorization(KEYRING, body, mac))) {
-    return refusal('invalid-internal-auth');
+    return refusal('invalid_internal_auth');
   }
   const request = JSON.parse(body) as ProxyAuthorizationRequest;
   if (request.kind === 'generation-zero-token') {
     return principals.generationZero.has(`${request.projectId}:${request.token}`)
       ? Response.json({ principal: 'tenant' })
-      : refusal('invalid-token', 401);
+      : refusal('invalid_token', 401);
   }
   const userId = principals.sessions[request.bearer];
   if (userId) {
@@ -122,7 +122,7 @@ async function authorizeResponse(
     }
     return Response.json({ principal: 'credential', projectId: credential.projectId });
   }
-  return refusal('invalid-token', 401);
+  return refusal('invalid_token', 401);
 }
 
 function isAuthorizeCall(input: string | Request): boolean {
@@ -323,7 +323,7 @@ describe('proxy worker', () => {
       expect(provider).not.toHaveBeenCalled();
       slot = 200;
       expect(await (await evaluate()).json()).toEqual({ value: true });
-      credential.refusal = 'parent-inactive';
+      credential.refusal = 'parent_credential_inactive';
       expect((await evaluate()).status).toBe(403);
       expect(provider).toHaveBeenCalledOnce();
     });
@@ -745,8 +745,8 @@ describe('proxy worker', () => {
       const response = await worker.fetch(request, createEnv(undefined, undefined, api));
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({
-        error: 'invalid-token',
-        message: 'invalid-token message',
+        error: 'invalid_token',
+        message: 'invalid_token message',
       });
       expect(pull).not.toHaveBeenCalled();
       // The proxy cannot check a bearer itself: the API is asked without a project.
@@ -772,7 +772,7 @@ describe('proxy worker', () => {
         env,
       );
       expect(response.status).toBe(401);
-      expect(await response.json()).toMatchObject({ error: 'invalid-token' });
+      expect(await response.json()).toMatchObject({ error: 'invalid_token' });
       expect(env.API.fetch).not.toHaveBeenCalled();
       expect(env.AI.run).not.toHaveBeenCalled();
     });
@@ -932,7 +932,7 @@ describe('proxy worker', () => {
       const api = {
         fetch: vi.fn(async () =>
           Response.json(
-            { error: 'session-ended', message: 'Sign in to the connected platform again.' },
+            { error: 'session_revoked', message: 'Sign in to the connected platform again.' },
             { status: 401 },
           ),
         ),
@@ -948,7 +948,7 @@ describe('proxy worker', () => {
 
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({
-        error: 'session-ended',
+        error: 'session_revoked',
         message: 'Sign in to the connected platform again.',
       });
     });
@@ -989,7 +989,7 @@ describe('proxy worker', () => {
         );
         expect(response.status).toBe(503);
         expect(await response.json()).toEqual({
-          error: 'authorization-unavailable',
+          error: 'authorization_unavailable',
           message: 'The platform could not authorize this request. Retry shortly.',
         });
         expect(env.AI.run).not.toHaveBeenCalled();
@@ -1234,27 +1234,29 @@ describe('proxy worker', () => {
       const denied = await worker.fetch(request('proj_000000000042'), env);
       expect(denied.status).toBe(403);
       expect(await denied.json()).toEqual({
-        error: 'project-mismatch',
+        error: 'credential_project_mismatch',
         message: expect.stringMatching(/does not match.*Restart the build/),
       });
       expect(env.AI.run).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['parent-inactive', 'build-inactive', 'credential-ended', 'scope-missing'])(
-      'relays the %s refusal before reading the body',
-      async (code) => {
-        const credential: { projectId: string; refusal?: string } = {
-          projectId: 'proj_000000000001',
-        };
-        const env = prerenderEnv(credential);
-        expect((await worker.fetch(request(), env)).status).toBe(200);
-        credential.refusal = code;
-        const revoked = await worker.fetch(request(), env);
-        expect(revoked.status).toBe(403);
-        expect(await revoked.json()).toEqual({ error: code, message: `${code} message` });
-        expect(env.AI.run).toHaveBeenCalledTimes(1);
-      },
-    );
+    it.each([
+      'parent_credential_inactive',
+      'deploy_build_inactive',
+      'credential_revoked',
+      'credential_scope_missing',
+    ])('relays the %s refusal before reading the body', async (code) => {
+      const credential: { projectId: string; refusal?: string } = {
+        projectId: 'proj_000000000001',
+      };
+      const env = prerenderEnv(credential);
+      expect((await worker.fetch(request(), env)).status).toBe(200);
+      credential.refusal = code;
+      const revoked = await worker.fetch(request(), env);
+      expect(revoked.status).toBe(403);
+      expect(await revoked.json()).toEqual({ error: code, message: `${code} message` });
+      expect(env.AI.run).toHaveBeenCalledTimes(1);
+    });
 
     it('service binding tokens need no project access check', async () => {
       const env = createEnv(undefined, undefined, createMockApi(undefined, {}));
@@ -1314,7 +1316,7 @@ describe('proxy worker', () => {
           model: 'm',
           inputs: {},
           projectId: 'proj_000000000001',
-          aiToken: 'invalid-token',
+          aiToken: 'invalid_token',
         }),
         createEnv(),
       );
@@ -1643,7 +1645,7 @@ describe('proxy worker', () => {
           model: 'test-model',
           inputs: {},
           projectId: 'proj_000000000001',
-          aiToken: 'invalid-token',
+          aiToken: 'invalid_token',
         }),
         env,
       );

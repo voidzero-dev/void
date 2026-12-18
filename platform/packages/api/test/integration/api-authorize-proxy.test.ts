@@ -116,20 +116,20 @@ describe('POST /internal/authorize-proxy', () => {
         }),
         env,
       );
-    await expectRefusal(await call({}), 401, 'missing-internal-auth');
+    await expectRefusal(await call({}), 401, 'internal_auth_required');
     // A MAC under the root key itself, or over a different body, is not the proxy's.
     const root = ProxyKeyring.fromRoot('another-root');
     await expectRefusal(
       await call({ [PROXY_INTERNAL_AUTH_HEADER]: await signProxyAuthorization(root, body) }),
       403,
-      'invalid-internal-auth',
+      'invalid_internal_auth',
     );
     await expectRefusal(
       await call({
         [PROXY_INTERNAL_AUTH_HEADER]: await signProxyAuthorization(KEYRING, `${body} `),
       }),
       403,
-      'invalid-internal-auth',
+      'invalid_internal_auth',
     );
   });
 
@@ -185,8 +185,8 @@ describe('POST /internal/authorize-proxy', () => {
     const { token, session } = await createTestSession(env.db, user);
     await revokeHumanSession(env.db, session.id);
 
-    await expectRefusal(await authorize(bearer(token, project.id)), 401, 'session-ended');
-    await expectRefusal(await authorize(bearer(`void_s_${'A'.repeat(43)}`)), 401, 'invalid-token');
+    await expectRefusal(await authorize(bearer(token, project.id)), 401, 'session_revoked');
+    await expectRefusal(await authorize(bearer(`void_s_${'A'.repeat(43)}`)), 401, 'invalid_token');
   });
 
   it('refuses an administrator session, which never reaches project data', async () => {
@@ -199,7 +199,7 @@ describe('POST /internal/authorize-proxy', () => {
       'admin',
     );
     const project = await createTestProject(env.db, user.id);
-    await expectRefusal(await authorize(bearer(user.adminJwt, project.id)), 401, 'invalid-token');
+    await expectRefusal(await authorize(bearer(user.adminJwt, project.id)), 401, 'invalid_token');
   });
 
   it('refuses a credential without the bindings scope', async () => {
@@ -209,8 +209,12 @@ describe('POST /internal/authorize-proxy', () => {
       projectId: project.id,
       userId: user.id,
     });
-    await expectRefusal(await authorize(bearer(token)), 403, 'scope-missing');
-    await expectRefusal(await authorize(bearer(token, project.id)), 403, 'scope-missing');
+    await expectRefusal(await authorize(bearer(token)), 403, 'credential_scope_missing');
+    await expectRefusal(
+      await authorize(bearer(token, project.id)),
+      403,
+      'credential_scope_missing',
+    );
   });
 
   it('grants a prerender credential its own project and refuses it for another', async () => {
@@ -223,7 +227,11 @@ describe('POST /internal/authorize-proxy', () => {
     const alone = await authorize(bearer(token));
     expect(alone.status).toBe(200);
     expect(await alone.json()).toEqual({ principal: 'credential', projectId: project.id });
-    await expectRefusal(await authorize(bearer(token, other.id)), 403, 'project-mismatch');
+    await expectRefusal(
+      await authorize(bearer(token, other.id)),
+      403,
+      'credential_project_mismatch',
+    );
   });
 
   it('refuses a prerender credential once its issuer loses deploy access', async () => {
@@ -241,7 +249,11 @@ describe('POST /internal/authorize-proxy', () => {
     expect((await authorize(bearer(token, project.id))).status).toBe(200);
 
     await env.db.delete(projectMembers).where(eq(projectMembers.user_id, collaborator.id));
-    await expectRefusal(await authorize(bearer(token, project.id)), 403, 'parent-inactive');
+    await expectRefusal(
+      await authorize(bearer(token, project.id)),
+      403,
+      'parent_credential_inactive',
+    );
   });
 
   it('checks a generation-0 token, accepting none without a pending rotation', async () => {
@@ -251,7 +263,7 @@ describe('POST /internal/authorize-proxy', () => {
     await expectRefusal(
       await authorize({ kind: 'generation-zero-token', projectId: project.id, token: legacy }),
       401,
-      'invalid-token',
+      'invalid_token',
     );
   });
 });
@@ -322,7 +334,7 @@ describe('prerender credentials through the real proxy', () => {
     const after = await proxyRun(token, project.id);
     expect(after.response.status).toBe(403);
     expect(await after.response.json()).toEqual({
-      error: 'parent-inactive',
+      error: 'parent_credential_inactive',
       message: expect.any(String),
     });
     expect(after.run).not.toHaveBeenCalled();
@@ -338,7 +350,7 @@ describe('prerender credentials through the real proxy', () => {
     await revokeHumanSession(env.db, session.id);
     const after = await proxyRun(token, project.id);
     expect(after.response.status).toBe(403);
-    expect(await after.response.json()).toMatchObject({ error: 'parent-inactive' });
+    expect(await after.response.json()).toMatchObject({ error: 'parent_credential_inactive' });
     expect(after.run).not.toHaveBeenCalled();
   });
 
@@ -349,7 +361,7 @@ describe('prerender credentials through the real proxy', () => {
     expect((await proxyRun(token, project.id)).response.status).toBe(200);
     const invalid = await proxyRun(`void_s_${'B'.repeat(43)}`, project.id);
     expect(invalid.response.status).toBe(401);
-    expect(await invalid.response.json()).toMatchObject({ error: 'invalid-token' });
+    expect(await invalid.response.json()).toMatchObject({ error: 'invalid_token' });
   });
 });
 
@@ -419,27 +431,27 @@ describe('under Cloudflare Access protection', () => {
       });
 
     expect((await check(await assertion({ audience: 'proxy-aud' }))).status).toBe(200);
-    await expectRefusal(await check(), 403, 'company-identity-required');
+    await expectRefusal(await check(), 403, 'company_identity_required');
     // The API's audience, a service token, another employee, and another origin all fail.
     await expectRefusal(
       await check(await assertion({ audience: 'api-aud' })),
       403,
-      'company-identity-required',
+      'company_identity_required',
     );
     await expectRefusal(
       await check(await assertion({ audience: 'proxy-aud', service: true })),
       403,
-      'company-identity-required',
+      'company_identity_required',
     );
     await expectRefusal(
       await check(await assertion({ audience: 'proxy-aud', subject: 'employee-2' })),
       401,
-      'session-ended',
+      'session_revoked',
     );
     await expectRefusal(
       await check(await assertion({ audience: 'proxy-aud' }), 'https://alternate.workers.dev'),
       403,
-      'company-identity-required',
+      'company_identity_required',
     );
   });
 });
