@@ -10,7 +10,6 @@ import {
 import { userActor } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
 
-/** Some `ProjectOperationInProgressError` text is a lowercase phrase; answer with a sentence. */
 const app = new Hono<ApiEnv>();
 
 app.delete('/:id', projectAccess('delete'), async (context) => {

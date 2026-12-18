@@ -943,6 +943,7 @@ async function detachProjectUsage(
   }
 }
 
+/** A teardown step is still running. Every message is a sentence ending in its retry step. */
 export class ProjectOperationInProgressError extends Error {
   constructor(message = 'Project operation in progress. Retry when it finishes.') {
     super(message);
@@ -1153,7 +1154,9 @@ export async function teardownProject(
   const emailDrain = await drainProjectEmailAdmissions(context.get('db'), projectId);
   if (emailDrain.inFlight > 0) {
     throw new ProjectOperationInProgressError(
-      `${emailDrain.inFlight} email provider attempt(s) have unresolved outcomes`,
+      emailDrain.inFlight === 1
+        ? 'Project deletion is waiting on 1 email provider attempt with an unresolved outcome. Retry when it settles.'
+        : `Project deletion is waiting on ${emailDrain.inFlight} email provider attempts with unresolved outcomes. Retry when they settle.`,
     );
   }
 
