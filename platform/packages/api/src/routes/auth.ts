@@ -1,5 +1,7 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import type { ContentfulStatusCode } from 'hono/utils/http-status';
+import { apiError } from '../api-error.ts';
 import { authenticateBearer } from '../auth/bearer.ts';
 import { AuthenticationConfigurationError } from '../auth/configuration.ts';
 import {
@@ -38,7 +40,7 @@ app.use('*', async (context, next) => {
       .json()
       .catch(() => null)) as { error?: string } | null;
     const [title, message] =
-      body?.error === 'invalid or expired OAuth state'
+      body?.error === 'invalid_oauth_state'
         ? ['Your sign-in link expired', 'Start a new sign-in to continue.']
         : [
             'Login failed',
@@ -53,17 +55,21 @@ app.post('/link/confirm', confirmIdentityLink);
 app.post('/link', authMiddleware, async (context) => {
   const session = context.get('humanSession');
   if (!session) {
-    return context.json(
-      {
-        error: 'reauthentication_required',
-        message: 'Sign in again before linking another login method.',
-      },
+    return apiError(
+      context,
       401,
+      'reauthentication_required',
+      'Sign in again before linking another login method.',
     );
   }
   const body = await context.req.json<{ connectionId?: unknown }>().catch(() => null);
   if (typeof body?.connectionId !== 'string') {
-    return context.json({ error: 'connectionId is required' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_request',
+      'Send the connectionId of the login method to link.',
+    );
   }
   try {
     const launch = await createLoginTestLaunch(
@@ -80,7 +86,7 @@ app.post('/link', authMiddleware, async (context) => {
     return context.json(launch);
   } catch (error) {
     if (error instanceof AuthenticationConfigurationError) {
-      return context.json({ error: error.code, message: error.message }, error.status as 400);
+      return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
     }
     throw error;
   }
@@ -94,9 +100,11 @@ app.get('/callback', async (context) => {
   if (context.req.query('state')?.startsWith('platform.')) {
     return completePlatformLogin(context);
   }
-  return context.json(
-    { error: 'invalid or expired OAuth state', message: 'Start a new sign-in to continue.' },
+  return apiError(
+    context,
     400,
+    'invalid_oauth_state',
+    'This sign-in has expired or was not started here. Start a new sign-in to continue.',
   );
 });
 
@@ -104,12 +112,17 @@ app.get('/callback', async (context) => {
 app.post('/exchange', async (context) => {
   const { code } = await context.req.json<{ code?: unknown }>().catch(() => ({ code: undefined }));
   if (typeof code !== 'string' || !code) {
-    return context.json({ error: 'missing code' }, 400);
+    return apiError(context, 400, 'auth_code_required', 'Send the sign-in code to exchange.');
   }
   const db = context.get('db');
   const token = await redeemSession(context, await consumeAuthCode(db, code));
   if (!token) {
-    return context.json({ error: 'invalid or expired code' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_auth_code',
+      'This sign-in code is invalid or has expired. Start a new sign-in.',
+    );
   }
   return context.json({ token });
 });
@@ -127,7 +140,12 @@ app.post('/cli/token', async (context) => {
     typeof body.state !== 'string' ||
     !isValidCodeVerifier(body.code_verifier)
   ) {
-    return context.json({ error: 'code, state, and code_verifier are required' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_request',
+      'Send the code, state and code_verifier from the sign-in callback.',
+    );
   }
 
   const codeChallenge = await createCodeChallenge(body.code_verifier);
@@ -141,7 +159,12 @@ app.post('/cli/token', async (context) => {
   );
   const token = await redeemSession(context, sessionId);
   if (!token) {
-    return context.json({ error: 'invalid or expired code' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_auth_code',
+      'This sign-in code is invalid or has expired. Start a new sign-in.',
+    );
   }
   return context.json({ token });
 });
@@ -150,10 +173,7 @@ app.post('/cli/token', async (context) => {
 app.post('/logout', async (context) => {
   const header = context.req.header('Authorization');
   if (!header?.startsWith('Bearer ')) {
-    return context.json(
-      { error: 'unauthorized', message: 'Send the session to end as a bearer token.' },
-      401,
-    );
+    return apiError(context, 401, 'unauthorized', 'Send the session to end as a bearer token.');
   }
   const authentication = await authenticateBearer(context.get('db'), header.slice(7), {
     root: context.env.JWT_SECRET,
@@ -166,12 +186,11 @@ app.post('/logout', async (context) => {
       : bearerRefused(context, authentication.refusal);
   }
   if (authentication.principal.kind !== 'session') {
-    return context.json(
-      {
-        error: 'not_a_session',
-        message: 'Project credentials are revoked with void project token revoke, not logout.',
-      },
+    return apiError(
+      context,
       400,
+      'not_a_session',
+      'Project credentials are revoked with void project token revoke, not logout.',
     );
   }
   await revokeHumanSession(context.get('db'), authentication.principal.session.id);

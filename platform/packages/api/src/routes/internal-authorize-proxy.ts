@@ -1,6 +1,7 @@
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { platformAccessVerifier } from '../auth/access.ts';
 import { authenticateBearer } from '../auth/bearer.ts';
 import type { BearerRefusal, PlatformPrincipal } from '../auth/bearer.ts';
@@ -31,37 +32,37 @@ const MAX_ASSERTION_LENGTH = 16 * 1024;
 const REFUSALS: Readonly<
   Record<ProxyAuthorizationRefusal, Readonly<{ status: 401 | 403 | 503; message: string }>>
 > = {
-  'invalid-token': {
+  invalid_token: {
     status: 401,
     message:
       'This proxy credential is invalid or expired. Sign in to the connected platform again for remote development, or restart the build to obtain a fresh prerender token.',
   },
-  'session-ended': {
+  session_revoked: {
     status: 401,
     message:
       'Your platform sign-in has ended or was revoked. Sign in to the connected platform again.',
   },
-  'credential-ended': {
+  credential_revoked: {
     status: 403,
     message:
       'This prerender token has expired or was revoked. Restart the build to obtain a fresh prerender token.',
   },
-  'build-inactive': {
+  deploy_build_inactive: {
     status: 403,
     message:
       'This build is no longer authorized to prerender. Start a new build to obtain a fresh prerender token.',
   },
-  'parent-inactive': {
+  parent_credential_inactive: {
     status: 403,
     message:
       'The deploy credential or sign-in this prerender token was issued under is no longer authorized. Sign in again or use an active deploy credential, then restart the build.',
   },
-  'scope-missing': {
+  credential_scope_missing: {
     status: 403,
     message:
       'This credential cannot use project bindings. Use the prerender token the build was given, or sign in for remote development.',
   },
-  'project-mismatch': {
+  credential_project_mismatch: {
     status: 403,
     message:
       'This prerender token does not match the requested project. Restart the build with a prerender token issued for the selected project.',
@@ -71,30 +72,30 @@ const REFUSALS: Readonly<
     message:
       'Remote access could not be authorized. Check the selected platform and project, then ask a project admin or owner to confirm your access.',
   },
-  'company-identity-required': {
+  company_identity_required: {
     status: 403,
     message:
       'This platform requires your company identity. Sign in through its Cloudflare Access application, then retry.',
   },
-  'project-token-state-unavailable': {
+  project_token_state_unavailable: {
     status: 503,
     message: 'The project token state could not be read. Retry shortly.',
   },
 };
 
 const BEARER_REFUSALS: Readonly<Record<BearerRefusal['reason'], ProxyAuthorizationRefusal>> = {
-  invalid: 'invalid-token',
-  'session-ended': 'session-ended',
+  invalid: 'invalid_token',
+  'session-ended': 'session_revoked',
   suspended: 'forbidden',
-  'credential-ended': 'credential-ended',
-  'approval-inactive': 'credential-ended',
-  'build-inactive': 'build-inactive',
-  'parent-inactive': 'parent-inactive',
+  'credential-ended': 'credential_revoked',
+  'approval-inactive': 'credential_revoked',
+  'build-inactive': 'deploy_build_inactive',
+  'parent-inactive': 'parent_credential_inactive',
 };
 
 function refuse(context: Context<ApiEnv>, refusal: ProxyAuthorizationRefusal): Response {
   const { status, message } = REFUSALS[refusal];
-  return context.json({ error: refusal, message }, status);
+  return apiError(context, status, refusal, message);
 }
 
 function grant(context: Context<ApiEnv>, value: ProxyAuthorizationGrant): Response {
@@ -180,7 +181,7 @@ async function authorizePrincipal(
   if (principal.kind === 'session') {
     // Administrator, operator and link sessions never reach project data.
     if (principal.session.audience !== 'api') {
-      return refuse(context, 'invalid-token');
+      return refuse(context, 'invalid_token');
     }
     if (
       projectId !== undefined &&
@@ -192,10 +193,10 @@ async function authorizePrincipal(
   }
   const { credential } = principal;
   if (!credential.scopes.includes('bindings')) {
-    return refuse(context, 'scope-missing');
+    return refuse(context, 'credential_scope_missing');
   }
   if (projectId !== undefined && projectId !== credential.project_id) {
-    return refuse(context, 'project-mismatch');
+    return refuse(context, 'credential_project_mismatch');
   }
   if (!(await canUseProjectBindings(context, credential.project_id, credential.issued_by))) {
     return refuse(context, 'forbidden');
@@ -218,25 +219,26 @@ async function authorizePrincipal(
 app.post('/', async (context) => {
   const mac = context.req.header(PROXY_INTERNAL_AUTH_HEADER);
   if (!mac) {
-    return context.json(
-      { error: 'missing-internal-auth', message: 'Only the platform proxy may call this route.' },
+    return apiError(
+      context,
       401,
+      'internal_auth_required',
+      'Only the platform proxy may call this route.',
     );
   }
   const raw = await context.req.text();
   const keyring = ProxyKeyring.fromRoot(context.env.JWT_SECRET);
   if (!(await verifyProxyAuthorization(keyring, raw, mac))) {
-    return context.json(
-      { error: 'invalid-internal-auth', message: 'Only the platform proxy may call this route.' },
+    return apiError(
+      context,
       403,
+      'invalid_internal_auth',
+      'Only the platform proxy may call this route.',
     );
   }
   const request = parseRequest(raw);
   if (!request || (request.projectId !== undefined && !isProjectId(request.projectId))) {
-    return context.json(
-      { error: 'invalid-request', message: 'The authorization request is malformed.' },
-      400,
-    );
+    return apiError(context, 400, 'invalid_request', 'The authorization request is malformed.');
   }
   const db = context.get('db');
 
@@ -244,11 +246,11 @@ app.post('/', async (context) => {
   if (request.kind === 'generation-zero-token') {
     const check = await checkTenantProxyToken(db, context.env, request.projectId, request.token);
     if (check === 'unavailable') {
-      return refuse(context, 'project-token-state-unavailable');
+      return refuse(context, 'project_token_state_unavailable');
     }
     return check === 'ok'
       ? grant(context, { principal: 'tenant' })
-      : refuse(context, 'invalid-token');
+      : refuse(context, 'invalid_token');
   }
 
   const settings = await readAuthSettings(db);
@@ -275,7 +277,7 @@ app.post('/', async (context) => {
     !companyIdentity &&
     !request.bearer.startsWith(CREDENTIAL_BEARER_PREFIX)
   ) {
-    return refuse(context, 'company-identity-required');
+    return refuse(context, 'company_identity_required');
   }
 
   const authentication = await authenticateBearer(db, request.bearer, {

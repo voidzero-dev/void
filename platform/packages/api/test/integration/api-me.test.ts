@@ -42,16 +42,21 @@ describe('GET /me', () => {
     });
   });
 
-  it('returns 401 with invalid JWT', async () => {
+  it.each([
+    ['no CLI version', {}, 'invalid_token'],
+    ['a CLI that reads codes', { 'X-Void-CLI-Version': '1.19.0' }, 'invalid_token'],
+    // void 1.18.0 signs in again only when it reads this prose.
+    ['void 1.18.0', { 'X-Void-CLI-Version': '1.18.0' }, 'invalid or expired token'],
+  ])('returns 401 with invalid JWT for %s', async (_client, headers, error) => {
     const res = await app.fetch(
       new Request('http://localhost/me', {
-        headers: { Authorization: 'Bearer not-a-real-jwt' },
+        headers: { ...headers, Authorization: 'Bearer not-a-real-jwt' },
       }),
       env,
     );
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({
-      error: 'invalid or expired token',
+      error,
       message: expect.stringMatching(/sign in again.*replace the credential/i),
     });
   });
@@ -90,7 +95,7 @@ describe('GET /me', () => {
     );
     // Deleting the account deletes its sessions, so the bearer no longer exists.
     expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ error: 'invalid or expired token' });
+    expect(await res.json()).toMatchObject({ error: 'invalid_token' });
   });
 
   it('returns 403 when user is admin-suspended', async () => {
@@ -108,7 +113,7 @@ describe('GET /me', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'account suspended',
+      error: 'account_suspended',
       message: expect.stringMatching(/contact a platform administrator/i),
     });
   });

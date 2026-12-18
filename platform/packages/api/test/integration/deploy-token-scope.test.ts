@@ -499,7 +499,7 @@ describe('deploy token scope enforcement', () => {
       const res = await app.fetch(request, env);
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({
-        error: 'invalid or expired token',
+        error: 'invalid_token',
         message:
           'Your sign-in or credential is invalid or has expired. Sign in again, or replace the credential used by your automation.',
       });
@@ -547,7 +547,7 @@ describe('deploy token scope enforcement', () => {
         );
         expect(res.status).toBe(403);
         expect(await res.json()).toEqual({
-          error: 'deploy token build is no longer active',
+          error: 'deploy_build_inactive',
           message: expect.stringMatching(/start a new build/i),
         });
       });

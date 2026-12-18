@@ -322,16 +322,16 @@ export type ProxyAuthorizationGrant =
 
 /** Why the API refused. Each has its own message at the proxy. */
 export type ProxyAuthorizationRefusal =
-  | 'invalid-token'
-  | 'session-ended'
-  | 'credential-ended'
-  | 'build-inactive'
-  | 'parent-inactive'
-  | 'scope-missing'
-  | 'project-mismatch'
+  | 'invalid_token'
+  | 'session_revoked'
+  | 'credential_revoked'
+  | 'deploy_build_inactive'
+  | 'parent_credential_inactive'
+  | 'credential_scope_missing'
+  | 'credential_project_mismatch'
   | 'forbidden'
-  | 'company-identity-required'
-  | 'project-token-state-unavailable';
+  | 'company_identity_required'
+  | 'project_token_state_unavailable';
 
 function proxyAuthorizationMessage(body: string): string {
   return `void-proxy-internal\nauthorize-proxy\n${body}`;

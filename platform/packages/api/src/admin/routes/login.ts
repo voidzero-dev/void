@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { apiError } from '../../api-error.ts';
 import { authenticateBearer } from '../../auth/bearer.ts';
 import { pendingAuthenticationSetup } from '../../auth/bootstrap.ts';
 import { readEnabledLoginConnections } from '../../auth/configuration.ts';
@@ -37,12 +38,11 @@ app.get('/login/:provider', (context) =>
 app.post('/logout', async (context) => {
   // Browsers send Origin with every form POST, so a missing one is not a same-site request.
   if (context.req.header('Origin') !== new URL(context.req.url).origin) {
-    return context.json(
-      {
-        error: 'cross_site_request',
-        message: 'This sign-out did not come from the admin dashboard. Use its Log out button.',
-      },
+    return apiError(
+      context,
       403,
+      'cross_site_request',
+      'This sign-out did not come from the admin dashboard. Use its Log out button.',
     );
   }
   const token = readSessionCookie(context, 'admin_token');

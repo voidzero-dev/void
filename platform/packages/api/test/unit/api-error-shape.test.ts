@@ -26,18 +26,6 @@ const SHAPE_BUILDERS = new Set([
   'github-webhook-ingress.ts',
 ]);
 
-/** The platform token change rewrites these files; their errors move with it. */
-const AUTH_FILES = new Set([
-  'admin/routes/login.ts',
-  'middleware/auth.ts',
-  'operator/auth.ts',
-  'routes/auth.ts',
-  'routes/me.ts',
-  'routes/oauth.ts',
-  'routes/previews.ts',
-  'routes/project-tokens.ts',
-]);
-
 const SNAKE_CASE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
 
 type AstNode = { type: string; start: number; end: number; [key: string]: unknown };
@@ -149,13 +137,7 @@ function apiSourceFiles(): Array<string> {
   const files: Array<string> = [];
   for (const file of globSync('**/*.{ts,tsx}', { cwd: source })) {
     const path = file.replaceAll('\\', '/');
-    if (
-      path.endsWith('.d.ts') ||
-      SHAPE_BUILDERS.has(path) ||
-      path in OUTSIDE_API ||
-      path.startsWith('auth/') ||
-      AUTH_FILES.has(path)
-    ) {
+    if (path.endsWith('.d.ts') || SHAPE_BUILDERS.has(path) || path in OUTSIDE_API) {
       continue;
     }
     files.push(path);

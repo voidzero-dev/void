@@ -10,6 +10,7 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { apiError } from '../api-error.ts';
 import type { ApiErrorBody } from '../api-error.ts';
 import { authenticateBearer } from '../auth/bearer.ts';
 import { readAuthSettings, readEnabledLoginConnections } from '../auth/configuration.ts';
@@ -285,7 +286,10 @@ app.onError((error, context) =>
   error instanceof OAuthError
     ? context.req.header('Accept')?.includes('text/html')
       ? platformBrowserError(context, 'Authorization failed', error.message, error.status)
-      : context.json({ error: error.code, error_description: error.message }, error.status)
+      : // RFC 6749 clients read `error_description`; Void clients read `message`.
+        apiError(context, error.status, error.code, error.message, {
+          error_description: error.message,
+        })
     : platformBrowserError(
         context,
         'Authorization failed',

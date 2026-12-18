@@ -95,7 +95,7 @@ describe('GET /projects', () => {
     );
     // Deleting the account deletes its sessions, so the bearer no longer exists.
     expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ error: 'invalid or expired token' });
+    expect(await res.json()).toMatchObject({ error: 'invalid_token' });
   });
 
   it('returns 403 when user is admin-suspended', async () => {
@@ -113,7 +113,7 @@ describe('GET /projects', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'account suspended',
+      error: 'account_suspended',
       message: expect.stringMatching(/contact a platform administrator/i),
     });
   });
@@ -656,9 +656,8 @@ describe('project CI credential ownership', () => {
         env,
       );
       expect(missingResponse.status).toBe(404);
-      // project-tokens.ts moves to coded errors with the platform token change.
       expect(await missingResponse.json()).toEqual({
-        error: 'project not found',
+        error: 'project_not_found',
         message: expect.any(String),
       });
     }

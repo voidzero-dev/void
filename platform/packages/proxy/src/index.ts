@@ -36,7 +36,7 @@ function refuseBearer(
     ? context.json({ error: refusal.error, message: refusal.message }, refusal.status)
     : context.json(
         {
-          error: 'invalid-token',
+          error: 'invalid_token',
           message: 'Send the platform token as `Authorization: Bearer <token>`.',
         },
         401,
@@ -208,7 +208,7 @@ app.post('/*', async (context, next) => {
       if (bearer.grant.projectId !== projectId) {
         return context.json(
           {
-            error: 'project-mismatch',
+            error: 'credential_project_mismatch',
             message:
               'This prerender token does not match the requested project. Restart the build with a prerender token issued for the selected project.',
           },
