@@ -17,7 +17,7 @@ import {
   INSIGHTS_CAPS_SETTING,
   TIER_RUNS_PER_DAY,
 } from '../../src/analytics/custom-reports/caps.ts';
-import { nextRunAt } from '../../src/analytics/custom-reports/result.ts';
+import { nextRunAt, onSchedule } from '../../src/analytics/custom-reports/result.ts';
 import { pruneCustomReports } from '../../src/analytics/custom-reports/runner.ts';
 import { pauseReport, resumeReport } from '../../src/analytics/custom-reports/store.ts';
 import {
@@ -911,6 +911,15 @@ describe('Tier 2 lane in the scheduler', () => {
       await seedReport(env.db, busy.project.id, { tier: '1h', nextRunAt: HOUR - MINUTE_MS * 10 });
     }
     const quietReport = await seedReport(env.db, quiet.project.id, { tier: '1h', nextRunAt: HOUR });
+    // Every run due at its own slot, so none is an early first run that waits for the others
+    // (whether a time is a report's own slot depends on its random ID).
+    const reports = await env.db.select({ id: customReports.id }).from(customReports);
+    for (const { id } of reports) {
+      await env.db
+        .update(customReports)
+        .set({ next_run_at: new Date(nextRunAt(id, '1h', HOUR - HOUR_MS)).toISOString() })
+        .where(eq(customReports.id, id));
+    }
     await h.poke();
     await h.tick(HOUR + 2 * MINUTE_MS);
     expect(fake.tier2).toHaveLength(3);
@@ -1147,8 +1156,12 @@ describe('Tier 2 lane in the scheduler', () => {
     expect(Date.parse(badRow.next_run_at ?? '')).toBeGreaterThan(HOUR);
     // A broken answer is platform trouble, so it does not count toward the pause.
     expect(badRow.consecutive_failures).toBe(0);
+    // The cursor names the owner served last. A run in its own slot goes before an early
+    // first run, and whether 10:00 is a report's own slot depends on its random ID.
+    const early = (id: string) => !onSchedule(id, '1h', HOUR);
+    const last = early(badReport.id) && !early(goodReport.id) ? bad : good;
     expect(h.state().tier2).toMatchObject({
-      cursor: good.user.id,
+      cursor: last.user.id,
       calls: [[HOUR + 2 * MINUTE_MS, 2]],
     });
   });
