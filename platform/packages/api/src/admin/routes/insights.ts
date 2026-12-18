@@ -263,8 +263,6 @@ app.post('/settings', async (context) => {
   body.coreTier = readTier(form, 'coreTier');
   const d1d4 = readTier(form, 'd1d4Tier');
   const d5 = readTier(form, 'd5Tier');
-  const shardSize = text(form, 'shardSize').trim();
-  body.shardSize = shardSize === '' ? null : wholeNumber(form, 'shardSize', 10, 100_000);
   const selfHosted = isSelfHostedPlatform(context.env);
   const capacity = parseInsightsCapacity({ ...body, dimsTier: { d1d4, d5 } }, selfHosted);
   // The reader drops anything out of range; refuse instead of saving a silent default.

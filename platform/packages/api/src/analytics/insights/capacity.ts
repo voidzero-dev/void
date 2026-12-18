@@ -46,8 +46,6 @@ export type InsightsCapacity = Readonly<{
   bundleSlots: number;
   deployBoost: boolean;
   autoApprove: boolean;
-  /** Projects per shard to aim for; `null` lets splits decide. */
-  shardSize: number | null;
   /** An administrator paused the scheduler. */
   paused: boolean;
   coreDailyRetentionDays: number;
@@ -68,7 +66,6 @@ export function defaultInsightsCapacity(selfHosted: boolean): InsightsCapacity {
     bundleSlots: 10,
     deployBoost: true,
     autoApprove: !selfHosted,
-    shardSize: null,
     paused: false,
     coreDailyRetentionDays: 91,
   };
@@ -129,10 +126,6 @@ export function parseInsightsCapacity(value: unknown, selfHosted: boolean): Insi
     bundleSlots: integerIn(stored.bundleSlots, 10, 11, defaults.bundleSlots),
     deployBoost: booleanOr(stored.deployBoost, defaults.deployBoost),
     autoApprove: booleanOr(stored.autoApprove, defaults.autoApprove),
-    shardSize:
-      stored.shardSize === null || stored.shardSize === undefined
-        ? defaults.shardSize
-        : integerIn(stored.shardSize, 10, 100_000, 0) || defaults.shardSize,
     paused: booleanOr(stored.paused, defaults.paused),
     coreDailyRetentionDays: integerIn(
       stored.coreDailyRetentionDays,

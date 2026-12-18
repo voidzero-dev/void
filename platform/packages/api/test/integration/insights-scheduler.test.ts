@@ -31,6 +31,7 @@ import {
 import type { TestEnv } from './helpers.ts';
 import {
   HOUR,
+  TODAY,
   backfilledState,
   coreRow,
   fakeAnalytics,
@@ -86,6 +87,19 @@ async function twoProjects() {
   const second = await createTestProject(env.db, owner.id);
   return [first.id, second.id] as const;
 }
+
+/** `count` neighbouring shard ranges that cover every project ID. */
+function shardRanges(count: number) {
+  const bound = (index: number) => `proj_${index.toString(36)}000`;
+  return Array.from({ length: count }, (_, index) => ({
+    lo: index === 0 ? null : bound(index),
+    hi: index === count - 1 ? null : bound(index + 1),
+  }));
+}
+
+/** CORE calls (5-minute grain), not SETTLE. */
+const coreCalls = (queries: ReadonlyArray<string>) =>
+  queries.filter((query) => familyOf(query) === 'core' && !query.includes(', 3600) * 3600'));
 
 /** The scheduler with `bindings` over the test env. */
 const harness = (bindings: Record<string, unknown> = {}) => schedulerHarness(env, { bindings });
@@ -301,6 +315,75 @@ describe('InsightsScheduler', () => {
     expect((await coreRows('5m')).map((entry) => entry.requests)).toEqual([1]);
     // A query-limit 429 blocks nothing.
     expect(h.state().pausedUntil).toBe(0);
+  });
+
+  it('merges neighbours past the shard cap before a tick, so every shard gets its CORE call', async () => {
+    const fake = fakeAnalytics();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // A soft cap of 10 holds 4 shards at the slowest tiers; an older scheduler split into 6.
+    const h = schedulerHarness(env, {
+      state: backfilledState({ shards: shardRanges(6) }),
+      capacity: { insightsSoftCap: 10 },
+    });
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    const shards = h.state().shards;
+    expect(shards).toHaveLength(4);
+    expect(shards[0].lo).toBeNull();
+    expect(shards.at(-1)?.hi).toBeNull();
+    for (let index = 1; index < shards.length; index++) {
+      expect(shards[index].lo).toBe(shards[index - 1].hi);
+    }
+    expect(coreCalls(fake.queries)).toHaveLength(4);
+    expect(h.state().lastTick?.core).toEqual({ ok: 4, failed: 0 });
+  });
+
+  it('keeps a shard whole when a split would pass the shard cap', async () => {
+    const fake = fakeAnalytics();
+    fake.queued.push(() => new Response(QUERY_LIMIT_TOO_LARGE, { status: 429 }));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const h = schedulerHarness(env, {
+      state: backfilledState({ shards: shardRanges(4) }),
+      capacity: { insightsSoftCap: 10 },
+    });
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    expect(h.state().shards).toHaveLength(4);
+    expect(h.state().lastTick).toMatchObject({ splits: 0, core: { ok: 3, failed: 1 } });
+    expect(coreCalls(fake.queries)).toHaveLength(4);
+  });
+
+  it('merges neighbours whose answers stayed small for 7 days, once a day after the daily passes', async () => {
+    fakeAnalytics();
+    const ranges = shardRanges(3);
+    const state = backfilledState({ shards: ranges });
+    const first = TODAY + 2 * MINUTE_MS;
+    state.shards[0].quietSince = first - 8 * DAY_MS;
+    state.shards[1].quietSince = first - 8 * DAY_MS;
+    // A large answer a day ago keeps the last shard apart.
+    state.shards[2].quietSince = first - DAY_MS;
+    const h = schedulerHarness(env, { state });
+
+    // Hour 0 holds the daily passes: no re-plan yet.
+    await h.tick(first);
+    expect(h.state().shards).toHaveLength(3);
+
+    await h.tick(TODAY + HOUR_MS + 2 * MINUTE_MS);
+    expect(h.state().shards.map((shard) => [shard.lo, shard.hi])).toEqual([
+      [null, ranges[1].hi],
+      [ranges[2].lo, null],
+    ]);
+    expect(h.state().replannedDay).toBe(TODAY);
+
+    // One level a day: quiet shards wait for tomorrow.
+    for (const shard of h.state().shards) {
+      shard.quietSince = first - 30 * DAY_MS;
+    }
+    await h.tick(TODAY + HOUR_MS + 7 * MINUTE_MS);
+    expect(h.state().shards).toHaveLength(2);
+    await h.tick(TODAY + DAY_MS + HOUR_MS + 2 * MINUTE_MS);
+    expect(h.state().shards.map((shard) => [shard.lo, shard.hi])).toEqual([[null, null]]);
   });
 
   it('on its first run fills 5m rows from the start of the open hour', async () => {
@@ -662,6 +745,11 @@ describe('InsightsScheduler', () => {
     expect(h.state().lastTick).toMatchObject({ splits: 1, core: { ok: 2, failed: 0 } });
     // Only the exact answers of the halves were written.
     expect((await coreRows('5m')).map((entry) => entry.requests)).toEqual([1, 1]);
+    // A sampled answer is large: neither half merges back for 7 days.
+    expect(h.state().shards.map((shard) => shard.quietSince)).toEqual([
+      HOUR + 7 * MINUTE_MS,
+      HOUR + 7 * MINUTE_MS,
+    ]);
     expect(h.state().shards.map((shard) => shard.coreThrough)).toEqual([
       HOUR + 5 * MINUTE_MS,
       HOUR + 5 * MINUTE_MS,

@@ -403,13 +403,6 @@ function CapacityCard({ capacity, selfHosted }: { capacity: Capacity; selfHosted
               required
             />
           ))}
-          <FormNumberInput
-            label="Projects per shard (empty: splits decide)"
-            name="shardSize"
-            initialValue={capacity.shardSize}
-            min={10}
-            max={100_000}
-          />
         </div>
         <div className="void-admin-plan-fields">
           {(

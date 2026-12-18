@@ -82,6 +82,7 @@ import {
   HOUR_MS,
   NEW_PASS_CALLS,
   NEW_PROJECT_WINDOW_MS,
+  QUIET_MS,
   addSpan,
   bundleSlot,
   coreDue,
@@ -89,6 +90,8 @@ import {
   degradeLadder,
   floorTo,
   insightsDayPlan,
+  maxShards,
+  mergeShards,
   newShard,
   newestChunk,
   nextTickAt,
@@ -109,6 +112,11 @@ import type { FastGroup, ShardState, Span } from './plan.ts';
 
 /** An answer this large is not parsed; the shard splits (Phase 0 check 8: memory is the limit). */
 const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
+/**
+ * A shard whose answers all stay under this may merge with a quiet neighbour; the joined
+ * shard's answers then stay under a quarter of `MAX_ANSWER_BYTES`.
+ */
+const SMALL_ANSWER_BYTES = MAX_ANSWER_BYTES / 8;
 /** Per Analytics Engine call, over the headers and the body together. */
 export const QUERY_TIMEOUT_MS = 25_000;
 /** A shard of 2+ projects whose calls run out of time this many times in a row splits. */
@@ -242,6 +250,8 @@ export type InsightsState = {
   pruneDay: number | null;
   /** Tier 2 lane: due time, round-robin cursor, its own call record and daily count. */
   tier2: Tier2State;
+  /** The UTC day start whose daily shard re-plan (merging quiet neighbours) ran. */
+  replannedDay: number | null;
 };
 
 export function emptyInsightsState(): InsightsState {
@@ -264,6 +274,7 @@ export function emptyInsightsState(): InsightsState {
     pruneFor: null,
     pruneDay: null,
     tier2: emptyTier2State(),
+    replannedDay: null,
   };
 }
 
@@ -280,7 +291,7 @@ function normalizeInsightsState(stored: Partial<InsightsState>): InsightsState {
 
 /** What one Analytics Engine call came back with. */
 type InsightsAnswer = { ratelimit: string | null } & (
-  | { kind: 'ok'; data: ReadonlyArray<unknown>; abrMultiplier: number | null }
+  | { kind: 'ok'; data: ReadonlyArray<unknown>; abrMultiplier: number | null; bytes: number }
   /** Too much memory, too slow or too large: split the shard. */
   | { kind: 'split'; reason: string }
   /** Analytics Engine's own per-account queue is full. */
@@ -398,6 +409,46 @@ function trimToHorizon(state: InsightsState, shard: ShardState, horizon: number)
     shard[key] = kept;
     for (const [from, to] of dropped) {
       state.gaps.push({ family, from, to });
+    }
+  }
+}
+
+/**
+ * Before any call, the shard plan. Past the shard cap (an older scheduler's splits, or a
+ * lower soft cap) the neighbours that have been quiet longest merge until the plan fits.
+ * Once a day, from the first tick of hour 1 (every daily pass is done), each pair of
+ * neighbours whose answers stayed small for 7 days merges: one level a day, and a merged
+ * shard that turns out too large splits again on its first answer.
+ */
+function replanShards(state: InsightsState, cap: number, boundary: number, now: number): void {
+  for (const shard of state.shards) {
+    shard.quietSince ??= now;
+  }
+  const newer = (index: number) =>
+    Math.max(state.shards[index].quietSince ?? now, state.shards[index + 1].quietSince ?? now);
+  if (state.shards.length > cap) {
+    console.warn('[insights] more shards than the plan holds; merging neighbours', {
+      shards: state.shards.length,
+      cap,
+    });
+  }
+  while (state.shards.length > cap) {
+    let pick = 0;
+    for (let index = 1; index + 1 < state.shards.length; index++) {
+      if (newer(index) < newer(pick)) {
+        pick = index;
+      }
+    }
+    state.shards.splice(pick, 2, mergeShards(state.shards[pick], state.shards[pick + 1]));
+  }
+  const today = dayStart(boundary);
+  if (boundary - today < HOUR_MS || (state.replannedDay ?? -Infinity) >= today) {
+    return;
+  }
+  state.replannedDay = today;
+  for (let index = 0; index + 1 < state.shards.length; index++) {
+    if (newer(index) <= now - QUIET_MS) {
+      state.shards.splice(index, 2, mergeShards(state.shards[index], state.shards[index + 1]));
     }
   }
 }
@@ -563,6 +614,8 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   const boundary = tickBoundary(now, lag);
   const horizon = boundary - CATCH_UP_HORIZON_MS;
   const today = dayStart(boundary);
+  const shardCap = maxShards(deps.capacity);
+  replanShards(state, shardCap, boundary, now);
   const ladder = degradeLadder(deps.capacity, state.shards.length);
   const capacity = ladder.capacity;
   state.degradeStep = ladder.step;
@@ -630,8 +683,27 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     return answer;
   };
 
+  /** An answer of `range` was large: no shard inside or around it merges for 7 days. */
+  const noteLarge = (range: ShardRange) => {
+    for (const shard of state.shards) {
+      if (contains(range, shard) || contains(shard, range)) {
+        shard.quietSince = now;
+      }
+    }
+  };
+
   const split = (range: ShardRange): Array<ShardRange> => {
+    noteLarge(range);
     const index = state.shards.findIndex((shard) => shardKey(shard) === shardKey(range));
+    if (index >= 0 && state.shards.length >= shardCap) {
+      // Past the cap the plan cannot run every shard's CORE: the shard stays whole, and
+      // the caller treats it like one that cannot be cut.
+      console.warn('[insights] a shard needs a split, but the plan holds no more shards', {
+        shard: shardKey(range),
+        shards: state.shards.length,
+      });
+      return [];
+    }
     const halves = index < 0 ? null : splitShard(state.shards[index]);
     if (!halves) {
       return [];
@@ -786,6 +858,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
    * next tick, like a too-large answer; a shard of one project would be as slow split.
    */
   const noteSlow = async (range: ShardRange) => {
+    noteLarge(range);
     const shard = shardAt(range);
     if (!shard || ++shard.slowCalls < SLOW_SPLIT_AFTER) {
       return;
@@ -885,6 +958,9 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       answer.abrMultiplier !== null &&
       answer.abrMultiplier > 1 &&
       holdsSeveralProjects(answer.data);
+    if (job.range && (answer.bytes > SMALL_ANSWER_BYTES || (answer.abrMultiplier ?? 1) > 1)) {
+      noteLarge(job.range);
+    }
     if (sampled && job.range && !job.retry) {
       // The shard splits now, or an earlier job of this tick (D1 of the same bundle) already
       // split it: then the pieces inside the range read again.
@@ -1459,6 +1535,7 @@ async function queryInsightsAnalytics(
     return {
       kind: 'ok',
       data,
+      bytes: text.length,
       ratelimit,
       abrMultiplier: Number.isFinite(multiplier) && multiplier > 0 ? multiplier : null,
     };

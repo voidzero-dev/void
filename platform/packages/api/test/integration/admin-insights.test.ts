@@ -209,7 +209,6 @@ describe('/admin/insights', () => {
       coreTier: '15m',
       d1d4Tier: '1h',
       d5Tier: '1h',
-      shardSize: '',
       deployBoost: 'yes',
     };
     const response = await post('/admin/insights/settings', fields, bindings);

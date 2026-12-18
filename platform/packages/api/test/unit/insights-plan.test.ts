@@ -15,8 +15,12 @@ import {
   BUNDLE_CALLS,
   HOUR_MS,
   TICK_MS,
+  DAY_MS,
   addSpan,
   bundleSlot,
+  degradeLadder,
+  maxShards,
+  mergeShards,
   newShard,
   newestChunk,
   nextTickAt,
@@ -58,7 +62,6 @@ describe('insights capacity', () => {
         dimsTier: { d1d4: '30m', d5: '5m' },
         bundleSlots: 11,
         paused: 'yes',
-        shardSize: 400,
         coreDailyRetentionDays: 181,
       },
       false,
@@ -72,7 +75,6 @@ describe('insights capacity', () => {
       dimsTier: { d1d4: '30m', d5: '30m' },
       bundleSlots: 11,
       paused: false,
-      shardSize: 400,
       coreDailyRetentionDays: 181,
     });
     expect(parseInsightsCapacity({ scheduledWindow: 1000 }, true).scheduledWindow).toBe(150);
@@ -134,6 +136,69 @@ describe('insights job plan', () => {
       { lo: 'proj_r000', hi: null },
     ]);
     expect(splitShard({ ...shard, lo: 'proj_0000', hi: 'proj_0001' })).toBeNull();
+  });
+
+  it('caps shards where the slowest plan still fits the soft cap and the tick cap', () => {
+    const hosted = defaultInsightsCapacity(false);
+    const cap = maxShards(hosted);
+    expect(cap).toBe(37);
+    // The ladder fits the planned peak of 37 shards under the soft cap.
+    expect(degradeLadder(hosted, cap).peak).toBeLessThanOrEqual(hosted.insightsSoftCap);
+    // No tick of the day (hour 0 holds the daily pass) passes the per-tick cap of 75;
+    // with 38 shards a tick of hour 0 would plan 82 calls.
+    const slowest = degradeLadder(hosted, cap).capacity;
+    const busiest = (count: number) =>
+      Math.max(
+        ...Array.from({ length: 288 }, (_, tick) =>
+          plannedCalls(DAY_MS + tick * TICK_MS, count, slowest),
+        ),
+      );
+    expect(busiest(cap)).toBeLessThanOrEqual(75);
+    expect(busiest(cap + 1)).toBe(82);
+    expect(maxShards({ ...hosted, insightsSoftCap: 10 })).toBe(4);
+    expect(maxShards({ ...hosted, insightsSoftCap: 1 })).toBe(1);
+  });
+
+  it('joins two shards with the older watermark of each lane and the missed spans of both', () => {
+    const left = {
+      ...newShard({ lo: null, hi: 'proj_i000' }),
+      coreThrough: HOUR,
+      coreDone: HOUR,
+      settleThrough: HOUR,
+      dimsThrough: HOUR,
+      dailyThrough: HOUR - 10 * HOUR_MS,
+      missingCore: [[HOUR - 2 * HOUR_MS, HOUR - HOUR_MS]] as Array<[number, number]>,
+      provisional: { d1d4: 0, d5: HOUR - 30 * 60_000 },
+      floors: { 'd1:hourly': 2 },
+      quietSince: HOUR - 9 * DAY_MS,
+    };
+    const right = {
+      ...newShard({ lo: 'proj_i000', hi: null }),
+      coreThrough: HOUR - TICK_MS,
+      coreDone: HOUR - 2 * TICK_MS,
+      settleThrough: HOUR - HOUR_MS,
+      dimsThrough: HOUR,
+      dailyThrough: HOUR - 10 * HOUR_MS,
+      missingSettle: [[HOUR - 3 * HOUR_MS, HOUR - 2 * HOUR_MS]] as Array<[number, number]>,
+      provisional: { d1d4: 0, d5: HOUR - 90 * 60_000 },
+      quietSince: HOUR - 8 * DAY_MS,
+    };
+    expect(mergeShards(left, right)).toMatchObject({
+      lo: null,
+      hi: null,
+      coreThrough: HOUR - TICK_MS,
+      coreDone: HOUR - 2 * TICK_MS,
+      settleThrough: HOUR - HOUR_MS,
+      dimsThrough: HOUR,
+      dailyThrough: HOUR - 10 * HOUR_MS,
+      missingCore: [[HOUR - 2 * HOUR_MS, HOUR - HOUR_MS]],
+      missingSettle: [[HOUR - 3 * HOUR_MS, HOUR - 2 * HOUR_MS]],
+      provisional: { d1d4: 0, d5: HOUR - 90 * 60_000 },
+      floors: {},
+      quietSince: HOUR - 8 * DAY_MS,
+    });
+    // A half that never ran makes the joined shard start over.
+    expect(mergeShards(left, newShard({ lo: 'proj_i000', hi: null })).coreThrough).toBeNull();
   });
 
   it('merges, removes, trims and chunks missed spans', () => {

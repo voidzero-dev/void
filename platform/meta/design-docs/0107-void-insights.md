@@ -71,7 +71,7 @@ Query families, each one cross-project query per shard:
 | D5  | p50/p95 from `quantileExactWeighted` per bucket; a geometric histogram for merged points, marked ≈. Bins: see Phase 0 check 3.                                                                            |
 | D6  | Read channel: REST with a new ReadKind `scheduled`, 150 per 5 min, in the same counter DO. The Analytics SQL binding is out of scope.                                                                     |
 | D7  | Host: one SQLite DO with alarms, no new cron, no queue. The hourly cron pokes it as a backstop. `*/2` stays Postgres-free.                                                                                |
-| D8  | Shards start at 1 (no project filter) and split on a query-limit 429 or a too-large answer. Key: blob1 range (Phase 0 check 1).                                                                           |
+| D8  | Shards start at 1 (no project filter), split on a query-limit 429 or a too-large answer, and merge back after 7 quiet days, up to the count the slowest plan fits. Key: blob1 range (Phase 0 check 1).    |
 | D9  | Insights tiers are the same for every plan. Plans gate only the deploy boost and Tier 2.                                                                                                                  |
 | D10 | Caps live in `platform_settings` keys `insights:capacity` and `plans:insights-caps`, read at run time.                                                                                                    |
 | D11 | Row v2 reuses blobs 11-15 on every row; blob19 = deploy ID; double6 = 2; double7 content class; double8 cache status; double9 visit flag; double10 preview flag; blob20 stays free.                       |
@@ -351,6 +351,18 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   waits in the backfill lane) is read from its 1h rows (kept 25 h), marked provisional.
 - A shard of one prefix that is still too large raises a HAVING floor for that DIMS family and
   scale (×4 from 2); the list is then marked incomplete with that floor.
+- Shard cap and merges (PR #1270 review: splits were permanent, so past ~38 shards the plan
+  passed the soft cap and past 75 the last shards never got CORE). `maxShards` is the most
+  shards whose slowest plan (every ladder step) keeps an ordinary hour within the soft cap and
+  every tick and window of the day (hour 0 holds the daily pass) within the per-tick cap and
+  the scheduled window: 37 at the hosted defaults. A split past it is refused, and the shard is
+  handled like one that cannot be cut (a DIMS floor; a sampled answer is written as is). Past
+  the cap (an older scheduler, a lower soft cap) the neighbours quiet longest merge before the
+  tick. Once a day, from the first tick of hour 1, neighbours whose answers stayed small for 7
+  days (no too-large, sampled or slow answer, none over 2 MiB) merge, one level a day; a
+  merged shard that is too large splits again on its first answer. A joined shard keeps each
+  lane's older watermark and both shards' missed spans, so it reads again what only one of
+  them had read (the upserts write the same rows). The unused `shardSize` setting is gone.
 - Degrade ladder, on the planned peak of an ordinary hour (the daily pass is not part of it and
   never degrades): 1 fast DIMS → 1h, 2 CORE 5m → 15m, 3 CORE 15m → 30m, 4 bundles over 11
   slots. The tick report carries the step and the tiers used.

@@ -41,6 +41,10 @@ export const FAST_PASS_MS = 15 * MINUTE_MS;
 export const BOOST_WINDOW_MS = 2 * HOUR_MS;
 /** The launch backfill reaches back this many closed days. */
 export const BACKFILL_DAYS = 90;
+/** Neighbours whose answers stayed small this long merge in the daily re-plan (a weekly cycle). */
+export const QUIET_MS = 7 * DAY_MS;
+/** No plan of more shards is looked at; a soft cap of 300 at the slowest tiers fits far fewer. */
+const SHARD_LIMIT = 512;
 
 /** Half-open `[from, to)` in epoch ms. */
 export type Span = [number, number];
@@ -81,6 +85,11 @@ export type ShardState = {
   floors: Record<string, number>;
   /** Calls in a row that ran out of time; the second splits a shard of 2+ projects. */
   slowCalls: number;
+  /**
+   * Since when every answer of this shard was small: no split signal (too large, sampled,
+   * slow) and no answer over `SMALL_ANSWER_BYTES`. `null` until its first tick.
+   */
+  quietSince: number | null;
 };
 
 export function newShard(range: ShardRange): ShardState {
@@ -101,6 +110,7 @@ export function newShard(range: ShardRange): ShardState {
     provisional: { d1d4: 0, d5: 0 },
     floors: {},
     slowCalls: 0,
+    quietSince: null,
   };
 }
 
@@ -204,6 +214,46 @@ export function splitShard(shard: ShardState): [ShardState, ShardState] | null {
   const middle = boundText(Math.floor((lo + hi) / 2));
   const copy = (range: ShardRange): ShardState => ({ ...structuredClone(shard), ...range });
   return [copy({ lo: shard.lo, hi: middle }), copy({ lo: middle, hi: shard.hi })];
+}
+
+/** The older of two watermarks; `null` (not started) wins, so the joined shard starts over. */
+function older(left: number | null, right: number | null): number | null {
+  return left === null || right === null ? null : Math.min(left, right);
+}
+
+/**
+ * Joins two neighbouring shards. The joined shard keeps the older watermark of every lane
+ * and every missed span of both, so nothing either one still owes is lost. What only one
+ * of them had read is read again for both, and the upserts write the same rows.
+ */
+export function mergeShards(left: ShardState, right: ShardState): ShardState {
+  const spans = (key: 'missingCore' | 'missingSettle' | 'missingDims' | 'missingDays') =>
+    right[key].reduce((all, span) => addSpan(all, span), left[key]);
+  return {
+    lo: left.lo,
+    hi: right.hi,
+    coreThrough: older(left.coreThrough, right.coreThrough),
+    coreDone: older(left.coreDone, right.coreDone),
+    coreDoneAt: older(left.coreDoneAt, right.coreDoneAt),
+    settleThrough: older(left.settleThrough, right.settleThrough),
+    missingCore: spans('missingCore'),
+    missingSettle: spans('missingSettle'),
+    dimsThrough: older(left.dimsThrough, right.dimsThrough),
+    dimsDone: older(left.dimsDone, right.dimsDone),
+    missingDims: spans('missingDims'),
+    dailyThrough: older(left.dailyThrough, right.dailyThrough),
+    missingDays: spans('missingDays'),
+    provisional: {
+      d1d4: Math.min(left.provisional.d1d4, right.provisional.d1d4),
+      d5: Math.min(left.provisional.d5, right.provisional.d5),
+    },
+    floors: {},
+    slowCalls: 0,
+    quietSince:
+      left.quietSince === null || right.quietSince === null
+        ? null
+        : Math.max(left.quietSince, right.quietSince),
+  };
 }
 
 export function shardKey(shard: ShardRange): string {
@@ -471,6 +521,39 @@ export function insightsDayPlan(
   return Array.from({ length: DAY_TICKS }, (_, tick) =>
     plannedCalls(tick * TICK_MS, shardCount, planned),
   );
+}
+
+/**
+ * The most shards the plan carries: with every degrade step taken, the busiest window of an
+ * ordinary hour stays within the soft cap, and no window or tick of the day (hour 0 adds the
+ * daily pass) passes the scheduled window or the per-tick cap. Past it, CORE of the last
+ * shards would never run, so splits stop here and the quietest neighbours merge back.
+ */
+export function maxShards(
+  capacity: PlanCapacity & Pick<InsightsCapacity, 'insightsSoftCap' | 'scheduledWindow'>,
+): number {
+  // A soft cap of 0 makes the ladder take every step, whatever the shard count.
+  const slowest = degradeLadder({ ...capacity, insightsSoftCap: 0 }, 1).capacity;
+  const tickCap = Math.floor(capacity.scheduledWindow / 2);
+  const fits = (count: number) => {
+    if (plannedPeak(ORDINARY_HOUR, count, slowest, { daily: false }) > capacity.insightsSoftCap) {
+      return false;
+    }
+    // Hour 0 and the first tick of hour 1 hold every heavier window and tick of the day.
+    for (let tick = 0; tick <= 12; tick++) {
+      const calls = plannedCalls(DAY_MS + tick * TICK_MS, count, slowest);
+      const window = calls + plannedCalls(DAY_MS + (tick - 1) * TICK_MS, count, slowest);
+      if (calls > tickCap || window > capacity.scheduledWindow) {
+        return false;
+      }
+    }
+    return true;
+  };
+  let count = 1;
+  while (count < SHARD_LIMIT && fits(count + 1)) {
+    count++;
+  }
+  return count;
 }
 
 /** Calls this scheduler made inside the budget window that ends at `now`. */
