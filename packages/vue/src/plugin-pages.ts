@@ -230,8 +230,8 @@ export function pagesPlugin(
         start: 'startVuePages',
         options,
         ...(appSetup && {
-          imports: `import setupApp from ${JSON.stringify(appSetup.id)};`,
-          config: `appSetup: { setup: setupApp, file: ${JSON.stringify(appSetup.file)} },`,
+          imports: `import setupApp from ${JSON.stringify(appSetup.id)};\nimport { hydrateAppState } from "void/pages-server";`,
+          config: `appSetup: { setup: setupApp, file: ${JSON.stringify(appSetup.file)}, hydrateAppState },`,
         }),
       },
       config({ isDev }): UserConfig | undefined {

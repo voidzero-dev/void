@@ -7,7 +7,6 @@ import {
   showTerminalPageError,
 } from 'void/pages-client';
 import type { PagesClientConfig, VoidRouter } from 'void/pages-client';
-import { hydrateAppState } from 'void/pages-server';
 import { createApp, createSSRApp, h, nextTick, provide, reactive, ref, shallowRef } from 'vue';
 import type { App, Component, ComponentInternalInstance, VNode } from 'vue';
 import { setActionRouter } from './action.ts';
@@ -27,6 +26,12 @@ export type VueAppSetup = Readonly<{
   setup: (app: App) => VueAppHooks | void;
   /** The module's file, for error messages. */
   file: string;
+  /**
+   * `hydrateAppState` from `void/pages-server`, which the entry imports only for an app with
+   * `appSetup`. Island pages import that module too, so a static import here would put it in the
+   * first page's chunk groups and link their stylesheets on island pages.
+   */
+  hydrateAppState: (hooks: VueAppHooks | undefined) => void;
 }>;
 
 export type VuePagesConfig = PagesClientConfig<Component> &
@@ -47,7 +52,7 @@ function setupVueApp(app: App, appSetup: VueAppSetup): void {
     void appHooks.catch(() => {});
     throw new TypeError(`${option} must be synchronous.`);
   }
-  hydrateAppState(appHooks ?? undefined);
+  appSetup.hydrateAppState(appHooks ?? undefined);
 }
 
 function replaceRecord(target: Record<string, unknown>, source: object | null | undefined) {
