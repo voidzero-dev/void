@@ -121,7 +121,7 @@ describe('Insights report filters', () => {
       const { owner, project } = await twoHostProject();
       for (const host of [A, B]) {
         expect(await refusal(await read(project.id, owner.jwt, report, `&host=${host}`))).toEqual({
-          error: 'invalid host parameter',
+          error: 'invalid_host',
           message: `The ${report} report covers all hosts; leave out host.`,
         });
       }
@@ -138,7 +138,7 @@ describe('Insights report filters', () => {
       expect(
         await refusal(await read(project.id, owner.jwt, 'sources', `&traffic=${traffic}`)),
       ).toEqual({
-        error: 'invalid traffic parameter',
+        error: 'invalid_traffic',
         message: 'The sources report counts humans only; leave out traffic or use human.',
       });
     }
@@ -165,7 +165,7 @@ describe('Insights report filters', () => {
       expect(
         await refusal(await read(project.id, owner.jwt, 'bots', `&traffic=${traffic}`)),
       ).toEqual({
-        error: 'invalid traffic parameter',
+        error: 'invalid_traffic',
         message: 'The bots report counts AI & bots only; leave out traffic or use bots.',
       });
     }
@@ -184,7 +184,7 @@ describe('Insights report filters', () => {
         expect(
           await refusal(await read(project.id, owner.jwt, report, `&traffic=${traffic}`)),
         ).toEqual({
-          error: 'invalid traffic parameter',
+          error: 'invalid_traffic',
           message: `The ${report} report counts humans and bots; leave out traffic or use all.`,
         });
       }

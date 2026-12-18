@@ -83,6 +83,7 @@ import type {
 import type { InsightTier } from '../analytics/insights/capacity.ts';
 import { REPORT_SQL_MAX_BYTES } from '../analytics/report-sql/index.ts';
 import type { CompileReportResult } from '../analytics/report-sql/index.ts';
+import { apiError } from '../api-error.ts';
 import {
   PlatformBusyError,
   busyResponse,
@@ -91,10 +92,9 @@ import {
 } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import type { ProjectAccess } from '../project-access.ts';
 import { customReportRuns } from '../schema.ts';
-import type { ProjectCapability } from '../types.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine } from './usage.ts';
 
 const PREVIEW_TIMEOUT_MS = 25_000;
@@ -119,25 +119,18 @@ function minimalMode(context: AppContext): boolean {
 }
 
 function bad(message: string): CustomReportError {
-  return new CustomReportError(400, 'invalid request', message);
+  return new CustomReportError(400, 'invalid_request', message);
 }
 
-/** Runs a handler with project access; refusals become JSON answers. */
-function handle(
-  capability: ProjectCapability,
-  run: (context: AppContext, access: ProjectAccess) => Promise<Response>,
-) {
+/** Runs a handler after its `projectAccess()` check; refusals become JSON answers. */
+function handle(run: (context: AppContext, access: ProjectAccess) => Promise<Response>) {
   return async (context: AppContext) => {
-    const granted = await requireProjectRouteCapability(context, param(context, 'id'), capability);
-    if (granted instanceof Response) {
-      return granted;
-    }
     try {
-      return await run(context, granted);
+      return await run(context, context.get('projectAccess'));
     } catch (error) {
       if (error instanceof CustomReportError) {
         const { code, message, errors, status } = error;
-        return context.json({ error: code, message, ...(errors ? { errors } : {}) }, status);
+        return apiError(context, status, code, message, errors ? { errors } : {});
       }
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
@@ -149,7 +142,6 @@ function handle(
 
 /** Like `handle`, after looking up the report `:rid` of the project. */
 function handleReport(
-  capability: ProjectCapability,
   run: (
     context: AppContext,
     report: CustomReportRow,
@@ -157,7 +149,7 @@ function handleReport(
     granted: ProjectAccess,
   ) => Promise<Response>,
 ) {
-  return handle(capability, async (context, granted) => {
+  return handle(async (context, granted) => {
     const db = context.get('db');
     const report = await requireReport(db, granted.project.id, param(context, 'rid'));
     return run(context, report, db, granted);
@@ -240,7 +232,7 @@ function compileDraft(
     const first = errors[0];
     throw new CustomReportError(
       422,
-      'invalid report sql',
+      'invalid_report_sql',
       first ? `${first.line}:${first.column}: ${first.message}` : 'The report does not compile.',
       errors,
     );
@@ -285,11 +277,11 @@ function serveRun(context: AppContext, report: CustomReportRow, run: CustomRepor
     throw bad('format must be json or csv.');
   }
   if (minimal && run.sensitive) {
-    throw new CustomReportError(409, 'not recorded', NOT_RECORDED_MESSAGE);
+    throw new CustomReportError(409, 'not_recorded', NOT_RECORDED_MESSAGE);
   }
   const snapshot = readSnapshot(run.result);
   if (!snapshot) {
-    throw new CustomReportError(404, 'no result', 'This run has no stored result.');
+    throw new CustomReportError(404, 'no_result', 'This run has no stored result.');
   }
   const headers = {
     'Content-Disposition': `attachment; filename="${exportFileName(report.name, format)}"`,
@@ -319,7 +311,8 @@ const app = new Hono<ApiEnv>();
 
 app.get(
   '/:id/reports',
-  handle('read', async (context, granted) => {
+  projectAccess('read'),
+  handle(async (context, granted) => {
     const db = context.get('db');
     const minimal = minimalMode(context);
     const now = Date.now();
@@ -340,7 +333,8 @@ app.get(
 
 app.post(
   '/:id/reports/check',
-  handle('settings', async (context, granted) => {
+  projectAccess('settings'),
+  handle(async (context, granted) => {
     const input = await readJson(context);
     const sql = readSql(input.sql);
     const windowSeconds = readWindow(input.window, DEFAULT_REPORT_WINDOW_SECONDS);
@@ -362,7 +356,8 @@ app.post(
 
 app.post(
   '/:id/reports',
-  handle('settings', async (context, granted) => {
+  projectAccess('settings'),
+  handle(async (context, granted) => {
     const input = await readJson(context);
     if (!validReportName(input.name)) {
       throw bad(NAME_RULE);
@@ -389,14 +384,16 @@ app.post(
 
 app.get(
   '/:id/reports/:rid',
-  handleReport('read', async (context, report, db) =>
+  projectAccess('read'),
+  handleReport(async (context, report, db) =>
     context.json(await detail(context, db, report), 200, NO_STORE),
   ),
 );
 
 app.patch(
   '/:id/reports/:rid',
-  handleReport('settings', async (context, report, db, granted) => {
+  projectAccess('settings'),
+  handleReport(async (context, report, db, granted) => {
     const input = await readJson(context);
     if (input.name !== undefined && !validReportName(input.name)) {
       throw bad(NAME_RULE);
@@ -435,7 +432,8 @@ app.patch(
 
 app.delete(
   '/:id/reports/:rid',
-  handleReport('settings', async (context, report, db) => {
+  projectAccess('settings'),
+  handleReport(async (context, report, db) => {
     await deleteReport(db, report);
     return context.json({ deleted: true, id: report.id });
   }),
@@ -443,7 +441,8 @@ app.delete(
 
 app.post(
   '/:id/reports/:rid/preview',
-  handleReport('settings', async (context, report, db, granted) => {
+  projectAccess('settings'),
+  handleReport(async (context, report, db, granted) => {
     const input = await readOptionalJson(context);
     const windowSeconds = readWindow(input.window, DEFAULT_PREVIEW_WINDOW_SECONDS);
     if (windowSeconds > MAX_PREVIEW_WINDOW_SECONDS) {
@@ -451,7 +450,7 @@ app.post(
     }
     const revision = await findRevision(db, report, report.current_revision_id);
     if (!revision) {
-      throw new CustomReportError(409, 'no revision', 'This report has no SQL to preview.');
+      throw new CustomReportError(409, 'no_revision', 'This report has no SQL to preview.');
     }
     const now = Date.now();
     const compiled = compileHere(context, granted.project.id, revision.void_sql, windowSeconds, {
@@ -461,7 +460,7 @@ app.post(
     if (!compiled.ok) {
       throw new CustomReportError(
         422,
-        'invalid report sql',
+        'invalid_report_sql',
         compiled.errors[0]?.message ?? 'The report does not compile.',
         sqlErrors(revision.void_sql, compiled),
       );
@@ -502,7 +501,7 @@ app.post(
     if (used === null) {
       throw new CustomReportError(
         429,
-        'preview limit',
+        'preview_limit',
         `The project owner can run ${owner.caps.previewsPerHour} previews per hour across all projects. Try again later.`,
       );
     }
@@ -576,7 +575,8 @@ app.post(
 
 app.post(
   '/:id/reports/:rid/submit',
-  handleReport('settings', async (context, report, db, granted) => {
+  projectAccess('settings'),
+  handleReport(async (context, report, db, granted) => {
     const owner = await requireOwnerCaps(db, granted.owner.id);
     const updated = await submitReport(db, {
       report,
@@ -592,7 +592,8 @@ app.post(
 
 app.post(
   '/:id/reports/:rid/pause',
-  handleReport('settings', async (context, report, db) => {
+  projectAccess('settings'),
+  handleReport(async (context, report, db) => {
     const updated = await pauseReport(db, report, 'owner');
     return context.json({ report: reportSummary(updated, null, minimalMode(context)) });
   }),
@@ -600,7 +601,8 @@ app.post(
 
 app.post(
   '/:id/reports/:rid/resume',
-  handleReport('settings', async (context, report, db, granted) => {
+  projectAccess('settings'),
+  handleReport(async (context, report, db, granted) => {
     const updated = await resumeReport(db, {
       report,
       asAdmin: false,
@@ -619,7 +621,8 @@ app.post(
 
 app.get(
   '/:id/reports/:rid/runs',
-  handleReport('read', async (context, report, db) => {
+  projectAccess('read'),
+  handleReport(async (context, report, db) => {
     const runs = await listRuns(db, report);
     const minimal = minimalMode(context);
     return context.json({ runs: runs.map((run) => runSummary(run, minimal)) }, 200, NO_STORE);
@@ -628,12 +631,13 @@ app.get(
 
 app.get(
   '/:id/reports/:rid/runs/latest',
-  handleReport('read', async (context, report, db) => {
+  projectAccess('read'),
+  handleReport(async (context, report, db) => {
     const run = await latestRun(db, report);
     if (!run) {
       throw new CustomReportError(
         404,
-        'no recent result',
+        'no_recent_result',
         'This report has no result from the last 91 days.',
       );
     }
@@ -643,10 +647,11 @@ app.get(
 
 app.get(
   '/:id/reports/:rid/runs/:runId',
-  handleReport('read', async (context, report, db) => {
+  projectAccess('read'),
+  handleReport(async (context, report, db) => {
     const run = await findRun(db, report, param(context, 'runId'));
     if (!run) {
-      throw new CustomReportError(404, 'run not found', 'No run with this ID in the report.');
+      throw new CustomReportError(404, 'run_not_found', 'No run with this ID in the report.');
     }
     return serveRun(context, report, run);
   }),

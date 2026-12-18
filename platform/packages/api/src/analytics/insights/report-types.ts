@@ -55,15 +55,18 @@ export function refusedReportFilter(
   report: InsightReportName,
   host: string | null,
   traffic: VisitTraffic | null,
-): { name: 'host' | 'traffic'; message: string } | null {
+): { code: 'invalid_host' | 'invalid_traffic'; message: string } | null {
   const filters = INSIGHT_REPORT_FILTERS[report];
   if (host !== null && !filters.host) {
-    return { name: 'host', message: `The ${report} report covers all hosts; leave out host.` };
+    return {
+      code: 'invalid_host',
+      message: `The ${report} report covers all hosts; leave out host.`,
+    };
   }
   if (traffic !== null && !filters.traffic.includes(traffic)) {
     const only = filters.traffic[0];
     return {
-      name: 'traffic',
+      code: 'invalid_traffic',
       message: `The ${report} report counts ${TRAFFIC_TEXT[only]}; leave out traffic or use ${only}.`,
     };
   }

@@ -62,11 +62,37 @@ const MAX_REVISIONS_PER_REPORT = 50;
 export const MAX_CONSECUTIVE_FAILURES = 5;
 const REPORT_NAME_MAX = 64;
 
-/** A refusal the routes answer with `status`, `message` and, for SQL errors, `errors`. */
+/** Every `error` code a refused custom report request answers with. */
+export type CustomReportErrorCode =
+  | Exclude<Admission, { ok: true }>['code']
+  | 'invalid_report_sql'
+  | 'invalid_request'
+  | 'invalid_tier'
+  | 'invalid_window'
+  | 'name_taken'
+  | 'no_recent_result'
+  | 'no_result'
+  | 'no_revision'
+  | 'not_approved'
+  | 'not_draft'
+  | 'not_paused'
+  | 'not_recorded'
+  | 'owner_not_found'
+  | 'paused_by_admin'
+  | 'preview_limit'
+  | 'report_changed'
+  | 'report_not_found'
+  | 'run_not_found'
+  | 'stale_revision'
+  | 'submit_limit'
+  | 'tier_not_allowed'
+  | 'too_many_reports';
+
+/** A refusal the routes answer with `status`, `code`, `message` and, for SQL errors, `errors`. */
 export class CustomReportError extends Error {
   constructor(
     readonly status: 400 | 403 | 404 | 409 | 422 | 429,
-    readonly code: string,
+    readonly code: CustomReportErrorCode,
     message: string,
     readonly errors?: ReadonlyArray<unknown>,
   ) {
@@ -131,13 +157,13 @@ export function compileFor({
 /** Checks a tier and window pair; throws a 400 refusal. */
 export function checkTierWindow(tier: unknown, windowSeconds: number): InsightTier {
   if (!isInsightTier(tier)) {
-    throw new CustomReportError(400, 'invalid tier', 'Use a tier of 5m, 15m, 30m, 1h or 1d.');
+    throw new CustomReportError(400, 'invalid_tier', 'Use a tier of 5m, 15m, 30m, 1h or 1d.');
   }
   const max = TIER_MAX_WINDOW_SECONDS[tier];
   if (!Number.isInteger(windowSeconds) || windowSeconds < 3600 || windowSeconds > max) {
     throw new CustomReportError(
       400,
-      'invalid window',
+      'invalid_window',
       `A ${tier} report reads a window from 1h to ${max / 86_400}d.`,
     );
   }
@@ -159,7 +185,7 @@ export async function requireReport(
     .where(and(eq(customReports.id, reportId), eq(customReports.project_id, projectId)))
     .limit(1);
   if (!report) {
-    throw new CustomReportError(404, 'report not found', 'No report with this ID in the project.');
+    throw new CustomReportError(404, 'report_not_found', 'No report with this ID in the project.');
   }
   return report;
 }
@@ -296,7 +322,7 @@ async function trimRevisions(tx: DbOrTx, reportId: string): Promise<void> {
 
 function nameTaken(error: unknown): never {
   if (hasSqlState(error, '23505')) {
-    throw new CustomReportError(409, 'name taken', 'A report with this name already exists.');
+    throw new CustomReportError(409, 'name_taken', 'A report with this name already exists.');
   }
   throw error;
 }
@@ -315,7 +341,7 @@ export async function createReport(
       if (count >= MAX_REPORTS_PER_PROJECT) {
         throw new CustomReportError(
           409,
-          'too many reports',
+          'too_many_reports',
           `A project holds at most ${MAX_REPORTS_PER_PROJECT} reports. Delete one first.`,
         );
       }
@@ -356,7 +382,7 @@ export async function reviseReport(
       if (!locked) {
         throw new CustomReportError(
           404,
-          'report not found',
+          'report_not_found',
           'No report with this ID in the project.',
         );
       }
@@ -452,7 +478,7 @@ export async function submitReport(
   if (report.state !== 'draft') {
     throw new CustomReportError(
       409,
-      'not a draft',
+      'not_draft',
       report.state === 'rejected'
         ? 'This revision was rejected. Save a new revision first.'
         : `This report is ${report.state}; only a draft can be submitted. Save a new revision first.`,
@@ -460,12 +486,12 @@ export async function submitReport(
   }
   const revision = await findRevision(db, report, report.current_revision_id);
   if (!revision) {
-    throw new CustomReportError(409, 'no revision', 'This report has no SQL to submit.');
+    throw new CustomReportError(409, 'no_revision', 'This report has no SQL to submit.');
   }
   if (!input.caps.tiers.includes(revision.tier as InsightTier)) {
     throw new CustomReportError(
       422,
-      'tier not allowed',
+      'tier_not_allowed',
       `Your plan allows custom reports every ${input.caps.tiers.join(', ')}. Save the report with one of these tiers.`,
     );
   }
@@ -478,7 +504,7 @@ export async function submitReport(
   if (used === null) {
     throw new CustomReportError(
       429,
-      'submit limit',
+      'submit_limit',
       `The project owner can submit ${input.caps.submitsPerHour} custom reports per hour. Try again later.`,
     );
   }
@@ -495,7 +521,11 @@ export async function submitReport(
       )
       .returning();
     if (!updated) {
-      throw new CustomReportError(409, 'changed', 'The report changed meanwhile. Try again.');
+      throw new CustomReportError(
+        409,
+        'report_changed',
+        'The report changed meanwhile. Try again.',
+      );
     }
     await tx
       .update(customReportRevisions)
@@ -649,7 +679,7 @@ export async function pauseReport(
   reason: 'owner' | 'admin',
 ): Promise<CustomReportRow> {
   if (!report.approved_revision_id) {
-    throw new CustomReportError(409, 'not approved', 'This report has not been approved yet.');
+    throw new CustomReportError(409, 'not_approved', 'This report has not been approved yet.');
   }
   if (report.paused_reason === 'admin' || report.paused_reason === reason) {
     return report;
@@ -675,7 +705,7 @@ export async function pauseReport(
   }
   const [current] = await db.select().from(customReports).where(eq(customReports.id, report.id));
   if (!current) {
-    throw new CustomReportError(404, 'report not found', 'This custom report no longer exists.');
+    throw new CustomReportError(404, 'report_not_found', 'This custom report no longer exists.');
   }
   return current;
 }
@@ -691,12 +721,12 @@ export async function resumeReport(
 ): Promise<CustomReportRow> {
   const { report } = input;
   if (report.paused_reason === null) {
-    throw new CustomReportError(409, 'not paused', 'This report is not paused.');
+    throw new CustomReportError(409, 'not_paused', 'This report is not paused.');
   }
   if (report.paused_reason === 'admin' && !input.asAdmin) {
     throw new CustomReportError(
       403,
-      'paused by administrator',
+      'paused_by_admin',
       'A platform administrator paused this report. Ask them to resume it.',
     );
   }
@@ -721,7 +751,7 @@ export async function resumeReport(
     )
     .returning();
   if (!updated) {
-    throw new CustomReportError(409, 'changed', 'The report changed meanwhile. Try again.');
+    throw new CustomReportError(409, 'report_changed', 'The report changed meanwhile. Try again.');
   }
   return updated;
 }
@@ -804,12 +834,12 @@ function requirePendingRevision(
   revisionId: string,
 ): CustomReportRow {
   if (!report) {
-    throw new CustomReportError(404, 'report not found', 'This custom report no longer exists.');
+    throw new CustomReportError(404, 'report_not_found', 'This custom report no longer exists.');
   }
   if (report.state !== 'pending' || report.current_revision_id !== revisionId) {
     throw new CustomReportError(
       409,
-      'stale revision',
+      'stale_revision',
       'This revision is no longer the one waiting for review. The owner changed or withdrew it; reload the queue.',
     );
   }

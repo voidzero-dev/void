@@ -233,7 +233,7 @@ describe('void project reports', () => {
         sent.push(JSON.parse(String(init.body)));
         return Response.json(
           {
-            error: 'invalid report sql',
+            error: 'invalid_report_sql',
             message: '2:9: expected an expression',
             errors: [
               { message: 'expected an expression', offset: 20, line: 2, column: 9 },
@@ -323,7 +323,7 @@ describe('void project reports', () => {
       }
       if (url.pathname.endsWith('/submit')) {
         return Response.json(
-          { error: 'submit limit', message: 'The project owner can submit 5 reports per hour.' },
+          { error: 'submit_limit', message: 'The project owner can submit 5 reports per hour.' },
           { status: 429 },
         );
       }

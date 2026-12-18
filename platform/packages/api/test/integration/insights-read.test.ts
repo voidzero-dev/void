@@ -594,8 +594,8 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
   );
 
   it.each([
-    ['?report=visitors', 'invalid report parameter'],
-    ['?report=pages&path=/docs', 'invalid path parameter'],
+    ['?report=visitors', 'invalid_report'],
+    ['?report=pages&path=/docs', 'invalid_path'],
   ])('refuses %s', async (query, error) => {
     const { owner, project } = await seededProject();
     const res = await get(project.id, owner.jwt, query);

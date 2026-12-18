@@ -887,7 +887,7 @@ describe('void project analytics --report', () => {
     async (report, filter, name, message) => {
       const root = await linkedProject({ slug: 'shop' });
       const fetchMock = vi.fn(async (_input: unknown) =>
-        Response.json({ error: `invalid ${name} parameter`, message }, { status: 400 }),
+        Response.json({ error: `invalid_${name}`, message }, { status: 400 }),
       );
       vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
       const captured = captureOutput();

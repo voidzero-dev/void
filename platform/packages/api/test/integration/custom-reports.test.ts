@@ -296,6 +296,15 @@ describe('custom reports: save → check → preview → submit → estimate →
       sql: 'SELECT blob1 FROM requests',
     });
     expect(refused.status).toBe(422);
+    // A coded refusal that keeps every compile error with its position.
+    const refusal = await refused.json<{
+      error: string;
+      message: string;
+      errors: Array<unknown>;
+    }>();
+    expect(refusal.error).toBe('invalid_report_sql');
+    expect(refusal.errors.length).toBeGreaterThan(0);
+    expect(refusal.errors[0]).toMatchObject({ line: 1, column: expect.any(Number) });
 
     const report = await createReport(h, user.jwt, project.id, {
       name: 'agent-files',
@@ -463,6 +472,10 @@ describe('scoping', () => {
     for (const [method, path] of foreign) {
       const response = await call(h, user.jwt, method, path, { name: 'renamed' });
       expect(response.status, `${method} ${path}`).toBe(404);
+      const { error } = await response.json<{ error: string }>();
+      expect(error, `${method} ${path}`).toBe(
+        path.includes(second.id) ? 'run_not_found' : 'report_not_found',
+      );
     }
     // Another account is refused at the project, like every project route.
     const stranger = await createTestUser(env.db, 'stranger');
@@ -750,7 +763,7 @@ describe('preview reuse and share', () => {
     expect(response.status).toBe(503);
     // The preview units end at NOW - 60 s + 310 s.
     expect(response.headers.get('retry-after')).toBe('250');
-    expect(await response.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 250 });
+    expect(await response.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 250 });
     expect(fake.tier2).toEqual([]);
     // Nothing ran, so the owner keeps the hourly preview.
     expect(await env.db.select().from(customReportOwnerEvents)).toEqual([]);
@@ -1000,7 +1013,7 @@ describe('retention and deletion', () => {
     expect((await runsOf(recent.id)).map((run) => run.id)).toEqual([kept]);
     const latest = await act(h, user.jwt, report, 'runs/latest', 'GET');
     expect(latest.status).toBe(404);
-    expect((await latest.json<{ error: string }>()).error).toBe('no recent result');
+    expect((await latest.json<{ error: string }>()).error).toBe('no_recent_result');
   });
 
   it('keeps 30 scheduled runs and the result of the newest 3 previews per report', async () => {

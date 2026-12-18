@@ -19,7 +19,7 @@ type AdmissionEnv = Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER' | 'PLATFORM_IN
 export async function requireOwnerCaps(db: DbOrTx, ownerId: string) {
   const owner = await readOwnerTier2Caps(db, ownerId);
   if (!owner) {
-    throw new CustomReportError(404, 'owner not found', 'The project owner no longer exists.');
+    throw new CustomReportError(404, 'owner_not_found', 'The project owner no longer exists.');
   }
   return owner;
 }

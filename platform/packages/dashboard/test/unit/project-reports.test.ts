@@ -267,7 +267,7 @@ describe('reports loader and page', () => {
         [`GET ${REPORTS}/cr_1/runs/latest`]: () =>
           Response.json(
             {
-              error: 'no recent result',
+              error: 'no_recent_result',
               message: 'This report has no result from the last 91 days.',
             },
             { status: 404 },
@@ -405,7 +405,7 @@ describe('reports actions', () => {
         [`POST ${REPORTS}`]: () =>
           Response.json(
             {
-              error: 'invalid report sql',
+              error: 'invalid_report_sql',
               message: '1:1: Expected SELECT.',
               errors: [{ message: 'Expected SELECT.', offset: 0, line: 1, column: 1 }],
             },
@@ -455,7 +455,7 @@ describe('reports actions', () => {
         [`POST ${REPORTS}/cr_1/preview`]: () =>
           Response.json(
             {
-              error: 'preview limit',
+              error: 'preview_limit',
               message:
                 'The project owner can run 10 previews per hour across all projects. Try again later.',
             },
@@ -532,7 +532,7 @@ describe('report export route', () => {
       [`GET ${REPORTS}/cr_1/runs/latest`]: () =>
         Response.json(
           {
-            error: 'not recorded',
+            error: 'not_recorded',
             message: 'Not recorded on this platform: minimal runtime logs.',
           },
           { status: 409 },

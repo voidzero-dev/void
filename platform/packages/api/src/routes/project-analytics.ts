@@ -72,6 +72,7 @@ export const VISIT_QUERIES_TIMEOUT_MS = 25_000;
 const KV_RETRY_DELAYS_MS = [100, 400];
 
 type VisitParameterError =
+  | 'invalid_report'
   | 'invalid_range'
   | 'invalid_traffic'
   | 'invalid_path'
@@ -468,7 +469,7 @@ const projectAnalytics = new Hono<ApiEnv>()
 
     const report = context.req.query('report') || null;
     if (report !== null && !isInsightReport(report)) {
-      return context.json(badParam('report', `Use one of ${INSIGHT_REPORTS.join(', ')}.`), 400);
+      return badParam(context, 'invalid_report', `Use one of ${INSIGHT_REPORTS.join(', ')}.`);
     }
     const filters = readVisitFilters(context);
     if (filters instanceof Response) {
@@ -476,12 +477,10 @@ const projectAnalytics = new Hono<ApiEnv>()
     }
     const { range: rangeParam, traffic: trafficParam, pathsHidden, path } = filters;
     if (report !== null && path !== null) {
-      return context.json(
-        badParam(
-          'path',
-          'A report covers the whole project. Leave out report to see one page with path, or write a custom report.',
-        ),
-        400,
+      return badParam(
+        context,
+        'invalid_path',
+        'A report covers the whole project. Leave out report to see one page with path, or write a custom report.',
       );
     }
     // A report refuses a filter it cannot apply; one it takes is applied to its numbers.
@@ -493,7 +492,7 @@ const projectAnalytics = new Hono<ApiEnv>()
         trafficGiven ? trafficParam : null,
       );
       if (refused) {
-        return context.json(badParam(refused.name, refused.message), 400);
+        return badParam(context, refused.code, refused.message);
       }
     }
     const traffic =
