@@ -671,6 +671,27 @@ describe('live subscriptions between two built apps', () => {
     await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
 
+  it('closes the relay once its last subscriber leaves from a topic part', async () => {
+    // The root holds the first 256 subscriptions, so the 257th opens a part.
+    const crowd = openTab(inboxUrl.href);
+    const crowded = await Promise.all(
+      Array.from({ length: 256 }, (_, index) =>
+        crowd.client.subscribe({ id: `crowd-${index}`, topic: 'dashboard:presence', onEvent() {} }),
+      ),
+    );
+    // The root's prune alarm fires a minute after its last subscribe.
+    const rootAlarmAt = Date.now() + 60_000;
+    const last = await openTab(inboxUrl.href).subscribe('dashboard:presence');
+    await waitFor(stats, (s) => s.open === 1, 'the relay');
+    // The root's subscribers leave first, so its alarm finds only the part's.
+    await Promise.all(crowded.map((unsubscribe) => unsubscribe()));
+    await delay(rootAlarmAt + 2000 - Date.now());
+    expect((await stats()).open).toBe(1);
+    // The part's last unsubscribe doesn't reach the root, so the root's next alarm notices.
+    await last.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the relay to close', 75_000);
+  }, 180_000);
+
   it('relays a testLiveApp() publish to the tabs', async () => {
     expect(await route('stand-in')).toBe('stand-in');
     onTestFinished(async () => {

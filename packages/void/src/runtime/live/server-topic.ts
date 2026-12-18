@@ -334,7 +334,9 @@ export class LiveTopic {
 
   /**
    * Drops rows whose connection is gone and revokes older than five minutes. The root also
-   * forgets which parts were full, so it asks them again after rows left without a publish.
+   * forgets which parts were full, so it asks them again after rows left without a publish. It
+   * keeps the alarm while it relays a topic, even with no rows of its own: an unsubscribe in a
+   * part doesn't reach it, so only the alarm closes a relay whose last subscriber left from one.
    */
   async alarm(): Promise<void> {
     const rows = await this.state.storage.list<SubscriberRow>({ prefix: 'sub:' });
@@ -346,8 +348,8 @@ export class LiveTopic {
       state.full = false;
     }
     const revokes = await this.revokes.expire();
-    await this.checkRelay();
-    if (rows.size > staleRowKeys.length || revokes > 0) {
+    const relaying = await this.checkRelay();
+    if (rows.size > staleRowKeys.length || revokes > 0 || relaying) {
       await this.schedulePruneAlarm();
     }
   }
@@ -433,13 +435,14 @@ export class LiveTopic {
 
   /**
    * On the prune alarm: asks the parts whether they still hold subscribers, so a relay whose last
-   * subscriber left from a part closes, and opens again a relay that a restart lost.
+   * subscriber left from a part closes, and opens again a relay that a restart lost. Returns
+   * whether the topic still relays.
    */
-  private async checkRelay(): Promise<void> {
+  private async checkRelay(): Promise<boolean> {
     const stored = await this.state.storage.list<RelaySource>({ prefix: RELAY_PREFIX });
     const [source] = stored.values();
     if (!source) {
-      return;
+      return false;
     }
     const parts = await this.loadParts(source.streamId, source.topicKey);
     await Promise.all(
@@ -448,13 +451,14 @@ export class LiveTopic {
       ),
     );
     if (await this.closeRelayWhenUnused(source.streamId, source.topicKey)) {
-      return;
+      return false;
     }
     // A relay the other app refused stays stopped until the topic's next subscribe, even across
     // a restart.
     if (!source.refused) {
       this.relay ??= this.startRelay(source, true);
     }
+    return true;
   }
 
   private accepted(request: RegisterRequest, part: number, count: number): Response {
