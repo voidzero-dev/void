@@ -320,7 +320,7 @@ describe('operator deployment asset migration', () => {
     });
   }
 
-  test('keeps serving an abandoned upload GC collected while the page was copied', async () => {
+  test('keeps serving an abandoned upload when GC runs while the page is copied', async () => {
     const entry = asset('/index.html', 'Existing KV app', 'kv');
     const { project, deployment } = await fixture([entry]);
     await env.STATIC_ASSETS.put(`assets/${project.id}/${entry.hash}`, entry.bytes);
@@ -845,9 +845,11 @@ describe('operator deployment asset migration', () => {
     const entry = asset('/index.html', 'Verified app survives failed database commit', 'kv');
     const { project, deployment } = await fixture([entry]);
     await env.STATIC_ASSETS.put(`assets/${entry.hash}`, entry.bytes);
+    // An older CLI uploaded the same file and never deployed, so GC has a row
+    // for the key the page copies to. Only the deployment's listing keeps it.
+    await abandonUpload(project.id, entry);
     const plan = await preview(deployment.id);
-    // Only the transaction that publishes to KV fails to commit; the backfill
-    // and page registration before it commit.
+    // Only the transaction that publishes to KV fails to commit.
     const put = env.ROUTING.put.bind(env.ROUTING);
     let published = false;
     vi.spyOn(env.ROUTING, 'put').mockImplementation(async (...args) => {
@@ -874,7 +876,7 @@ describe('operator deployment asset migration', () => {
       [entry.path]: `!${entry.hash}`,
     });
     expect(await env.STATIC_ASSETS.get(`assets/${entry.hash}`, 'arrayBuffer')).toEqual(entry.bytes);
-    // KV already serves the copied object. GC runs after the copy's protection runs out.
+    // KV already serves the R2 object. GC runs after the upload's protection runs out.
     await env.db.execute(
       sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
     );
