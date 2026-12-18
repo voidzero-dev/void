@@ -30,7 +30,6 @@ import { approvedCloudflareIsrBinding, chooseCloudflareIsr } from './cloudflare-
 import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
-import { resolveEnvSchemaFactsDefault } from './deploy-artifact-validation.ts';
 import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
 import {
   snapshotBindingIdentities,
@@ -39,15 +38,13 @@ import {
   reconstructExpectedContainers,
   reconstructExpectedDurableObjectState,
 } from './deploy-binding-snapshot.ts';
-import {
-  isWranglerNonInteractiveOrCI,
-  prepareExistingCloudflareDeployWithAuth,
-} from './deploy-cloudflare-auth.ts';
+import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-auth.ts';
 import { hasVoidSendEmailBinding, runCloudflareEmailStep } from './deploy-cloudflare-email.ts';
 import type { CloudflareDeployConnection } from './deploy-cloudflare-helpers.ts';
 import {
   confirmCloudflareDeployAuthentication,
   connectCloudflareDeployAccount,
+  createCloudflareProvisionRunner,
   discoverRootWranglerConfig,
 } from './deploy-cloudflare-helpers.ts';
 import { chooseCloudflareQueueNames } from './deploy-cloudflare-queues.ts';
@@ -67,14 +64,13 @@ import { printDeployContext } from './deploy-summary.ts';
 import { buildSchemaProbeEnv } from './deploy-transport.ts';
 import type {
   RunDeployOptions,
-  CloudflareDeployDeps,
+  ResolvedCloudflareDeployDeps,
   EmailAddressMapInput,
 } from './deploy-types.ts';
-import { createNodeEmailDns, SEND_EMAIL_BINDING } from './email-cloudflare.ts';
+import { SEND_EMAIL_BINDING } from './email-cloudflare.ts';
 import type { EnvSchemaProbeResult } from './env-schema-probe.ts';
 import { selfHostSchemaFailureMessage } from './env-validation.ts';
 import type { SelfHostSchemaFacts } from './env-validation.ts';
-import { confirm, isCancel } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
 import { checkCloudflareProvisionDrift, provisionCloudflareResources } from './provision.ts';
@@ -217,7 +213,7 @@ export async function preflightCloudflareWorker(input: {
   readonly root: string;
   readonly voidConfig: VoidConfig;
   readonly options: RunDeployOptions;
-  readonly deps: CloudflareDeployDeps;
+  readonly deps: ResolvedCloudflareDeployDeps;
   readonly exit: (code: number) => never;
   readonly cliLog: CliLogger;
   readonly reporter: CloudflareChildReporter;
@@ -361,15 +357,10 @@ export async function preflightCloudflareWorker(input: {
       accountId,
       apiBaseUrl,
       runWrangler,
-      nonInteractive: deps.isCI ?? isWranglerNonInteractiveOrCI(),
-      confirm:
-        deps.confirmEmailSetup ??
-        (async (message) => {
-          const answer = await confirm({ message, initialValue: true });
-          return !isCancel(answer) && answer === true;
-        }),
-      fetchImpl: deps.emailFetch ?? fetch,
-      dns: deps.emailDns ?? (await createNodeEmailDns()),
+      nonInteractive: deps.isCI,
+      confirm: deps.confirmEmailSetup,
+      fetchImpl: fetch,
+      dns: deps.emailDns,
     });
     if (email.abortDeploy) {
       return exit(1);
@@ -414,10 +405,7 @@ export async function preflightCloudflareWorker(input: {
   const schemaProbeEnv = buildSchemaProbeEnv(accountId, apiBaseUrl);
   let schemaResult: EnvSchemaProbeResult;
   try {
-    schemaResult = await (deps.resolveSchemaFacts ?? resolveEnvSchemaFactsDefault)(
-      { root },
-      schemaProbeEnv,
-    );
+    schemaResult = await deps.resolveSchemaFacts({ root }, schemaProbeEnv);
   } catch (err) {
     log.error(`deploy: could not derive the env schema — ${getErrorMessage(err)}`);
     return exit(1);
@@ -476,7 +464,6 @@ export async function preflightCloudflareWorker(input: {
         reuse: options.reuseExistingWorker,
         pinnedLink: initialCloudflareLink,
         runWrangler,
-        readExistingWorker: deps.readExistingWorker,
         approvedKv: approvedHandoffKv,
         flagshipAppId,
       },
@@ -512,7 +499,7 @@ export async function preflightCloudflareWorker(input: {
         );
       }
       const enabled = await chooseCloudflareIsr(root, voidConfig, {
-        interactive: !(deps.isCI ?? isWranglerNonInteractiveOrCI()),
+        interactive: !deps.isCI,
         confirm: deps.confirmIsrSetup,
       });
       if (!enabled) {
@@ -524,7 +511,7 @@ export async function preflightCloudflareWorker(input: {
           if (!assertUploaderStillPinned()) {
             return exit(1);
           }
-          await (deps.provision ?? provisionCloudflareResources)(
+          await provisionCloudflareResources(
             root,
             configPath,
             {
@@ -533,6 +520,7 @@ export async function preflightCloudflareWorker(input: {
             },
             {
               accountId,
+              runWrangler: createCloudflareProvisionRunner(deps),
               log: { info: (message) => log.info(message), warn: (message) => log.warn(message) },
             },
           );
@@ -609,11 +597,11 @@ export async function preflightCloudflareWorker(input: {
     if (!assertUploaderStillPinned()) {
       return exit(1);
     }
-    const provision = deps.provision ?? provisionCloudflareResources;
     let result;
     try {
-      result = await provision(root, configPath, desired, {
+      result = await provisionCloudflareResources(root, configPath, desired, {
         accountId,
+        runWrangler: createCloudflareProvisionRunner(deps),
         log: { info: (msg) => log.info(msg), warn: (msg) => log.warn(msg) },
       });
       cliLog.info('cloudflare_provisioned', {

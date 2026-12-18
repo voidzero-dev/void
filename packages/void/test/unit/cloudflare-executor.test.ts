@@ -21,6 +21,7 @@ import {
 } from '../../src/cli/cloudflare-operations.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { createDefaultRunWrangler } from '../../src/cli/provision.ts';
+import { output } from '../helpers/cf-version-fixture.ts';
 import { isolateCloudflareSessionHome } from '../helpers/cloudflare-session.ts';
 import { cleanups, listen, temporaryDirectory } from '../helpers/local-fixtures.ts';
 
@@ -145,6 +146,27 @@ describe('dispatch', () => {
     const result = await execute({ type: 'deployments.status', configPath }, api);
 
     expect(result).toMatchObject({ status: 1, errorCode: 10_007, failure: 'not-found' });
+  });
+
+  it("uploads the deploy's prepared Build Output", async () => {
+    const api = await startApi(() => undefined);
+    const { configPath } = project();
+    const prepared = await output();
+    try {
+      // The upload checks its target against the Build Output before sending anything.
+      const result = await execute(
+        { type: 'versions.upload', configPath, assetsDirectory: '/elsewhere' },
+        api,
+        { buildOutput: prepared },
+      );
+      expect(result).toMatchObject({
+        status: 1,
+        stderr: 'The Cloudflare version upload target changed.',
+      });
+      expect(api.requests()).toEqual([]);
+    } finally {
+      await prepared.dispose();
+    }
   });
 
   it('runs an operation through the provision runner', async () => {
