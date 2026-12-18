@@ -397,6 +397,24 @@ describe('asset segment uploads', () => {
     expect((await client.preflight(list, true)).size).toBe(0);
   });
 
+  it('counts the per-segment asset cap when many small new assets need uploading', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'small-files-owner');
+    const project = await createTestProject(env.db, user.id, 'small-files');
+    const client = deployClient(project, user.jwt);
+    // Two segments short of the limit, each holding one stored asset.
+    const stored = makeAssets(DEPLOYMENT_SEGMENT_LIMIT - 2, 'stored');
+    await client.deployObjects(stored);
+    // Few bytes, but three segments' worth of assets at the cap.
+    const added = makeAssets(2 * ASSET_SEGMENT_MAX_ASSETS + 1, 'small');
+
+    const needed = await client.preflight([...stored, ...added], true);
+
+    // Uploading them adds three segments, so one stored segment's assets are
+    // packed in too, keeping the deployment within the limit.
+    expect(needed.size).toBe(added.length + 1);
+  }, 120_000);
+
   it('admits an uploaded segment when a newer pending one holding its assets never arrives', async () => {
     mockCfApi(cloudflareAssets());
     const user = await createTestUser(env.db, 'overlap-owner');
