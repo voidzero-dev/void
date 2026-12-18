@@ -1,5 +1,5 @@
 /**
- * The People read path (design doc 0103): `GET /projects/:id/analytics?report=people` and
+ * The People read path (design doc 0108): `GET /projects/:id/analytics?report=people` and
  * the overview's `people` field. One `people_stats` select, only while People is on: no
  * Cloudflare call, no KV read and no read budget. The lane (`stats.ts`) already hid groups
  * under 5, so the stored body is shown as it is.

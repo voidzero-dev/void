@@ -10,7 +10,7 @@ import { isCountedStatus, staticPageDataPath } from './page-view.ts';
 import { matchSegmentPattern } from './pattern.ts';
 
 /**
- * People analytics (design doc 0103). For a project with People on, the usage
+ * People analytics (design doc 0108). For a project with People on, the usage
  * message of a request with a verified Access `sub` carries the person's actor
  * (a one-way code per project and generation), the generation, and for a page
  * the app area. The raw `sub`, the root and the project keys never leave

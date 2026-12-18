@@ -1,4 +1,4 @@
-// Erase one person (design doc 0103): POST /operator/v1/people/erase makes the person's
+// Erase one person (design doc 0108): POST /operator/v1/people/erase makes the person's
 // actor again for every project and generation and deletes their rows by primary key.
 import { inspect } from 'node:util';
 import { eq, sql } from 'drizzle-orm';

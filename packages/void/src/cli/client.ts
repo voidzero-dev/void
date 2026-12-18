@@ -2556,7 +2556,7 @@ export class PlatformClient {
         query.report === 'people' &&
         error instanceof PlatformApiError &&
         error.status === 400 &&
-        parsePlatformErrorBody(error.body)?.error === 'invalid report parameter'
+        parsePlatformErrorBody(error.body)?.error === 'invalid_report'
       ) {
         throw new Error(PEOPLE_UPGRADE, { cause: error });
       }

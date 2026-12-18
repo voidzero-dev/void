@@ -1,4 +1,4 @@
-// The People lane (design doc 0103): the InsightsScheduler alarm builds people_stats from
+// The People lane (design doc 0108): the InsightsScheduler alarm builds people_stats from
 // people_days after the Insights tick, on the 1h tier plus a daily part, from Postgres only.
 import { eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';

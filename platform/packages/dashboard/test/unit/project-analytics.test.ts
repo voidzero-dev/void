@@ -770,7 +770,7 @@ describe('people tab', () => {
       'This platform keeps minimal runtime logs, so it does not offer People analytics.';
     stubApi({
       [`PUT ${path}`]: () =>
-        Response.json({ error: 'people analytics unavailable', message }, { status: 409 }),
+        Response.json({ error: 'people_analytics_unavailable', message }, { status: 409 }),
     });
     const refused = await submit({ enabled: '1' }, DASHBOARD, 'people');
     expect(await refused.json()).toEqual({ notice: { kind: 'error', text: message } });

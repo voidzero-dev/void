@@ -1870,7 +1870,7 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
   }
 
   /**
-   * People analytics (design doc 0103): Postgres only, so it runs paused, held back by a
+   * People analytics (design doc 0108): Postgres only, so it runs paused, held back by a
    * 429 or without credentials. Its own budget and error handling keep it from holding up
    * or breaking the tick.
    */

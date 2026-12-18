@@ -1,4 +1,4 @@
-// People analytics, the hourly upkeep (design doc 0103): the hourly cron turns
+// People analytics, the hourly upkeep (design doc 0108): the hourly cron turns
 // People off in minimal mode, makes each ROUTING marker match Postgres, deletes
 // the rows of projects that are off and of older generations, and applies the
 // 120-day and 396-day retention under a time budget.

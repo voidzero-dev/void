@@ -1,5 +1,5 @@
 /**
- * The People switch (design doc 0103): `PUT /projects/:id/analytics/people {enabled}`.
+ * The People switch (design doc 0108): `PUT /projects/:id/analytics/people {enabled}`.
  *
  *   on : ensurePeopleRoot (KV; a failure changes nothing) ─▶ lock the project row, check the
  *        caller again ─▶ UPDATE projects (enabled, generation + 1 when it was off, since)

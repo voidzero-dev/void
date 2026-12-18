@@ -1,5 +1,5 @@
 /**
- * The People lane (design doc 0103): builds each project's `people_stats` body from
+ * The People lane (design doc 0108): builds each project's `people_stats` body from
  * `people_days` on the 1h tier, plus a daily part. Postgres only: it never calls
  * Cloudflare. It runs in the InsightsScheduler alarm after the Insights tick.
  *

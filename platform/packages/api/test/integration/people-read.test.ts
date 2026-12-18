@@ -1,4 +1,4 @@
-// The People read path (design doc 0103): GET /projects/:id/analytics?report=people and
+// The People read path (design doc 0108): GET /projects/:id/analytics?report=people and
 // the overview's `people` field come from people_stats alone.
 import { eq, sql } from 'drizzle-orm';
 import {
@@ -253,18 +253,18 @@ describe('GET /projects/:id/analytics?report=people', () => {
     const day = await get(projectId, owner.jwt, '?report=people&range=24h');
     expect(day.status).toBe(400);
     expect(await day.json()).toEqual({
-      error: 'invalid range parameter',
+      error: 'invalid_range',
       message: 'People are counted per UTC day; use 7d, 30d or 90d.',
     });
     const host = await get(projectId, owner.jwt, '?report=people&host=shop.example.com');
     expect(host.status).toBe(400);
     expect(await host.json()).toEqual({
-      error: 'invalid host parameter',
+      error: 'invalid_host',
       message: 'The people report covers all hosts; leave out host.',
     });
     const bots = await get(projectId, owner.jwt, '?report=people&traffic=bots');
     expect(bots.status).toBe(400);
-    expect(await bots.json()).toMatchObject({ error: 'invalid traffic parameter' });
+    expect(await bots.json()).toMatchObject({ error: 'invalid_traffic' });
     expect((await get(projectId, owner.jwt, '?report=people&traffic=human')).status).toBe(200);
   });
 

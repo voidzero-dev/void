@@ -1792,7 +1792,7 @@ describe('PUT /projects/:id/analytics/people', () => {
       { PLATFORM_RUNTIME_LOGS: 'minimal' },
     );
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: 'people analytics unavailable' });
+    expect(await res.json()).toMatchObject({ error: 'people_analytics_unavailable' });
     expect(await peopleState(project.id)).toEqual(OFF);
   });
 
@@ -1805,7 +1805,7 @@ describe('PUT /projects/:id/analytics/people', () => {
 
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({
-      error: 'people setting unavailable',
+      error: 'people_setting_unavailable',
       message: 'The People setting could not be saved. Try again.',
     });
     expect(await peopleState(project.id)).toEqual(OFF);
@@ -1843,6 +1843,7 @@ describe('PUT /projects/:id/analytics/people', () => {
     const { owner, project } = await setup();
     const res = await putPeople(project.id, owner.jwt, { enabled: 'yes' });
     expect(res.status).toBe(400);
+    expect(await res.json()).toMatchObject({ error: 'invalid_request' });
     expect(await peopleState(project.id)).toEqual(OFF);
   });
 

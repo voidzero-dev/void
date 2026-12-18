@@ -1,5 +1,5 @@
 /**
- * People analytics codes (design doc 0103). Dispatch turns a verified Cloudflare Access `sub`
+ * People analytics codes (design doc 0108). Dispatch turns a verified Cloudflare Access `sub`
  * into a one-way code per project and generation, the actor. The raw `sub` never leaves
  * dispatch, and the actor only goes on usage queue messages into Postgres, never into
  * Analytics Engine or a log.

@@ -1,4 +1,5 @@
 import { createHmac, hkdfSync } from 'node:crypto';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   ensurePeopleRoot,
@@ -30,7 +31,7 @@ async function actorFor(root: string, projectId: string, generation: number, sub
   return peopleActor(await peopleProjectKey(root, projectId, generation), sub);
 }
 
-/** The spec (design doc 0103), written with node:crypto apart from the module. */
+/** The spec (design doc 0108), written with node:crypto apart from the module. */
 function expectedActor(jwtSecret: string, projectId: string, generation: number, sub: string) {
   const root = createHmac('sha256', jwtSecret)
     .update('void-platform:people-actor:v1')
@@ -113,8 +114,9 @@ describe('people actor', () => {
   it('shares no bytes with the proxy token or the AI usage tag', async () => {
     const root = await ensurePeopleRoot(memoryKv(), SECRET);
     const actor = await actorFor(root, PROJECT, 1, SUB);
-    const token = await deriveProxyToken(SECRET, PROJECT, 1);
-    const tag = await deriveAiUsageTag(SECRET, PROJECT);
+    const keyring = ProxyKeyring.fromRoot(SECRET);
+    const token = await deriveProxyToken(keyring, PROJECT, 1);
+    const tag = await deriveAiUsageTag(keyring, PROJECT);
     expect(token).not.toContain(actor);
     expect(tag).not.toContain(actor);
     expect(token.slice(2, 2 + PEOPLE_ACTOR_LENGTH)).not.toBe(actor);

@@ -10,7 +10,7 @@ People analytics counts the people who sign in to a project through Cloudflare A
 weekly and monthly actives, new people per week, weekly return (W1-W8) and app areas. It is off
 by default per project, and only for projects on a Void platform with Project Zero Trust.
 
-- Background: [Void Insights](./0101-void-insights.md) (the scheduler, the 5 tiers, the report
+- Background: [Void Insights](./0107-void-insights.md) (the scheduler, the 5 tiers, the report
   shape), [Zero Trust protection](./0083-project-zero-trust.md) (where the verified `sub` comes
   from), [usage enforcement](./0024-event-driven-usage-enforcement.md) (the usage queue).
 - User docs: [People](../../../docs/guide/analytics.md#people),
@@ -175,7 +175,7 @@ A late "off" marker stores nothing, because the consumer checks Postgres.
 
 ## Postgres and retention
 
-`drizzle/0083_people.sql` only adds. `src/analytics/people/schema.ts` holds the only per-person
+`drizzle/0085_people.sql` only adds. `src/analytics/people/schema.ts` holds the only per-person
 tables; each one cascades with its project.
 
 | Table               | Holds                                                                                                                        | Kept                                                          |
@@ -290,7 +290,7 @@ neither.
 
 Self-hosted: no new secrets (the root comes from `JWT_SECRET` and lives in ROUTING), no new
 bindings (the scheduler shares the API Worker's env), the same queue consumer config, and
-migration `0083_people` only adds. Minimal runtime logs: the switch answers 409, dispatch and
+migration `0085_people` only adds. Minimal runtime logs: the switch answers 409, dispatch and
 the consumer skip, and the hourly cron turns People off and cleans up. People counts no one
 without Project Zero Trust.
 

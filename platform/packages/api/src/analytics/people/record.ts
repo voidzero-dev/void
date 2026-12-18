@@ -5,7 +5,7 @@ import { PEOPLE_MAX_AREAS } from './schema.ts';
 import { lockPeopleErase } from './stats.ts';
 
 /**
- * The usage consumer's People write (design doc 0103). It runs after billing has
+ * The usage consumer's People write (design doc 0108). It runs after billing has
  * acked or retried every message: one transaction, one try, and a short wait, so
  * a slow or failed write never delays or changes billing. A failed write marks
  * its days as maybe incomplete instead. A visit queued at or before an erase of

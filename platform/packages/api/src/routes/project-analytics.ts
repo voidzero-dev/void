@@ -860,7 +860,7 @@ const projectAnalytics = new Hono<ApiEnv>()
     return context.json(result);
   })
 
-  // People analytics (design doc 0103), apart from the visit analytics switch above.
+  // People analytics (design doc 0108), apart from the visit analytics switch above.
   .put('/:id/analytics/people', projectAccess('settings'), async (context) => {
     const projectId = context.get('projectAccess').project.id;
     const enabled = await readEnabledBody(context);

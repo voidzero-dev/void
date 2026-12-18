@@ -1,4 +1,4 @@
-// People analytics, the usage consumer half (design doc 0103): the queue handler
+// People analytics, the usage consumer half (design doc 0108): the queue handler
 // bills a dispatch message unchanged, strips its People fields before the usage
 // counter, and writes one `people_days` row per person and UTC day after billing.
 import { sql } from 'drizzle-orm';

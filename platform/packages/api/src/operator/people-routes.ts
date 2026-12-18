@@ -3,7 +3,7 @@ import type { ApiEnv } from '../env.ts';
 import { dryRun, readBody } from './common.ts';
 import { erasePerson } from './people-operations.ts';
 
-/** People analytics operator routes (design doc 0103). */
+/** People analytics operator routes (design doc 0108). */
 export const peopleOperatorRoutes = new Hono<ApiEnv>();
 
 // `void platform people erase <sub>`: the `sub` travels in the body, never in the URL.

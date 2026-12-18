@@ -1,5 +1,5 @@
 /**
- * Erase one person (design doc 0103): `POST /operator/v1/people/erase {sub, project?,
+ * Erase one person (design doc 0108): `POST /operator/v1/people/erase {sub, project?,
  * dryRun?}`. The actor is a one-way code per project and generation, so the service makes
  * it again for every generation a project has had (no scan for it) and deletes the rows by
  * primary key prefix, in one transaction that holds the lock the lane's first-seen merge

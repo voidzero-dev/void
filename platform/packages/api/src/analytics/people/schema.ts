@@ -14,7 +14,7 @@ import { PEOPLE_ACTOR_LENGTH } from '../../people-actor.ts';
 import { projects } from '../../schema.ts';
 
 // ---------------------------------------------------------------------------
-// People analytics (design doc 0103). These are the only per-person tables: a
+// People analytics (design doc 0108). These are the only per-person tables: a
 // row holds an actor, the one-way code dispatch makes from an Access `sub`
 // (`people-actor.ts`), never the `sub` itself. Every table cascades with its
 // project. The switch lives on `projects` (`people_enabled`,

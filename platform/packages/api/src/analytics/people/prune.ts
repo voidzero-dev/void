@@ -7,7 +7,7 @@ import { projectPeopleKey } from '../../routing-records.ts';
 import { PEOPLE_DAYS_KEPT, PEOPLE_ERASED_KEPT, PEOPLE_FIRST_SEEN_KEPT } from './schema.ts';
 
 /**
- * Hourly People upkeep (design doc 0103), in this order:
+ * Hourly People upkeep (design doc 0108), in this order:
  *
  * 1. Minimal runtime logs: turn People off everywhere.
  * 2. Marker fix-up: make each `project-people:<id>` ROUTING marker match

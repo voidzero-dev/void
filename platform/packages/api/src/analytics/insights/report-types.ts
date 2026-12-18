@@ -367,7 +367,7 @@ export type PeopleActive = { day: string; daily: number; weekly: number; monthly
 
 /**
  * People signed in through Cloudflare Access, counted per project and UTC day from
- * `people_stats` (design doc 0103). The base fields keep their visit analytics meaning:
+ * `people_stats` (design doc 0108). The base fields keep their visit analytics meaning:
  * `enabled` is the saved visit analytics setting, `settingPending` is `false`, `hosts` and
  * `markers` are empty, `bucketSeconds` is one day and `filter` is all hosts, humans.
  * Counts are exact, so `estimated` is `false`. Areas and weekly return cells under 5 people

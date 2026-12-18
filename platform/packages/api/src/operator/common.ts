@@ -59,6 +59,8 @@ export type OperatorErrorCode =
   | 'ownership_transfer_blocked'
   | 'ownership_transfer_rollout_pending'
   | 'partial_failure'
+  | 'people_erase_failed'
+  | 'people_root_unavailable'
   | 'plan_archived'
   | 'plan_exists'
   | 'plan_has_accounts'

@@ -1251,7 +1251,7 @@ describe('void project analytics --report people', () => {
   };
 
   it('reads the People report with the range only, prints it, and prints the raw body with --json', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const body = peopleReport();
     const fetchMock = vi.fn(async (_input: unknown) => Response.json(body));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
@@ -1273,14 +1273,12 @@ describe('void project analytics --report people', () => {
   });
 
   it('asks for a platform upgrade only when the platform does not know the People report', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const refuse = (name: string, message: string) =>
       vi.stubGlobal(
         'fetch',
         withPlatformDiscovery(
-          vi.fn(async () =>
-            Response.json({ error: `invalid ${name} parameter`, message }, { status: 400 }),
-          ),
+          vi.fn(async () => Response.json({ error: `invalid_${name}`, message }, { status: 400 })),
         ),
       );
     refuse(
@@ -1327,7 +1325,7 @@ describe('void project analytics people', () => {
       'People analytics is off for shop. New activity is no longer stored. Stored people rows are deleted in the background; turning it on again starts new codes.',
     ],
   ] as const)('turns People %s through its own route', async (action, enabled, message) => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const fetchMock = vi.fn(async (_input: unknown, _init?: RequestInit) =>
       Response.json({
         projectId: 'project_1',
@@ -1348,7 +1346,7 @@ describe('void project analytics people', () => {
   });
 
   it('prints the raw reply with --json', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const reply = { projectId: 'project_1', enabled: true, startedAt: '2026-12-14T10:00:00Z' };
     const fetchMock = vi.fn(async (_input: unknown) => Response.json(reply));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
@@ -1362,7 +1360,7 @@ describe('void project analytics people', () => {
   });
 
   it('asks for a platform upgrade when the platform has no People route', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(vi.fn(async () => new Response('404 Not Found', { status: 404 }))),
@@ -1375,12 +1373,12 @@ describe('void project analytics people', () => {
   it.each([
     [
       409,
-      'people analytics unavailable',
+      'people_analytics_unavailable',
       'This platform keeps minimal runtime logs, so it does not offer People analytics.',
     ],
-    [503, 'people setting unavailable', 'The People setting could not be saved. Try again.'],
+    [503, 'people_setting_unavailable', 'The People setting could not be saved. Try again.'],
   ])('uses the platform message for a %i refusal', async (status, error, message) => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const fetchMock = vi.fn(async (_input: unknown) =>
       Response.json({ error, message }, { status }),
     );
@@ -1395,8 +1393,11 @@ describe('void project analytics people', () => {
   });
 
   it('tells a direct Cloudflare deploy that People needs a Void platform, without a request', async () => {
-    const root = linkedProject({ slug: 'shop' });
-    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+    const root = await linkedProject({ slug: 'shop' });
+    await writeFile(
+      join(root, '.void', 'project.json'),
+      JSON.stringify({ platform: 'cloudflare' }),
+    );
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     for (const action of ['people-on', 'people-off'] as const) {
