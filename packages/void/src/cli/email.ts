@@ -11,6 +11,7 @@ import { getToken, openBrowser } from './auth.ts';
 import { PlatformApiError, PlatformClient } from './client.ts';
 import type { EmailDomainResponse, EmailOperationResponse, EmailSharedInbound } from './client.ts';
 import { writeClipboard } from './clipboard.ts';
+import { cloudflareCliFetch, withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
 import {
   createDeployWranglerRunner,
   deriveWorkerName,
@@ -355,7 +356,7 @@ type CfTokenVerification = 'active' | 'inactive' | 'unknown';
 async function verifyCfApiToken(token: string): Promise<CfTokenVerification> {
   let res: Response;
   try {
-    res = await fetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
+    res = await cloudflareCliFetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
       headers: { authorization: `Bearer ${token}` },
     });
   } catch {
@@ -1117,7 +1118,7 @@ async function runEmailCloudflareCommandInConfig(
     apiBaseUrl,
     runWrangler,
     getSessionBearer,
-    fetchImpl: deps.fetchImpl ?? fetch,
+    fetchImpl: withCloudflareCliHeaders(deps.fetchImpl),
     dns: deps.dns ?? (await createNodeEmailDns()),
   };
 

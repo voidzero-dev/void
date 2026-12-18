@@ -8,7 +8,6 @@ import {
 } from '@cloudflare/workers-auth/cf';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
-  CLOUDFLARE_CLI_USER_AGENT,
   CloudflareApiError,
   cloudflareApiKeyAuth,
   cloudflareBearerAuth,
@@ -17,6 +16,7 @@ import {
 import type { CloudflareApi, CloudflareApiAuth } from '@void/deploy-cloudflare/api';
 import { createCloudflareLoginOutput } from './cloudflare-login-output.ts';
 import type { CloudflareAuthLogger } from './cloudflare-login-output.ts';
+import { cloudflareCliUserAgent, withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
 import { resolvePinnedApiBaseUrl } from './provision.ts';
 
 /**
@@ -115,7 +115,7 @@ function cfAuth(root: string, logger: CloudflareAuthLogger = silentLogger) {
   const auth = createCfAuth({
     logger,
     // workers-auth sends this on its API calls; its OAuth requests set none, as in cf.
-    userAgent: CLOUDFLARE_CLI_USER_AGENT,
+    userAgent: cloudflareCliUserAgent(),
     prompt: refusePrompt,
     select: refusePrompt,
     isNoDefaultValueProvidedError: () => false,
@@ -207,6 +207,7 @@ export function cloudflareApiForCredentials(
   return createCloudflareApi({
     auth: credentials.auth,
     baseUrl: (init.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),
+    fetch: withCloudflareCliHeaders(),
   });
 }
 

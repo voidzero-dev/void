@@ -42,11 +42,14 @@ export const DEFAULT_CLOUDFLARE_RETRY_POLICY: CloudflareApiRetryPolicy = {
   maxDelayMs: 30_000,
 };
 
+/** The cf CLI release whose requests Void's match. Bump it with cf's releases. */
+export const CLOUDFLARE_CLI_VERSION = '1.1.0';
+
 /**
- * The User-Agent of every request to Cloudflare: exactly what the cf CLI sends, from cf 1.1.0's
- * version module. Bump it to match cf's current release.
+ * The User-Agent of every request to Cloudflare, as cf 1.1.0's version module builds it. The
+ * CLI sends the rest of cf's headers through its fetch (`withCloudflareCliHeaders`).
  */
-export const CLOUDFLARE_CLI_USER_AGENT = 'cf-cli/1.1.0';
+export const CLOUDFLARE_CLI_USER_AGENT: string = `cf-cli/${CLOUDFLARE_CLI_VERSION}`;
 
 export type CloudflareApiInit = Readonly<{
   auth: CloudflareApiAuth;

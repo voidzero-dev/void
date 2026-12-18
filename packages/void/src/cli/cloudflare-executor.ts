@@ -6,7 +6,6 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { VOID_SECRET_DRAFT_MESSAGE, VOID_SECRET_DRAFT_SOURCE } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import {
-  CLOUDFLARE_CLI_USER_AGENT,
   CloudflareApiError,
   CloudflareApiTimeoutError,
   apiPath,
@@ -31,6 +30,10 @@ import {
   cloudflareOperationTimeoutMessage,
   cloudflareOperationTimeoutMs,
 } from './cloudflare-operation-timeout.ts';
+import {
+  cloudflareCliRequestHeaders,
+  withCloudflareCliHeaders,
+} from './cloudflare-request-headers.ts';
 import {
   readCloudflareCredentials,
   runCloudflareAuthOperation,
@@ -141,6 +144,7 @@ class CloudflareOperationScope {
     const api = createCloudflareApi({
       auth,
       baseUrl: (this.execution.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),
+      fetch: withCloudflareCliHeaders(),
     });
     return { api, auth };
   }
@@ -153,7 +157,10 @@ class CloudflareOperationScope {
   /** The request headers for uploads that bypass the API client. */
   async headers(): Promise<Record<string, string>> {
     this.#api ??= this.#connect();
-    return { 'User-Agent': CLOUDFLARE_CLI_USER_AGENT, ...(await (await this.#api).auth()) };
+    return {
+      ...(await (await this.#api).auth()),
+      ...Object.fromEntries(cloudflareCliRequestHeaders()),
+    };
   }
 
   configPath(): string {
@@ -851,9 +858,12 @@ async function triggers(
   return succeeded();
 }
 
-/** Open a tail session's stream, sending cf's User-Agent in the handshake as every request does. */
+/** Open a tail session's stream, sending cf's headers in the handshake as every request does. */
 function openTailWebSocket(url: string): WebSocket {
-  const init = { protocols: 'trace-v1', headers: { 'User-Agent': CLOUDFLARE_CLI_USER_AGENT } };
+  const init = {
+    protocols: 'trace-v1',
+    headers: Object.fromEntries(cloudflareCliRequestHeaders()),
+  };
   // @ts-expect-error -- Node's and Bun's WebSocket take this init object; the DOM types leave it out.
   return new WebSocket(url, init);
 }

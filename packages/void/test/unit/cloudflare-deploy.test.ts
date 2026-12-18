@@ -12914,12 +12914,11 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
       const path = url.slice(url.indexOf('/zones'));
       const method = init?.method ?? 'GET';
-      const headers = (init?.headers ?? {}) as Record<string, string>;
       calls.push({
         method,
         path,
         body: typeof init?.body === 'string' ? init.body : undefined,
-        auth: headers.Authorization ?? '',
+        auth: new Headers(init?.headers).get('Authorization') ?? '',
       });
       const hit = table[`${method} ${path}`];
       if (!hit) {

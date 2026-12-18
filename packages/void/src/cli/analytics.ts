@@ -7,6 +7,7 @@ import type {
 import type { CloudflareAnalyticsBody, CloudflareBreakdownBody } from './analytics-cloudflare.ts';
 import { aboutMinutes } from './client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
+import { withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
 import { cleanLine, dim, printSuccess } from './output.ts';
 import type { ProjectAnalyticsArgs } from './project-args.ts';
 import { resolveTarget } from './project-security.ts';
@@ -83,7 +84,7 @@ async function runCloudflareAnalytics(
     host: args.host,
     path: args.path,
     traffic: args.traffic,
-    fetchImpl: deps.fetchImpl ?? fetch,
+    fetchImpl: withCloudflareCliHeaders(deps.fetchImpl),
     now: deps.now?.() ?? new Date(),
     readBearer: deps.readBearer,
   };

@@ -9,6 +9,7 @@ import lockfile from 'proper-lockfile';
 import { voidLog, voidWarn } from '../log.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { scanWranglerDotenvKeys } from '../shared/dotenv.ts';
+import { cloudflareCliFetch } from './cloudflare-request-headers.ts';
 import {
   assertNoDuplicateMembers,
   persistMaterializedWranglerConfig,
@@ -596,7 +597,7 @@ function createDefaultListHyperdriveConfigs(apiToken?: string): ListHyperdriveCo
     const byId = new Map<string, HyperdriveConfig>();
     let expectedTotal: number | undefined;
     for (let page = 1; ; page++) {
-      const res = await fetch(listUrl(page), {
+      const res = await cloudflareCliFetch(listUrl(page), {
         headers: { Authorization: `Bearer ${token}` },
         signal,
       });
@@ -1253,7 +1254,7 @@ export type D1ReplicationContext = {
 export async function setD1ReadReplicationViaApi(
   context: D1ReplicationContext,
   token: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch = cloudflareCliFetch,
 ): Promise<void> {
   const response = await fetchImpl(
     `${context.apiBaseUrl}/accounts/${context.accountId}/d1/database/${context.databaseId}`,

@@ -30,6 +30,7 @@ import { approvedCloudflareIsrBinding, chooseCloudflareIsr } from './cloudflare-
 import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
+import { cloudflareCliFetch } from './cloudflare-request-headers.ts';
 import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
 import {
   snapshotBindingIdentities,
@@ -359,7 +360,7 @@ export async function preflightCloudflareWorker(input: {
       runWrangler,
       nonInteractive: deps.isCI,
       confirm: deps.confirmEmailSetup,
-      fetchImpl: fetch,
+      fetchImpl: cloudflareCliFetch,
       dns: deps.emailDns,
     });
     if (email.abortDeploy) {
