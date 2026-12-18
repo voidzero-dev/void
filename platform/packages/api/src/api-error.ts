@@ -1,7 +1,8 @@
-import type { Context } from 'hono';
+import type { Context, MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
-import { safeParse } from 'valibot';
+import { looseObject, safeParse, string } from 'valibot';
 import type { GenericSchema, InferOutput } from 'valibot';
+import { compareVersions } from './middleware/cli-version.ts';
 
 /**
  * Every platform API error body. `error` is a stable snake_case code that clients
@@ -71,3 +72,54 @@ export async function parseApiRequestBody<Schema extends GenericSchema, const Co
     ? { success: true, output: result.output }
     : { success: false, response: apiError<Context, Code, 400>(context, 400, code, message) };
 }
+
+/** The last void CLI release that reads error prose instead of codes. */
+const LAST_PROSE_CLI_VERSION = '1.18.0';
+
+/**
+ * The prose that void 1.18.0 and older read to decide what to do next: sign in again, wait for
+ * a busy platform, or show a provider notice. Delete this with the CLI's legacy table once
+ * `MIN_CLI_VERSION` is past 1.18.0.
+ */
+const PROSE_CLI_ERRORS: ReadonlyMap<string, string> = new Map([
+  ['analytics_unavailable', 'analytics unavailable'],
+  ['invalid_connect_grant', 'invalid connect grant'],
+  ['invalid_token', 'invalid or expired token'],
+  ['platform_busy', 'platform busy'],
+  ['provider_notice_not_accepted', 'provider notice not accepted'],
+]);
+
+const ProseCliErrorBody = looseObject({ error: string() });
+
+/**
+ * Answers a CLI that sends `X-Void-CLI-Version` 1.18.0 or older with the prose it branches on,
+ * so it still signs in again, waits out a busy platform and shows provider notices.
+ */
+export const proseCliErrors: MiddlewareHandler = async (context, next) => {
+  await next();
+  const cliVersion = context.req.header('x-void-cli-version');
+  if (
+    context.res.status < 400 ||
+    cliVersion === undefined ||
+    (compareVersions(cliVersion, LAST_PROSE_CLI_VERSION) ?? 1) > 0
+  ) {
+    return;
+  }
+  const body = safeParse(
+    ProseCliErrorBody,
+    await context.res
+      .clone()
+      .json()
+      .catch(() => undefined),
+  );
+  const proseError = body.success && PROSE_CLI_ERRORS.get(body.output.error);
+  if (!proseError) {
+    return;
+  }
+  const headers = new Headers(context.res.headers);
+  headers.delete('content-length');
+  context.res = new Response(JSON.stringify({ ...body.output, error: proseError }), {
+    status: context.res.status,
+    headers,
+  });
+};

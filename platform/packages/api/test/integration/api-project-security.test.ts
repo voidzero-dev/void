@@ -45,13 +45,14 @@ beforeEach(async () => {
 function call(
   path: string,
   jwt: string,
-  options: { method?: string; body?: unknown; bindings?: TestEnv } = {},
+  options: { method?: string; body?: unknown; bindings?: TestEnv; cliVersion?: string } = {},
 ) {
   return app.fetch(
     new Request(`http://localhost${path}`, {
       method: options.method ?? 'GET',
       headers: {
         Authorization: `Bearer ${jwt}`,
+        ...(options.cliVersion === undefined ? {} : { 'X-Void-CLI-Version': options.cliVersion }),
         ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
       },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
@@ -229,6 +230,18 @@ describe('project security routes', () => {
     const needsNotice = await put({ model: FOREIGN });
     expect(needsNotice.status).toBe(422);
     expect(await json(needsNotice)).toMatchObject({ error: 'provider_notice_not_accepted' });
+    // void 1.18.0 shows the notice to accept only when it reads this prose.
+    const olderCli = await call(`/projects/${project.id}/security/model`, people.admin.jwt, {
+      method: 'PUT',
+      body: { model: FOREIGN },
+      cliVersion: '1.18.0',
+    });
+    expect(olderCli.status).toBe(422);
+    expect(await json(olderCli)).toMatchObject({
+      error: 'provider notice not accepted',
+      version: 1,
+      notice: expect.any(Array),
+    });
     expect(await env.db.select().from(projectSecuritySettings)).toEqual([]);
 
     const accepted = await put({ model: FOREIGN, acceptProviderNoticeVersion: 1 });

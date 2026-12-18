@@ -26,7 +26,7 @@ import { dashboardHandler, adminSystem } from './admin/routes/system.tsx';
 import adminUsers from './admin/routes/users.tsx';
 import adminZeroTrust from './admin/routes/zero-trust.tsx';
 import { sweepAiLogging } from './ai-logging-sweep.ts';
-import { apiError } from './api-error.ts';
+import { apiError, proseCliErrors } from './api-error.ts';
 import { pendingAuthenticationSetup } from './auth/bootstrap.ts';
 import { readAuthSettings, readEnabledLoginConnections } from './auth/configuration.ts';
 import { purgeExpiredOAuthRequests } from './auth/oauth.ts';
@@ -229,6 +229,8 @@ function installerRouteNotFound(context: Context<ApiEnv>): Response {
 }
 
 const app = new Hono<ApiEnv>()
+  // Outermost, so older CLIs get the prose they read on every error response.
+  .use('*', proseCliErrors)
   // No platform page is meant to be framed. Tenant apps can share a site with
   // the API (e.g. on workers.dev), so a framing page would get the admin cookie.
   .use('*', async (context, next) => {
