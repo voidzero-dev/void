@@ -289,6 +289,8 @@ export const customReportRevisions = pgTable(
   },
   (table) => [
     index('idx_custom_report_revisions_report').on(table.report_id, table.created_at),
+    // Deleting a project deletes its revisions through this key.
+    index('idx_custom_report_revisions_project').on(table.project_id),
     check(
       'custom_report_revisions_decision_check',
       sql`${table.decision} IS NULL OR ${table.decision} IN (${quotedList(CUSTOM_REPORT_DECISIONS)})`,
@@ -334,6 +336,10 @@ export const customReportRuns = pgTable(
   (table) => [
     index('idx_custom_report_runs_report').on(table.report_id, table.started_at),
     index('idx_custom_report_runs_window_to').on(table.window_to),
+    // Trimming or deleting a revision deletes its runs; the last preview reads them.
+    index('idx_custom_report_runs_revision').on(table.revision_id, table.started_at),
+    // Deleting a project deletes its runs through this key.
+    index('idx_custom_report_runs_project').on(table.project_id),
     check(
       'custom_report_runs_kind_check',
       sql`${table.kind} IN (${quotedList(CUSTOM_REPORT_RUN_KINDS)})`,

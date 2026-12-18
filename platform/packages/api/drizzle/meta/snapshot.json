@@ -1,5 +1,5 @@
 {
-  "id": "a42171ec-5d87-4d15-aef2-6d62ea8f5ed8",
+  "id": "9be12d63-a967-46d5-8cfa-cc323cc5f9bf",
   "prevId": "af598a43-9223-4ad9-b8ba-656e60a35f68",
   "version": "7",
   "dialect": "postgresql",
@@ -10250,6 +10250,21 @@
           "concurrently": false,
           "method": "btree",
           "with": {}
+        },
+        "idx_custom_report_revisions_project": {
+          "name": "idx_custom_report_revisions_project",
+          "columns": [
+            {
+              "expression": "project_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
         }
       },
       "foreignKeys": {
@@ -10449,6 +10464,42 @@
           "columns": [
             {
               "expression": "window_to",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_custom_report_runs_revision": {
+          "name": "idx_custom_report_runs_revision",
+          "columns": [
+            {
+              "expression": "revision_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "started_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "idx_custom_report_runs_project": {
+          "name": "idx_custom_report_runs_project",
+          "columns": [
+            {
+              "expression": "project_id",
               "isExpression": false,
               "asc": true,
               "nulls": "last"

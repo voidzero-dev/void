@@ -154,8 +154,11 @@ ALTER TABLE "insight_dims" ADD CONSTRAINT "insight_dims_project_id_projects_id_f
 ALTER TABLE "insight_lists" ADD CONSTRAINT "insight_lists_project_id_projects_id_fk" FOREIGN KEY ("project_id") REFERENCES "public"."projects"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE INDEX "idx_custom_report_owner_events" ON "custom_report_owner_events" USING btree ("owner_id","kind","at");--> statement-breakpoint
 CREATE INDEX "idx_custom_report_revisions_report" ON "custom_report_revisions" USING btree ("report_id","created_at");--> statement-breakpoint
+CREATE INDEX "idx_custom_report_revisions_project" ON "custom_report_revisions" USING btree ("project_id");--> statement-breakpoint
 CREATE INDEX "idx_custom_report_runs_report" ON "custom_report_runs" USING btree ("report_id","started_at");--> statement-breakpoint
 CREATE INDEX "idx_custom_report_runs_window_to" ON "custom_report_runs" USING btree ("window_to");--> statement-breakpoint
+CREATE INDEX "idx_custom_report_runs_revision" ON "custom_report_runs" USING btree ("revision_id","started_at");--> statement-breakpoint
+CREATE INDEX "idx_custom_report_runs_project" ON "custom_report_runs" USING btree ("project_id");--> statement-breakpoint
 CREATE INDEX "idx_custom_reports_state" ON "custom_reports" USING btree ("state");--> statement-breakpoint
 CREATE INDEX "idx_custom_reports_next_run" ON "custom_reports" USING btree ("next_run_at");--> statement-breakpoint
 CREATE INDEX "idx_insight_core_grain_bucket" ON "insight_core" USING btree ("grain","bucket_start");--> statement-breakpoint
