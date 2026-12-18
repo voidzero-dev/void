@@ -17,7 +17,7 @@ void platform upgrade [id] --security-audits
 void platform repair [id] --security-audits
 ```
 
-Install with a runtime token that has the [Containers permissions](../../guide/platform/installation/credentials.md) listed for security audits. Once the scanner is installed, choose which projects to scan. Uninstall removes the scanner, container applications, scan copies, and copied scanner images.
+Install with a runtime token that has the [Containers permissions](../../guide/platform/installation/credentials.md#runtime-token-permissions) listed for security audits. Once the scanner is installed, choose which projects to scan. Uninstall removes the scanner, container applications, scan copies, and copied scanner images.
 
 Then check the account and choose a mode:
 
