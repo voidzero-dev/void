@@ -60,8 +60,10 @@ reuses, bound when the deployment is created so GC keeps them until admission, a
 repack superseded. GC protection follows from that binding alone. Each caller verifies its own
 way: a HEAD for an upload, a full read-back for the migration, and a protected deployment's
 listing for the backfill. The HEAD runs outside the lock, so a wave of R2 round trips does not
-hold GC or the project's other deploys; that is safe because GC deletes only revoked segments
-and `admitSegments` never stores one.
+hold GC or the project's other deploys. That is safe because callers pass the row ids they
+verified, not keys: GC deletes an object in the transaction that deletes its row, so a row that
+survives still has its object, and `admitSegments` never stores a revoked one. A key could by
+then name a new row whose object was never uploaded.
 
 Each deployment row keeps `asset_count`, `asset_bytes` and `asset_index`, the SHA-256 of its index
 object. History queries read those columns, never `asset_hashes` or `manifest`.
@@ -127,7 +129,8 @@ per-isolate caches, since neither key ever changes, and serves an asset with one
 Deleting an index takes the shard count from the header, or from the index object when the
 header is missing or unreadable, deletes the shards, then the header, then the object. The object
 is written first and deleted last, so a publish or a cleanup that stops partway leaves enough to
-finish on a retry. A Worker deploy records the index for compensation before it publishes it.
+finish on a retry. Worker and static deploys record the index for compensation before they
+publish it.
 
 The routing record does not carry the shard count. About ten callers rebuild routing JSON
 (suspension, Zero Trust, rollback, recovery, domains), and each would have to thread the count
@@ -159,8 +162,10 @@ collected.
 
 The operator asset migration copies a legacy deployment's KV and shared R2 assets to
 `assets/{projectId}/{hash}`, or reads back an object already there, such as one an older CLI
-uploaded and abandoned. In the transaction that publishes the page, it admits those objects for
-the deployment, so GC keeps every object its serving manifest names.
+uploaded and abandoned. It registers the page's objects in a short locked transaction before
+reading them, so GC keeps them meanwhile, and admits exactly those rows in the transaction that
+publishes the page, so GC keeps every object its serving manifest names. If a row is gone anyway,
+admission reports the asset missing and the operator applies the page again.
 
 Projects with more than 256 assets then re-upload them once, as segments, on their first deploy
 with a new CLI. Old deployments keep their single `manifest:{id}` key and `asset_hashes`.
