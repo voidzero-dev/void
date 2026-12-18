@@ -796,10 +796,14 @@ describe('proxy worker', () => {
   });
 
   it.each([
-    ['only the derived key', { PLATFORM_PROXY_KEY }],
-    ['the existing root binding', { JWT_SECRET: ROOT }],
-    ['the derived key in preference to the root', { PLATFORM_PROXY_KEY, JWT_SECRET: 'different' }],
-  ] as const)('handles tenant and session requests with %s', async (_, keys) => {
+    ['only the derived key', { PLATFORM_PROXY_KEY }, false],
+    ['the existing root binding', { JWT_SECRET: ROOT }, true],
+    [
+      'the derived key in preference to the root',
+      { PLATFORM_PROXY_KEY, JWT_SECRET: 'different' },
+      false,
+    ],
+  ] as const)('handles tenant and session requests with %s', async (_, keys, fallback) => {
     const { PLATFORM_PROXY_KEY: _key, ...bindings } = createEnv();
     const env = { ...bindings, ...keys };
     const tenant = await worker.fetch(
@@ -822,7 +826,10 @@ describe('proxy worker', () => {
     );
     expect(session.status).toBe(200);
     const health = await worker.fetch(new Request('https://proxy.void.cloud/health'), env);
-    expect(await health.json()).toMatchObject({ bindings: { proxyKey: true } });
+    expect(await health.json()).toMatchObject({
+      rootKeyFallback: fallback,
+      bindings: { proxyKey: !fallback },
+    });
   });
 
   it.each([
