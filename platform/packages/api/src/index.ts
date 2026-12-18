@@ -28,6 +28,7 @@ import { sweepAiLogging } from './ai-logging-sweep.ts';
 import { pendingAuthenticationSetup } from './auth/bootstrap.ts';
 import { readAuthSettings, readEnabledLoginConnections } from './auth/configuration.ts';
 import { purgeExpiredOAuthRequests } from './auth/oauth.ts';
+import { purgeExpiredProjectCredentials } from './auth/project-credentials.ts';
 import { BuildManager, BuildManagerLarge } from './build-manager.ts';
 import { BuildScheduler } from './build-scheduler.ts';
 import { capabilityMiddleware, getPlatformCapabilities } from './capabilities.ts';
@@ -972,6 +973,9 @@ async function runScheduledMaintenance(
   );
   await purgeExpiredAuthCodes(db).catch((err: unknown) =>
     console.error('[scheduled] failed to purge expired auth codes:', err),
+  );
+  await purgeExpiredProjectCredentials(db).catch((err: unknown) =>
+    console.error('[scheduled] failed to purge expired project credentials:', err),
   );
   for (const table of [platformAuthAttempts, platformLoginTests, platformHumanSessions]) {
     await db

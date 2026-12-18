@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, lt, ne } from 'drizzle-orm';
 import { ACTIVE_BUILD_STATUSES } from '../build-status.ts';
 import type { Db, DbOrTx } from '../db/client.ts';
 import type { ApiEnv } from '../env.ts';
@@ -71,6 +71,21 @@ export async function issueProjectCredential(
     })
     .returning();
   return { token, credential };
+}
+
+/**
+ * Delete expired credentials that only machines saw. Every build and deploy mints one, so they would
+ * otherwise grow without bound. CI credentials stay, so the token list still shows expired tokens.
+ */
+export async function purgeExpiredProjectCredentials(db: Db): Promise<void> {
+  await db
+    .delete(projectCredentials)
+    .where(
+      and(
+        ne(projectCredentials.kind, 'ci'),
+        lt(projectCredentials.expires_at, new Date().toISOString()),
+      ),
+    );
 }
 
 /** Why a credential no longer authenticates; each has its own message for the caller. */
