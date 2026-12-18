@@ -14,6 +14,7 @@
  *                        new people per week, weekly cohorts
  *                     ─▶ upsert people_stats only while People is still on
  *            every transaction: statement timeout 10 s, lock timeout 5 s
+ *            the merge and the actives: at most 7 days a statement
  *
  * Areas and weekly return cells under 5 people are hidden here, so every stored body is
  * already safe to show. Actives, new people and cohort sizes are kept as they are.
@@ -47,7 +48,10 @@ const AREAS_LISTED = 50;
 const STATE_KEY = 'insights:people';
 /**
  * Limits for each lane statement. The 20 s budget is checked only between projects, so these
- * keep one build, or a wait behind an erase or a migration, from running on.
+ * keep one statement, or a wait behind an erase or a migration, from running on. A statement
+ * reads at most `PEOPLE_RECHECK_DAYS` days ({@link dayPieces}), so a project that fell behind
+ * runs more statements, each no slower than a current project's; its build can outlast the
+ * budget once while it catches up.
  */
 export const PEOPLE_STATEMENT_TIMEOUT_MS = 10_000;
 export const PEOPLE_LOCK_TIMEOUT_MS = 5000;
@@ -293,6 +297,20 @@ export async function lockAllPeopleProjects(tx: DbOrTx): Promise<void> {
   await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${PEOPLE_ERASE_ALL_KEY}, 0))`);
 }
 
+/**
+ * `from` through `through` in pieces of at most `PEOPLE_RECHECK_DAYS` days, oldest first: one
+ * piece for a current project. A statement that read the whole range would grow with the days
+ * a project fell behind, until it passed the statement timeout on every pass, and a failed
+ * build never moves its range on.
+ */
+function dayPieces(from: string, through: string): Array<[from: string, through: string]> {
+  const pieces: Array<[string, string]> = [];
+  for (let start = from; start <= through; start = addDays(start, PEOPLE_RECHECK_DAYS)) {
+    pieces.push([start, earlierDay(addDays(start, PEOPLE_RECHECK_DAYS - 1), through)]);
+  }
+  return pieces;
+}
+
 /** Sets the lane's statement and lock timeouts for the rest of this transaction. */
 async function limitLaneStatements(tx: DbOrTx): Promise<void> {
   await tx.execute(sql`SELECT
@@ -300,19 +318,19 @@ async function limitLaneStatements(tx: DbOrTx): Promise<void> {
     set_config('lock_timeout', ${String(PEOPLE_LOCK_TIMEOUT_MS)}, true)`);
 }
 
-/** Folds `people_days` from `from` through `today` into `people_first_seen`, while People is on. */
+/** Folds `people_days` from `from` through `through` into `people_first_seen`, while People is on. */
 async function mergeFirstSeen(
   db: DbOrTx,
   project: DuePeopleProject,
   from: string,
-  today: string,
+  through: string,
 ): Promise<void> {
   await db.execute(sql`
     INSERT INTO people_first_seen (project_id, generation, actor, first_day, last_day)
     SELECT d.project_id, d.generation, d.actor, min(d.day), max(d.day)
     FROM people_days d
     WHERE d.project_id = ${project.id} AND d.generation = ${project.generation}
-      AND d.day >= ${from}::date AND d.day <= ${today}::date
+      AND d.day >= ${from}::date AND d.day <= ${through}::date
       AND EXISTS (SELECT 1 FROM projects p WHERE p.id = ${project.id}
         AND p.people_enabled AND p.people_generation = ${project.generation})
     GROUP BY d.project_id, d.generation, d.actor
@@ -324,14 +342,17 @@ async function mergeFirstSeen(
       OR excluded.last_day > people_first_seen.last_day`);
 }
 
-/** Distinct people on each day from `from` through `today`, and in the 7 and 30 days ending on it. */
+/**
+ * Distinct people on each day from `from` through `through`, and in the 7 and 30 days ending
+ * on it, and new people on each of those days.
+ */
 async function activesByDay(
   db: DbOrTx,
   project: DuePeopleProject,
   from: string,
-  today: string,
+  through: string,
 ): Promise<Map<string, PeopleSeriesDay>> {
-  const span = Math.round((dayStartMs(today) - dayStartMs(from)) / DAY_MS);
+  const span = Math.round((dayStartMs(through) - dayStartMs(from)) / DAY_MS);
   const actives = await db.execute<{ day: string; daily: number; weekly: number; monthly: number }>(
     sql`
       SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
@@ -347,10 +368,10 @@ async function activesByDay(
     SELECT to_char(first_day, 'YYYY-MM-DD') AS day, count(*)::int AS people
     FROM people_first_seen
     WHERE project_id = ${project.id} AND generation = ${project.generation}
-      AND first_day >= ${from}::date AND first_day <= ${today}::date
+      AND first_day >= ${from}::date AND first_day <= ${through}::date
     GROUP BY first_day`);
   const days = new Map<string, PeopleSeriesDay>();
-  for (let day = from; day <= today; day = addDays(day, 1)) {
+  for (let day = from; day <= through; day = addDays(day, 1)) {
     days.set(day, { day, daily: 0, weekly: 0, monthly: 0, new: 0 });
   }
   for (const row of actives.rows) {
@@ -551,11 +572,15 @@ export async function buildPeopleStats(
   }
   from = earlierDay(from, today);
 
-  await db.transaction(async (tx) => {
-    await limitLaneStatements(tx);
-    await lockPeopleProjects(tx, [project.id], 'shared');
-    await mergeFirstSeen(tx, project, from, today);
-  });
+  // A transaction per piece, so an erase waits for one piece at most. Each piece is a whole
+  // merge of its days, and merging a day again changes nothing.
+  for (const [start, through] of dayPieces(from, today)) {
+    await db.transaction(async (tx) => {
+      await limitLaneStatements(tx);
+      await lockPeopleProjects(tx, [project.id], 'shared');
+      await mergeFirstSeen(tx, project, start, through);
+    });
+  }
 
   const dailyDue =
     new Date(now).getUTCHours() >= PEOPLE_DAILY_HOUR &&
@@ -575,12 +600,11 @@ export async function buildPeopleStats(
         ).rows;
         previous = parseStoredPeopleBody(row?.body);
       }
-      const recent = await activesByDay(tx, project, from, today);
       const keepFrom = addDays(today, -(PEOPLE_SERIES_DAYS - 1));
-      const series = [
-        ...previous.series.filter((entry) => entry.day >= keepFrom && entry.day < from),
-        ...recent.values(),
-      ];
+      const series = previous.series.filter((entry) => entry.day >= keepFrom && entry.day < from);
+      for (const [start, through] of dayPieces(from, today)) {
+        series.push(...(await activesByDay(tx, project, start, through)).values());
+      }
       const built: StoredPeopleBody = { ...previous, series };
       if (dailyDue) {
         Object.assign(

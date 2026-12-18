@@ -15,7 +15,8 @@ import {
   vi,
 } from 'vite-plus/test';
 import { HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
-import { PEOPLE_PROJECTS_PER_PASS } from '../../src/analytics/people/stats.ts';
+import { PEOPLE_DAYS_KEPT } from '../../src/analytics/people/schema.ts';
+import { PEOPLE_PROJECTS_PER_PASS, addDays } from '../../src/analytics/people/stats.ts';
 import type { StoredPeopleBody } from '../../src/analytics/people/stats.ts';
 import type { Db, DbOrTx, Tx } from '../../src/db.ts';
 import app from '../../src/index.ts';
@@ -239,6 +240,46 @@ function firstDayPlans(plans: Array<string>): Db {
       const plan = await target.execute<{ 'QUERY PLAN': string }>(sql`EXPLAIN ${query}`);
       await target.execute(sql`SET LOCAL enable_seqscan = on`);
       plans.push(plan.rows.map((row) => row['QUERY PLAN']).join('\n'));
+    }
+    return target.execute(query);
+  });
+}
+
+/** The most rows any step of a query plan handled, from EXPLAIN ANALYZE JSON. */
+function largestStep(plan: unknown): number {
+  if (Array.isArray(plan)) {
+    return Math.max(0, ...plan.map(largestStep));
+  }
+  if (typeof plan !== 'object' || plan === null) {
+    return 0;
+  }
+  const node = plan as Record<string, unknown>;
+  const rows =
+    typeof node['Actual Rows'] === 'number'
+      ? Number(node['Actual Rows']) * Number(node['Actual Loops'] ?? 1)
+      : 0;
+  return Math.max(rows, ...Object.values(node).map(largestStep));
+}
+
+/**
+ * The test database, keeping per project the most rows any step of each lane statement over
+ * people_days or people_first_seen handled. EXPLAIN ANALYZE runs the statement once before
+ * the lane does; the merge ends the same when run twice.
+ */
+function rowsByStatement(reads: Map<string, Array<number>>): Db {
+  const dialect = new PgDialect();
+  return withExecute(async (query, target) => {
+    const { sql: text, params } = dialect.sqlToQuery(query);
+    const projectId = [...reads.keys()].find((id) => params.includes(id));
+    if (
+      projectId !== undefined &&
+      (text.includes('people_days') || text.includes('FROM people_first_seen'))
+    ) {
+      const plan = await target.execute<{ 'QUERY PLAN': unknown }>(
+        sql`EXPLAIN (ANALYZE, FORMAT JSON) ${query}`,
+      );
+      const json = plan.rows[0]['QUERY PLAN'];
+      reads.get(projectId)?.push(largestStep(typeof json === 'string' ? JSON.parse(json) : json));
     }
     return target.execute(query);
   });
@@ -488,6 +529,57 @@ describe('People lane in the InsightsScheduler alarm', () => {
       week: '2026-12-07',
       people: 2,
     });
+  });
+
+  it('builds a project far behind a week at a time, no more per statement than a current one', async () => {
+    const user = await owner();
+    // People on for all 120 kept days, never built (the lane did not run), next to a project
+    // built yesterday. Both have a regular every day and someone new each day.
+    const first = addDays(TODAY, -(PEOPLE_DAYS_KEPT - 1));
+    const behind = await peopleProject(user.id, `${first}T00:00:00Z`);
+    const current = await peopleProject(user.id, `${first}T00:00:00Z`);
+    for (const projectId of [behind, current]) {
+      const rows: Array<[string, string]> = [];
+      for (let k = 0; k < PEOPLE_DAYS_KEPT; k++) {
+        rows.push(['regular', addDays(first, k)], [`new${k}`, addDays(first, k)]);
+      }
+      await seedDays(projectId, rows);
+    }
+    const midnight = Date.UTC(2026, 11, 14);
+    await env.db.insert(peopleStats).values({
+      project_id: current,
+      generation: 1,
+      body: {},
+      generated_at: new Date(midnight - HOUR_MS).toISOString(),
+      first_seen_through: addDays(TODAY, -1),
+    });
+    const reads = new Map<string, Array<number>>([
+      [behind, []],
+      [current, []],
+    ]);
+    setTestDb(rowsByStatement(reads));
+
+    // 00:32 UTC: the hourly part only.
+    await schedulerHarness(env, PAUSED).tick(midnight + 32 * MINUTE_MS);
+
+    // Catching up takes more statements, none handling more rows than a current project's, so
+    // the statement timeout that a current project fits under holds for it too.
+    const behindReads = reads.get(behind) ?? [];
+    const currentReads = reads.get(current) ?? [];
+    expect(currentReads.length).toBeGreaterThan(0);
+    expect(Math.max(...behindReads)).toBeLessThanOrEqual(Math.max(...currentReads));
+    expect(behindReads.length).toBeGreaterThan(currentReads.length);
+    const series = (await statsOf(behind))?.body.series ?? [];
+    expect(series).toHaveLength(PEOPLE_DAYS_KEPT);
+    expect(series).toEqual(
+      series.map((_, k) => ({
+        day: addDays(first, k),
+        daily: 2,
+        weekly: 1 + Math.min(7, k + 1),
+        monthly: 1 + Math.min(30, k + 1),
+        new: k === 0 ? 2 : 1,
+      })),
+    );
   });
 
   it('runs while paused, without Cloudflare credentials and under a 429, with no Analytics Engine call', async () => {
@@ -882,8 +974,9 @@ describe('People lane in the InsightsScheduler alarm', () => {
 
     await schedulerHarness(env, PAUSED).tick(HOUR + 2 * MINUTE_MS);
 
-    // New people per day, the cohort sizes and the cohort members.
-    expect(plans).toHaveLength(3);
+    // New people per day, a statement for each 7 of the 43 days since 11-02, then the cohort
+    // sizes and the cohort members.
+    expect(plans).toHaveLength(7 + 2);
     for (const plan of plans) {
       expect(plan).toContain('idx_people_first_seen_project_first_day');
     }
