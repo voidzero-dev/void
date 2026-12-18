@@ -21,9 +21,6 @@ const SGR = /^\u001b\[[0-9;:]*m$/;
  * other C0/C1 control character is dropped on its own; an escape sequence that
  * is incomplete, such as an OSC with no terminator, loses only its control
  * characters and the rest prints as plain text instead of being swallowed.
- *
- * Keep this module free of imports: the Cloudflare operation process is a
- * separate bundle entry that must stay small.
  */
 export function sanitizeTerminalLogText(value: string): string {
   let keptStyle = false;

@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os';
 import {
   cloudflareVersionMessageModule,
   cloudflareVersionMessageReference,
-  workflowExports,
 } from '@void/deploy-cloudflare';
 import { isRecord } from '@void/deploy-core';
 import { join, resolve, toSlash } from 'pathslash';
@@ -18,12 +17,12 @@ import { join, resolve, toSlash } from 'pathslash';
 /** Prepare a private version upload. Keep the input artifact reusable for a retry or preview. */
 export async function withCloudflareVersionMessage<T>(
   directory: string,
-  options: { message?: string; deferWorkflowSchedules?: ReadonlyArray<string> },
+  options: { message?: string },
   upload: (directory: string, annotation: string | undefined) => T | Promise<T>,
 ): Promise<T> {
   const { message } = options;
   const reference = message && cloudflareVersionMessageReference(message);
-  if (!reference && !options.deferWorkflowSchedules?.length) {
+  if (!reference) {
     return upload(directory, message);
   }
   using temp = mkdtempDisposableSync(join(tmpdir(), 'void-cf-version-'));
@@ -43,10 +42,7 @@ export async function withCloudflareVersionMessage<T>(
   if (!isRecord(config)) {
     throw new Error('The private Cloudflare Worker config was not readable.');
   }
-  if (options.deferWorkflowSchedules?.length) {
-    await deferWorkflowSchedules(config, options.deferWorkflowSchedules);
-  }
-  if (reference && message) {
+  if (message) {
     const manifest = config.manifest;
     if (!isRecord(manifest) || manifest.type !== 'complete' || !isRecord(manifest.modules)) {
       throw new Error('The Cloudflare recovery snapshot requires a complete Worker bundle.');
@@ -65,24 +61,4 @@ export async function withCloudflareVersionMessage<T>(
   }
   writeFileSync(configPath, JSON.stringify(config));
   return await upload(staged, reference || message);
-}
-
-/** cf deploy uses the export declarations both for its upload and for its separate Workflow PUTs. */
-async function deferWorkflowSchedules(
-  config: Record<string, unknown>,
-  names: ReadonlyArray<string>,
-) {
-  const { exportsFromOutput } = await import('./cf-version-api.ts');
-  const unsafe = isRecord(config.unsafe) ? config.unsafe : {};
-  const metadata = isRecord(unsafe.metadata) ? unsafe.metadata : {};
-  // Keep the version exports byte-for-byte compatible with the next staged upload.
-  config.unsafe = {
-    ...unsafe,
-    metadata: { exports: exportsFromOutput(config.exports, []), ...metadata },
-  };
-  for (const declaration of Object.values(workflowExports(config.exports))) {
-    if (typeof declaration.name === 'string' && names.includes(declaration.name)) {
-      delete declaration.schedules;
-    }
-  }
 }

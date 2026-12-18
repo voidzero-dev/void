@@ -448,7 +448,9 @@ const voidEntry = import.meta.resolve('void');
 const manifest = (name, from) => pathToFileURL(realpathSync(findPackageJSON(name, from))).href;
 const miniflare = manifest('miniflare', voidEntry);
 const workerd = manifest('workerd', miniflare);
-for (const name of ['cf', '@cloudflare/vite-plugin']) {
+// Void talks to Cloudflare over fetch, so the cf CLI is not installed.
+assert.throws(() => findPackageJSON('cf', voidEntry), { code: 'ERR_MODULE_NOT_FOUND' });
+for (const name of ['@cloudflare/vite-plugin']) {
   const tool = manifest(name, voidEntry);
   const types = manifest('@cloudflare/runtime-types', tool);
   assert.equal(types, manifest('@cloudflare/runtime-types', voidEntry), name + ' installs a second @cloudflare/runtime-types');

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import {
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   createDeployArtifact,
@@ -2216,7 +2217,8 @@ describe('POST /projects/:id/deploy', () => {
       bindings?: Array<{ type: string; name: string; queue_name?: string; queue_id?: string }>;
     };
 
-    // queue_name is the deterministic name (for CF producer binding), queue_id is the UUID
+    // queue_name is the deterministic name Cloudflare binds the producer to. The queue's ID is
+    // only for its consumer, and Cloudflare's queue binding has no field for it.
     const expectedQueueName = `${project.id}-emails`.toLowerCase().replaceAll('_', '-');
     const queueBindings = (metadata.bindings ?? []).filter((b) => b.type === 'queue');
     expect(queueBindings).toEqual([
@@ -2224,7 +2226,6 @@ describe('POST /projects/:id/deploy', () => {
         type: 'queue',
         name: 'QUEUE_EMAILS',
         queue_name: expectedQueueName,
-        queue_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
       },
     ]);
   });
@@ -2589,8 +2590,10 @@ describe('POST /projects/:id/deploy', () => {
       }
       return mocked(input, init);
     });
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => timeout(ms === 30_000 ? 20 : ms));
+    // Shorten the Cloudflare client's 60 second request deadline so the hung DELETE times out.
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) =>
+      realSetTimeout(handler, ms === CLOUDFLARE_API_DEADLINE_MS ? 20 : ms)) as typeof setTimeout);
 
     const res = await app.fetch(
       await buildDeployRequest(env, project.id, user.jwt, {
@@ -2751,6 +2754,56 @@ describe('POST /projects/:id/deploy', () => {
           return url.includes(`user-${project.slug}-`);
         });
         expect(targetedNewWorker).toBe(true);
+      },
+    );
+
+    it(
+      'queues the candidate Worker for cleanup when Cloudflare rate-limits its DELETE',
+      { timeout: 15_000 },
+      async () => {
+        const user = await createTestUser(env.db);
+        const project = await createTestProject(env.db, user.id, 'cleanup-rate-limited-test');
+        const deletedScripts: Array<string> = [];
+        mockCfApi({
+          uploadWorker: () => new Response('Assets have already been uploaded.'),
+          deleteWorker: (url: string) => {
+            deletedScripts.push(url);
+            return Response.json(
+              {
+                success: false,
+                errors: [
+                  { code: 971, message: 'Please wait and consider throttling your request speed' },
+                ],
+              },
+              { status: 429 },
+            );
+          },
+        });
+
+        const res = await app.fetch(
+          await buildDeployRequest(env, project.id, user.jwt, {
+            assets: { 'index.html': '<h1>hi</h1>' },
+          }),
+          env,
+        );
+        await res.text();
+
+        const candidate = deletedScripts
+          .map((url) => /\/namespaces\/([^/]+)\/scripts\/([^/?#]+)/.exec(url))
+          .find((match) => match?.[2]?.startsWith(`user-${project.slug}-`));
+        expect(candidate).toBeDefined();
+        const [, namespace, script] = candidate!;
+        const jobs = await env.db
+          .select()
+          .from(projectCleanupJobs)
+          .where(eq(projectCleanupJobs.project_id, project.id));
+        expect(jobs).toContainEqual(
+          expect.objectContaining({
+            kind: 'worker',
+            target: `worker:${project.id}:${namespace}:${script}`,
+            payload: { namespace, name: script },
+          }),
+        );
       },
     );
 
@@ -7595,33 +7648,28 @@ describe('POST /projects/:id/deploy/preflight', () => {
     expect((await getProject(env.db, project.id))?.active_deployment_id).toBeNull();
   });
 
-  it.each([undefined, 'installation-one'])(
-    'attributes platform app uploads for installation %s',
-    async (installationId) => {
-      const user = await createTestUser(env.db);
-      const project = await createTestProject(env.db, user.id, 'attributed-proj');
-      const capturedHeaders: Array<Headers> = [];
-      mockCfApi({
-        uploadWorker: async (_url: string, init?: RequestInit) => {
-          capturedHeaders.push(new Headers(init?.headers));
-          return new Response('ok', { status: 200 });
-        },
-      });
-      const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), {
-        ...env,
-        PLATFORM_VERSION: '0.27.0',
-        PLATFORM_ENV: 'production',
-        PLATFORM_INSTALLATION_ID: installationId,
-      });
-      await res.text();
-      expect((await getProject(env.db, project.id))?.active_deployment_id).not.toBeNull();
-      expect(capturedHeaders).toHaveLength(1);
-      expect(capturedHeaders[0]?.get('User-Agent')).toBe(
-        `void-platform/0.27.0 void-installation/${installationId ?? 'hosted-production'}`,
-      );
-      expect(capturedHeaders[0]?.get('Authorization')).toBe(`Bearer ${env.CF_API_TOKEN}`);
-    },
-  );
+  it('sends the cf CLI User-Agent on platform app uploads', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'attributed-proj');
+    const capturedHeaders: Array<Headers> = [];
+    mockCfApi({
+      uploadWorker: async (_url: string, init?: RequestInit) => {
+        capturedHeaders.push(new Headers(init?.headers));
+        return new Response('ok', { status: 200 });
+      },
+    });
+    const res = await app.fetch(await buildDeployRequest(env, project.id, user.jwt), {
+      ...env,
+      PLATFORM_VERSION: '0.27.0',
+      PLATFORM_ENV: 'production',
+      PLATFORM_INSTALLATION_ID: 'installation-one',
+    });
+    await res.text();
+    expect((await getProject(env.db, project.id))?.active_deployment_id).not.toBeNull();
+    expect(capturedHeaders).toHaveLength(1);
+    expect(capturedHeaders[0]?.get('User-Agent')).toBe('cf-cli/1.1.0');
+    expect(capturedHeaders[0]?.get('Authorization')).toBe(`Bearer ${env.CF_API_TOKEN}`);
+  });
 
   it('includes observability metadata in worker upload', async () => {
     const user = await createTestUser(env.db);

@@ -342,7 +342,6 @@ export async function uploadPlatformWorkerOutsideChanges(
         cwd,
         capture,
         client.apiBaseUrl,
-        undefined,
         input.operatorApiToken,
       ));
   input.progress?.pause();

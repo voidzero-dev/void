@@ -1,4 +1,6 @@
+import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { and, count, desc, eq, getTableColumns, ilike, or } from 'drizzle-orm';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { PlatformBusyError, readBudget } from '../cloudflare-read-budget.ts';
 import { cancelDeployment, getDeployment, getProject } from '../db.ts';
 import type { Db } from '../db.ts';
@@ -173,6 +175,7 @@ type LogRow = {
 };
 
 const FOLLOW_OVERLAP_MS = 5 * 60 * 1000;
+const LOG_QUERY_TIMEOUT_MS = 10_000;
 
 function parseFollowAfter(value: string): number {
   if (!/^\d+$/.test(value)) {
@@ -279,30 +282,36 @@ export async function deploymentLogs(
     ORDER BY ${order}, outcome ${direction}, logData ${direction}, exceptionData ${direction}, url ${direction}, method ${direction}, statusCode ${direction} LIMIT ${limit + 1} OFFSET ${offset}`;
   // One unit from the shared Cloudflare read budget; busy answers 503 `platform busy`.
   const budget = readBudget(env);
-  let response: Response;
+  // Analytics Engine answers with its own JSON, not an envelope: the selected columns as rows.
+  let result: { data?: ReadonlyArray<LogRow> } | undefined;
   try {
     await budget.spend(1);
-    response = await budget.checkAnalyticsResponse(
-      await fetch(
-        `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
-        {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${env.CF_API_TOKEN}`, 'Content-Type': 'text/plain' },
-          body: query,
-          signal: AbortSignal.timeout(10_000),
-        },
-      ),
+    const text = await platformCloudflareApi(env.CF_API_TOKEN).requestText(
+      'POST',
+      apiPath`/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
+      {
+        rawBody: { body: query, contentType: 'text/plain' },
+        signal: AbortSignal.timeout(LOG_QUERY_TIMEOUT_MS),
+        inspectResponse: (answer) => budget.checkAnalyticsResponse(answer),
+      },
     );
+    try {
+      result = JSON.parse(text) as { data?: ReadonlyArray<LogRow> };
+    } catch {
+      result = undefined;
+    }
   } catch (error) {
     if (error instanceof PlatformBusyError) {
       throw operatorBusyError(error);
     }
+    if (error instanceof CloudflareApiError) {
+      throw new OperatorError(502, `Log query failed (Cloudflare status ${error.status}).`);
+    }
     throw error;
   }
-  if (!response.ok) {
-    throw new OperatorError(502, `Log query failed (Cloudflare status ${response.status}).`);
+  if (!result) {
+    throw new OperatorError(502, 'Log query returned an unreadable response.');
   }
-  const result = await response.json<{ data?: ReadonlyArray<LogRow> }>();
   const rows = result.data ?? [];
   const nextCursor =
     rows.length > limit

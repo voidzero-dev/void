@@ -72,9 +72,10 @@ export const VOID_SECRET_DRAFT_MESSAGE = 'void:secret-draft';
 
 /**
  * Annotations of a Void secret placeholder, checked before its source is inspected:
- * - `api`: the secret transport uploaded and deployed the placeholder and its first secrets in
- *   one Workers API request.
- * - `cf_cli`: `cf workers secrets` added secrets to a deployed placeholder.
+ * - the secret transport uploaded and deployed the placeholder and its first secrets in one
+ *   Workers API request. Cloudflare labels that `cf_cli` since Void's client sends cf's User-Agent,
+ *   and `api` for placeholders that earlier versions uploaded with plain fetch.
+ * - `cf_cli`: a later secret change added secrets to the deployed placeholder.
  */
 export function isVoidSecretDraftHeader(entry: Record<string, unknown>): boolean {
   if (!isRecord(entry.annotations)) {
@@ -82,11 +83,11 @@ export function isVoidSecretDraftHeader(entry: Record<string, unknown>): boolean
   }
   const annotations = entry.annotations;
   const keys = Object.keys(annotations);
-  if (entry.source === 'cf_cli') {
-    return keys.length === 1 && annotations['workers/triggered_by'] === 'secret';
+  if (keys.length === 1) {
+    return entry.source === 'cf_cli' && annotations['workers/triggered_by'] === 'secret';
   }
   return (
-    entry.source === 'api' &&
+    (entry.source === 'cf_cli' || entry.source === 'api') &&
     keys.length === 2 &&
     annotations['workers/message'] === VOID_SECRET_DRAFT_MESSAGE &&
     annotations['workers/triggered_by'] === 'create_version_api'
@@ -113,7 +114,7 @@ export function isVoidSecretOnlyDraft(
     'modules',
     'bindings',
     'env',
-    // The cf adapter adds this compatibility view to the beta response.
+    // Void's version reader adds the scripts API's view of the same version.
     'resources',
   ]);
   if (
@@ -167,15 +168,45 @@ export function isVoidSecretOnlyDraft(
   ) {
     return false;
   }
-  // Never use contradictory adapter metadata as proof of an empty application.
-  if (entry.resources !== undefined) {
-    if (!isRecord(entry.resources) || Object.keys(entry.resources).length !== 1) {
-      return false;
-    }
-    const bindings = entry.resources.bindings;
-    if (!Array.isArray(bindings) || !isDeepStrictEqual(bindings, entry.bindings)) {
-      return false;
-    }
+  // Never use a scripts API view that contradicts the placeholder as proof of an empty application.
+  return entry.resources === undefined || isPlaceholderResources(entry.resources, entry);
+}
+
+/**
+ * The scripts API's view of a placeholder version: the same secret bindings, a lone fetch
+ * handler, and a standard runtime with no limits, placement or Durable Object migrations.
+ */
+function isPlaceholderResources(resources: unknown, entry: Record<string, unknown>): boolean {
+  if (
+    !isRecord(resources) ||
+    Object.keys(resources).some(
+      (key) => key !== 'bindings' && key !== 'script' && key !== 'script_runtime',
+    ) ||
+    !Array.isArray(resources.bindings) ||
+    !isDeepStrictEqual(resources.bindings, entry.bindings)
+  ) {
+    return false;
   }
-  return true;
+  const { script, script_runtime: runtime } = resources;
+  if (
+    script !== undefined &&
+    (!isRecord(script) ||
+      !isDeepStrictEqual(script.handlers, ['fetch']) ||
+      script.placement_mode !== undefined ||
+      script.named_handlers !== undefined)
+  ) {
+    return false;
+  }
+  return (
+    runtime === undefined ||
+    (isRecord(runtime) &&
+      runtime.usage_model === 'standard' &&
+      (runtime.limits === undefined ||
+        (isRecord(runtime.limits) && Object.keys(runtime.limits).length === 0)) &&
+      (runtime.compatibility_date === undefined ||
+        runtime.compatibility_date === entry.compatibility_date) &&
+      Object.keys(runtime).every(
+        (key) => key === 'usage_model' || key === 'limits' || key === 'compatibility_date',
+      ))
+  );
 }

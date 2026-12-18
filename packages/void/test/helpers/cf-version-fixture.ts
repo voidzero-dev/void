@@ -1,13 +1,11 @@
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { Server } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { assert, afterAll, afterEach, expect, vi } from 'vite-plus/test';
 import { prepareCfBuildOutput } from '../../src/cli/cf-build-output.ts';
-import { createCfCommand } from '../../src/cli/cf-version-runner.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 
 // Vitest's per-file module isolation gives each suite its own roots and hooks.
@@ -15,22 +13,6 @@ const roots: Array<string> = [];
 type PreparedOutput = NonNullable<Awaited<ReturnType<typeof prepareCfBuildOutput>>>;
 const outputRoots = new WeakMap<PreparedOutput, string>();
 const cleanups: Array<() => unknown> = [];
-const pinnedCfVersion: string = (
-  JSON.parse(await readFile(fileURLToPath(import.meta.resolve('cf/package.json')), 'utf8')) as {
-    version: string;
-  }
-).version;
-const voidVersion: string = (
-  JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
-    version: string;
-  }
-).version;
-const cfUserAgent: string = `cf-cli/${pinnedCfVersion} void/${voidVersion}`;
-// Each real cf subprocess loads cf's bundle before it does any work. That takes about half a
-// second when idle and several seconds on a busy machine, which can pass Vitest's 5s default.
-const REAL_CF_TIMEOUT_MS: number = process.platform === 'win32' ? 20_000 : 15_000;
-const REAL_CF_ACTIVATION_TIMEOUT_MS: number = process.platform === 'win32' ? 60_000 : 30_000;
-
 afterEach(({ task }) => {
   // Only serial tests patch globals. Restoring after a concurrent test would also reset the
   // local mocks of the tests still running beside it.
@@ -70,34 +52,6 @@ async function listen(server: Server): Promise<string> {
 /** Compare JSON with its key order, which a deep equality check ignores. */
 function expectSameJson(actual: unknown, expected: unknown): void {
   expect(JSON.stringify(actual, null, 2)).toBe(JSON.stringify(expected, null, 2));
-}
-
-/** The real pinned cf, whose child sees only a synthetic token and the fake API. */
-function pinnedCf(
-  apiBaseUrl: string,
-  accountId = 'account-id',
-  env: NodeJS.ProcessEnv = {},
-): ReturnType<typeof createCfCommand> {
-  return createCfCommand({
-    root: tmpdir(),
-    accountId,
-    apiBaseUrl,
-    verifyUploader: () => true,
-    env: () => ({
-      PATH: process.env.PATH,
-      SYSTEMROOT: process.env.SYSTEMROOT,
-      WINDIR: process.env.WINDIR,
-      TMP: process.env.TMP,
-      TEMP: process.env.TEMP,
-      NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE,
-      NODE_DISABLE_COMPILE_CACHE: process.env.NODE_DISABLE_COMPILE_CACHE,
-      CI: 'true',
-      CLOUDFLARE_API_TOKEN: 'synthetic-token',
-      CLOUDFLARE_ACCOUNT_ID: accountId,
-      CLOUDFLARE_API_BASE_URL: apiBaseUrl,
-      ...env,
-    }),
-  });
 }
 
 async function output(
@@ -148,17 +102,4 @@ function outputRoot(prepared: PreparedOutput): string {
   return root;
 }
 
-export {
-  cfUserAgent,
-  cleanups,
-  expectSameJson,
-  listen,
-  output,
-  outputRoot,
-  pinnedCf,
-  pinnedCfVersion,
-  REAL_CF_ACTIVATION_TIMEOUT_MS,
-  REAL_CF_TIMEOUT_MS,
-  roots,
-  voidVersion,
-};
+export { cleanups, expectSameJson, listen, output, outputRoot, roots };

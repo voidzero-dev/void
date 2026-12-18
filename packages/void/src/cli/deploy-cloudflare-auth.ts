@@ -18,13 +18,13 @@ import type { CloudflareAuthSession } from './cloudflare-auth.ts';
 import {
   describeCloudflareChildFailure,
   formatCloudflareChildFailure,
+  isCleanCloudflareExit,
 } from './cloudflare-child-report.ts';
+import { executeCloudflareOperation } from './cloudflare-executor.ts';
 import { prepareExistingCloudflareDeploy } from './cloudflare-link.ts';
-import { createCloudflareProcessRunner, isCleanCloudflareExit } from './cloudflare-process.ts';
 import { log } from './deploy-helpers.ts';
 import { CloudflareAuthSecretError, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
-import { deployChildEnv } from './deploy-transport.ts';
-import type { DeployWranglerRun, DeployWranglerRunResult } from './deploy-types.ts';
+import type { CloudflareDeployRun } from './deploy-types.ts';
 import {
   listSelfHostSecretNames,
   SelfHostFirstDeployError,
@@ -38,14 +38,15 @@ export function createDeployWranglerRunner(
   root: string,
   accountId: string | undefined,
   apiBaseUrl: string,
-): DeployWranglerRun {
-  const runner = createCloudflareProcessRunner({
-    root,
-    accountId,
-    apiBaseUrl,
-    env: () => deployChildEnv(accountId, apiBaseUrl),
-  });
-  return (operation, opts) => runner(operation, opts);
+): CloudflareDeployRun {
+  return (operation, opts) =>
+    executeCloudflareOperation(operation, {
+      root,
+      accountId,
+      apiBaseUrl,
+      capture: opts.capture,
+      input: opts.input,
+    });
 }
 
 /** Retry an existing-Worker read only when a fresh identity check proves the session is gone. */
@@ -142,7 +143,7 @@ export async function chooseCloudflareDeployAccount(options: {
   beforeWranglerRun: () => boolean;
   configPath: string;
   root: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
 }): Promise<string> {
   const session = await ensureCloudflareAuthentication({
     beforeRun: options.beforeWranglerRun,
@@ -220,7 +221,7 @@ export function formatCloudflareAccountAccessDenied(
 
 /** The session behind a refused Cloudflare call, so its error can name the user and account. */
 export async function readCloudflareDeploySession(
-  runWrangler: DeployWranglerRun,
+  runWrangler: CloudflareDeployRun,
   configPath: string,
 ): Promise<CloudflareAuthSession | null> {
   const identity = await runWrangler(
@@ -240,7 +241,7 @@ export async function confirmCloudflareWorkerAccess(options: {
   accountId: string;
   configPath: string;
   workerName: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
 }): Promise<boolean> {
   const read = await options.runWrangler(
     {
@@ -298,31 +299,27 @@ const fail = (
 });
 
 /**
- * Read the current Cloudflare session bearer through the pinned deploy runner, for API calls
- * Void makes itself. The token goes only to the caller. A failure is built fresh from the
- * child's status, signal and stderr: it never carries the child's errorCode, failure, errors
- * or data, so an auth failure can never be read as a Cloudflare upload error.
+ * Read the current Cloudflare session bearer through the deploy runner, for API calls Void
+ * makes itself. The token goes only to the caller. A failure is built fresh from the
+ * operation's status and stderr: it never carries its errorCode, failure, errors or data,
+ * so an auth failure can never be read as a Cloudflare upload error.
  */
 export async function readWranglerAuthToken(
-  runWrangler: DeployWranglerRun,
+  runWrangler: CloudflareDeployRun,
   configPath: string,
 ): Promise<WranglerAuthTokenResult> {
-  let result: DeployWranglerRunResult;
+  let result: CloudflareCommandResult;
   try {
     result = await Promise.resolve(
       runWrangler({ type: 'auth.token', configPath }, { capture: true }),
     );
   } catch (error) {
-    return fail(
-      1,
-      null,
-      `${describeCloudflareChildFailure({ status: 1, error: getErrorMessage(error) })}.`,
-    );
+    return fail(1, null, describeCloudflareChildFailure({ error: getErrorMessage(error) }));
   }
   const parsed = result.data as { type?: unknown; token?: unknown } | null | undefined;
   if (!isCleanCloudflareExit(result)) {
-    // A Global API Key session has no bearer; the child marks it so the next step can be named.
-    if (parsed?.type === 'api_key' && !result.error && !result.signal) {
+    // A Global API Key session has no bearer; the operation marks it so the next step can be named.
+    if (parsed?.type === 'api_key' && !result.error) {
       return fail(result.status, null, GLOBAL_API_KEY_SESSION);
     }
     return fail(result.status, result.signal, formatCloudflareChildFailure(result));
@@ -331,12 +328,12 @@ export async function readWranglerAuthToken(
   const token = parsed?.token;
   return (type === 'oauth' || type === 'api_token') && typeof token === 'string' && token.length > 0
     ? { ok: true, token }
-    : fail(1, null, 'the Void CLI helper process returned no session credential.');
+    : fail(1, null, 'the Cloudflare session lookup returned no session credential.');
 }
 
 /** {@link readWranglerAuthToken} for callers that only need the token; every failure is `null`. */
 export async function runWranglerAuthToken(
-  runWrangler: DeployWranglerRun,
+  runWrangler: CloudflareDeployRun,
   configPath: string,
 ): Promise<string | null> {
   const read = await readWranglerAuthToken(runWrangler, configPath);
@@ -356,7 +353,7 @@ export async function ensureCloudflareAuthSecret(options: {
   configPath: string;
   accountId?: string;
   workerName: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
   beforeWranglerRun?: () => boolean;
 }): Promise<{ created: boolean; workerWasMissing?: true; candidateSecret?: string }> {
   let workerWasMissing = false;
@@ -406,7 +403,7 @@ export async function ensureCloudflareAuthSecret(options: {
     return { created: true, workerWasMissing: true, candidateSecret: secret };
   }
   beforeRun();
-  let put: DeployWranglerRunResult;
+  let put: CloudflareCommandResult;
   try {
     put = await Promise.resolve(
       options.runWrangler(

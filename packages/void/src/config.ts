@@ -170,6 +170,8 @@ export type CloudflareConfig = Record<string, unknown> & {
           preview_database_id?: string | undefined;
           migrations_dir?: string | undefined;
           migrations_table?: string | undefined;
+          /** Glob of the migration files, starting with `migrations_dir`. Defaults to its `.sql` files. */
+          migrations_pattern?: string | undefined;
         }>
       >
     | undefined;

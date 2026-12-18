@@ -1,16 +1,16 @@
-import { activateCloudflareVersion, parseRootWranglerConfig } from '@void/deploy-cloudflare';
+import { parseRootWranglerConfig } from '@void/deploy-cloudflare';
 import type { detectFramework } from '../plugin-inference.ts';
 import { readVersionMetadataBinding } from '../shared/version-metadata.ts';
-import { createActiveSecretPinner } from './cf-version-runner.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
+import { createActiveSecretPinner } from './cloudflare-worker-upload.ts';
 import type { CloudflareBuild } from './deploy-cloudflare-build.ts';
 import {
   activateCloudflareVersionWithProgress,
   assertCloudflareDeployTargetUnchanged,
   cloudflareCandidateActivationOptions,
-  createCfActivationRunner,
+  createCloudflareActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
   describeCloudflareActivationError,
@@ -21,14 +21,12 @@ import { log } from './deploy-helpers.ts';
 import type { DeployProgress } from './deploy-progress.ts';
 import { formatCloudflareSandboxUnavailable, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
 import { printDeploySummary } from './deploy-summary.ts';
-import type { CloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { readWranglerManagedQueueCleanupCandidates } from './wrangler.ts';
 
 /** Upload the verified Worker as a candidate version, probe it, and activate it. */
 export async function publishCloudflareWorker(input: {
   readonly root: string;
-  readonly deps: CloudflareDeployDeps;
   readonly exit: (code: number) => never;
   readonly cliLog: CliLogger;
   readonly reporter: CloudflareChildReporter;
@@ -43,11 +41,11 @@ export async function publishCloudflareWorker(input: {
   /** Times the publish for the deploy's estimate. */
   readonly progress?: DeployProgress;
 }): Promise<void> {
-  const { root, deps, exit, cliLog, reporter, atomic, detectedFramework } = input;
+  const { root, exit, cliLog, reporter, atomic, detectedFramework } = input;
   const { initialCloudflareCandidate } = input;
   const { configPath, needsSandbox, desired, analysis } = input.source;
   const {
-    usesCf,
+    stagesBuildOutput,
     existingWorker,
     pinnedHandoffLink,
     accountId,
@@ -77,26 +75,18 @@ export async function publishCloudflareWorker(input: {
       workerName,
     });
   verifyTarget();
-  if (usesCf && !cfUploaderIsPinned()) {
+  if (stagesBuildOutput && !cfUploaderIsPinned()) {
     return exit(1);
   }
   let appliedMigrations = 0;
-  const cfOutput = usesCf ? await prepareBuildOutput() : null;
-  if (!cfOutput && usesCf) {
-    log.error('deploy: cf could not prepare the built Worker for deployment.');
+  const cfOutput = stagesBuildOutput ? await prepareBuildOutput() : null;
+  if (!cfOutput && stagesBuildOutput) {
+    log.error('deploy: Void could not prepare the built Worker for deployment.');
     return exit(1);
   }
-  const activationRunner = createCfActivationRunner({
-    root,
-    cfOutput,
-    accountId,
-    apiBaseUrl,
-    workerName,
-    configPath: generatedConfigPath,
+  const activationRunner = createCloudflareActivationRunner({
+    buildOutput: cfOutput,
     runWrangler,
-    cfUploaderIsPinned,
-    verifyCompatibilityRunner: assertUploaderStillPinned,
-    reporter,
   });
   const pinActiveSecrets = createActiveSecretPinner({
     output: cfOutput,
@@ -107,7 +97,6 @@ export async function publishCloudflareWorker(input: {
   const hasVersionMetadata =
     readVersionMetadataBinding(parseRootWranglerConfig(generatedConfigPath)) !== undefined;
   const execution = await activateCloudflareVersionWithProgress(
-    deps.activateVersion ?? activateCloudflareVersion,
     {
       ...cloudflareCandidateActivationOptions({
         root,
@@ -120,7 +109,6 @@ export async function publishCloudflareWorker(input: {
         workersDevSubdomain,
         readinessAccessOrigin,
         runWrangler,
-        readExistingWorker: deps.readExistingWorker,
         existingWorker,
         pinnedHandoffLink,
         initialCloudflareCandidate,

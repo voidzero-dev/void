@@ -10,6 +10,7 @@ import { collectProjectAssetSegments } from '../asset-segments/lifecycle.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { clearCronScheduler } from '../cron-scheduler-client.ts';
 import {
   getProject,
@@ -294,8 +295,8 @@ export async function publishStaticDeployment(input: {
     for (const old of evictable) {
       try {
         await deleteDispatchScript(
+          platformCloudflareApi(context.env.CF_API_TOKEN),
           context.env.CF_ACCOUNT_ID,
-          context.env.CF_API_TOKEN,
           dispatchNamespace,
           `user-${project.slug}-${old.id}`,
         ).catch(warnStep('evicted_dispatch_script_delete_failed', old.id));

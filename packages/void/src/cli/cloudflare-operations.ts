@@ -19,17 +19,11 @@ import type { FlagValue } from '@void/deploy-core';
 import { FLAGS_BINDING } from '@void/deploy-core';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig, persistCloudflareConfig } from '../cloudflare-config.ts';
-import { createCloudflareProcessRunner } from './cloudflare-process.ts';
+import { executeCloudflareOperation } from './cloudflare-executor.ts';
 import type { StatementResult } from './db-execute-results.ts';
 import { findAmbientConfigOverride, findWranglerCiOverrideDotenvFile } from './deploy-transport.ts';
-import { Buffer } from './node-buffer.ts';
 import { getErrorMessage } from './output.ts';
-import {
-  assertNoTransportRedirectInProjectDotenv,
-  deleteEnvVarCaseAware,
-  provisionEnv,
-  resolvePinnedApiBaseUrl,
-} from './provision.ts';
+import { assertNoTransportRedirectInProjectDotenv, resolvePinnedApiBaseUrl } from './provision.ts';
 import {
   readProvisionedBindingEntry,
   readWranglerCustomDomains,
@@ -290,18 +284,12 @@ export async function executeCloudflareD1Statements(
   context: CloudflareD1Context,
   sql: string,
 ): Promise<Array<StatementResult>> {
-  const execute = (source: { sql: string } | { file: string }) =>
-    run(context.operation, {
-      type: 'd1.execute',
-      database: context.migrateToken,
-      ...source,
-      configPath: context.operation.configPath,
-    });
-  // A file changes only the transport, never the query's result semantics.
-  const result =
-    Buffer.byteLength(JSON.stringify(sql)) > 16 * 1024
-      ? await withD1SqlFile(sql, (file) => execute({ file }))
-      : await execute({ sql });
+  const result = await run(context.operation, {
+    type: 'd1.execute',
+    database: context.migrateToken,
+    sql,
+    configPath: context.operation.configPath,
+  });
   const parsed = requireData(result.data, 'Cloudflare D1 execute');
   if (!Array.isArray(parsed)) {
     throw new Error('Cloudflare D1 execute returned an unexpected response.');
@@ -757,7 +745,7 @@ function recordPublishedTraffic(
 }
 
 /**
- * Publish an explicit empty Custom Domain set through the pinned cf transport.
+ * Publish an explicit empty Custom Domain set through the Cloudflare API.
  * Trigger deploy omits empty domain sets; this operation must reconcile them
  * explicitly using the same verified browser/API credentials as other commands.
  */
@@ -785,7 +773,7 @@ export function createCloudflareEmptyDomainPublisher(
   };
 }
 
-/** Publish an explicit empty Cron Trigger set through Void's pinned cf transport. */
+/** Publish an explicit empty Cron Trigger set through the Cloudflare API. */
 export function createCloudflareEmptyCronPublisher(
   context: CloudflareOperationContext,
 ): () => Promise<CloudflareCommandResult> {
@@ -869,16 +857,14 @@ function createCloudflareOperationRunner(
   accountId: string,
   apiBaseUrl: string,
 ): CloudflareOperationRunner {
-  return createCloudflareProcessRunner({
-    root,
-    accountId,
-    apiBaseUrl,
-    env: () => {
-      const env = provisionEnv({ accountId, apiBaseUrl });
-      deleteEnvVarCaseAware(env, 'WRANGLER_CI_OVERRIDE_NAME');
-      return env;
-    },
-  });
+  return (operation, options) =>
+    executeCloudflareOperation(operation, {
+      root,
+      accountId,
+      apiBaseUrl,
+      capture: options.capture,
+      input: options.input,
+    });
 }
 
 function assertNoOperationConfigOverride(root: string): void {

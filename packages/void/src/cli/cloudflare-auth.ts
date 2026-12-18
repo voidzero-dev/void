@@ -1,12 +1,6 @@
-import { execFile, spawn } from 'node:child_process';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
-import {
-  createCloudflareProcessRunner,
-  encodeCloudflareOperation,
-  decodeCloudflareOperationResult,
-  isCleanCloudflareExit,
-} from './cloudflare-process.ts';
-import { resolveCloudflareOperationArgv } from './preset.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
+import { runCloudflareAuthOperation } from './cloudflare-session.ts';
 
 export type CloudflareAccount = Readonly<{
   id: string;
@@ -31,7 +25,7 @@ export type CloudflareAuthSession = Readonly<{
   accounts: ReadonlyArray<CloudflareAccount>;
   email?: string;
   authType?: string;
-  /** The cf profile holding the session, when cf reports one. */
+  /** The cf profile resolved for the project. */
   profile?: string;
 }>;
 
@@ -62,11 +56,11 @@ export class CloudflareAuthenticationError extends Error {
 }
 
 /**
- * Authenticate with Cloudflare through Void's bundled deployment tooling.
+ * Authenticate with Cloudflare, signing in through the browser when the session is missing.
  *
  * The caller owns the runner so deploy can retain its pinned account, API base,
- * config, and uploader-integrity boundary. Interactive sessions recover from an
- * expired or missing OAuth session in-process; CI remains token-only.
+ * config, and uploader-integrity boundary. `createCloudflareAuthRunner` runs the
+ * auth operations in-process for other commands. CI remains token-only.
  */
 export async function ensureCloudflareAuthentication(
   options: EnsureCloudflareAuthenticationOptions,
@@ -117,7 +111,7 @@ export async function ensureCloudflareAuthentication(
     return existing;
   }
 
-  // cf refuses to sign in while these are set, so a browser login can't fix them.
+  // These take precedence over the browser session, so a browser login can't fix them.
   const overrides = cloudflareCredentialOverrides();
   if (overrides.length > 0) {
     throw new CloudflareAuthenticationError(
@@ -153,15 +147,16 @@ export async function ensureCloudflareAuthentication(
 }
 
 /**
- * Credential names only: never include their values in diagnostics. In the order cf uses them:
- * a Global API Key with its email wins over an API token.
+ * Credential names only: never include their values in diagnostics. In the order Void uses
+ * them: a Global API Key with its email wins over an API token.
  */
 export function cloudflareCredentialOverrides(
   source: NodeJS.ProcessEnv = process.env,
 ): Array<string> {
-  const tokens = ['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN'].filter((key) => Boolean(source[key]));
-  const key = ['CLOUDFLARE_API_KEY', 'CF_API_KEY'].find((key) => Boolean(source[key]));
-  const email = ['CLOUDFLARE_EMAIL', 'CF_EMAIL'].find((key) => Boolean(source[key]));
+  const set = (key: string) => Boolean(source[key]?.trim());
+  const tokens = ['CLOUDFLARE_API_TOKEN', 'CF_API_TOKEN'].filter(set);
+  const key = ['CLOUDFLARE_API_KEY', 'CF_API_KEY'].find(set);
+  const email = ['CLOUDFLARE_EMAIL', 'CF_EMAIL'].find(set);
   return [...(key && email ? [key, email] : []), ...tokens];
 }
 
@@ -199,101 +194,10 @@ export function parseCloudflareAuthSession(value: unknown): CloudflareAuthSessio
   };
 }
 
-export function createBundledCloudflareAuthRunner(root: string): CloudflareAuthRunner {
-  const run = createCloudflareProcessRunner({
-    root,
-    env: cloudflareAuthEnvironment,
-    timeoutMs: 10 * 60 * 1000,
-  });
-  return (operation, capture) => run(operation, { capture });
-}
-
-/** Run a captured auth command without blocking terminal input or exposing credentials. */
-export function runCloudflareAuthCommand(
-  root: string,
-  operation: CloudflareOperation,
-  signal?: AbortSignal,
-): Promise<CloudflareAuthRunResult> {
-  const [command, ...prefix] = resolveCloudflareOperationArgv();
-  const args = encodeCloudflareOperation(operation);
-  if (cloudflareAuthNeedsTerminal(operation)) {
-    // cf can prompt or print a device code while the browser login is active.
-    return new Promise((resolve) => {
-      const child = spawn(command, [...prefix, ...args], {
-        cwd: root,
-        env: cloudflareAuthEnvironment(),
-        shell: false,
-        signal,
-        stdio: 'inherit',
-        timeout: 10 * 60 * 1000,
-        windowsHide: true,
-      });
-      child.once('error', (error) => {
-        resolve({ status: null, stdout: '', stderr: '', error: error.message });
-      });
-      child.once('close', (status, signal) => {
-        resolve({ status, signal, stdout: '', stderr: '' });
-      });
-    });
-  }
-  return new Promise((resolve) => {
-    const child = execFile(
-      command,
-      [...prefix, ...args],
-      {
-        cwd: root,
-        encoding: 'utf8',
-        env: cloudflareAuthEnvironment(),
-        maxBuffer: 10 * 1024 * 1024,
-        shell: false,
-        signal,
-        timeout: 10 * 60 * 1000,
-        windowsHide: true,
-      },
-      (error, stdout, stderr) => {
-        resolve(
-          decodeCloudflareOperationResult({
-            status: error ? (typeof error.code === 'number' ? error.code : null) : 0,
-            stderr,
-            stdout,
-            signal: error?.signal,
-            error: error?.message,
-          }),
-        );
-      },
-    );
-    child.stdin?.end();
-  });
-}
-
-/** Browser login must display cf's prompts before it completes. */
-function cloudflareAuthNeedsTerminal(operation: CloudflareOperation): boolean {
-  return operation.type === 'auth.login';
-}
-
-export function cloudflareAuthEnvironment(
-  source: NodeJS.ProcessEnv = process.env,
-): NodeJS.ProcessEnv {
-  const env = { ...source };
-  const scrubbedKeys = new Set([
-    'WRANGLER_OUTPUT_FILE_DIRECTORY',
-    'WRANGLER_OUTPUT_FILE_PATH',
-    'WRANGLER_LOG_SANITIZE',
-    'CLOUDFLARE_AUTH_USE_KEYRING',
-  ]);
-  for (const key of Object.keys(env)) {
-    if (
-      /^VOID_PLATFORM_/i.test(key) ||
-      /^(?:DATABASE_URL|CF_ACCESS_CLIENT_ID|CF_ACCESS_CLIENT_SECRET|CF_ACCESS_TOKEN|CF_ACCESS_READINESS_ORIGIN|VOID_ACCESS_CREDENTIALS|VOID_ACCESS_ORIGIN)$/i.test(
-        key,
-      ) ||
-      scrubbedKeys.has(key.toUpperCase())
-    ) {
-      delete env[key];
-    }
-  }
-  // Deploy uses the encrypted cf store. Login and status must read that same
-  // store: cf migrates plaintext credentials into it and removes the old file.
-  env.CLOUDFLARE_AUTH_USE_KEYRING = 'true';
-  return env;
+/**
+ * Run Cloudflare auth operations in-process for the project at `root`, reporting each one the
+ * way every other Cloudflare operation is reported.
+ */
+export function createCloudflareAuthRunner(root: string): CloudflareAuthRunner {
+  return (operation) => runCloudflareAuthOperation(root, operation);
 }

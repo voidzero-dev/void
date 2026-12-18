@@ -1,5 +1,10 @@
 import { deadline, sleep } from '@void/deploy-core/async';
-import { CF_API_BASE, cfFetch, CloudflareApiError } from './cloudflare-api.ts';
+import {
+  CF_API_BASE,
+  cfFetch,
+  CloudflareApiError,
+  isCloudflareAlreadyExists,
+} from './cloudflare-api.ts';
 
 /** Custom images need a prepared snapshot before a native container can start. */
 export async function prepareContainerImage(
@@ -178,20 +183,11 @@ export async function tryCreateContainerApplication(
       },
     );
   } catch (err) {
-    if (err instanceof CloudflareApiError && err.status === 409) {
-      return undefined;
-    }
-    if (err instanceof Error && isAlreadyExistsError(err.message)) {
+    if (isCloudflareAlreadyExists(err)) {
       return undefined;
     }
     throw err;
   }
-}
-
-// Intentionally does not match the bare word 'conflict' — it appears in unrelated CF validation errors (e.g. "configuration conflicts with durable object namespace") and would cause a false-positive race fallback.
-function isAlreadyExistsError(message: string): boolean {
-  const lower = message.toLowerCase();
-  return lower.includes('already exists') || lower.includes('duplicate');
 }
 
 export async function findContainerApplication(

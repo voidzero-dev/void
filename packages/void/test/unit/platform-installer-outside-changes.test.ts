@@ -823,7 +823,6 @@ describe('platform Workers changed outside Void', () => {
         type: 'versions.upload',
         configPath: expect.any(String),
         message: 'Void: replace changes made outside Void',
-        interactive: true,
       });
       expect(runner.mock.calls[0].slice(1)).toEqual(['account', expect.any(String), true]);
       const { routes: _, ...uploaded } = config;

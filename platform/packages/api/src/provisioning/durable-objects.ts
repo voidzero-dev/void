@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { apiPath } from '@void/deploy-cloudflare/api';
+import type { CloudflareApiAnswer } from '@void/deploy-cloudflare/api';
 import { mapPool, sleep, within } from '@void/deploy-core/async';
 import { and, eq, sql } from 'drizzle-orm';
 import {
@@ -20,6 +22,8 @@ import {
   resolveAssetTypes,
 } from '../assets.ts';
 import type { AssetManifestEntry, AssetUploadSlots } from '../assets.ts';
+import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import { getProjectResources } from '../db.ts';
@@ -262,31 +266,34 @@ async function upload(
     );
   };
   try {
-    let response: Response;
+    let response: CloudflareApiAnswer;
     try {
-      response = await fetch(url(env, worker), {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${env.CF_API_TOKEN}`,
-          'Content-Type': body.contentType,
-          ...(create ? { 'If-None-Match': '*' } : {}),
+      // The watchdog bounds the request and its answer, so the client adds no deadline.
+      response = await platformCloudflareApi(env.CF_API_TOKEN).requestAnswer(
+        'PUT',
+        apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${namespace(env)}/scripts/${worker}`,
+        {
+          rawBody: {
+            body: withKnownLength(body.stream, body.length),
+            contentType: body.contentType,
+          },
+          ...(create ? { headers: { 'If-None-Match': '*' } } : {}),
+          signal: watchdog.signal,
+          deadlineMs: Number.POSITIVE_INFINITY,
         },
-        body: withKnownLength(body.stream, body.length),
-        signal: watchdog.signal,
-      });
+      );
     } catch (error) {
       throw failed(error);
     }
     if (create && (response.status === 409 || response.status === 412)) {
-      await response.body?.cancel();
       return;
     }
-    if (!response.ok) {
+    if (response.status < 200 || response.status >= 300) {
       throw new Error(`Custom Durable Object upload failed (HTTP ${response.status}).`);
     }
     let result: { success: boolean };
     try {
-      result = await response.json<{ success: boolean }>();
+      result = JSON.parse(new TextDecoder().decode(response.body)) as { success: boolean };
     } catch (error) {
       throw failed(error);
     }
@@ -1422,5 +1429,11 @@ export async function deleteManagedDurableObject(
     return;
   }
   verify(env, projectId, { ...resource, type: 'durable-object' } as Resource, bindings);
-  await cfFetch(url(env, worker) + '?force=true', env.CF_API_TOKEN, { method: 'DELETE' });
+  await deleteDispatchScript(
+    platformCloudflareApi(env.CF_API_TOKEN),
+    env.CF_ACCOUNT_ID,
+    namespace(env),
+    worker,
+    { force: true },
+  );
 }

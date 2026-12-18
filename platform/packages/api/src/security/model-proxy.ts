@@ -1,4 +1,3 @@
-import { BodyTooLarge, readText, sleep } from '@void/deploy-core/async';
 /**
  * The model proxy (spec §15.1, §16): the only way a scanner container reaches a model.
  * The scan id and attempt come from the controller's outbound props, never the container.
@@ -15,6 +14,8 @@ import { BodyTooLarge, readText, sleep } from '@void/deploy-core/async';
  * left, so Engine B keeps room to verify, and `x-void-scan-wrap-up` when the next call or
  * two could meet a cap, so it asks for the report while it still fits.
  */
+import { apiPath } from '@void/deploy-cloudflare/api';
+import { BodyTooLarge, readText, readTextPrefix, sleep } from '@void/deploy-core/async';
 import {
   currentSecurityModelId,
   getSecurityModel,
@@ -33,10 +34,10 @@ import type {
 import { SECURITY_ERRORS } from '@void/platform/security-policy';
 import type { SecurityPlanCap, SecurityPolicy } from '@void/platform/security-policy';
 import { eq } from 'drizzle-orm';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { createDb } from '../db.ts';
 import type { DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
-import { CF_API_BASE } from '../provisioning/cloudflare-api.ts';
 import { deriveSecurityScanTag } from '../proxy-token.ts';
 import { projects } from '../schema.ts';
 import { errorMessage } from '../zero-trust/errors.ts';
@@ -942,6 +943,16 @@ async function callWorkersAi(
   }
 }
 
+/** The model API answered with an error status; `detail` is the start of its body. */
+class ModelCallRefused extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string,
+  ) {
+    super(`The model call failed (HTTP ${status}).`);
+  }
+}
+
 async function callGateway(
   deps: SecurityModelProxyDeps,
   plan: CallPlan,
@@ -949,7 +960,6 @@ async function callGateway(
 ): Promise<Upstream> {
   // Built from nothing: the caller's credentials and `cf-aig-*` headers never pass.
   const headers = new Headers({
-    authorization: `Bearer ${deps.apiToken}`,
     'content-type': 'application/json',
     accept: plan.stream ? 'text/event-stream' : 'application/json',
     'cf-aig-gateway-id': deps.gatewayId,
@@ -977,7 +987,6 @@ async function callGateway(
   try {
     if (plan.ownKey) {
       // The provider-native route on the saved key: no Cloudflare token goes upstream.
-      headers.delete('authorization');
       headers.delete('cf-aig-gateway-id');
       response = await callWithSecurityProviderKey(deps.ai, deps.gatewayId, {
         key: plan.ownKey,
@@ -985,13 +994,33 @@ async function callGateway(
         headers: Object.fromEntries(headers),
       });
     } else {
-      response = await deps.fetch(`${CF_API_BASE}/${deps.accountId}/ai/v1/${path}`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(plan.body),
+      // The client adds the Cloudflare token. A model call has no deadline of its own: the scan's
+      // limits bound it, and a streamed answer passes on as it arrives.
+      headers.delete('content-type');
+      response = await platformCloudflareApi(deps.apiToken, {
+        fetch: deps.fetch,
+        deadlineMs: Number.POSITIVE_INFINITY,
+      }).requestResponse('POST', apiPath`/accounts/${deps.accountId}/ai/v1/${path}`, {
+        json: plan.body,
+        headers: Object.fromEntries(headers),
+        inspectResponse: async (answer, _request, signal) => {
+          if (answer.ok) {
+            return answer;
+          }
+          const detail = (await readTextPrefix(answer, { limit: 8000, signal })).slice(0, 8000);
+          throw new ModelCallRefused(answer.status, detail);
+        },
       });
     }
   } catch (error) {
+    if (error instanceof ModelCallRefused) {
+      return {
+        kind: 'failed',
+        status: error.status,
+        credits: error.status === 402,
+        detail: error.detail,
+      };
+    }
     // Lost on the way: the provider may have answered and billed it.
     return { kind: 'paid_unreadable', detail: errorMessage(error) };
   }

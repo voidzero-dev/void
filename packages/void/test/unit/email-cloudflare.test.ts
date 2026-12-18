@@ -202,15 +202,23 @@ function jsonResponse(status: number, body: unknown): Response {
   });
 }
 
+const CANONICAL_HEADER_NAMES: Record<string, string> = {
+  authorization: 'Authorization',
+  'content-type': 'Content-Type',
+};
+
 function fakeFetch(
   table: Record<string, (call: FetchCall) => Response | Promise<Response>>,
   calls: Array<FetchCall>,
 ): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+    // The client adds cf's identity headers to every request; the tests check the rest.
     const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
-      headers[k] = v;
+    for (const [name, value] of new Headers(init?.headers)) {
+      if (name !== 'user-agent' && !name.startsWith('x-cf-cli-')) {
+        headers[CANONICAL_HEADER_NAMES[name] ?? name] = value;
+      }
     }
     const call: FetchCall = {
       url,

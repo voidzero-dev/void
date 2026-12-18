@@ -1,7 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import {
-  activateCloudflareVersion,
   encodeCloudflareVersionMessage,
   parseRootWranglerConfig,
   readCloudflareTriggerConfig,
@@ -28,7 +27,6 @@ import { isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { selectNativeVersionMetadataBinding } from '../shared/version-metadata.ts';
 import { validateSsrEntry } from '../ssr/entry.ts';
 import { prepareCfStaticBuildOutput } from './cf-build-output.ts';
-import { createActiveSecretPinner } from './cf-version-runner.ts';
 import { clearCloudflareCandidate } from './cloudflare-candidate.ts';
 import type { CloudflareCandidateReceipt } from './cloudflare-candidate.ts';
 import type { CloudflareChildReporter } from './cloudflare-child-report.ts';
@@ -36,9 +34,10 @@ import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
 import { checkCloudflarePreviewRequest, runCloudflareStaticPreview } from './cloudflare-preview.ts';
+import { createActiveSecretPinner } from './cloudflare-worker-upload.ts';
 import { deduplicateGeneratedCompatibilityFlags } from './deploy-artifact-validation.ts';
 import { deployPointerPath } from './deploy-binding-snapshot.ts';
-import { buildOrExit, runDeployBuild } from './deploy-build.ts';
+import { buildOrExit } from './deploy-build.ts';
 import { prepareExistingCloudflareDeployWithAuth } from './deploy-cloudflare-auth.ts';
 import {
   discoverRootWranglerConfig,
@@ -48,7 +47,7 @@ import {
   cloudflareCandidateActivationOptions,
   confirmCloudflareDeployAuthentication,
   connectCloudflareDeployAccount,
-  createCfActivationRunner,
+  createCloudflareActivationRunner,
   recordCloudflareActivation,
   reportCloudflareActivationFailure,
   describeCloudflareActivationError,
@@ -70,7 +69,7 @@ import {
   scrubWranglerAuthCredentials,
   deployChildEnv,
 } from './deploy-transport.ts';
-import type { RunDeployOptions, CloudflareDeployDeps } from './deploy-types.ts';
+import type { RunDeployOptions, ResolvedCloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedAssetHeadersFile } from './headers.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
@@ -364,12 +363,12 @@ export async function runCloudflareStaticDeploy(
   voidConfig: VoidConfig,
   preset: StaticPreset,
   cliLog: CliLogger,
-  deps: CloudflareDeployDeps,
+  deps: ResolvedCloudflareDeployDeps,
   initialCloudflareLink: CloudflareLink | null,
   initialCloudflareCandidate: CloudflareCandidateReceipt | null,
   reporter: CloudflareChildReporter,
 ): Promise<void> {
-  const exit = deps.exit ?? ((code: number): never => process.exit(code));
+  const { exit } = deps;
   // Void writes a static deploy's asset routing, so an app's own rules would be overwritten.
   if (voidConfig.cloudflare?.assets?.run_worker_first !== undefined) {
     log.error(
@@ -417,7 +416,7 @@ export async function runCloudflareStaticDeploy(
   const {
     apiBaseUrl,
     complianceRegion,
-    usesCf,
+    stagesBuildOutput,
     cfUploaderIsPinned,
     assertUploaderStillPinned,
     accountId,
@@ -440,7 +439,6 @@ export async function runCloudflareStaticDeploy(
       reuse: options.reuseExistingWorker,
       pinnedLink: initialCloudflareLink,
       runWrangler,
-      readExistingWorker: deps.readExistingWorker,
       flagshipAppId,
     },
     assertUploaderStillPinned,
@@ -454,10 +452,12 @@ export async function runCloudflareStaticDeploy(
   let previousWorkflowVersionId: string | undefined;
   if (options.atomic) {
     try {
-      previousWorkflowVersionId = await activeWorkflowVersionForRemoval(
-        { runWrangler, configPath, workerName, accountId },
-        deps.readExistingWorker,
-      );
+      previousWorkflowVersionId = await activeWorkflowVersionForRemoval({
+        runWrangler,
+        configPath,
+        workerName,
+        accountId,
+      });
     } catch (error) {
       log.error(getErrorMessage(error));
       return exit(1);
@@ -478,20 +478,8 @@ export async function runCloudflareStaticDeploy(
     );
     deleteEnvVarCaseAware(buildChildEnv, 'NODE_ENV');
     buildChildEnv.NODE_ENV = 'production';
-    const runStaticBuild =
-      deps.runStaticBuild ??
-      ((command: string, env: NodeJS.ProcessEnv) =>
-        runDeployBuild({
-          command,
-          label: command,
-          cwd: root,
-          env,
-          cliLog,
-          usualMs: progress.usual('build'),
-          step: progress.step(),
-        }));
     const command = preset.buildCommand;
-    await buildOrExit(() => runStaticBuild(command, buildChildEnv), exit);
+    await buildOrExit(() => deps.runStaticBuild(command, buildChildEnv, progress), exit);
   }
   progress.start('prepare');
   log.step(withDeployStep(progress, 'Preparing deployment...'));
@@ -602,7 +590,7 @@ export async function runCloudflareStaticDeploy(
     accountId,
     workerName,
   });
-  if (usesCf && !cfUploaderIsPinned()) {
+  if (stagesBuildOutput && !cfUploaderIsPinned()) {
     return exit(1);
   }
   const message =
@@ -612,7 +600,7 @@ export async function runCloudflareStaticDeploy(
           ...(existingWorker ? { preserve: true } : {}),
         })
       : '';
-  const cfOutput = usesCf
+  const cfOutput = stagesBuildOutput
     ? await prepareCfStaticBuildOutput({
         projectRoot: root,
         configPath: staticConfigPath,
@@ -621,21 +609,13 @@ export async function runCloudflareStaticDeploy(
         isPreview: options.preview !== undefined,
       })
     : null;
-  if (!cfOutput && usesCf) {
-    log.error('deploy: cf could not prepare the static Worker for deployment.');
+  if (!cfOutput && stagesBuildOutput) {
+    log.error('deploy: Void could not prepare the static Worker for deployment.');
     return exit(1);
   }
-  const activationRunner = createCfActivationRunner({
-    root,
-    cfOutput,
-    accountId,
-    apiBaseUrl,
-    workerName,
-    configPath: staticConfigPath,
+  const activationRunner = createCloudflareActivationRunner({
+    buildOutput: cfOutput,
     runWrangler,
-    cfUploaderIsPinned,
-    verifyCompatibilityRunner: assertUploaderStillPinned,
-    reporter,
   });
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   // A Preview uploads without activating, so it is neither estimated nor saved.
@@ -659,7 +639,6 @@ export async function runCloudflareStaticDeploy(
     });
   }
   const execution = await activateCloudflareVersionWithProgress(
-    deps.activateVersion ?? activateCloudflareVersion,
     {
       ...cloudflareCandidateActivationOptions({
         root,
@@ -672,7 +651,6 @@ export async function runCloudflareStaticDeploy(
         workersDevSubdomain,
         readinessAccessOrigin,
         runWrangler,
-        readExistingWorker: deps.readExistingWorker,
         existingWorker,
         pinnedHandoffLink,
         initialCloudflareCandidate,

@@ -403,6 +403,22 @@ describe('operator deployment operations', () => {
     expect((await req(`/deployments/${deployment.id}/logs?limit=-1`)).status).toBe(400);
     expect(fetch).toHaveBeenCalledTimes(2);
   });
+  test('a log query answer that is not JSON is a 502, not an internal error', async () => {
+    const project = await createTestProject(env.db, ownerId);
+    const deployment = await createTestDeployment(env.db, project.id, 'live');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response('<html><title>Bad gateway</title></html>', {
+        status: 200,
+        headers: { 'Content-Type': 'text/html' },
+      }),
+    );
+    const response = await req(`/deployments/${deployment.id}/logs`);
+    expect(response.status).toBe(502);
+    expect(await response.json()).toMatchObject({
+      error: 'operator_error',
+      message: 'Log query returned an unreadable response.',
+    });
+  });
   test('log pages carry runtimeLogs only when runtime logs are minimal', async () => {
     const project = await createTestProject(env.db, ownerId);
     const deployment = await createTestDeployment(env.db, project.id, 'live');

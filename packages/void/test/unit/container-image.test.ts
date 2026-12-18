@@ -2,7 +2,8 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { buildContainerImage } from '../../src/cli/container-image.ts';
+import { buildContainerImage, pushContainerImage } from '../../src/cli/container-image.ts';
+import { stubDocker as stubDockerCommands } from '../helpers/docker-stub.ts';
 
 const START_DOCKER = 'Sandbox image preparation failed. Start Docker and retry the deployment.';
 
@@ -164,5 +165,57 @@ describe.skipIf(process.platform === 'win32')('buildContainerImage', () => {
       `Sandbox image preparation failed: the Docker CLI could not be started (spawn ${missing} ENOENT). Check that Docker is installed and retry the deployment.`,
     );
     expect(await docker.calls()).toEqual([]);
+  });
+});
+
+const PUSH = {
+  registry: 'registry.cloudflare.com',
+  repository: 'account-id/void-sandbox',
+  tag: 'fixture',
+  username: 'v1',
+  password: 'registry-password',
+};
+const TAGGED = 'registry.cloudflare.com/account-id/void-sandbox:fixture';
+
+describe.skipIf(process.platform === 'win32')('pushContainerImage', () => {
+  it('reads the digest from the registry manifest when Docker records no RepoDigests', async () => {
+    const digest = `sha256:${'f'.repeat(64)}`;
+    const docker = await stubDockerCommands({
+      'image inspect': '[]',
+      'manifest inspect': JSON.stringify({ Descriptor: { digest } }),
+    });
+
+    await expect(pushContainerImage('void-sandbox:fixture', PUSH)).resolves.toBe(
+      `registry.cloudflare.com/account-id/void-sandbox@${digest}`,
+    );
+    expect((await docker.calls()).map(({ args }) => args.slice(0, 2))).toEqual([
+      ['login', '--password-stdin'],
+      ['tag', 'void-sandbox:fixture'],
+      ['push', TAGGED],
+      ['image', 'inspect'],
+      ['manifest', 'inspect'],
+    ]);
+  });
+
+  it('kills a running docker push when the operation is cancelled', async () => {
+    const docker = await stubDockerCommands({ push: 'hang' });
+    const controller = new AbortController();
+
+    const pushed = pushContainerImage('void-sandbox:fixture', PUSH, controller.signal);
+    let pid: number | undefined;
+    for (let tries = 0; pid === undefined && tries < 400; tries += 1) {
+      pid = await docker.hungPid();
+      await new Promise((resolve) => {
+        realSetTimeout(resolve, 10);
+      });
+    }
+    expect(pid).toBeTypeOf('number');
+    controller.abort(new Error('The Cloudflare operation timed out.'));
+
+    await expect(pushed).rejects.toThrow('The Cloudflare operation timed out.');
+    // Signal 0 only asks whether the process exists.
+    expect(() => process.kill(pid ?? 0, 0)).toThrow();
+    // Nothing runs after the cancelled push.
+    expect((await docker.calls()).map(({ args }) => args[0])).toEqual(['login', 'tag', 'push']);
   });
 });

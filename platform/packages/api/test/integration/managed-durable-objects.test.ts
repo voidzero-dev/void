@@ -174,7 +174,11 @@ beforeEach(async () => {
         { status: 404 },
       );
     }
-    if (name?.startsWith('void-do-') && url.endsWith('/settings') && !init?.method) {
+    if (
+      name?.startsWith('void-do-') &&
+      url.endsWith('/settings') &&
+      (init?.method ?? 'GET') === 'GET'
+    ) {
       return cfSuccess({ bindings: provider.state.hostScripts.get(name)!.bindings });
     }
     if (stallPublication && init?.method === 'PUT' && name?.startsWith('void-do-')) {
@@ -2358,7 +2362,7 @@ describe('managed native Durable Objects', () => {
         }
         return response;
       }
-      if (path?.endsWith('/bindings') && !init?.method && lagging > 0) {
+      if (path?.endsWith('/bindings') && (init?.method ?? 'GET') === 'GET' && lagging > 0) {
         lagging--;
         return answer === 'empty'
           ? cfSuccess([])
@@ -3765,7 +3769,7 @@ describe('managed native Durable Objects', () => {
         const url =
           typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
         if (
-          !init?.method &&
+          (init?.method ?? 'GET') === 'GET' &&
           url.endsWith(`/scripts/${workspace}/bindings`) &&
           ++workspaceReads > 1
         ) {
@@ -3814,7 +3818,7 @@ describe('managed native Durable Objects', () => {
       }
       if (
         uploaded &&
-        !init?.method &&
+        (init?.method ?? 'GET') === 'GET' &&
         url.endsWith(`/scripts/${workspace}/bindings`) &&
         ++workspaceReads > 1
       ) {
