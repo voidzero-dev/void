@@ -115,7 +115,7 @@ import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()] };
 ```
 
-Run your existing frontend build first if your Worker imports its output. Void bundles `Text` and `Data` module rules as strings and ArrayBuffers. It leaves the `ASSETS` name available for your own binding, such as an R2 bucket.
+Run your existing frontend build first if your Worker imports its output. Void uploads files matched by `Text` and `Data` rules as separate Worker modules. Imports still return strings and ArrayBuffers, even when a `Text` rule matches a JavaScript file. It leaves the `ASSETS` name available for your own binding, such as an R2 bucket.
 
 Your Worker handles every request, including the deployment check. Register `GET /__void/ready` behind your usual access checks. For example, in a Hono app, add this route after your authentication middleware and before any catch-all route.
 

@@ -178,6 +178,7 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
 export function cloudflare(options: {
   configPath?: string;
   config: (resolved: WorkerConfig) => Partial<WorkerConfig>;
+  additionalModules?: ReadonlyMap<string, 'text' | 'data'>;
   auxiliaryWorkers?: Array<AuxiliaryWorkerConfig>;
   inspectorPort?: PluginConfig['inspectorPort'];
   d1BindingName?: string;
@@ -396,6 +397,12 @@ export function cloudflare(options: {
         }
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
+        }
+        if (options.additionalModules?.size) {
+          for (const [file, type] of options.additionalModules) {
+            worker.config.manifest.modules[file] = { type };
+          }
+          writeFileAtomic(worker.configPath, JSON.stringify(worker.config));
         }
         for (const directory of [destination, client]) {
           // Match Vite's default cleanup for output inside the project. Never erase the

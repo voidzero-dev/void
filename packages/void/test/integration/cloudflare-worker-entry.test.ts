@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { expect, it, onTestFinished } from 'vite-plus/test';
 import {
   createIsolatedPlayground,
@@ -15,7 +16,7 @@ import { resolveCloudflareStaticPreset } from '../../src/cli/deploy-cloudflare-s
 import { readConfig } from '../../src/config.ts';
 import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 
-it('deploys an existing module Worker with its own handlers, bindings and module rules', async () => {
+function workerFixture() {
   const fixture = createIsolatedPlayground(
     join(import.meta.dirname, '../../../..'),
     'playground/websockets',
@@ -25,6 +26,11 @@ it('deploys an existing module Worker with its own handlers, bindings and module
   for (const name of ['routes', 'pages', 'middleware', 'void.lock.json', 'tsconfig.json']) {
     rmSync(join(root, name), { recursive: true, force: true });
   }
+  return root;
+}
+
+it('deploys an existing module Worker with its own handlers, bindings and module rules', async () => {
+  const root = workerFixture();
   const cloudflare = {
     name: 'module-worker',
     account_id: 'a'.repeat(32),
@@ -55,7 +61,10 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
   );
   writeFileSync(join(root, 'style.min.css'), 'body{}');
-  writeFileSync(join(root, 'hello.min.js'), 'plain text');
+  const text = 'plain text'.repeat(100_000);
+  writeFileSync(join(root, 'hello.min.js'), text);
+  mkdirSync(join(root, 'more'));
+  writeFileSync(join(root, 'more/FONT.min.woff2'), new Uint8Array([4]));
   writeFileSync(join(root, 'font.min.woff2'), new Uint8Array([0, 255, 1]));
   writeFileSync(
     join(root, 'worker.ts'),
@@ -64,14 +73,15 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     import css from './style.min.css';
     import text from './hello.min.js';
     import font from './font.min.woff2';
+    import other from './more/FONT.min.woff2';
     export class Room extends DurableObject {}
-    export class Greeting extends WorkerEntrypoint { hello() { return text } }
+    export class Greeting extends WorkerEntrypoint { hello() { return text.length } }
     export default {
       async fetch(req,env,ctx) {
         if (new URL(req.url).pathname === '/__void/ready') {
           return Response.json({ ready: true, versionId: env.VERSION.id, owner: 'app' });
         }
-        return Response.json([env.MESSAGE, css, await ctx.exports.Greeting.hello(), font instanceof ArrayBuffer, ...new Uint8Array(font), typeof env.ASSETS.get]);
+        return Response.json([env.MESSAGE, css, await ctx.exports.Greeting.hello(), font instanceof ArrayBuffer, ...new Uint8Array(font), ...new Uint8Array(other), typeof env.ASSETS.get]);
       },
       scheduled() {},
       queue() {}
@@ -116,16 +126,43 @@ it('deploys an existing module Worker with its own handlers, bindings and module
   );
   onTestFinished(() => output.dispose());
   await output.verifySettings?.();
+  const worker = (await readBuildOutput(output.directory)).workers.default;
+  const {
+    bundleDir,
+    config: { manifest },
+  } = worker;
+  if (!bundleDir || !manifest) {
+    throw new Error('Missing Worker bundle');
+  }
+  const modules = Object.entries(manifest.modules);
+  const contents = (type: string) =>
+    modules
+      .filter(([, file]) => file.type === type)
+      .map(([name]) => readFileSync(join(bundleDir, name)));
+  expect(
+    contents('text')
+      .map((bytes) => bytes.toString().length)
+      .sort((a, b) => a - b),
+  ).toEqual([6, text.length]);
+  const names = modules.map(([name]) => name.toLowerCase());
+  expect(new Set(names).size).toBe(names.length);
+  expect(
+    contents('data')
+      .map((bytes) => [...bytes])
+      .sort((a, b) => a.length - b.length),
+  ).toEqual([[4], [0, 255, 1]]);
+  expect(readFileSync(join(bundleDir, manifest.mainModule)).length).toBeLessThan(text.length / 10);
   const server = await startServer((port) => spawnFixtureServer(root, 'preview', port), 30_000);
   onTestFinished(() => killChild(server.child));
   expect(await (await fetch(server.base + '/')).json()).toEqual([
     'hello',
     'body{}',
-    'plain text',
+    text.length,
     true,
     0,
     255,
     1,
+    4,
     'function',
   ]);
   expect(await (await fetch(server.base + '/__void/ready')).json()).toMatchObject({
