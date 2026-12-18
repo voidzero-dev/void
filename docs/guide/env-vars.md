@@ -78,7 +78,7 @@ Secret commands validate values against `env.ts` before upload. Production value
 
 Client-prefixed keys are rejected by secret commands. Keep local development credentials and `VITE_*` values out of the production secrets file.
 
-`void deploy` requires every required server key to exist remotely, and checks this before it builds the app or creates any resource. It never uploads `.env` values.
+`void deploy` requires every required server key to exist remotely, and checks this before it provisions resources or builds the app. On the Void platform, an app with `output: 'static'` is checked after its build, once Void knows it needs a Worker. Deploys never upload `.env` values.
 
 The same secret commands work for direct Cloudflare deployments. Schema-declared server values must be Worker secrets, not plaintext `vars`.
 
