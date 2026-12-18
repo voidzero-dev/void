@@ -126,7 +126,8 @@ per-isolate caches, since neither key ever changes, and serves an asset with one
 
 Deleting an index first clears `asset_index` on the row, so a deployment that stays protected,
 such as one whose stored bundle a later step fails to delete, is protected by its bindings instead
-of naming an index GC would find missing. It then takes the shard count from the header, or from
+of naming an index GC would find missing. The hourly bundle sweep retries that delete for an evicted
+deployment as for a failed one, and clears `bundle_stored`, so GC then collects its segments. It then takes the shard count from the header, or from
 the index object when the header is missing or unreadable, deletes the shards, then the header,
 then the object. The object
 is written first and deleted last, so a publish or a cleanup that stops partway leaves enough to

@@ -3,13 +3,15 @@ import { mapPool } from '@void/deploy-core/async';
  * Remove the `worker-bundles/{projectId}/{deploymentId}/` prefixes no release
  * needs. Retention evicts the bundles of retained deployments and teardown
  * removes a whole project, but a deployment that fails or is canceled is never
- * retained: its partial release snapshot, `modules.json` and Durable Object
- * assets stayed until the project was deleted.
+ * retained, and eviction only logs a bundle delete that fails: their release
+ * snapshots, `modules.json` and Durable Object assets stayed until the project
+ * was deleted, and `bundle_stored` kept their assets from asset GC.
  */
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { AI_LOGGING_SWEEP_KV_BUDGET } from './ai-logging-sweep.ts';
 import { R2_DELETE_BATCH } from './assets.ts';
 import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
+import { TERMINAL_DEPLOYMENT_STATUSES } from './db.ts';
 import type { Db } from './db.ts';
 import { DEPLOYMENT_EXECUTION_LEASE_MS } from './deployment-execution.ts';
 import { deployments, projects } from './schema.ts';
@@ -57,8 +59,6 @@ export const BUNDLE_SWEEP_SUBREQUEST_BUDGET = Math.floor(
  * the next pass, since the deployment stays ended.
  */
 export const FAILED_BUNDLE_GRACE_MS = DEPLOYMENT_EXECUTION_LEASE_MS;
-
-const ENDED_STATUSES = ['failed', 'canceled'] as const;
 
 /**
  * The calls a sweep has left. `take` checks and spends in one synchronous
@@ -116,8 +116,8 @@ function parseResume(rest: string): Resume {
 }
 
 /**
- * Walk project prefixes and delete the bundles of deployments that ended
- * without going live, are not retained or active, and ended more than
+ * Walk project prefixes and delete the bundles of deployments that no longer
+ * serve: failed, canceled or evicted, not retained or active, and ended more than
  * `FAILED_BUNDLE_GRACE_MS` ago; bundles whose project row is gone go too, and
  * bundles without a deployment row once nothing in them is newer than
  * `WORKER_MODULE_PROTECTION_MS`. Each R2 or KV call spends one unit of
@@ -254,7 +254,9 @@ function endedDeployment(now: number) {
   const cutoff = new Date(now - FAILED_BUNDLE_GRACE_MS).toISOString();
   return and(
     eq(deployments.retained, false),
-    inArray(deployments.status, [...ENDED_STATUSES]),
+    // An evicted deployment is live and unretained. A cutover makes a
+    // deployment live, active and retained together, or within the grace.
+    inArray(deployments.status, TERMINAL_DEPLOYMENT_STATUSES),
     sql`${deployments.updated_at} < ${cutoff}::timestamptz`,
   );
 }

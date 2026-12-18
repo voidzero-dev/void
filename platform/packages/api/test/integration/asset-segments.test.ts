@@ -39,6 +39,10 @@ import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
 import {
+  FAILED_BUNDLE_GRACE_MS,
+  sweepEndedDeploymentBundles,
+} from '../../src/worker-bundle-sweep.ts';
+import {
   cfError,
   cfSuccess,
   clearTables,
@@ -424,7 +428,7 @@ describe('asset segment collection', () => {
     ['an older CLI', 'objects'],
     ['the current CLI', 'segment'],
   ] as const)(
-    'keeps collecting after a transient R2 failure evicts a stored bundle deployed by %s',
+    'keeps an evicted bundle deployment through a transient R2 failure until the sweep deletes it, deployed by %s',
     async (_cli, upload) => {
       mockCfApi(cloudflareAssets());
       const user = await createTestUser(env.db, `stuck-bundle-${upload}-owner`);
@@ -442,11 +446,12 @@ describe('asset segment collection', () => {
         first = await client.deployObjects(evicted);
       }
       // A Durable Object app stores a release bundle with each deployment.
+      await env.STATIC_ASSETS_R2.put(`worker-bundles/${project.id}/${first}/release.json`, '{}');
       await env.db.execute(sql`UPDATE deployments SET bundle_stored = true WHERE id = ${first}`);
       await client.deployObjects(kept);
       // Eviction deletes the index, then one R2 call fails and the bundle stays.
       const list = env.STATIC_ASSETS_R2.list.bind(env.STATIC_ASSETS_R2);
-      vi.spyOn(env.STATIC_ASSETS_R2, 'list').mockImplementation(async (options) => {
+      const failing = vi.spyOn(env.STATIC_ASSETS_R2, 'list').mockImplementation(async (options) => {
         if (options?.prefix?.startsWith(`worker-bundles/${project.id}/${first}/`)) {
           throw new Error('R2 list failed');
         }
@@ -467,6 +472,20 @@ describe('asset segment collection', () => {
       expect(hasObject(`assets/${project.id}/${abandoned.hash}`)).toBe(false);
       // The deployment keeps its bundle, so the bindings admission wrote keep its assets.
       expect(served.filter((key) => !hasObject(key))).toEqual([]);
+
+      // The hourly bundle sweep retries the delete. Each run spends a bounded
+      // budget across every project in this file's store, so it may take a few.
+      failing.mockRestore();
+      const later = Date.now() + FAILED_BUNDLE_GRACE_MS + 1000;
+      for (let run = 0; run < 20 && (await getDeployment(env.db, first))?.bundle_stored; run++) {
+        await sweepEndedDeploymentBundles(env.STATIC_ASSETS_R2, env.ROUTING, env.db, later);
+      }
+      expect(await getDeployment(env.db, first)).toMatchObject({ bundle_stored: false });
+      expect(hasObject(`worker-bundles/${project.id}/${first}/release.json`)).toBe(false);
+
+      await collectAssetSegments(env, env.db, project.id);
+
+      expect(served.filter((key) => hasObject(key))).toEqual([]);
     },
   );
 
