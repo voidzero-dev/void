@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -8,6 +8,8 @@ import { pathExists } from '../../../../test/path-exists.ts';
 import { deployTimingsPath, readDeployHistory } from '../../src/cli/deploy-timings.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
+import { string } from '../../src/runtime/env/helpers.ts';
+import { defineEnv } from '../../src/runtime/env/public.ts';
 import { captureOutput } from '../helpers/cli-command.ts';
 import {
   conflictScenario,
@@ -248,4 +250,48 @@ it('never publishes repository data or local secrets from a static output folder
   expect(fake.preflightAssetPaths.map((paths) => [...paths].sort())).toEqual([
     Array.from({ length: 6 }, (_, index) => `/page-${index}.html`),
   ]);
+});
+
+it.each([
+  {
+    app: 'a Void app',
+    files: {
+      'package.json': '{"name":"pg-app"}',
+      'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
+      'dist/client/index.html': '<h1>Home</h1>',
+    },
+  },
+  {
+    app: 'an Astro app',
+    files: {
+      'package.json': '{"name":"pg-app","dependencies":{"astro":"*"}}',
+      'dist/server/entry.mjs': 'export default { fetch() { return new Response("ok"); } };',
+      'dist/client/index.html': '<h1>Home</h1>',
+    },
+  },
+])('stops $app on a missing secret before it builds or sets up Hyperdrive', async ({ files }) => {
+  const { fake } = await linkFakePlatform(successScenario());
+  // The fixture env.ts only has to exist: the test registers the schema with defineEnv.
+  defineEnv({ STRIPE_KEY: string() });
+  const build = `node -e "require('node:fs').writeFileSync('built', '')"`;
+  for (const [path, content] of Object.entries({
+    ...files,
+    'void.config.ts': `export default ${JSON.stringify({ database: 'pg', inference: { build } })};`,
+    'env.ts': 'export default {};\n',
+    'routes/index.ts': "import 'void/db';\nexport const GET = () => 'ok';\n",
+  })) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+
+  await expect(runDeploy(root)).rejects.toThrow('env.ts schema is not satisfied');
+
+  const errors = stripVTControlCharacters(output.errors());
+  expect(errors).toContain('Missing required env vars:');
+  expect(errors).toContain('• STRIPE_KEY');
+  expect(await pathExists(join(root, 'built'))).toBe(false);
+  expect(fake.requests).toContain(`GET /projects/${fake.projectId}/secrets`);
+  // Hyperdrive setup starts by reading the project's resources.
+  expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/resources`);
+  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/database`);
 });

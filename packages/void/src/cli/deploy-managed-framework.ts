@@ -12,7 +12,6 @@ import {
   log,
   generateDeployWrapperIfNeeded,
   resolveDeployWranglerCompat,
-  assertEnvSchemaValid,
   validateDeployMigrations,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
@@ -194,8 +193,6 @@ export async function runFrameworkDeploy(
   const prerender = voidConfig.routing?.isr === false ? undefined : voidConfig.routing?.prerender;
 
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
-
-  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);

@@ -38,7 +38,6 @@ import {
   hasPrerenderSources,
   resolveDeployWranglerCompat,
   resolveDeployWorkerMain,
-  assertEnvSchemaValid,
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
   validateDeployMigrations,
@@ -378,8 +377,6 @@ export async function runFullDeploy(
     },
   );
   const workerMain = resolveDeployWorkerMain(voidConfig, join(distDir, workerDirName));
-
-  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);

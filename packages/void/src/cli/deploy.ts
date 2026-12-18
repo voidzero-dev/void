@@ -15,6 +15,7 @@ import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
 import { runCloudflareDeploy } from './deploy-cloudflare.ts';
 import {
   log,
+  assertEnvSchemaValid,
   assertProjectDeployAccess,
   createProjectFromSlug,
   promptDeployProjectConfig,
@@ -387,6 +388,12 @@ async function runManagedDeploy(
         if (note) {
           log.info(note);
         }
+      }
+
+      // A Worker deploy that would stop on a missing secret stops before it builds the app or
+      // sets up Hyperdrive. Static sites have no Worker to read secrets.
+      if (!preset) {
+        await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
       }
 
       // Detect git commit before build (only when not skipping build). Same scrub as
