@@ -435,6 +435,29 @@ describe('useIslandForm overlapping submits', () => {
 });
 
 describe('useForm edits made during a submit', () => {
+  it('keeps a second submission pending when a watcher submits on reset', async () => {
+    const { form, visits } = await mountOverlappingForm({ resetOnSuccess: true });
+    form.data.title = 'First';
+    let second: Promise<void> | undefined;
+    const stop = watch(
+      () => form.data.title,
+      () => {
+        second = form.post();
+      },
+      { flush: 'sync' },
+    );
+    const first = form.post();
+    visits[0].resolve({});
+    await first;
+    stop();
+    expect(visits).toHaveLength(2);
+    expect(form.pending).toBe(true);
+    visits[1].resolve({ errors: { title: 'Required' } });
+    await second;
+    expect(form.errors.title).toBe('Required');
+    expect(form.pending).toBe(false);
+  });
+
   it('enables inputs before a post-render watcher focuses the first invalid field', async () => {
     const { form, visits } = await mountOverlappingForm();
     const pending: Array<boolean> = [];

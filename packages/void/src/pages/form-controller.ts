@@ -202,12 +202,13 @@ export function createFormController(init: {
       }
     } finally {
       if (request === latestRequest) {
-        finish(reply, data, resetOnSuccess, showsSuccessOnCommit);
+        finish(request, reply, data, resetOnSuccess, showsSuccessOnCommit);
       }
     }
   }
 
   function finish(
+    request: number,
     reply: FormReply,
     data: FormValues,
     resetOnSuccess: boolean | undefined,
@@ -220,9 +221,13 @@ export function createFormController(init: {
     // An edit made during the submission stays; otherwise a create form starts over.
     if (resetOnSuccess && isEqualFormValue(init.data.read(), data)) {
       writeData(cloneFormValue(initialDefaults), true);
+      // Resetting reactive data can synchronously submit the next item.
+      if (request !== latestRequest) {
+        return;
+      }
     }
     update({ pending: false, recentlySuccessful: true });
-    if (!showsSuccessOnCommit) {
+    if (request === latestRequest && !showsSuccessOnCommit) {
       successShown();
     }
   }
