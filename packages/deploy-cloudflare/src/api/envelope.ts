@@ -1,3 +1,4 @@
+import { readText } from '@void/deploy-core/async';
 import { CloudflareApiError } from './errors.ts';
 import type { CloudflareApiMessage } from './errors.ts';
 
@@ -118,13 +119,15 @@ export function cloudflareResponseError(
 
 /**
  * Read a Cloudflare v4 envelope, the one place every client parses one. Anything other than
- * a 2xx response carrying `success: true` becomes a `CloudflareApiError`.
+ * a 2xx response carrying `success: true` becomes a `CloudflareApiError`. `signal` stops
+ * the read and cancels the body.
  */
 export async function readCloudflareEnvelope<T>(
   response: Response,
   request: string,
+  signal?: AbortSignal,
 ): Promise<CloudflareEnvelope<T>> {
-  const text = await response.text();
+  const text = await readText(response, { limit: Number.POSITIVE_INFINITY, signal });
   const body = parseCloudflareEnvelope<T>(text);
   // `result` is typed by the endpoint the caller named.
   if (response.ok && body?.success === true) {

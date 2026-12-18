@@ -5,7 +5,6 @@ import {
   INVALID_REST_KEY,
   isRestNotFound,
   proxyCloudflareApi,
-  REST_BODY_DEADLINE_MS,
   restFallbackFailure,
   restObjectPath,
 } from './cloudflare-rest.ts';
@@ -49,22 +48,19 @@ kv.post('/get', async (context) => {
   const type = asString(body.type) ?? 'text';
   try {
     // A streamed value is the tenant's to read; a buffered one is read within the deadline.
-    const cfRes = await proxyCloudflareApi(context.env).requestResponse(
-      'GET',
-      path,
-      type === 'stream' ? {} : { signal: AbortSignal.timeout(REST_BODY_DEADLINE_MS) },
-    );
     if (type === 'stream') {
+      const cfRes = await proxyCloudflareApi(context.env).requestResponse('GET', path);
       return new Response(cfRes.body, {
         headers: { 'content-type': 'application/octet-stream' },
       });
     }
+    const value = await proxyCloudflareApi(context.env).requestBytes('GET', path);
     if (type === 'arrayBuffer') {
-      return new Response(await cfRes.arrayBuffer(), {
+      return new Response(value, {
         headers: { 'content-type': 'application/octet-stream' },
       });
     }
-    const text = await cfRes.text();
+    const text = new TextDecoder().decode(value);
     if (type !== 'json') {
       return context.json(text);
     }

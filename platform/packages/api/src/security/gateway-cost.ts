@@ -67,19 +67,21 @@ export async function queryAiGatewayTagCost(
     }
   }
 }`;
-  let response: Response;
+  let text: string;
   try {
-    response = await postCloudflareGraphql(input.apiToken, query, { fetch: fetcher });
+    text = await postCloudflareGraphql(input.apiToken, query, { fetch: fetcher });
   } catch (error) {
     if (error instanceof CloudflareApiError) {
       throw new Error(`AI Gateway cost query failed with HTTP ${error.status}`, { cause: error });
     }
     throw error;
   }
-  const result = await response.json<CostResponse | null>().catch((error: unknown) => {
-    // A body that is not JSON; a timeout or dropped connection passes through as itself.
-    throw error instanceof SyntaxError ? fail('returned invalid JSON') : error;
-  });
+  let result: CostResponse | null;
+  try {
+    result = JSON.parse(text) as CostResponse | null;
+  } catch {
+    throw fail('returned invalid JSON');
+  }
   if (result?.errors !== undefined && result.errors !== null) {
     if (!Array.isArray(result.errors)) {
       throw fail('returned invalid GraphQL errors');

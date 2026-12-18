@@ -1,4 +1,4 @@
-import { deadline, sleep, within } from '@void/deploy-core/async';
+import { deadline, readBytes, readText, sleep, within } from '@void/deploy-core/async';
 import { cloudflareResponseError, readCloudflareEnvelope, readRetryAfterMs } from './envelope.ts';
 import type { CloudflareEnvelope, CloudflareResultInfo } from './envelope.ts';
 import { CloudflareApiError, CloudflareApiTimeoutError } from './errors.ts';
@@ -124,9 +124,25 @@ export interface CloudflareApi {
     init?: CloudflareApiRequestInit,
   ): Promise<CloudflareEnvelope<T>>;
   /**
-   * Send a request whose success body is not an envelope, such as Worker script content.
-   * Returns the 2xx response with its body unread; failures still throw a `CloudflareApiError`.
-   * The deadline stops at the headers, so the caller bounds its own body read.
+   * Send a request whose success body is not an envelope, such as a KV value or a GraphQL
+   * answer, and read it to its end within the deadline, so a body that stalls fails like
+   * stalled headers. Failures throw a `CloudflareApiError`.
+   */
+  requestBytes(
+    method: CloudflareApiMethod,
+    path: string,
+    init?: CloudflareApiRequestInit,
+  ): Promise<Uint8Array>;
+  /** {@link CloudflareApi.requestBytes}, decoded as UTF-8. */
+  requestText(
+    method: CloudflareApiMethod,
+    path: string,
+    init?: CloudflareApiRequestInit,
+  ): Promise<string>;
+  /**
+   * Send a request and return the 2xx response with its body unread, for a body the caller
+   * streams elsewhere or discards. The deadline stops at the headers. Failures throw a
+   * `CloudflareApiError`.
    */
   requestResponse(
     method: CloudflareApiMethod,
@@ -174,6 +190,10 @@ export function cloudflareApiWithSignal(api: CloudflareApi, signal: AbortSignal)
       api.request(method, path, { ...init, signal: combined(init?.signal) }),
     requestEnvelope: (method, path, init) =>
       api.requestEnvelope(method, path, { ...init, signal: combined(init?.signal) }),
+    requestBytes: (method, path, init) =>
+      api.requestBytes(method, path, { ...init, signal: combined(init?.signal) }),
+    requestText: (method, path, init) =>
+      api.requestText(method, path, { ...init, signal: combined(init?.signal) }),
     requestResponse: (method, path, init) =>
       api.requestResponse(method, path, { ...init, signal: combined(init?.signal) }),
     paginate: (path, init) => api.paginate(path, { ...init, signal: combined(init?.signal) }),
@@ -204,7 +224,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
     target: URL,
     request: string,
     options: CloudflareApiRequestInit,
-    read: (response: Response) => Promise<T>,
+    read: (response: Response, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const deadlineMs = options.deadlineMs ?? defaultDeadlineMs;
     using signal = deadline(deadlineMs, {
@@ -251,7 +271,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       const checked = (await init.inspectResponse?.(response, request)) ?? response;
       const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
-      return await within(signal, () => read(inspected));
+      return await within(signal, () => read(inspected, signal));
     } catch (error) {
       // The deadline's own timeout, not the caller's signal, is reported as a timeout.
       if (signal.aborted && !options.signal?.aborted) {
@@ -265,15 +285,15 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
     method: CloudflareApiMethod,
     path: string,
     options: CloudflareApiRequestInit,
-    read: (response: Response, request: string) => Promise<T>,
+    read: (response: Response, request: string, signal: AbortSignal) => Promise<T>,
   ): Promise<T> {
     const target = url(path, options.query);
     const request = `${method} ${target.pathname}`;
     const idempotent = options.idempotent ?? (method === 'GET' || method === 'HEAD');
     for (let index = 1; ; index++) {
       try {
-        return await attempt(method, target, request, options, (response) =>
-          read(response, request),
+        return await attempt(method, target, request, options, (response, signal) =>
+          read(response, request, signal),
         );
       } catch (error) {
         if (
@@ -310,20 +330,49 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       path: string,
       options: CloudflareApiRequestInit = {},
     ) {
-      return send(method, path, options, (response, request) =>
-        readCloudflareEnvelope<T>(response, request),
+      return send(method, path, options, (response, request, signal) =>
+        readCloudflareEnvelope<T>(response, request, signal),
       );
+    },
+    requestBytes(
+      method: CloudflareApiMethod,
+      path: string,
+      options: CloudflareApiRequestInit = {},
+    ) {
+      return send(method, path, options, async (response, request, signal) => {
+        if (!response.ok) {
+          throw cloudflareResponseError(
+            response,
+            await readText(response, { limit: Number.POSITIVE_INFINITY, signal }),
+            request,
+          );
+        }
+        // Read with the deadline's signal, which cancels the stream: in workerd a pending
+        // read does not stop for the signal given to fetch.
+        return readBytes(response, { limit: Number.POSITIVE_INFINITY, signal });
+      });
+    },
+    async requestText(
+      method: CloudflareApiMethod,
+      path: string,
+      options: CloudflareApiRequestInit = {},
+    ) {
+      return new TextDecoder().decode(await api.requestBytes(method, path, options));
     },
     requestResponse(
       method: CloudflareApiMethod,
       path: string,
       options: CloudflareApiRequestInit = {},
     ) {
-      return send(method, path, options, async (response, request) => {
+      return send(method, path, options, async (response, request, signal) => {
         if (response.ok) {
           return response;
         }
-        throw cloudflareResponseError(response, await response.text(), request);
+        throw cloudflareResponseError(
+          response,
+          await readText(response, { limit: Number.POSITIVE_INFINITY, signal }),
+          request,
+        );
       });
     },
     async paginate<T>(path: string, options: CloudflarePaginationInit = {}) {

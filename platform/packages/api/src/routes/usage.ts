@@ -1,8 +1,4 @@
-import {
-  CLOUDFLARE_API_DEADLINE_MS,
-  CloudflareApiError,
-  CLOUDFLARE_CLI_USER_AGENT,
-} from '@void/deploy-cloudflare/api';
+import { CloudflareApiError, CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
 import { mapPool } from '@void/deploy-core/async';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
@@ -797,22 +793,21 @@ export type CloudflareGraphqlInit = Readonly<{
 
 /**
  * POST one query to Cloudflare's GraphQL Analytics API. GraphQL answers with its own JSON,
- * not a v4 envelope, so the 2xx response comes back for the caller to parse; any other status
- * throws a `CloudflareApiError`. The deadline also bounds the caller's body read.
+ * not a v4 envelope, so the 2xx body comes back as text for the caller to parse; any other
+ * status throws a `CloudflareApiError`. The request's deadline covers reading the body.
  */
 export function postCloudflareGraphql(
   apiToken: string,
   query: string,
   init: CloudflareGraphqlInit = {},
-): Promise<Response> {
-  const deadline = AbortSignal.timeout(CLOUDFLARE_API_DEADLINE_MS);
+): Promise<string> {
   const { budget } = init;
-  return platformCloudflareApi(apiToken, init.fetch ? { fetch: init.fetch } : {}).requestResponse(
+  return platformCloudflareApi(apiToken, init.fetch ? { fetch: init.fetch } : {}).requestText(
     'POST',
     '/graphql',
     {
       json: { query },
-      signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+      ...(init.signal ? { signal: init.signal } : {}),
       ...(budget ? { inspectResponse: (response) => checkGraphqlResponse(budget, response) } : {}),
     },
   );
@@ -910,9 +905,9 @@ async function queryProjectAiUsage(
 
   // A user read takes one GraphQL unit. UsageCounter passes no budget and stays uncapped.
   await budget?.spend(1, 'graphql');
-  let response: Response;
+  let text: string;
   try {
-    response = await postCloudflareGraphql(apiToken, query, { budget });
+    text = await postCloudflareGraphql(apiToken, query, { budget });
   } catch (error) {
     if (!(error instanceof CloudflareApiError)) {
       throw error;
@@ -925,7 +920,7 @@ async function queryProjectAiUsage(
 
   let result: AiGatewayResponse | null;
   try {
-    result = await response.json<AiGatewayResponse | null>();
+    result = JSON.parse(text) as AiGatewayResponse | null;
   } catch (error) {
     if (failOnError) {
       // oxlint-disable-next-line preserve-caught-error -- The upstream JSON parser error may contain response data.
@@ -1021,9 +1016,9 @@ ${nodes.join('\n')}
 }`;
 
   await budget?.spend(1, 'graphql');
-  let response: Response;
+  let text: string;
   try {
-    response = await postCloudflareGraphql(apiToken, query, { budget, signal });
+    text = await postCloudflareGraphql(apiToken, query, { budget, signal });
   } catch (error) {
     if (error instanceof CloudflareApiError) {
       throw new Error(`AI usage query failed with HTTP ${error.status}`, { cause: error });
@@ -1033,7 +1028,7 @@ ${nodes.join('\n')}
 
   let result: AiUsageBatchResponse | null;
   try {
-    result = await response.json<AiUsageBatchResponse | null>();
+    result = JSON.parse(text) as AiUsageBatchResponse | null;
   } catch {
     // The upstream JSON parser error may contain response data.
     throw new Error('AI usage query returned invalid JSON');

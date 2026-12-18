@@ -582,10 +582,7 @@ export class PlatformCloudflareClient {
   /** A text body that is not an envelope, such as a KV value; null when it does not exist. */
   async #readOptionalText(path: string): Promise<string | null> {
     try {
-      const response = await this.#platformErrors('GET', path, () =>
-        this.#api.requestResponse('GET', path),
-      );
-      return await response.text();
+      return await this.#platformErrors('GET', path, () => this.#api.requestText('GET', path));
     } catch (error) {
       if (error instanceof PlatformCloudflareApiError && error.status === 404) {
         return null;
