@@ -2238,6 +2238,10 @@ it.each([
       expect(output).toMatch(/Worker JavaScript .*4 KB other modules.*8 KB static assets/);
     }
     expect(pinSecrets).toHaveBeenCalledOnce();
+    // Only a framework's build uploads _redirects; a plain Void app compiles it into the Worker.
+    expect(pinSecrets.mock.calls[0][0].output?.forwardAssetRedirects).toBe(
+      appType === undefined ? true : undefined,
+    );
     expect(staged).toMatchObject({
       output: pinSecrets.mock.calls[0][0].output,
       modules: { '__original.js': { type: 'esm' } },

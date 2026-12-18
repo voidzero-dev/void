@@ -785,8 +785,8 @@ async function ensureContainerApplications(options: {
 }
 
 /**
- * The asset directory's `_headers` and `_redirects`, which the upload sends as Worker modules
- * rather than as assets. `.assetsignore` can still leave either out.
+ * The asset directory's `_headers` and, for a framework's build, `_redirects`, which the upload
+ * sends as Worker modules rather than as assets. `.assetsignore` can still leave either out.
  */
 function readAssetRuleFiles(output: CfBuildOutput): Array<{ name: string; content: string }> {
   if (!output.assetsDirectory) {
@@ -796,7 +796,7 @@ function readAssetRuleFiles(output: CfBuildOutput): Array<{ name: string; conten
   const ignored = cloudflareAssetIgnore(directory, { keepRoutingFiles: true });
   const files: Array<{ name: string; content: string }> = [];
   for (const name of ['_headers', '_redirects']) {
-    if (ignored.ignores(name)) {
+    if (ignored.ignores(name) || (name === '_redirects' && !output.forwardAssetRedirects)) {
       continue;
     }
     const content = readAssetRuleFile(join(directory, name));

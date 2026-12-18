@@ -503,8 +503,12 @@ describe('uploads', () => {
     }
   });
 
-  async function uploadedRuleFiles(assetsIgnore?: string): Promise<Array<[string, string]>> {
+  async function uploadedRuleFiles(
+    assetsIgnore?: string,
+    framework = true,
+  ): Promise<Array<[string, string]>> {
     const prepared = await output({ assets: { directory: '../client', binding: 'ASSETS' } }, true);
+    prepared.forwardAssetRedirects = framework;
     try {
       const assets = getWorkerAssetsDir(prepared.directory);
       await writeFile(join(assets, '_redirects'), '/old /new 301\n');
@@ -533,11 +537,15 @@ describe('uploads', () => {
     }
   }
 
-  it('sends the asset rule files _headers and _redirects, as cf did', async () => {
+  it("sends a framework build's asset rule files _headers and _redirects, as cf did", async () => {
     expect(await uploadedRuleFiles()).toEqual([
       ['_headers', '/*\n  X-Test: 1\n'],
       ['_redirects', '/old /new 301\n'],
     ]);
+  });
+
+  it("leaves out a plain Void app's _redirects, which its Worker already applies", async () => {
+    expect(await uploadedRuleFiles(undefined, false)).toEqual([['_headers', '/*\n  X-Test: 1\n']]);
   });
 
   it('leaves out a rule file that .assetsignore lists', async () => {
