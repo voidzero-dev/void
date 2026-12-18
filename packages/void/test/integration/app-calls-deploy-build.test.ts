@@ -83,6 +83,7 @@ describe('a native Cloudflare deploy build', () => {
   it('leaves the app-call gate out of a production Worker without callers', async () => {
     const { code } = await plain();
     expect(code).not.toMatch(/\badmitAppCall\b/);
+    expect(code).not.toMatch(/\benterDevAppCall\b/);
   }, 120_000);
 
   it('binds each app with a project to its VoidAppCall entrypoint, with this Worker as the caller', async () => {
@@ -119,6 +120,8 @@ describe('a native Cloudflare deploy build', () => {
     expect(config).not.toHaveProperty('services');
     expect(code).toMatch(/\bVoidAppCall\b/);
     expect(code).toMatch(/\badmitAppCall\b/);
+    // The dev server's check of calls from other dev servers stays out of a production build.
+    expect(code).not.toMatch(/\benterDevAppCall\b/);
     expect(code).toContain('/api/notifications');
   }, 120_000);
 });
