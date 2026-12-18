@@ -4,10 +4,10 @@ import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { spawnAsync } from '../../../../test/child-process.ts';
-import { parseOperatorArgs } from '../../src/cli/operator-args.ts';
 import { OPERATOR_KEYRING_SERVICE, removeOperatorToken } from '../../src/cli/operator-auth.ts';
 import { runOperatorCommand } from '../../src/cli/operator-cmd.ts';
 import { platformCredentialAccount } from '../../src/cli/platform-registry.ts';
+import { parseOperatorArgs } from '../helpers/cli-args.ts';
 
 const keychain = vi.hoisted(() => ({
   failure: null as 'read' | 'delete' | 'unavailable' | null,

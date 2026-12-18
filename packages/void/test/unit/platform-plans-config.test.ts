@@ -5,9 +5,9 @@ import { createDefaultPlanCatalog, PLAN_LIMITS } from '@void/platform/plans';
 import { confirm, outro, select, text } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pc } from '../../src/cli/output.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
-import { parsePlatformPlansArgs } from '../../src/cli/platform-plans-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { runPlatformPlansConfig } from '../../src/cli/platform-plans-config.ts';
+import { parsePlatformPlansArgs } from '../helpers/cli-args.ts';
 
 vi.mock('../../src/cli/operator-auth.ts', () => ({
   resolveOperatorOrigin: () => 'https://api.example.com',
@@ -130,23 +130,15 @@ describe('platform config plans', () => {
     expect(output).toContain('Short project slugs: allowed → not allowed');
   });
 
-  it('routes plan configuration independently from authentication and operator account assignment', () => {
+  it('routes plan configuration independently from authentication', () => {
     expect(parsePlatformArgs(['config', 'plans'])).toMatchObject({
       configGroup: 'plans',
       action: '',
     });
-    expect(parsePlatformArgs(['config'])).toEqual({
-      subcommand: 'config',
-      configGroup: '',
-      plan: false,
-      yes: false,
-    });
+    expect(() => parsePlatformArgs(['config'])).toThrow(
+      'platform: Usage: void platform config <auth|plans>.',
+    );
     expect(parsePlatformArgs(['config', 'auth'])).not.toHaveProperty('configGroup');
-    expect(parsePlatformArgs(['user', 'plan', 'user-1', 'company'])).toMatchObject({
-      group: 'user',
-      action: 'plan',
-      body: { plan: 'company' },
-    });
   });
   it.each([
     ['plans', 'remove'],
@@ -158,6 +150,14 @@ describe('platform config plans', () => {
     ['plans', 'set', 'free', '--replacement', 'pro'],
   ])('rejects invalid arguments %j', (...args) => {
     expect(() => parsePlatformPlansArgs(args)).toThrow();
+  });
+  it('refuses any repeated option, as config auth does', () => {
+    expect(() =>
+      parsePlatformPlansArgs(['plans', 'set', 'free', '--name', 'A', '--name', 'B']),
+    ).toThrow('platform: --name can only be specified once.');
+    expect(() => parsePlatformPlansArgs(['plans', 'sync', '--yes', '--yes'])).toThrow(
+      'platform: --yes can only be specified once.',
+    );
   });
   it('prints a read-only preview with partial numeric limits and preserved plan identity', async () => {
     const file = join(directory, 'limits.json');

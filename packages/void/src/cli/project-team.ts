@@ -8,7 +8,7 @@ import type { ProjectArgs } from './project-args.ts';
 import { readProjectConfig } from './project.ts';
 import { getRequestedProjectSlug, requireProjectBySlug } from './resolve-project.ts';
 
-type ProjectTeamArgs = Exclude<Extract<ProjectArgs, { subcommand: 'team' }>, { action: '' }>;
+type ProjectTeamArgs = Extract<ProjectArgs, { subcommand: 'team' }>;
 
 function clean(value: string | null | undefined): string {
   // Tenant text must not execute terminal control sequences.
@@ -105,12 +105,11 @@ export async function runProjectTeamCommand(root: string, args: ProjectTeamArgs)
     log.info(`Platform: ${formatUrl(apiUrl)}`);
   }
   if (!token) {
-    log.error(
+    throw new Error(
       apiUrl
         ? `Not logged in to ${apiUrl}. Run \`void connect ${apiUrl}\` to sign in.`
         : 'Not logged in. Run `void account login` first.',
     );
-    process.exit(1);
   }
   const client = new PlatformClient(token, apiUrl ? { apiUrl } : { root });
 

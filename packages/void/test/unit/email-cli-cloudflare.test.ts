@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { toSlash } from 'pathslash';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import type { MockInstance } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
 import { SENDING_FREE_PLAN_HINT } from '../../src/cli/email-cloudflare.ts';
 import type {
@@ -155,8 +154,9 @@ function fakeDns(mx: Record<string, Array<string>>): EmailDns {
 function captureLog(): { lines: Array<string>; restore: () => void } {
   const lines: Array<string> = [];
   const spies = (['message', 'info', 'warn', 'error', 'success', 'step'] as const).map((level) =>
-    vi.spyOn(log, level).mockImplementation((...args: Array<unknown>) => {
-      lines.push(args.map(String).join(' '));
+    // Records the message only: `log.error` also passes its stderr output option.
+    vi.spyOn(log, level).mockImplementation((message: unknown) => {
+      lines.push(String(message));
     }),
   );
   const success = vi.spyOn(terminalOutput, 'printSuccess').mockImplementation((message) => {
@@ -1082,43 +1082,26 @@ describe('void email status --platform cloudflare', () => {
 });
 
 describe('void email setup|status without --platform cloudflare', () => {
-  let exitSpy: MockInstance;
-  beforeEach(() => {
-    exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code: number) => {
-      throw new ExitSignal(code);
-    }) as never);
-  });
-  afterEach(() => {
-    exitSpy.mockRestore();
-  });
-
-  it('explains that both need --platform cloudflare and exits 1 before any platform call', async () => {
+  it('explains that both need --platform cloudflare and fails before any platform call', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-email-cli-'));
     roots.push(root);
     for (const subcommand of ['setup', 'status'] as const) {
-      await expect(runEmailCommand(root, { subcommand })).rejects.toBeInstanceOf(ExitSignal);
-      expect(exitSpy).toHaveBeenLastCalledWith(1);
-      // `--platform void` is that default spelled out: the same exit, still no platform call.
-      await expect(runEmailCommand(root, { subcommand, platform: 'void' })).rejects.toBeInstanceOf(
-        ExitSignal,
+      // Signed out, so a platform call would fail with "Not logged in" instead.
+      await expect(runEmailCommand(root, { subcommand })).rejects.toThrow(
+        'with `--platform cloudflare`',
       );
-      expect(exitSpy).toHaveBeenLastCalledWith(1);
+      // `--platform void` is that default spelled out: the same error, still no platform call.
+      await expect(runEmailCommand(root, { subcommand, platform: 'void' })).rejects.toThrow(
+        'with `--platform cloudflare`',
+      );
     }
   });
 
   it('says status reads your own Cloudflare account and names the Void platform commands', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-email-cli-'));
     roots.push(root);
-    const logged = captureLog();
-    try {
-      await expect(runEmailCommand(root, { subcommand: 'status' })).rejects.toBeInstanceOf(
-        ExitSignal,
-      );
-    } finally {
-      logged.restore();
-    }
-    expect(logged.lines).toEqual([
+    await expect(runEmailCommand(root, { subcommand: 'status' })).rejects.toThrow(
       'email: `void email status` checks email on your own Cloudflare account. Run it with `--platform cloudflare`. On the Void platform, use `void email usage` and `void email destinations`.',
-    ]);
+    );
   });
 });

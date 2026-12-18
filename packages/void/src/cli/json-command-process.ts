@@ -1,9 +1,8 @@
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
-import { formatCloudflareUserMessage } from './cloudflare-user-output.ts';
+import { printCliError } from './cli-run.ts';
 import { Buffer } from './node-buffer.ts';
-import { log } from './output.ts';
 
 const CHILD_COMMAND = '__void-json-command__';
 const RESULT_FD = 3;
@@ -46,17 +45,19 @@ export async function runJsonCommandProcess(
     } else if (args[0] === 'deploy' && !isSingleJsonLine(result)) {
       // A CI step reads one record. Fail rather than exit 0 with no record (the deploy stopped
       // early) or with extra bytes (project code wrote to fd 3).
-      log.error('deploy: the deploy finished without a single JSON result, so none was printed.', {
-        output: process.stderr,
-      });
+      await printCliError(
+        new Error('deploy: the deploy finished without a single JSON result, so none was printed.'),
+        true,
+      );
       process.exitCode = 1;
     } else if (result) {
       // A reader that closed stdout early (`| true`) gets an exit code, not a stack trace.
       process.stdout.once('error', (error: NodeJS.ErrnoException) => {
-        log.error(`Could not write the result to stdout: ${error.code ?? error.message}.`, {
-          output: process.stderr,
-        });
         process.exitCode = 1;
+        void printCliError(
+          new Error(`Could not write the result to stdout: ${error.code ?? error.message}.`),
+          true,
+        );
       });
       process.stdout.write(result);
     }
@@ -96,9 +97,8 @@ if (process.argv[2] === CHILD_COMMAND) {
       await runDbCommand(process.cwd(), args, writeResult);
     }
   } catch (error) {
-    log.error(formatCloudflareUserMessage(error instanceof Error ? error.message : String(error)), {
-      output: process.stderr,
-    });
+    // The child only runs `--json` commands, so its error is JSON too.
+    await printCliError(error, true);
     process.exitCode = 1;
   }
 }

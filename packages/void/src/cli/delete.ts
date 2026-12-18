@@ -14,8 +14,7 @@ export async function runDeleteCommand(
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -28,16 +27,14 @@ export async function runDeleteCommand(
     const projects = await client.listProjects();
     const config = resolveProjectBySlug(projects, slug);
     if (!config) {
-      log.error(`project: No project found with slug '${slug}'.`);
-      process.exit(1);
+      throw new Error(`project: No project found with slug '${slug}'.`);
     }
     projectId = config.projectId;
     projectSlug = config.slug;
   } else {
     const config = readProjectConfig(root);
     if (!config) {
-      log.error('No linked project found. Pass a project name: void project delete <name>');
-      process.exit(1);
+      throw new Error('No linked project found. Pass a project name: void project delete <name>');
     }
     projectId = config.projectId;
     projectSlug = config.slug;

@@ -69,7 +69,7 @@ describe('void help (subprocess)', () => {
     const auth = await runVoid(root, ['auth', '--help']);
     const account = await runVoid(root, ['account', '--help']);
     expect(auth.status).toBe(0);
-    expect(auth.output).toContain('void auth <login|status|logout>');
+    expect(auth.output).toContain('void auth <command>');
     expect(auth.output).toContain('--platform <cloudflare|void>');
     expect(account.status).toBe(0);
     expect(account.output).toContain('void account <command>');

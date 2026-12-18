@@ -5,7 +5,6 @@ import type { PageScanResult } from '../pages/types.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
-import { log } from './deploy-helpers.ts';
 import {
   mergeAndLintRoutingRules,
   streamDirectR2Deploy,
@@ -121,8 +120,9 @@ export async function runStaticDeploy(
   progress.start('check');
 
   if (!existsSync(preset.outputDir)) {
-    log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
-    process.exit(1);
+    throw new Error(
+      `deploy: Output directory '${preset.outputDir}' not found. Run the build first.`,
+    );
   }
 
   // Full deploys can supply premerged rules; standalone static deploys still

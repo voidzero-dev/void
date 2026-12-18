@@ -50,7 +50,9 @@ it('keeps a cleared or failed step visible without a terminal', () => {
   progress.error('Failed to install dependencies');
   expect(mocks.spinner).not.toHaveBeenCalled();
   expect(mocks.log.step.mock.calls).toEqual([['Installing dependencies']]);
-  expect(mocks.log.error.mock.calls).toEqual([['Failed to install dependencies']]);
+  expect(mocks.log.error.mock.calls).toEqual([
+    ['Failed to install dependencies', { output: process.stdout }],
+  ]);
 });
 
 it('marks a cancelled step without a terminal as a cancelled spinner does in one', () => {
@@ -59,7 +61,9 @@ it('marks a cancelled step without a terminal as a cancelled spinner does in one
   progress.start('Installing dependencies');
   progress.cancel('Installing dependencies');
   // `log.error` draws the red ■ of a cancelled spinner. A warning is a yellow ▲.
-  expect(mocks.log.error.mock.calls).toEqual([['Installing dependencies']]);
+  expect(mocks.log.error.mock.calls).toEqual([
+    ['Installing dependencies', { output: process.stdout }],
+  ]);
   expect(mocks.log.warn).not.toHaveBeenCalled();
   expect(progress.isCancelled).toBe(true);
 });

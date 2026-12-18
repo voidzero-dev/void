@@ -120,8 +120,7 @@ describe('runGithubJoin', () => {
     expect(completeGithubJoin).not.toHaveBeenCalled();
   });
 
-  it('exits(1) with a friendly message when org sharing is not configured (503)', async () => {
-    const errorSpy = vi.spyOn(log, 'error').mockImplementation(() => {});
+  it('fails with a friendly message when org sharing is not configured (503)', async () => {
     // getGithubJoinUrl (buildAuthUrl) rejects fail-closed; awaitBrowserCallback
     // tears down the localhost server and rejects WITHOUT firing a callback, so
     // no simulated browser redirect is needed here.
@@ -136,16 +135,10 @@ describe('runGithubJoin', () => {
     const client: FakeClient = { getGithubJoinUrl, completeGithubJoin };
 
     await expect(runGithubJoin(client as unknown as PlatformClient)).rejects.toThrow(
-      'process.exit(1)',
-    );
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errorSpy).toHaveBeenCalledWith(
       'Organization installation sharing is not enabled on this Void instance.',
     );
-    expect(completeGithubJoin).not.toHaveBeenCalled();
 
-    errorSpy.mockRestore();
+    expect(completeGithubJoin).not.toHaveBeenCalled();
   });
 
   it('re-throws non-503 PlatformApiErrors', async () => {

@@ -2,9 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { flagSubcommands, parseFlagArgs, splitFlagPromptArgs } from '../../src/cli/flags-args.ts';
+import { menuChoiceArgs, subcommandMenu } from '../../src/cli/cli-run.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 import { runFlagCommand } from '../../src/cli/flags.ts';
-import { getHelpPath, hasHelpPage } from '../../src/cli/help.ts';
+import { parseFlagArgs } from '../helpers/cli-args.ts';
 import {
   isPlatformDiscoveryRequest,
   platformDiscoveryResponse,
@@ -66,35 +67,38 @@ it.each([
   ['set', 'checkout', 'true', '--project'],
   ['set', 'checkout true'],
 ])('rejects invalid flags arguments %j', (...args) => {
-  expect(() => parseFlagArgs(args)).toThrow(/void flags set|flags: Expected/);
+  expect(() => parseFlagArgs(args)).toThrow(/^flags: /);
 });
 
-it('accepts exact Boolean arguments and exposes command help and a picker entry', () => {
+it('takes a string value that starts with a dash', () => {
+  expect(parseFlagArgs(['set', 'beta', '-off'])).toEqual({ key: 'beta', value: '-off' });
+});
+
+it('accepts exact Boolean arguments and exposes a picker entry', () => {
   expect(parseFlagArgs(['set', 'checkout', 'false'])).toEqual(input);
   expect(parseFlagArgs(['set', 'checkout', 'true'])).toEqual({ ...input, value: true });
-  expect(flagSubcommands).toMatchObject([{ name: 'set', arg: '<key> <value>' }]);
-  const help = getHelpPath(['flags', 'set', '--help']);
-  expect(help).toEqual(['flags', 'set']);
-  expect(hasHelpPage(help!)).toBe(true);
-  for (const key of ['-h', '--help']) {
-    expect(getHelpPath(['flags', 'set', key, 'false'])).toBeNull();
-    expect(getHelpPath(['flags', 'set', key, 'false', '--replace-definition'])).toBeNull();
-    expect(parseFlagArgs(['set', key, 'false'])).toEqual({ key, value: false });
-  }
+  expect(subcommandMenu(flags)).toMatchObject([
+    { name: 'set', arg: '<key> <value>', flags: [{ name: '--replace-definition' }] },
+  ]);
 });
 
+const flags = voidCommand.subcommands!.flags;
+
+/** The arguments the menu passes for one typed line. */
+function prompted(text: string): Array<string> {
+  return menuChoiceArgs({ subcommand: 'set', arg: text }, flags.subcommands!.set).slice(1);
+}
+
 it('preserves spaces within prompted flag values', () => {
-  expect(parseFlagArgs(['set', ...splitFlagPromptArgs('banner  Hello  world')])).toEqual({
+  expect(parseFlagArgs(['set', ...prompted('banner  Hello  world')])).toEqual({
     key: 'banner',
     value: 'Hello  world',
   });
-  expect(parseFlagArgs(['set', ...splitFlagPromptArgs('layout { "label": "my layout" }')])).toEqual(
-    {
-      key: 'layout',
-      value: { label: 'my layout' },
-    },
-  );
-  expect(() => parseFlagArgs(['set', ...splitFlagPromptArgs('banner ')])).toThrow();
+  expect(parseFlagArgs(['set', ...prompted('layout { "label": "my layout" }')])).toEqual({
+    key: 'layout',
+    value: { label: 'my layout' },
+  });
+  expect(() => parseFlagArgs(['set', ...prompted('banner ')])).toThrow();
 });
 
 it.each([undefined, 'none', 'void'])(

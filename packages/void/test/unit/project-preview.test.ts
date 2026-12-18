@@ -4,7 +4,9 @@ import { join } from 'node:path';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { runCli } from '../../src/cli/cli-run.ts';
 import { runCloudflarePreviewDelete } from '../../src/cli/cloudflare-preview.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 
 const output = await import('../../src/cli/output.ts');
@@ -88,6 +90,7 @@ it('shows the preview help page when no action is given', async () => {
     printed += String(chunk);
     return true;
   });
-  await runProjectCommand(root, { subcommand: 'preview', action: '' });
-  expect(printed).toContain('void project preview delete <name>');
+  await runCli(voidCommand, ['project', 'preview']);
+  expect(printed).toContain('void project preview <command>');
+  expect(printed).toContain('delete <name>');
 });

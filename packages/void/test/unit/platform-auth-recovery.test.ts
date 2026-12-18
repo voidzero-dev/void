@@ -10,7 +10,7 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { encryptCredential } from '../../src/cli/platform-auth-recovery-core.ts';
 import type { Connection } from '../../src/cli/platform-auth-recovery-core.ts';
 import { runPlatformAuthRecovery } from '../../src/cli/platform-auth-recovery.ts';
-import { parsePlatformConfigArgs } from '../../src/cli/platform-config-args.ts';
+import { parsePlatformConfigArgs } from '../helpers/cli-args.ts';
 
 const ROOT_KEY = 'installation-root-key';
 const KEYS_JSON = JSON.stringify({ v1: Buffer.alloc(32, 7).toString('base64') });

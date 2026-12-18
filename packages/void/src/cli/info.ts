@@ -11,7 +11,8 @@ import {
 } from '../router/websocket.ts';
 import { inferWorkflowResourceName } from '../workflows/scan.ts';
 import type { WorkflowModule } from '../workflows/scan.ts';
-import type { InfoArgs } from './info-args.ts';
+
+export type InfoArgs = { json: boolean };
 
 type PersistentResourceInfo = {
   file: string;

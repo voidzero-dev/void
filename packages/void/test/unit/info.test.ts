@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { parseInfoArgs } from '../../src/cli/info-args.ts';
+import { parseCliArgs } from '../../src/cli/cli-run.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 import { formatProjectInfo, getProjectInfo, runInfoCommand } from '../../src/cli/info.ts';
 
 const roots: Array<string> = [];
@@ -28,9 +29,11 @@ afterEach(async () => {
 
 describe('void info', () => {
   it('parses JSON output and rejects unknown flags or positional arguments', () => {
-    expect(parseInfoArgs([])).toEqual({ json: false });
+    const parseInfoArgs = (args: Array<string>) =>
+      parseCliArgs(voidCommand, ['info', ...args]).values;
+    expect(parseInfoArgs([])).toEqual({});
     expect(parseInfoArgs(['--json'])).toEqual({ json: true });
-    expect(() => parseInfoArgs(['--remote'])).toThrow();
+    expect(() => parseInfoArgs(['--remote'])).toThrow("info: Unknown option '--remote'.");
     expect(() => parseInfoArgs(['another-project'])).toThrow(
       "info: Unexpected argument 'another-project'.",
     );
