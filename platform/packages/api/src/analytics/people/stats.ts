@@ -267,7 +267,7 @@ export async function lockPeopleProjects(
   if (ids.length === 0) {
     return;
   }
-  // ORDER BY runs before the lock calls, which are volatile, so they run in this order.
+  // Rows come in array order (WITH ORDINALITY), and ORDER BY keeps it, so the calls run in it.
   const keys = sql`jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)
     WITH ORDINALITY AS k(id, n)`;
   await tx.execute(
