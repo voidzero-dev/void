@@ -6341,6 +6341,49 @@ describe('runCloudflareDeploy — secrets gate', () => {
     },
   );
 
+  it('stops before remote migrations and upload when the secret is deleted during the build', async () => {
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const errors: Array<string> = [];
+    const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+      errors.push(String(message));
+    });
+    const required = stripeKeyRequired(root);
+    // The Worker holds STRIPE_KEY when preflight checks, and someone deletes it mid-build.
+    let remoteSecrets = '[{"name":"STRIPE_KEY","type":"secret_text"}]';
+    const { deps, trace, wranglerArgs, exitCalls } = harness(
+      {
+        ...required,
+        runBuild: async () => {
+          trace.push('build');
+          await required.runBuild();
+          remoteSecrets = '[]';
+        },
+      },
+      {
+        answer: (args) =>
+          args[0] === 'secret' && args[1] === 'list'
+            ? { ...cleanExit, stdout: remoteSecrets }
+            : undefined,
+      },
+    );
+    try {
+      await expect(
+        runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+      ).rejects.toBeInstanceOf(ExitError);
+    } finally {
+      errorSpy.mockRestore();
+    }
+    expect(exitCalls).toEqual([1]);
+    expect(errors.join('\n')).toContain('Missing required env vars:\n  • STRIPE_KEY');
+    expect(trace).toContain('build');
+    // Both checks read the deployed Worker's secrets, by its pinned name.
+    const secretLists = wranglerArgs.filter((a) => a[0] === 'secret' && a[1] === 'list');
+    expect(secretLists).toHaveLength(2);
+    expect(secretLists.every((a) => a.includes('myapp'))).toBe(true);
+    expect(wranglerArgs.some((a) => a[0] === 'd1' && a[2] === 'apply')).toBe(false);
+    expect(trace).not.toContain('upload');
+  });
+
   it('renders the first-deploy structured error and exits', async () => {
     const root = await d1Project(PROVISIONED_D1);
     const errors: Array<string> = [];

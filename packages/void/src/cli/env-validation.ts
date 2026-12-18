@@ -484,10 +484,10 @@ function reconcileSelfHostAccount(
 }
 
 /**
- * Fail if project code renamed the Worker in the config after the deploy pinned it.
- * Commands that read the config would then target another Worker.
+ * The list resolves the Worker from the config's `name`. If project code changed it
+ * after the deploy pinned it, the list would read another Worker's secrets.
  */
-export function assertSelfHostWorkerNamePinned(
+function reconcileSelfHostWorkerName(
   configPath: string,
   pinnedWorkerName: string | undefined,
 ): void {
@@ -496,9 +496,11 @@ export function assertSelfHostWorkerNamePinned(
     throw new SelfHostSecretListError(
       `env: Cloudflare worker name mismatch — "${configPath}" declares name ` +
         `${JSON.stringify(configName)} but the deploy pinned ${JSON.stringify(pinnedWorkerName)}. ` +
-        `Commands that read the config would target ${JSON.stringify(configName)} while the ` +
-        `deploy ships ${JSON.stringify(pinnedWorkerName)}. The config's name was changed after ` +
-        `it was pinned; rebuild from a clean checkout, then rerun.`,
+        `The secret list resolves the Worker from the config's \`name\`, so it would consult ` +
+        `${JSON.stringify(configName)} while the deploy ships ` +
+        `${JSON.stringify(pinnedWorkerName)} — a same-named secret there could falsely pass this ` +
+        `preflight. The config's name was changed after it was pinned; rebuild from a clean ` +
+        `checkout, then rerun.`,
     );
   }
 }
@@ -646,7 +648,7 @@ export async function listSelfHostSecretNames(
   },
   missingKeys: Array<string> = [],
 ): Promise<Array<string>> {
-  assertSelfHostWorkerNamePinned(options.configPath, options.workerName);
+  reconcileSelfHostWorkerName(options.configPath, options.workerName);
   const effectiveAccountId = reconcileSelfHostAccount(options.configPath, options.accountId);
   const run =
     options.runWrangler ??

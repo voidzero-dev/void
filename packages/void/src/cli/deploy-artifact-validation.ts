@@ -42,7 +42,6 @@ import type {
   EnvSchemaValidateResult,
 } from './env-schema-probe.ts';
 import {
-  assertSelfHostWorkerNamePinned,
   dischargeSelfHostEnvContext,
   readEmittedWorkerVars,
   readGeneratedWranglerConfig,
@@ -628,7 +627,7 @@ export function verifyCloudflareDeployArtifact(
   return true;
 }
 
-/** Validate the Worker vars the build emitted. Preflight already confirmed the remote secrets. */
+/** Validate the Worker vars the build emitted, then confirm the required secrets again. */
 export async function validateCloudflarePostBuildEnv(options: {
   preparedConfigPath?: string;
   root: string;
@@ -641,15 +640,13 @@ export async function validateCloudflarePostBuildEnv(options: {
   existingWorker: ExistingCloudflareWorker | null;
   approvedHandoffKv: Array<ApprovedCloudflareKvBinding>;
   flagshipAppId?: string;
-  deps: Pick<ResolvedCloudflareDeployDeps, 'validateEmittedVars'>;
+  deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare' | 'validateEmittedVars'>;
   assertUploaderStillPinned: () => boolean;
 }): Promise<boolean> {
   const {
     root,
-    configPath,
     accountId,
     apiBaseUrl,
-    workerName,
     schemaFacts,
     authEnabled,
     existingWorker,
@@ -706,9 +703,7 @@ export async function validateCloudflarePostBuildEnv(options: {
     return false;
   }
 
-  // Preflight confirmed the remote secrets, and the build cannot change which keys need one: a
-  // server key it emits fails above. What is left is the values it emits. Validation runs project
-  // code, so it stays in the isolated probe.
+  // Validating the emitted values runs project code, so it stays in the isolated probe.
   let invalidKeys: Array<string> = [];
   if (schemaFacts.hasSchema) {
     let validateResult: EnvSchemaValidateResult;
@@ -732,24 +727,20 @@ export async function validateCloudflarePostBuildEnv(options: {
       (key) => !(authEnabled && key === BETTER_AUTH_SECRET_NAME),
     );
   }
-  // The probe above ran project code, so re-check the uploader before any credentialed command.
+  // The probe above ran project code, so re-check the uploader before the credentialed secret list.
   if (!assertUploaderStillPinned()) {
     return false;
   }
-  return await reportSelfHostEnvFailure(async () => {
-    // The probe could also have renamed the Worker in the config.
-    assertSelfHostWorkerNamePinned(configPath, workerName);
-    await dischargeSelfHostEnvContext(
-      { hasSchema: schemaFacts.hasSchema, absentRequired: [], invalidKeys },
-      { root, configPath },
-    );
-  });
+  // A secret deleted since preflight would fail the Worker at runtime, so list them again before
+  // the deploy applies migrations or uploads.
+  return await confirmCloudflareRequiredSecrets({ ...options, invalidKeys });
 }
 
 /**
- * Fail unless every required server key is set as a remote secret. Server keys may never ship as
- * plaintext Worker vars, so the build cannot supply one, and preflight can check them all before
- * the deploy provisions a resource or builds anything.
+ * Fail unless every required server key is set as a remote secret of the pinned Worker, and no
+ * emitted value is invalid. Server keys may never ship as plaintext Worker vars, so the build
+ * cannot supply one. Preflight runs this before the deploy provisions a resource or builds
+ * anything, and the post-build gate runs it again before migrations and the upload.
  */
 export async function confirmCloudflareRequiredSecrets(options: {
   root: string;
@@ -758,6 +749,7 @@ export async function confirmCloudflareRequiredSecrets(options: {
   workerName: string;
   schemaFacts: SelfHostSchemaFacts;
   authEnabled: boolean;
+  invalidKeys?: Array<string>;
   deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare'>;
 }): Promise<boolean> {
   const { root, configPath, accountId, workerName, schemaFacts, authEnabled, deps } = options;
@@ -767,7 +759,7 @@ export async function confirmCloudflareRequiredSecrets(options: {
   );
   return await reportSelfHostEnvFailure(() =>
     dischargeSelfHostEnvContext(
-      { hasSchema: schemaFacts.hasSchema, absentRequired, invalidKeys: [] },
+      { hasSchema: schemaFacts.hasSchema, absentRequired, invalidKeys: options.invalidKeys ?? [] },
       {
         root,
         configPath,
