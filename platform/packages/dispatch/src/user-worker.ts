@@ -11,31 +11,38 @@ import type { Env } from './env.ts';
  *   frames that still advertise a framing size.
  * - GET / HEAD: no body to forward; skip the body + duplex dance.
  * - Everything else: forward the streaming body with `duplex: 'half'`.
+ *
+ * `forwardCf` is false for an app call, whose `cf` the calling app set itself.
  */
 export function rebuildRequest(
   request: Request,
   url: string,
   mutateHeaders: (headers: Headers) => void,
+  forwardCf = true,
 ): Request {
   const headers = new Headers(request.headers);
   mutateHeaders(headers);
   // `cf` (country, colo, botManagement, tlsClientAuth, …) is populated by
   // the CF edge and read by user workers. A plain `new Request(url, init)`
   // does not propagate it; we have to thread it through init.cf explicitly.
-  const cfProperties = request.cf;
+  const cfProperties = forwardCf ? request.cf : undefined;
+  // A new `Request` follows redirects by default, so `worker.fetch` would follow the app's own
+  // `Location` here and drop its `Set-Cookie`. An incoming request says `manual`.
+  const { redirect } = request;
   if (request.bodyUsed || request.body?.locked) {
     headers.delete('content-length');
     headers.delete('transfer-encoding');
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
+    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
   }
   if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
+    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
   }
   return new Request(url, {
     method: request.method,
     headers,
     body: request.body,
     cf: cfProperties,
+    redirect,
     // @ts-expect-error -- duplex required for streaming bodies in CF Workers
     duplex: 'half',
   });

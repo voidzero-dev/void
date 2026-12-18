@@ -35,6 +35,7 @@ import { hmacKey } from '@void/deploy-core/async';
 import { VoidHeader } from '@void/edge';
 import { encodePersonGrant } from '@void/edge/app-call';
 import type { AppCallBindingProps, PersonGrant } from '@void/edge/app-call';
+import { platformProjectWorkersDevHostname } from '@void/platform';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { rolldown } from 'rolldown';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -62,11 +63,11 @@ const DAVE: Person = { email: 'dave@company.test', name: 'Dave', sub: 'dave-sub'
 
 /** The projects on the installation, by slug. `other` has no Worker; it's only a listed caller. */
 const PROJECT_IDS: Record<string, string> = {
-  dashboard: 'prj_dashboard',
-  inbox: 'prj_inbox',
-  'inbox-existing': 'prj_inbox_existing',
-  'inbox-create': 'prj_inbox_create',
-  other: 'prj_other',
+  dashboard: 'proj_dashboard',
+  inbox: 'proj_inbox',
+  'inbox-existing': 'proj_inboxexisting',
+  'inbox-create': 'proj_inboxcreate',
+  other: 'proj_other',
 };
 
 /** What a fixture's `routes/api/*` answer with: see `fixtures/app-calls/inbox/lib/seen.ts`. */
@@ -333,11 +334,21 @@ function callFromDashboard(
 }
 
 /** The dashboard's `routes/raw.ts`: a call through the binding that bypasses the SDK. */
-async function rawCall(app: string, path: string, headers: Record<string, string>) {
+async function rawCall(
+  app: string,
+  path: string,
+  headers: Record<string, string>,
+  cf?: Record<string, unknown>,
+) {
   const dashboard = await platform.getWorker('dashboard');
   const response = await dashboard.fetch(
     `https://dashboard.void.app/raw?app=${app}&path=${encodeURIComponent(path)}`,
-    { headers: { 'x-raw-headers': JSON.stringify(headers) } },
+    {
+      headers: {
+        'x-raw-headers': JSON.stringify(headers),
+        ...(cf && { 'x-raw-cf': JSON.stringify(cf) }),
+      },
+    },
   );
   expect(response.status).toBe(200);
   return (await response.json()) as RawAnswer;
@@ -565,11 +576,11 @@ describe('a call dispatch refuses before the callee runs', () => {
   });
 
   it('refuses a project the callee does not list in callers', async () => {
-    const { prj_dashboard: _, ...others } = routingEntries.inbox.appCallers as Record<
+    const { proj_dashboard: _, ...others } = routingEntries.inbox.appCallers as Record<
       string,
       string
     >;
-    expect(others).toEqual({ prj_other: 'other' });
+    expect(others).toEqual({ proj_other: 'other' });
     await putRouting('inbox', { ...routingEntries.inbox, appCallers: others });
     try {
       await expectRefusedBeforeInbox(
@@ -802,6 +813,66 @@ describe('local accounts', () => {
     const call = (await response.json()) as InboxVisit;
     const created = await usersNamed('inbox-create', BOB.email);
     expect(created).toEqual([{ id: call.user?.id, email: BOB.email, emailVerified: 1 }]);
+  });
+
+  it('calls the callee at its own hostname on a workers.dev installation', async () => {
+    const workersDev = { subdomain: 'team', installationId: 'inst-123456abcdef' };
+    const application = {
+      baseDomain: 'team.workers.dev',
+      zoneName: '',
+      dedicatedZone: false,
+      workersDev,
+    };
+    await control(
+      `/app-calls?${new URLSearchParams({ application: JSON.stringify(application), base: application.baseDomain }).toString()}`,
+    );
+    try {
+      const answer = await rawCall('inbox', '/api/client', {});
+      expect(answer.status, answer.body).toBe(200);
+      expect(JSON.parse(answer.body)).toMatchObject({
+        host: platformProjectWorkersDevHostname(
+          { id: PROJECT_IDS.inbox, slug: 'inbox' },
+          workersDev,
+        ),
+      });
+    } finally {
+      await control('/app-calls');
+    }
+  });
+
+  it('answers unavailable when dispatch cannot read its routing', async () => {
+    await control('/app-calls?routing=fail');
+    try {
+      const dashboard = await platform.getWorker('dashboard');
+      const response = await dashboard.fetch(
+        'https://dashboard.void.app/call?app=inbox&path=/api/whoami',
+      );
+      expect(await response.json()).toEqual({ appCallError: 'unavailable' });
+    } finally {
+      await control('/app-calls');
+    }
+  });
+
+  it('gives the callee no client address the caller set', async () => {
+    const answer = await rawCall('inbox', '/api/client', {
+      'CF-Connecting-IP': '203.0.113.7',
+      'X-Forwarded-For': '203.0.113.8',
+      'X-Real-IP': '203.0.113.9',
+    });
+    expect(answer.status, answer.body).toBe(200);
+    expect(JSON.parse(answer.body)).toMatchObject({
+      connectingIp: null,
+      forwardedFor: null,
+      realIp: null,
+    });
+  });
+
+  it('gives the callee no cf the caller set', async () => {
+    const answer = await rawCall('inbox', '/api/client', {}, { country: 'ZZ' });
+    expect(answer.status, answer.body).toBe(200);
+    expect((JSON.parse(answer.body) as { cf: { country?: unknown } | null }).cf?.country).not.toBe(
+      'ZZ',
+    );
   });
 
   it('strips the Set-Cookie the callee sets on its own response', async () => {
