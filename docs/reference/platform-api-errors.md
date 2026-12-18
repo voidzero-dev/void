@@ -48,6 +48,18 @@ These failures pass on their own. Wait, then send the same request again.
 | `branch_head_check_failed`       | 503    | GitHub did not confirm the branch head for a managed build       |                                                               |
 | `concurrent_build_limit_reached` | 429    | The platform is already running as many managed builds as it can |                                                               |
 
+## Sign-in and Credentials
+
+| Code                             | Status | When                                                                                      |
+| -------------------------------- | ------ | ----------------------------------------------------------------------------------------- |
+| `unauthorized`                   | 401    | The request has no `Authorization: Bearer` header                                         |
+| `invalid_token`                  | 401    | The token is malformed, expired, or was issued by a sign-in that has ended. Sign in again |
+| `session_revoked`                | 401    | The sign-in behind the token was revoked. Sign in again                                   |
+| `account_suspended`              | 403    | The account is suspended. A platform administrator can restore it                         |
+| `deploy_credential_revoked`      | 401    | The project credential expired or was revoked. Ask the project owner to issue a new one   |
+| `preview_authorization_required` | 403    | A private preview project can only be changed with a preview authorization                |
+| `project_credential_not_found`   | 404    | The project has no active credential with that ID                                         |
+
 ## Access
 
 | Code                              | Status | When                                                                                                   |
@@ -152,3 +164,5 @@ Every other failure has a code too, such as `invalid_json`, `invalid_request` or
 ## Older Platforms
 
 Platforms released before 1.19 put a sentence in `error` for most failures, such as `project not found`, and sometimes leave out `message`. Current CLIs recognize the sentences they act on, so they work with those platforms. A script that calls an older platform should fall back to `error` when there is no `message`.
+
+The `void` CLI 1.18 and older read a few sentences themselves, so the platform still sends those to them: `invalid or expired token`, `platform busy`, `analytics unavailable`, `invalid connect grant` and `provider notice not accepted`. The CLI says which version it is in the `X-Void-CLI-Version` header, and a request without that header gets codes.
