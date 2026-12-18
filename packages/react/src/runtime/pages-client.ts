@@ -287,8 +287,6 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     resolve(this: void, rendered: boolean): void;
     reject(error: unknown): void;
   } | null = null;
-  // The visit a render error falls back from, once the router has nothing pending.
-  let lastRendered: { url: string; discardPageData(): void } | null = null;
   // The ready promise of a visit whose fallback is showing.
   let shownPending: Promise<void> | null = null;
 
@@ -336,7 +334,6 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
           discardPageData: options.discardPageData,
           prefetchSignal: options.prefetchSignal,
         };
-        lastRendered = { url: options.url, discardPageData: options.discardPageData };
         // Over a fallback the page replaces it at once; otherwise the current page stays until
         // the next one is ready.
         const transition = shownPending === null;
@@ -515,9 +512,9 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
           // The router drops the visit's page data and rejects the visit.
           failed.reject(error);
           url = failed.url;
-        } else if (lastRendered) {
-          lastRendered.discardPageData();
-          url = lastRendered.url;
+        } else if (viewOnScreen.page !== initialPage) {
+          viewOnScreen.page.discardPageData();
+          url = viewOnScreen.url;
         }
         showTerminalPageError(url, { error, dev: config.dev });
       },

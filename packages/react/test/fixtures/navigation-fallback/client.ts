@@ -131,6 +131,9 @@ function DraftPage({ saveOnMount }: { saveOnMount?: boolean }) {
     }
   }, [pageRouter, saveOnMount]);
   const [draft, setDraft] = React.useState('');
+  if (draft === 'Render failure') {
+    throw new Error('Draft failed');
+  }
   return React.createElement(
     'main',
     null,

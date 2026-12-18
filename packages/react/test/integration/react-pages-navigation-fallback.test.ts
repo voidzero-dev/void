@@ -491,6 +491,11 @@ it('keeps the page and its draft when an action answers while the next page is s
     expect(await page.getByRole('heading', { name: 'Slow page' }).count()).toBe(0);
     expect(await page.getByLabel('Draft').inputValue()).toBe('Unsaved words');
     expect(new URL(page.url()).pathname).toBe('/draft');
+
+    // Recovery belongs to the draft on screen, even after the cancelled render.
+    await page.getByLabel('Draft').fill('Render failure');
+    await page.locator('#app').waitFor({ state: 'detached' });
+    expect(new URL(page.url()).pathname).toBe('/draft');
   } finally {
     await page.evaluate(() => window.__resolveSlowPage?.()).catch(() => {});
     await page.close();
