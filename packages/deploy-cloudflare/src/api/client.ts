@@ -64,9 +64,14 @@ export type CloudflareApiInit = Readonly<{
   headers?: Record<string, string>;
   /**
    * Sees every response before its body is read and returns the one to read; a throw stops
-   * the call. The platform's read budget records rate limits here.
+   * the call. The platform's read budget records rate limits here. `signal` is the attempt's
+   * deadline, for a body read here.
    */
-  inspectResponse?: (response: Response, request: string) => Promise<Response> | Response;
+  inspectResponse?: (
+    response: Response,
+    request: string,
+    signal: AbortSignal,
+  ) => Promise<Response> | Response;
 }>;
 
 export type CloudflareApiQuery = Record<string, string | number | boolean | undefined>;
@@ -90,7 +95,11 @@ export type CloudflareApiRequestInit = Readonly<{
   signal?: AbortSignal;
   deadlineMs?: number;
   /** Like the client's `inspectResponse`, for this request only; runs after the client's. */
-  inspectResponse?: (response: Response, request: string) => Promise<Response> | Response;
+  inspectResponse?: (
+    response: Response,
+    request: string,
+    signal: AbortSignal,
+  ) => Promise<Response> | Response;
   /**
    * Safe to repeat after a 5xx or a dropped connection. Defaults to true for GET and HEAD.
    * Every method is retried after a 429.
@@ -268,8 +277,8 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
         redirect: 'manual',
         ...streamed,
       });
-      const checked = (await init.inspectResponse?.(response, request)) ?? response;
-      const inspected = (await options.inspectResponse?.(checked, request)) ?? checked;
+      const checked = (await init.inspectResponse?.(response, request, signal)) ?? response;
+      const inspected = (await options.inspectResponse?.(checked, request, signal)) ?? checked;
       // Bound the body read too, even when a fetch implementation ignores the signal for it.
       return await within(signal, () => read(inspected, signal));
     } catch (error) {
