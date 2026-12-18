@@ -48,12 +48,14 @@ function identityPage(framework: PagesFramework): string {
   switch (framework) {
     case 'react':
       return `import { Link, usePageQuery, useParams, useRouter } from '@void/react';
+import { useEffect } from 'react';
 import type { Props } from './index.server.ts';
 
 export default function IdentityPage({ load }: Props) {
   const params = useParams();
   const router = useRouter();
   const query = usePageQuery();
+  useEffect(() => { document.body.dataset.mountedTab = router.query.get('tab') ?? ''; }, []);
   return (
     <main id="identity-page">
       <p id="identity-params">{params.id}</p>
@@ -67,10 +69,12 @@ export default function IdentityPage({ load }: Props) {
     case 'vue':
       return `<script setup lang="ts">
 import { Link, usePageQuery, useParams, useRouter } from '@void/vue';
+import { onMounted } from 'vue';
 defineProps<{ load: number }>();
 const params = useParams();
 const router = useRouter();
 const query = usePageQuery();
+onMounted(() => { document.body.dataset.mountedTab = router.query.get('tab') ?? ''; });
 </script>
 <template>
   <main id="identity-page">
@@ -84,10 +88,12 @@ const query = usePageQuery();
     case 'svelte':
       return `<script lang="ts">
   import { Link, usePageQuery, useParams, useRouter } from '@void/svelte';
+  import { onMount } from 'svelte';
   let { load }: { load: number } = $props();
   const params = useParams();
   const router = useRouter();
   const query = usePageQuery();
+  onMount(() => { document.body.dataset.mountedTab = router.query.get('tab') ?? ''; });
 </script>
 <main id="identity-page">
   <p id="identity-params">{params.id}</p>
@@ -98,12 +104,14 @@ const query = usePageQuery();
 `;
     case 'solid':
       return `import { Link, usePageQuery, useParams, useRouter } from '@void/solid';
+import { onMount } from 'solid-js';
 import type { Props } from './index.server.ts';
 
 export default function IdentityPage(props: Props) {
   const params = useParams();
   const router = useRouter();
   const query = usePageQuery();
+  onMount(() => { document.body.dataset.mountedTab = router.query.get('tab') ?? ''; });
   return (
     <main id="identity-page">
       <p id="identity-params">{params.id}</p>
@@ -194,6 +202,31 @@ export function registerPageIdentityTests({
         load,
       );
     }
+
+    it("reads the visitor's query on mount when the HTML was prerendered without it", async () => {
+      const page = await newPage();
+      try {
+        const mismatches: Array<string> = [];
+        page.on('console', (message) => {
+          if (/hydration|hydrated/i.test(message.text())) {
+            mismatches.push(message.text());
+          }
+        });
+        // Like a static host, serve the same HTML for every query.
+        await page.route('**/identity/1?tab=team', async (route) => {
+          const response = await route.fetch({ url: BASE + '/identity/1' });
+          await route.fulfill({ response });
+        });
+        await page.goto(BASE + '/identity/1?tab=team');
+        await waitForHydration(page);
+        await page.waitForFunction(() => document.body.dataset.mountedTab !== undefined);
+        expect(await page.getAttribute('body', 'data-mounted-tab')).toBe('team');
+        expect(await readText(page, '#identity-query')).toBe('team');
+        expect(mismatches).toEqual([]);
+      } finally {
+        await page.context().close();
+      }
+    });
 
     it('mounts a new page for a Link to other params', async () => {
       const page = await open();

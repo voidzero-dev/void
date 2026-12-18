@@ -1,5 +1,5 @@
 <script>
-  import { setContext, onMount, untrack } from "svelte";
+  import { setContext, onDestroy, onMount, untrack } from "svelte";
   import PageErrorBoundary from "./PageErrorBoundary.svelte";
   import { pageBoundarySlots } from "void/pages-client";
   import { createLivePageQuery, createRouterFacade, idleNavigationState, readPageQuery } from "void/pages-client";
@@ -83,6 +83,11 @@
     setContext("__void_frontmatter", init.frontmatter);
   }
 
+  // Subscribe before the page mounts so its onMount can read the visitor's query.
+  if (init.stores) {
+    onDestroy(init.stores.route.subscribe((v) => { routeUrl = v; }));
+  }
+
   // Client mode: subscribe to stores for live updates after hydration.
   // onMount only runs on the client, not during SSR.
   onMount(() => {
@@ -108,7 +113,6 @@
       ...(init.stores.errors
         ? [init.stores.errors.subscribe((v) => { pageErrors = v || {}; })]
         : []),
-      init.stores.route.subscribe((v) => { routeUrl = v; }),
       init.stores.navigation.subscribe((v) => { navigation = v; }),
     ];
     return () => unsubs.forEach((u) => u());

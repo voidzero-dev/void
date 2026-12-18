@@ -7,7 +7,17 @@ import {
   showTerminalPageError,
 } from 'void/pages-client';
 import type { PagesClientConfig, VoidRouter } from 'void/pages-client';
-import { createApp, createSSRApp, h, nextTick, provide, reactive, ref, shallowRef } from 'vue';
+import {
+  createApp,
+  createSSRApp,
+  h,
+  nextTick,
+  provide,
+  queuePostFlushCb,
+  reactive,
+  ref,
+  shallowRef,
+} from 'vue';
 import type { App, Component, ComponentInternalInstance, VNode } from 'vue';
 import { setActionRouter } from './action.ts';
 import { PageErrorBoundary, isVuePageRendered } from './PageErrorBoundary.ts';
@@ -82,6 +92,7 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
     initialPageKey,
     initialRouteUrl,
     start,
+    syncInitialUrl,
     commitInitialRender,
   } = await createVoidRouter<Component>({
     ...routerConfig,
@@ -239,6 +250,8 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
     }
   };
 
+  // Queue before Vue registers the page's mounted hooks.
+  queuePostFlushCb(syncInitialUrl);
   app.mount(appEl);
   appEl.setAttribute('data-hydrated', 'true');
   start();

@@ -1,4 +1,12 @@
-import { batch, createComponent, createMemo, createSignal, mergeProps, untrack } from 'solid-js';
+import {
+  batch,
+  createComponent,
+  createMemo,
+  createSignal,
+  mergeProps,
+  onMount,
+  untrack,
+} from 'solid-js';
 import type { Component, JSX } from 'solid-js';
 import { createMutable } from 'solid-js/store';
 import { hydrate, render } from 'solid-js/web';
@@ -68,6 +76,7 @@ export async function startSolidPages(config: SolidPagesConfig): Promise<{ route
     initialPageKey,
     initialRouteUrl,
     start,
+    syncInitialUrl,
     commitInitialRender,
   } = await createVoidRouter<SolidComponent>({
     ...config,
@@ -240,7 +249,10 @@ export async function startSolidPages(config: SolidPagesConfig): Promise<{ route
   if (appEl.getAttribute('data-void-ssr') === 'false') {
     render(() => createComponent(App, {}), appEl);
   } else {
-    hydrate(() => createComponent(App, {}), appEl);
+    hydrate(() => {
+      onMount(syncInitialUrl);
+      return createComponent(App, {});
+    }, appEl);
   }
   appEl.setAttribute('data-hydrated', 'true');
   start();

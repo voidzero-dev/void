@@ -44,6 +44,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
     initialPageKey,
     initialRouteUrl,
     start,
+    syncInitialUrl,
     commitInitialRender,
   } = await createVoidRouter<Component>({
     ...config,
@@ -162,6 +163,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
   }
 
   start();
+  syncInitialUrl();
   await tick();
   commitInitialRender();
   appEl.setAttribute('data-hydrated', 'true');

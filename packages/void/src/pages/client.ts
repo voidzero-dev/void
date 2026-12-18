@@ -652,12 +652,11 @@ export async function createVoidRouter<Component = unknown>(
   initialComponent: Component;
   initialLayouts: Array<Component>;
   initialPageKey: string;
-  /**
-   * The URL the first render uses, which matches prerendered HTML. `commitInitialRender()`
-   * reports the browser's URL through `onRouteChange` when it differs.
-   */
+  /** The URL the first render uses, which matches prerendered HTML. */
   initialRouteUrl: string;
   start(this: void): void;
+  /** Publish the browser query after hydration renders, before page mount hooks run. */
+  syncInitialUrl(this: void): void;
   commitInitialRender(this: void): void;
 }> {
   const engine = await createPageNavigationEngine(config);
@@ -972,6 +971,14 @@ export async function createVoidRouter<Component = unknown>(
     void router.visit(url, options);
   });
 
+  let initialUrlPending = initialRouteUrl !== routeUrl;
+  function syncInitialUrl() {
+    if (initialUrlPending) {
+      initialUrlPending = false;
+      config.onRouteChange?.(routeUrl);
+    }
+  }
+
   return {
     router,
     initialPageData,
@@ -980,12 +987,10 @@ export async function createVoidRouter<Component = unknown>(
     initialPageKey: shownPage.key,
     initialRouteUrl,
     start: engine.start,
+    syncInitialUrl,
     commitInitialRender() {
       engine.commitInitialRender();
-      // Prerendered HTML lacks the visitor's query; the hydrated page moves to the browser URL.
-      if (initialRouteUrl !== routeUrl) {
-        config.onRouteChange?.(routeUrl);
-      }
+      syncInitialUrl();
     },
   };
 }
