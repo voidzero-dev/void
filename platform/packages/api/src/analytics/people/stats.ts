@@ -246,6 +246,9 @@ async function dueProjects(
   }));
 }
 
+/** Every holder takes this key first; an erase across every project holds it exclusive. */
+const PEOPLE_ERASE_ALL_KEY = 'void:people-erase';
+
 /**
  * Keeps an erase apart from the writes that could bring a person back, with one key per
  * project. The merge reads day rows and writes first-seen rows in one statement, so an erase
@@ -255,8 +258,13 @@ async function dueProjects(
  * not cover. All three hold their projects' keys shared and an erase holds them exclusive,
  * each inside its own transaction, and the erase reads the generations only once it holds
  * them: each of the others either commits before the erase reads, or starts after the erase
- * committed. Shared holders never wait for each other. Keys are taken in project ID order in
- * one statement, so two holders of several keys never wait for each other in a circle.
+ * committed. Shared holders never wait for each other.
+ *
+ * Each holder first takes one platform-wide key shared, which an erase across every project
+ * takes exclusive instead of a key per project ({@link lockAllPeopleProjects}): a transaction
+ * can hold only so many locks, and every project that ever had People would need one. Keys
+ * are taken in one statement, the platform-wide key first and then in project ID order, so
+ * two holders never wait for each other in a circle.
  */
 export async function lockPeopleProjects(
   tx: DbOrTx,
@@ -267,16 +275,22 @@ export async function lockPeopleProjects(
   if (ids.length === 0) {
     return;
   }
+  const keys = [PEOPLE_ERASE_ALL_KEY, ...ids.map((id) => `void:people-erase:${id}`)];
   // Rows come in array order (WITH ORDINALITY), and ORDER BY keeps it, so the calls run in it.
-  const keys = sql`jsonb_array_elements_text(${JSON.stringify(ids)}::jsonb)
-    WITH ORDINALITY AS k(id, n)`;
-  await tx.execute(
-    mode === 'exclusive'
-      ? sql`SELECT pg_advisory_xact_lock(hashtextextended('void:people-erase:' || k.id, 0))
-          FROM ${keys} ORDER BY k.n`
-      : sql`SELECT pg_advisory_xact_lock_shared(hashtextextended('void:people-erase:' || k.id, 0))
-          FROM ${keys} ORDER BY k.n`,
-  );
+  await tx.execute(sql`
+    SELECT CASE WHEN k.n = 1 OR ${mode}::text = 'shared'
+      THEN pg_advisory_xact_lock_shared(hashtextextended(k.key, 0))
+      ELSE pg_advisory_xact_lock(hashtextextended(k.key, 0)) END
+    FROM jsonb_array_elements_text(${JSON.stringify(keys)}::jsonb) WITH ORDINALITY AS k(key, n)
+    ORDER BY k.n`);
+}
+
+/**
+ * For an erase across every project: the platform-wide key exclusive, one lock however many
+ * projects there are. It waits for every holder of a project key and keeps new ones out.
+ */
+export async function lockAllPeopleProjects(tx: DbOrTx): Promise<void> {
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${PEOPLE_ERASE_ALL_KEY}, 0))`);
 }
 
 /** Sets the lane's statement and lock timeouts for the rest of this transaction. */

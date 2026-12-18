@@ -458,6 +458,28 @@ describe('POST /operator/v1/people/erase', () => {
     expect(await res.json()).toMatchObject({ error: 'people_root_unavailable' });
   });
 
+  it('erases across more projects than one transaction could hold a lock for each', async () => {
+    const owner = await createTestUser(env.db, 'people-owner');
+    // PostgreSQL's default lock table (64 per connection slot) holds about 15,000 locks.
+    await env.db.execute(sql`
+      INSERT INTO projects (id, user_id, slug, people_enabled, people_generation)
+      SELECT 'proj_many' || lpad(n::text, 7, '0'), ${owner.id}, 'people-many-' || n, true, 1
+      FROM generate_series(1, 20000) AS n`);
+    const project = 'proj_many0012345';
+    await env.db.insert(peopleDays).values({
+      project_id: project,
+      generation: 1,
+      actor: await actorOf(project, 1, SUB),
+      day: DAY,
+    });
+
+    const res = await erase({ sub: SUB });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ projects: 1, rows: 1 });
+    expect(await personRows(project)).toEqual({ days: 0, first_seen: 0 });
+  }, 60_000);
+
   it('leaves no first-seen row whether the lane merges before or after an erase', async () => {
     const mergedFirst = await dayOfSub();
     await buildPeopleStats(env.db, mergedFirst, NOW);
@@ -588,9 +610,12 @@ describe('POST /operator/v1/people/erase', () => {
     15_000,
   );
 
-  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
-    'makes a switch off and on wait for an erase that is under way',
-    async () => {
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL)).each([
+    { scope: 'its project', everyProject: false },
+    { scope: 'every project', everyProject: true },
+  ])(
+    'makes a switch off and on wait for an erase of $scope that is under way',
+    async ({ everyProject }) => {
       const owner = await createTestUser(env.db, `people-owner-${crypto.randomUUID()}`);
       const project = await createTestProject(env.db, owner.id);
       await seed(project.id, 1);
@@ -620,7 +645,9 @@ describe('POST /operator/v1/people/erase', () => {
       let switching: Promise<void> | undefined;
       try {
         await holding;
-        erasing = Promise.resolve(erase({ sub: SUB, project: project.id }));
+        erasing = Promise.resolve(
+          erase(everyProject ? { sub: SUB } : { sub: SUB, project: project.id }),
+        );
         await waitUntil(async () => (await lockWaiters()) >= 1);
         let switched = false;
         switching = (async () => {

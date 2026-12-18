@@ -2,18 +2,22 @@
  * Erase one person (design doc 0108): `POST /operator/v1/people/erase {sub, project?,
  * dryRun?}`. The actor is a one-way code per project and generation, so the service makes
  * it again for every generation a project has had (no scan for it) and deletes the rows by
- * primary key prefix, in one transaction that holds its projects' erase keys exclusive. The
- * switch, the lane's first-seen merge and the usage consumer's write take them shared, so
- * none can start a generation the erase does not cover or put back a row it removed. It
- * reads the generations only once it holds the keys. The same transaction stores the erase
- * time per actor (`people_erased`, kept 15 days), so a usage message queued before the erase
- * adds nothing when it arrives later. Totals in `people_stats` hold no person and stay. The
- * `sub` is never stored or logged; the audit target names only the project or `all`. A
- * failed query is logged as its code only, because Drizzle puts the actors in its error
- * message.
+ * primary key prefix, in one transaction that holds its project's erase key exclusive, or
+ * across every project the one platform-wide key. The switch, the lane's first-seen merge and
+ * the usage consumer's write take both shared, so none can start a generation the erase does
+ * not cover or put back a row it removed. It reads the generations only once it holds them.
+ * The same transaction stores the erase time per actor (`people_erased`, kept 15 days), so a
+ * usage message queued before the erase adds nothing when it arrives later. Totals in
+ * `people_stats` hold no person and stay. The `sub` is never stored or logged; the audit
+ * target names only the project or `all`. A failed query is logged as its code only, because
+ * Drizzle puts the actors in its error message.
  */
 import { sql } from 'drizzle-orm';
-import { lockPeopleProjects, peopleErrorCode } from '../analytics/people/stats.ts';
+import {
+  lockAllPeopleProjects,
+  lockPeopleProjects,
+  peopleErrorCode,
+} from '../analytics/people/stats.ts';
 import type { Db, DbOrTx } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
@@ -171,24 +175,13 @@ export async function erasePerson(
           await tx.execute(
             sql`SELECT set_config('lock_timeout', ${String(ERASE_LOCK_TIMEOUT_MS)}, true)`,
           );
-          // Hold every project's key before reading its generation. A project first turned
-          // on after the first list gets its key in a later round, out of ID order. Only a
-          // usage write for that brand-new project at the same moment can then wait in a
-          // circle with the erase; Postgres fails one of them, and an erase can run again.
-          const locked = new Set<string>();
-          let projects = await listProjects(tx);
-          for (;;) {
-            const fresh = projects.map((project) => project.id).filter((id) => !locked.has(id));
-            if (fresh.length === 0) {
-              break;
-            }
-            await lockPeopleProjects(tx, fresh, 'exclusive');
-            for (const id of fresh) {
-              locked.add(id);
-            }
-            projects = await listProjects(tx);
-          }
-          const matches = await matchesOf(projects);
+          // The keys come before the generations are read, so no switch can start one this
+          // erase does not cover. Across every project: one platform-wide key, which every
+          // switch, merge and usage write also takes.
+          await (projectId === undefined
+            ? lockAllPeopleProjects(tx)
+            : lockPeopleProjects(tx, [projectId], 'exclusive'));
+          const matches = await matchesOf(await listProjects(tx));
           // Taken under the keys, plus the clock margin: a visit queued before this is
           // dropped when it arrives.
           const erasedAt = new Date(Date.now() + PEOPLE_ERASE_CLOCK_MARGIN_MS).toISOString();

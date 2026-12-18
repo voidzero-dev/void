@@ -63,7 +63,8 @@ by default per project, and only for projects on a Void platform with Project Ze
 
  hourly cron: prunePeople (minimal off · marker fix-up · clean-up · retention, 60 s budget)
  viewers: GET /analytics?report=people, overview `people`, dashboard tab ─▶ people_stats only
- operator: POST /operator/v1/people/erase {sub, project?, dryRun?} ─▶ erase keys exclusive
+ operator: POST /operator/v1/people/erase {sub, project?, dryRun?} ─▶ the project's erase key
+   exclusive, or across every project the platform-wide key
    ─▶ read generations ─▶ delete by key prefix
    + store the erase time + 60 s per actor (people_erased, 15 days)
 ```
@@ -278,15 +279,17 @@ neither.
   the one given (404 if unknown) or all with `people_generation > 0`. For each generation
   1…N it makes the actor (no scan), then deletes from `people_days` and `people_first_seen` by
   key, 500 actors per statement, in one transaction. Each project has its own erase key
-  (`pg_advisory_xact_lock` on `hashtextextended('void:people-erase:<id>', 0)`). The erase reads
-  the people root first (no KV call under the keys), takes its projects' keys exclusive with
-  `lock_timeout` 10 s, and only then reads the generations and makes the codes; across every
-  project it lists again under the keys and also locks a project first turned on in between.
+  (`pg_advisory_xact_lock` on `hashtextextended('void:people-erase:<id>', 0)`), and there is
+  one platform-wide key (`'void:people-erase'`) that every holder takes first. The erase reads the people root
+  first (no KV call under the keys), takes its project's key exclusive, or across every project
+  the platform-wide key exclusive, with `lock_timeout` 10 s, and only then reads the generations
+  and makes the codes. Across every project it takes one lock rather than one per project that
+  ever had People: a transaction can hold only about 15,000 locks with PostgreSQL's defaults.
   The same transaction stores the erase time (Worker clock plus 60 s, taken under the keys, as
   the queue's clock can run ahead) in `people_erased` for each project with People on, in its
   current generation (D18). Only those can take new rows. The switch, the lane's first-seen
-  merge and the consumer's write hold their projects' keys shared, taken in project ID order in
-  one statement: a switch cannot start a generation the erase does not cover, a merge that read
+  merge and the consumer's write hold the platform-wide key and their projects' keys shared, in
+  one statement, the platform-wide key first and then in project ID order: a switch cannot start a generation the erase does not cover, a merge that read
   a person's day row cannot write their first-seen row back after the erase, and a write either
   commits before the erase deletes or reads its time after it commits (these races have
   PostgreSQL tests in the concurrency job). Shared holders never wait for each other.
