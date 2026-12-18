@@ -103,7 +103,7 @@ runs checks 2 and 4 read-only on staging with the shipped CORE and DIMS queries 
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Shard key              | blob1 string range (`blob1 >= 'lo' AND blob1 < 'hi'`). First shard has no lower bound, last none upper, so every value is covered.                                                |
 | Starting shard size    | 1 shard (no project predicate). Split on the 3 query-limit 429s (memory, time, too large), an answer over 16 MiB, or `x-abr-multiplier` > 1 on an answer with 2+ projects.        |
-| Slow shard             | A call gets 25 s for headers and body together. A second timeout in a row splits a shard that holds 2+ projects (`projects` table); one busy project would be as slow split.      |
+| Slow shard             | A call gets 25 s for headers and body. A second timeout in a row of one family splits a shard of 2+ projects (`projects` table); one busy project would be as slow split.         |
 | Histogram              | Ratio 1.25 from 1 ms to 30 s: 48 cumulative bounds. CORE has about 68 aggregate columns.                                                                                          |
 | Queue                  | No queue. The DO runs the jobs.                                                                                                                                                   |
 | Tier 2 string rule     | String literals may not hold `'` or `\`, for good: AE refuses them. LIKE patterns cannot escape `%` or `_`.                                                                       |
