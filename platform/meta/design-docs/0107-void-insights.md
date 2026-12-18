@@ -378,10 +378,13 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   up from its 1h rows and counts as done, so the daily pass, a backfilled day and the 30d/90d
   lists still finish (the call shows as failed in the tick report; that day misses its late
   rows).
-- Known gaps in backfilled days (documented in the guide, not corrected): rows before row v2
-  carry the bot label (blob14-15) on view rows only, so bot requests, the bot share and bot
-  4xx come out low and those requests count as human; rows before 1.15.0 have no blob18, so
-  their D1-D4 views sit under host `''`: in all-hosts reports, under no single host.
+- Known gaps in backfilled days (documented in the guide, not corrected), by the platform
+  version that wrote the rows: before row v2, blob11-15 (country, device, browser, bot label)
+  are on view rows only, so bot requests, the bot share and bot 4xx come out low and those
+  requests count as human; before 1.15.0 there is no blob16-18, so D1-D4 rows sit under host
+  `''` (in all-hosts reports, under no single host) and D4/D5 rows under path `''`, which the
+  dashboard and CLI show as `(not recorded)` and which can top a 30d/90d path list; before
+  1.14.0 there are no view fields at all (no double5, blob7-15).
 - `x-abr-multiplier` > 1 splits a shard only when the answer holds rows of 2+ projects. One
   busy project is sampled however small its shard, so splitting it would only add shards.
   The sampled answer is not written: both halves read again in the same tick, and a later list

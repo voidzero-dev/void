@@ -91,7 +91,15 @@ Read the labels as follows:
 - **Served from cache or storage.** In `traffic`, this share counts requests answered from the cache, fresh or stale, and static files read from storage after a cache miss. It is not a cache hit rate. The **Cache** chart shows each status on its own.
 - **Bandwidth from `Content-Length`.** Bytes come from the response's `Content-Length` header, so a streamed response without one counts as 0 bytes.
 
-When your platform starts building reports, it fills in the last 90 days. Days from before your platform's upgrade to Insights have no visit, cache, content or deploy data, and they include requests to preview deployments. Those days also mark bots only on page views, so their bot requests, bot share and bot 4xx answers come out low. Page views from before Void 1.15.0 have no request host: they count when a report covers all hosts, and under no single host. A report says how many spans have no data, for example after an outage.
+When your platform starts building reports, it fills in the last 90 days. Older platform versions recorded less, and the missing data is not filled in later:
+
+| Days before your platform's upgrade to | What those days are missing                                                                                                                                                                                                                                            |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Insights                               | Visit, cache, content and deploy data. Countries, devices, browsers and bot labels are on page views only, so bot requests, the bot share and bot 4xx answers come out low. Requests to preview deployments are counted.                                               |
+| Platform version 1.15.0                | Also the request host and path. Their views and requests count when a report covers all hosts, and under no single host. In the **Errors**, **Performance** and **Bots & AI** path lists they add up to one `(not recorded)` row, which can top a `30d` or `90d` list. |
+| Platform version 1.14.0                | Also every page view and label: all requests count as human.                                                                                                                                                                                                           |
+
+A report says how many spans have no data, for example after an outage.
 
 ## Views per page and user agent
 
@@ -158,7 +166,7 @@ A report is one `SELECT` from the `requests` table, with `WHERE`, `GROUP BY`, `H
 | `is_view`, `view_kind`, `page_path`, `referrer_host` | Page views and where they came from                                                                |
 | `is_visit`, `deploy`, `is_preview`                   | The visit flag, the deploy that answered, preview requests (left out unless you read `is_preview`) |
 
-Requests from before your platform's upgrade to Insights have the `content` value `old`, so `content != 'asset'` still includes their assets.
+Requests from before your platform's upgrade to Insights have the `content` value `old`, so `content != 'asset'` still includes their assets. Requests from before platform version 1.15.0 have an empty `host`, `path` and `user_agent`.
 
 Use `count()`, `countIf`, `sum`, `sumIf`, `avg`, `avgIf`, `min` and `max` of a number or time, and `quantile(0.95, duration_ms)`, and string and time functions such as `lower`, `startsWith` and `toStartOfHour`. Grouped numbers are estimates from sampled traffic. String values can't contain a quote or a backslash.
 
