@@ -171,8 +171,30 @@ function histogram(
   });
 }
 
+/** The SQL expression of the column `alias` names: back from ` AS alias` to the `,` before it. */
+function columnExpression(query: string, alias: string): string {
+  const end = query.indexOf(` AS ${alias}`);
+  if (end < 0) {
+    return '';
+  }
+  let depth = 0;
+  for (let at = end - 1; at >= 0; at--) {
+    const char = query[at];
+    if (char === ')') {
+      depth++;
+    } else if (char === '(') {
+      depth--;
+    } else if (char === ',' && depth === 0) {
+      return query.slice(at + 1, end).trim();
+    }
+  }
+  return query.slice(0, end).trim();
+}
+
 function answer(events: ReadonlyArray<Event>, query: string): Array<Record<string, unknown>> {
   const family = familyOf(query);
+  // CORE visits count bot views too unless the query gates them on an empty bot group.
+  const humanVisits = columnExpression(query, 'm_visits').includes("blob15 = ''");
   const from = analyticsDate(quotedAfter(query, "timestamp >= toDateTime('"));
   const to = analyticsDate(quotedAfter(query, "timestamp < toDateTime('"));
   const lo = quotedAfter(query, "blob1 >= '");
@@ -213,6 +235,7 @@ function answer(events: ReadonlyArray<Event>, query: string): Array<Record<strin
         Object.assign(row, {
           m_req: group.length,
           m_views: views,
+          m_visits: count(group, (event) => event.visit && !(humanVisits && isBot(event))),
           m_bytes: bytes,
           m_s404: count(group, (event) => event.status === '404'),
           m_s4: count(group, (event) => status(event).startsWith('4')),

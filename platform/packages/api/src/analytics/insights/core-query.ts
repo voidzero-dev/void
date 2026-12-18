@@ -3,7 +3,7 @@
  * doc 0107, plan "reports"). CORE reads 5-minute buckets, SETTLE reads closed
  * hours. Both use the same columns:
  *
- *   counts weighted by _sample_interval · bytes · views · visits · bot share
+ *   counts weighted by _sample_interval · bytes · views · human visits · bot share
  *   · 4xx / 404 / bot 4xx / 5xx / platform failures · cache status · exact
  *   p50/p95 · a cumulative latency histogram (48 bounds, ratio 1.25)
  *
@@ -51,12 +51,16 @@ export const CORE_MEASURES = [
 ] as const;
 export type CoreMeasure = (typeof CORE_MEASURES)[number];
 
-/** The SQL expression and result alias of each measure. Cache codes: dispatch double8. */
+/**
+ * The SQL expression and result alias of each measure. Cache codes: dispatch double8.
+ * Visits count humans only, like the D1/D2 lists: dispatch sets the visit flag on bot views
+ * too. The if() gates the integer weight: AE refuses if() branches of Double and Integer.
+ */
 const MEASURE_SQL: Readonly<Record<CoreMeasure, readonly [string, string]>> = {
   requests: [`SUM(${SI})`, 'm_req'],
   bytes: [`SUM(${SI} * double2)`, 'm_bytes'],
   views: [`SUM(${SI} * double5)`, 'm_views'],
-  visits: [`SUM(${SI} * double9)`, 'm_visits'],
+  visits: [`SUM(if(blob15 = '', ${SI}, 0) * double9)`, 'm_visits'],
   bot_requests: [`SUM(if(blob15 != '', ${SI}, 0))`, 'm_bot_req'],
   bot_views: [`SUM(if(blob15 != '' AND double5 > 0, ${SI}, 0))`, 'm_bot_views'],
   s4xx: [`SUM(if(blob4 LIKE '4%', ${SI}, 0))`, 'm_s4'],

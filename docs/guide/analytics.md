@@ -82,7 +82,7 @@ Read the labels as follows:
 
 - **By user agent.** Bots and AI are recognized by the `User-Agent` header. A crawler that claims to be a browser counts as human.
 - **Server response time.** Performance measures the time until your app sent the response headers, not the time a visitor waited for the page.
-- **Visits, not visitors.** A visit is a view whose referrer is missing or names another site. Moving between two of a project's own hosts starts a new visit. Void does not count unique visitors.
+- **Visits, not visitors.** A visit is a human view whose referrer is missing or names another site. Views by bots and AI never start a visit. Moving between two of a project's own hosts starts a new visit. Void does not count unique visitors.
 - **Estimates.** Counts marked with `≈` come from sampled traffic. Lists keep the top entries and count the rest as one row.
 - **Whole UTC days.** On a Void platform without `--path`, `7d`, `30d` and `90d` cover the earlier whole UTC days and today, so `7d` is 6 days and today. `24h` covers the last 24 hours. The totals, a host's numbers and the lists all count the same days. Within the current hour, totals can run ahead, because they refresh every 5 minutes and host numbers and lists every hour.
 - **Previews excluded.** Requests to preview deployments are not counted in any report.
