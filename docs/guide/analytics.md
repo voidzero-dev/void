@@ -240,7 +240,7 @@ Of the 12 people who first came in the week of November 23, 9 came back the next
 - **Small groups.** Areas and weekly return cells with fewer than 5 people are hidden. Everything else is shown as it is, down to 1: daily, weekly and monthly actives, new people per day and per week, and the number of people in each first week of the weekly return table. A project with 3 users shows 3.
 - **Ranges.** `--range` takes `7d` (the default), `30d` or `90d`. People are counted per UTC day, so `24h` is refused.
 
-Some people are not counted: visitors of a public project, of a custom domain with an Access application you manage yourself, and of preview deployments; service tokens; and requests made in the first minute or two after you turn People on. If the platform could not save some visits, for example while its database was slow, the report says how many days in the range may miss some people. In JSON output these days are in `gaps`. A person removed from and added back to your Zero Trust organization gets a new Access user ID and counts as a new person.
+A project that is not protected by Project Zero Trust counts no one; the report and the **People** tab say so. Some people are not counted: visitors of a public project, of a custom domain with an Access application you manage yourself, and of preview deployments; service tokens; and requests made in the first minute or two after you turn People on. If the platform could not save some visits, for example while its database was slow, the report says how many days in the range may miss some people. In JSON output these days are in `gaps`. A person removed from and added back to your Zero Trust organization gets a new Access user ID and counts as a new person.
 
 ### What is stored
 
@@ -265,7 +265,7 @@ The platform stops storing new activity at once and deletes the totals. Each per
 
 ### Erase one person
 
-When someone asks you to erase their records, pass the request to your platform administrator with their Access user ID. They run [`void platform people erase`](/guide/platform/administration/projects#erase-people-data), which deletes that person's rows in every project. Totals hold no person, so they stay. Visits from before the erase that are still on their way to the platform add nothing: for 15 days, the platform keeps the person's code with the time of the erase. Later use of the app is recorded again.
+When someone asks you to erase their records, pass the request to your platform administrator with their Access user ID. They run [`void platform people erase`](/guide/platform/administration/projects#erase-people-data), which deletes that person's rows in every project. Totals hold no person, so they stay. Visits from before the erase that are still on their way to the platform add nothing: for 15 days, the platform keeps the person's code with the time of the erase. Use of the app from about a minute after the erase is recorded again.
 
 ### Tell your users
 

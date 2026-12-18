@@ -199,7 +199,8 @@ function output(value: unknown, json: boolean): void {
 }
 
 /** Erase drops queued visits from before it, but not later ones. */
-const PEOPLE_ERASE_NOTE = 'Later use of the app adds rows for this person again.';
+const PEOPLE_ERASE_NOTE =
+  'Use of the app from about a minute after the erase adds rows for this person again.';
 
 const ZERO_TRUST_STATUS_COMMAND = '`void platform zero-trust status`';
 

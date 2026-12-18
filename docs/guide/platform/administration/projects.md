@@ -138,7 +138,7 @@ void platform people erase <access-user-id> --yes
 The preview counts the rows. The erase deletes the person's day rows and first and last day rows in every project that ever had People on, and prints how many projects held rows and how many rows it deleted. Add `--project <project-id>` to erase in one project only. Totals stay, because they hold no person. The user ID travels in the request body, and the [event log](../../../reference/cli/platform-operations.md#operator-system) records only the project or `all`, never the ID.
 
 - Usage messages from before the erase that are still in the queue add nothing. For each project with People on, the platform keeps the person's code with the time of the erase for 15 days, longer than the queue can keep a message (4 days by default, at most 14).
-- Later use of the app adds rows for the person again.
+- Use of the app from about a minute after the erase adds rows for the person again. The minute covers a queue clock that runs ahead of the platform's.
 - Cloudflare gives a person a new user ID when they are removed from and added back to your Zero Trust organization. Erase each ID they had.
 
 ## Account Limits and Administrator Access

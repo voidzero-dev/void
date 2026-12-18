@@ -2697,7 +2697,9 @@ describe('platform people erase', () => {
     }
     expect(calls[0]?.body.dryRun).toBe(true);
     expect(calls[1]?.body).toEqual({ sub });
-    expect(logged.at(-1)).toBe('Later use of the app adds rows for this person again.');
+    expect(logged.at(-1)).toBe(
+      'Use of the app from about a minute after the erase adds rows for this person again.',
+    );
   });
 
   it('prints only the JSON result with --json', async () => {
