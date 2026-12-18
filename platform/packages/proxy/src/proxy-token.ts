@@ -6,7 +6,7 @@ import {
 } from '@voidcloud/api/proxy-token';
 import { authorizeProxyRequest } from './authorize.ts';
 import { proxyKeyring } from './keyring.ts';
-import type { Env } from './types.ts';
+import type { Env, ProxyApiBindings } from './types.ts';
 
 // One floor cache per isolate, shared by every request it serves.
 const stateCache = createProxyTokenStateCache();
@@ -25,11 +25,10 @@ export function clearProxyTokenStateCache() {
 }
 
 /**
- * Only the API holds the root key a generation-0 token is signed with, and only
- * it knows whether the project's rotation away from generation 0 is pending.
+ * The API checks the signature and whether the project's rotation away from generation 0 is pending.
  */
 async function verifyGenerationZeroToken(
-  env: Pick<Env, 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings,
   projectId: string,
   token: string,
 ): Promise<'ok' | 'invalid' | 'unavailable'> {
@@ -62,7 +61,7 @@ async function verifyGenerationZeroToken(
  * cannot be read or is malformed is `'unavailable'`, never accepted.
  */
 export async function verifyTenantProxyToken(
-  env: Pick<Env, 'ROUTING' | 'API' | 'PLATFORM_PROXY_KEY'>,
+  env: ProxyApiBindings & Pick<Env, 'ROUTING'>,
   projectId: string,
   token: string,
 ): Promise<'ok' | 'invalid' | 'unavailable'> {

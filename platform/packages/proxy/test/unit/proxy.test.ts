@@ -795,9 +795,13 @@ describe('proxy worker', () => {
     });
   });
 
-  it('works with only PLATFORM_PROXY_KEY and no root key in its environment', async () => {
-    const env = createEnv();
-    expect(env).not.toHaveProperty('JWT_SECRET');
+  it.each([
+    ['only the derived key', { PLATFORM_PROXY_KEY }],
+    ['the existing root binding', { JWT_SECRET: ROOT }],
+    ['the derived key in preference to the root', { PLATFORM_PROXY_KEY, JWT_SECRET: 'different' }],
+  ] as const)('handles tenant and session requests with %s', async (_, keys) => {
+    const { PLATFORM_PROXY_KEY: _key, ...bindings } = createEnv();
+    const env = { ...bindings, ...keys };
     const tenant = await worker.fetch(
       post('/ai/run', {
         model: 'test-model',
@@ -819,6 +823,28 @@ describe('proxy worker', () => {
     expect(session.status).toBe(200);
     const health = await worker.fetch(new Request('https://proxy.void.cloud/health'), env);
     expect(await health.json()).toMatchObject({ bindings: { proxyKey: true } });
+  });
+
+  it.each([
+    ['neither key', {}],
+    ['an invalid derived key', { PLATFORM_PROXY_KEY: 'invalid', JWT_SECRET: ROOT }],
+    ['an empty derived key', { PLATFORM_PROXY_KEY: '', JWT_SECRET: ROOT }],
+  ] as const)('fails closed with %s', async (_, keys) => {
+    const { PLATFORM_PROXY_KEY: _key, ...bindings } = createEnv();
+    const env = { ...bindings, ...keys };
+    const health = await worker.fetch(new Request('https://proxy.void.cloud/health'), env);
+    expect(health.status).toBe(503);
+    const response = await worker.fetch(
+      post('/ai/run', {
+        model: 'test-model',
+        inputs: {},
+        projectId: 'proj_000000000001',
+        aiToken: aiTokens['proj_000000000001'],
+      }),
+      env,
+    );
+    expect(response.status).toBe(503);
+    expect(env.AI.run).not.toHaveBeenCalled();
   });
 
   it('verifies email receipts independently of project login authentication', async () => {

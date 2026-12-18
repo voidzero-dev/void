@@ -16,6 +16,7 @@ import { d1 } from './d1.ts';
 import { email } from './email.ts';
 import { flags } from './flags.ts';
 import { guardHumanStream } from './human-stream.ts';
+import { proxyKeyring } from './keyring.ts';
 import { kv } from './kv.ts';
 import { checkUsageBlock } from './metered.ts';
 import { isPlatformDisabled } from './platform-lifecycle.ts';
@@ -54,6 +55,11 @@ app.use('/*', async (context, next) => {
   if (!installerProbe && (await isPlatformDisabled(context.env))) {
     return context.json({ error: 'Platform disabled' }, 503);
   }
+  try {
+    proxyKeyring(context.env);
+  } catch {
+    return context.json({ error: 'Proxy signing keys are unavailable' }, 503);
+  }
   await next();
 });
 
@@ -72,7 +78,7 @@ app.get('/health', (context) =>
     bindings: {
       ai: !!context.env.AI,
       kv: !!context.env.ROUTING,
-      proxyKey: !!context.env.PLATFORM_PROXY_KEY,
+      proxyKey: true,
       api: !!context.env.API,
       sendEmail: !!context.env.SEND_EMAIL,
       browser: !!context.env.BROWSER,
