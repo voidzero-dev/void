@@ -127,6 +127,24 @@ describe('testLiveApp() in createTestEnv', () => {
     }
   });
 
+  it('takes a subscription through raw callApp() requests, as the guide shows', async () => {
+    const dashboard = testLiveApp();
+    const env = await createTestEnv({ root, apps: { dashboard } });
+    envs.push(env);
+    await env.run(async () => {
+      const connectionId = 'test-connection-1';
+      await callApp('dashboard', `/live?connectionId=${connectionId}`);
+      await callApp('dashboard', '/live', {
+        method: 'POST',
+        body: JSON.stringify({
+          connectionId,
+          operations: [{ kind: 'subscribe', id: 'presence', topic: 'presence' }],
+        }),
+      });
+    });
+    expect(dashboard.publish('presence', { online: 3 })).toBe(1);
+  });
+
   it('reports missed to a subscriber that resumes after the topic published', async () => {
     const dashboard = testLiveApp();
     const response = await dashboard(new Request('https://dashboard.test/live?connectionId=one'));

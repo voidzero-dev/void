@@ -171,6 +171,123 @@ export const POST = defineHandler(async (c) => {
 
 The dashboard pushes the signal to the browser over [`void/live`](./live.md). The browser then fetches `/api/badge` again, a normal request from the person, which calls the inbox for that person.
 
+When the other app is the source of truth for live data, such as who's online, subscribe to its topics instead.
+
+## Live Subscriptions
+
+The dashboard knows who's online, and the inbox wants to show it. The dashboard already publishes `presence` on its own [`void/live`](./live.md) stream, so the inbox subscribes to that topic and relays it to its own tabs. As for live updates, the dashboard lists the inbox in `callers`, and the inbox lists the dashboard in `apps`.
+
+### Let the Dashboard Take Subscriptions
+
+The dashboard's stream route takes subscriptions from the inbox through `allowApps`, like any route:
+
+```ts [dashboard/routes/live.ts]
+import { defineHandler } from 'void';
+import type { AllowApps } from 'void';
+import { live } from '../src/live';
+
+export const allowApps: AllowApps = ['inbox'];
+
+export const GET = defineHandler((c) => live.connect(c));
+export const POST = defineHandler((c) => live.control(c));
+```
+
+Its `onSubscribe` decides each topic. On a subscription from another app, `getCaller()` returns that app, the connection's owner is `app:inbox`, and `ctx.user` and `getAccessIdentity()` are `null`:
+
+```ts [dashboard/src/live.ts]
+import { getCaller } from 'void';
+import { defineLiveStream } from 'void/live';
+
+export const live = defineLiveStream({
+  id: 'app',
+  async onSubscribe(ctx) {
+    if (getCaller()) {
+      // Org-wide presence, and per-person signals that only say "changed".
+      if (ctx.topic === 'presence' || /^changed:[^:]+$/.test(ctx.topic)) return;
+      return new Response('Forbidden', { status: 403 });
+    }
+    // ...the dashboard's own tabs
+  },
+});
+```
+
+### Relay Them in the Inbox
+
+The inbox names the dashboard's stream route and the topics to relay in `relay`:
+
+```ts [inbox/src/live.ts]
+import { defineLiveStream } from 'void/live';
+
+export const live = defineLiveStream({
+  id: 'app',
+  relay: { dashboard: { path: '/live', topics: ['presence', 'changed:*'] } },
+  async onSubscribe(ctx) {
+    if (ctx.topic === 'dashboard:presence') return;
+    if (ctx.topic === `dashboard:changed:${ctx.user?.email}`) return;
+    return new Response('Forbidden', { status: 403 });
+  },
+});
+```
+
+Each relayed topic is an inbox topic named after the app: `dashboard:presence`, and `dashboard:changed:<email>`. The inbox's tabs subscribe to it like any other topic, and the inbox's `onSubscribe` still decides who may:
+
+```ts [inbox/src/presence.ts]
+import { connectLiveStream } from 'void/live/client';
+
+const stream = connectLiveStream('/live');
+await stream.subscribe<{ online: number }>({
+  id: 'presence',
+  topic: 'dashboard:presence',
+  onEvent: (event) => console.log(event.data.online),
+});
+```
+
+`path` is the dashboard route that calls both `live.connect()` and `live.control()`. In `topics`, a segment between colons that is `*` matches any one segment, and a `*` at the end matches the rest of the topic. So `'changed:*'` matches `changed:ada@example.com`, `'Person:*'` matches `Person:1` and `Person:org:1`, and `'changed:*:count'` matches `changed:a:count` but not `changed:a:b:count`. A topic that matches no pattern is an ordinary inbox topic.
+
+When the first tab subscribes to `dashboard:presence`, that topic's Durable Object opens one subscription to the dashboard with `callApp()` and sends each event to every tab on the topic. It closes the subscription when the last tab leaves. A thousand tabs on the topic share one subscription.
+
+If the connection drops, the relay reconnects with the live client's backoff and resumes where it left off. When it can't tell what it missed, because the dashboard published while it was away or the inbox's topic restarted, each tab's subscription reports `live` with `missed: true` again. Refetch then, as for any [subscription status](./live.md#subscription-status).
+
+### The App Alone
+
+A subscription outlives any request, and the 60-second grant that carries a person can't cover it. So the relay always subscribes as the inbox alone, even when a person's subscribe started it, and the dashboard refuses an app subscription that carries a person.
+
+That decides what a relayed topic may carry: org-wide data, such as presence or a people directory, and per-person change signals with no content. Per-person content still goes through a call for that person: when a tab receives `changed`, it fetches again through its own request, which calls the dashboard as that person.
+
+### Topics Per Record
+
+When the dashboard publishes a topic per record, such as `Person:<id>`, relay them all with one pattern, and check each tab in the inbox's `onSubscribe`. It runs in the tab's own subscribe request, so `callApp()` there carries that tab's person, and the dashboard can answer whether they may read the record:
+
+```ts [inbox/src/live.ts]
+import { callApp } from 'void/apps';
+import { defineLiveStream } from 'void/live';
+
+export const live = defineLiveStream({
+  id: 'app',
+  relay: { dashboard: { path: '/live', topics: ['Person:*'] } },
+  async onSubscribe(ctx) {
+    const record = /^dashboard:(Person:.+)$/.exec(ctx.topic);
+    if (record) {
+      const res = await callApp(
+        'dashboard',
+        `/api/can-read?topic=${encodeURIComponent(record[1])}`,
+      );
+      if (res.ok) return;
+    }
+    return new Response('Forbidden', { status: 403 });
+  },
+});
+```
+
+The dashboard allows the inbox the whole type in its stream's `onSubscribe`, with `ctx.topic.startsWith('Person:')`, and answers `/api/can-read` from `getAccessIdentity()` in a route whose `allowApps` names the inbox. Allowing a type trusts the inbox with every record of it, as listing an app in `allowApps` trusts it on a route.
+
+### Revocation, Limits and Cost
+
+- **Revocation.** The dashboard closes an app subscription after 15 minutes. The relay reconnects within a second, and every reconnect goes through `callers`, `allowApps` and `onSubscribe` again. So removing the inbox from `callers` or `allowApps` takes effect within 15 minutes of the dashboard's deploy. A refused relay keeps trying with backoff, and the inbox's tabs stay subscribed and receive nothing until the dashboard allows it again.
+- **One calling app's subscriptions.** The dashboard's stream takes at most 1,000 open subscriptions from one calling app, across all its connections. Past that, a subscribe is refused with `SUBSCRIPTION_LIMIT`. The relay logs the refusal and tries again every minute while tabs remain. One relayed topic holds one subscription.
+- **Durable Objects.** The relay holds an outgoing stream, so each relayed topic keeps its Durable Object in the inbox in memory, billed for duration, while any tab is subscribed. The dashboard holds one connection Durable Object per relayed topic, as it does for a browser tab.
+- **Requests.** Opening the subscription counts as two requests to the dashboard against its plan, one for the stream and one for the subscribe, and so does each reconnect, at least every 15 minutes. Events on an open subscription cost no requests.
+
 ## Failures and Timeouts
 
 `callApp()` throws `AppCallError` when the call didn't reach the inbox's code. Its `code` says why:
@@ -254,6 +371,33 @@ test('reads the badge from the inbox', async () => {
 
 `env.run(fn, { caller: { app: 'inbox', person } })` makes `getCaller()` and `getAccessIdentity()` return that caller inside `fn`. A stand-in that returns a response with a `Void-App-Error` header holding a code makes `callApp()` throw that `AppCallError`.
 
+For [live subscriptions](#live-subscriptions), `testLiveApp()` stands in for the other app's stream. It accepts every topic at any path, and its `publish(topic, data)` sends an event to each subscription to that topic and returns how many it reached:
+
+```ts [inbox/test/presence.test.ts]
+import { expect, test } from 'vitest';
+import { callApp } from 'void/apps';
+import { createTestEnv, testLiveApp } from 'void/testing';
+
+test('a subscription to the dashboard receives presence', async () => {
+  const dashboard = testLiveApp();
+  await using env = await createTestEnv({ apps: { dashboard } });
+  await env.run(async () => {
+    const connectionId = 'test-connection-1';
+    await callApp('dashboard', `/live?connectionId=${connectionId}`);
+    await callApp('dashboard', '/live', {
+      method: 'POST',
+      body: JSON.stringify({
+        connectionId,
+        operations: [{ kind: 'subscribe', id: 'presence', topic: 'presence' }],
+      }),
+    });
+  });
+  expect(dashboard.publish('presence', { online: 3 })).toBe(1);
+});
+```
+
+Test the dashboard's side with `createTestApp().fetch('/live?connectionId=...', { caller: { app: 'inbox' } })`, which opens an app subscription through the built Worker.
+
 ## Native Cloudflare
 
 With `void deploy --platform cloudflare`, `project` in `apps` and the values in `callers` are Worker names. The build gives the dashboard a service binding to the inbox Worker, and the inbox Worker checks `callers` and `allowApps` itself. The person is the one `cloudflareAccess()` verified on the dashboard's request.
@@ -266,5 +410,6 @@ There's no platform in between, so the inbox trusts the binding's claim of which
 - Preview deployments can't call other apps, and requests to previews carry no person.
 - `allowApps` is read from route files under `routes/`, not from pages.
 - Astro and TanStack Start Workers can't call or be called.
-- Calls can't open a WebSocket to the other app.
+- Calls can't open a WebSocket to the other app. Live data goes over [live subscriptions](#live-subscriptions), which are server-sent events, as the app alone.
+- `createTestApp()` doesn't take stand-in apps, so a test can't point a built Worker's relay at `testLiveApp()`.
 - After the inbox is renamed, the dashboard's calls fail with `unavailable` until the dashboard deploys again.
