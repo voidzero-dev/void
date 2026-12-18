@@ -333,10 +333,12 @@ export async function migrateOperatorDeploymentAssets(
   const projectId = initial.project.id;
   // Earlier pages and older uploads are registered before this page.
   await ensureAssetLocationsBackfilled(context.env, context.get('db'), projectId);
-  // Register this page's objects before reading them, so GC keeps every one
-  // until it is admitted below. Admission takes these row ids, not keys: an
-  // object GC deleted anyway leaves no row with that id, and is reported
-  // missing instead of being trusted by its key.
+  // Register this page's objects before reading them. That keeps a pending
+  // row from expiring until it is admitted below; a row already stored but
+  // bound to no deployment stays stored, and GC may still collect it meanwhile.
+  // Admission takes these row ids, not keys, so an object GC deleted leaves no
+  // row with that id and is reported missing, and applying the page again
+  // copies it; it is never trusted by its key.
   const objects = page.batch.map((asset) => ({
     key: legacyAssetKey(projectId, asset.hash),
     size: asset.size,

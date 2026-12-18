@@ -163,9 +163,11 @@ collected.
 The operator asset migration copies a legacy deployment's KV and shared R2 assets to
 `assets/{projectId}/{hash}`, or reads back an object already there, such as one an older CLI
 uploaded and abandoned. It registers the page's objects in a short locked transaction before
-reading them, so GC keeps them meanwhile, and admits exactly those rows in the transaction that
-publishes the page, so GC keeps every object its serving manifest names. If a row is gone anyway,
-admission reports the asset missing and the operator applies the page again.
+reading them, which keeps a pending row from expiring meanwhile, and admits exactly those rows in
+the transaction that publishes the page, so GC keeps every object its serving manifest names. A
+row already stored but bound to no deployment stays stored, so GC can still collect it during the
+copy. That fails safe: admission matches rows by id, reports the asset missing, and the operator
+applies the page again.
 
 Projects with more than 256 assets then re-upload them once, as segments, on their first deploy
 with a new CLI. Old deployments keep their single `manifest:{id}` key and `asset_hashes`.

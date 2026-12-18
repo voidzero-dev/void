@@ -149,8 +149,10 @@ export type ApprovalAdmission = Readonly<{ id: string; check: SegmentContentChec
  * one wave of HEADs, a listing of the legacy prefix as before. `admitSegments`
  * then stores and binds them under the project lock GC also takes, so a
  * collected segment is never bound and a bound one is never collected. A HEAD
- * outside the lock is enough: GC deletes only revoked segments, and
- * `admitSegments` never stores one.
+ * outside the lock is enough because admission names the rows it checked by
+ * id: GC deletes an object in the transaction that deletes its row, so a row
+ * that survives still has its object, while a key may since name a new row
+ * whose object was never uploaded.
  *
  * An approval's deploy admits only the uploads under its own prefix, and only
  * after `check` has read every asset in them; any that differ are discarded.
