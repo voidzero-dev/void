@@ -1,5 +1,6 @@
 // The numbers the Insights read path shows (PR #1270 review): each test builds the rollups
 // the way the scheduler or a seeder writes them, then reads them through the route.
+import { and, eq, sql } from 'drizzle-orm';
 import {
   afterAll,
   afterEach,
@@ -23,6 +24,7 @@ import type {
 } from '../../src/analytics/insights/report-types.ts';
 import type { ProjectAnalyticsBody } from '../../src/analytics/visit-queries.ts';
 import app from '../../src/index.ts';
+import { insightCore } from '../../src/schema.ts';
 import {
   clearTables,
   createTestProject,
@@ -36,6 +38,7 @@ import {
   TODAY,
   backfilledState,
   fakeAnalytics,
+  schedulerAnswering,
   schedulerHarness,
   seedCore,
   seedDims,
@@ -317,5 +320,60 @@ describe('gaps', () => {
     expect(await gapsOf('proj_zzzzzzzzzzzz')).toMatchObject([
       { family: 'core', from: HOUR - 2 * DAY_MS },
     ]);
+  });
+});
+
+describe('change and the view split', () => {
+  it('compares the same covered hours while the newest closed hour waits for its bundle', async () => {
+    const { id, jwt } = await project();
+    // Flat traffic: 120 requests an hour for 49 hours. The newest closed hour (09:00) has
+    // no 1h row yet, only its 5m rows.
+    await seedCore(env.db, id, [
+      ...Array.from({ length: 48 }, (_, index) => ({
+        grain: '1h' as const,
+        at: HOUR - (index + 2) * HOUR_MS,
+        requests: 120,
+      })),
+      ...Array.from({ length: 12 }, (_, index) => ({
+        grain: '5m' as const,
+        at: LAST_HOUR + index * 5 * MINUTE_MS,
+        requests: 10,
+      })),
+    ]);
+
+    const traffic = await get<TrafficReportBody>(id, jwt, '?range=24h&report=traffic');
+    expect(traffic.totals.change.requests).toBe(0);
+
+    // At 10:01 CORE has written up to 09:55 only: both windows end at 09:00.
+    await env.db
+      .delete(insightCore)
+      .where(
+        and(
+          eq(insightCore.project_id, id),
+          sql`${insightCore.bucket_start} = ${new Date(HOUR - 5 * MINUTE_MS).toISOString()}::timestamptz`,
+        ),
+      );
+    const scheduler = schedulerAnswering({ coreThrough: HOUR - 5 * MINUTE_MS });
+    const early = await get<TrafficReportBody>(id, jwt, '?range=24h&report=traffic', {
+      INSIGHTS_SCHEDULER: scheduler.namespace,
+    });
+    expect(early.totals.change.requests).toBe(0);
+  });
+
+  it('splits page loads and in-app navigations over the hours the lists hold', async () => {
+    const { id, jwt } = await project();
+    await seedCore(env.db, id, [
+      { grain: '1h', at: LAST_HOUR, requests: 100, views: 100 },
+      // The current hour: CORE counts it, the hourly lists do not hold it yet.
+      { grain: '5m', at: HOUR, requests: 50, views: 50 },
+    ]);
+    // requests · views · nav views of the closed hour.
+    await seedDims(env.db, id, 'd3', [
+      { key: ['shop.void.app', 'US', 'desktop', 'Chrome', 0], measures: [100, 100, 20] },
+    ]);
+
+    const overview = await get<ProjectAnalyticsBody>(id, jwt, '?range=24h');
+
+    expect(overview.totals).toMatchObject({ views: 150, navViews: 20, documentViews: 80 });
   });
 });

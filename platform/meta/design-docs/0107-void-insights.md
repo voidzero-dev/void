@@ -335,7 +335,8 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - `host_totals` hold each host's exact sums over every group, kept in minimal mode: pages and
   sources views and visits, audience requests, views and nav views (humans and bots), bots
   requests, views and bytes. The overview splits nav and document views from the audience
-  totals, not from the ranked pages set.
+  totals, not from the ranked pages set: both come from those totals, so they cover the same
+  hours and never take a later hour's CORE views for page loads.
 - Referrers equal to the request host (www. ignored) are dropped when the list is built.
   `slow_paths` keeps the busiest dynamic paths (ssr, isr, api) with 8 coarse latency bins
   (50, 100, 250, 500, 1000, 2500, 5000 ms); Phase 5 ranks them by p95 from those bins (`coarseQuantile`).
@@ -494,7 +495,9 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
   the dashboard sends each tab only the filters it takes.
 - Not built in v1: hit vs miss latency split, an AI-referrals series, a crawler operator
   map, and a pre-v2 deploy time split. Change values compare whole hours (24h) or whole UTC
-  days (7d, 30d, 90d); 90d change is null unless retention covers 181 days.
+  days (7d, 30d, 90d); 90d change is null unless retention covers 181 days. Both windows end
+  where the shard's CORE watermark has written every bucket, and a closed hour whose 1h row
+  waits for its shard's bundle (up to :47) is read from its 5m rows, so flat traffic reads 0.
 - The project list's 5m window ends at the scheduler's CORE watermark (clamped to 20 min, or
   the CORE tier + 10 min when the ladder slowed it). Without the DO it ends on the newest
   boundary CORE has written by now (boundary + 2 min).

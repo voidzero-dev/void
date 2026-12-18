@@ -578,10 +578,13 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
 
   const totalViews = total(views);
   const totalBotViews = total(botViews);
-  // Nav views of humans and bots: D3 host totals, kept whole in minimal mode.
+  // Page loads and in-app navigations split the views of the hours the hourly lists hold:
+  // D3 host totals (humans and bots, kept whole in minimal mode) give both, so views of a
+  // later hour CORE already counts are never taken for page loads.
+  const listViews = total(hostSeries(window, dims, 'audience', input.host, 1, viewsWeights));
   const navViews = Math.min(
     total(hostSeries(window, dims, 'audience', input.host, 2, viewsWeights)),
-    totalViews,
+    listViews,
   );
   const pathsHidden = input.pathsHidden;
   const audienceRows = audience.body.rows.filter((row) =>
@@ -604,7 +607,7 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
       views: round(totalViews),
       humanViews: round(totalViews - totalBotViews),
       botViews: round(totalBotViews),
-      documentViews: round(totalViews - navViews),
+      documentViews: round(listViews - navViews),
       navViews: round(navViews),
     },
     series: labelTimes.map((t, index) => ({
@@ -652,7 +655,11 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
   };
 }
 
-/** Totals of whole periods: the last 24 hours against the 24 before, or N UTC days against N. */
+/**
+ * Totals of whole periods: the last 24 hours against the 24 before, or N UTC days against N.
+ * Both windows cover the same hours: they end where CORE has written every bucket, and a
+ * closed hour without its 1h row yet is filled from 5m rows.
+ */
 async function periodChange(
   loaded: Loaded,
 ): Promise<{ current: Array<CoreBucketRow>; previous: Array<CoreBucketRow> } | null> {
@@ -662,19 +669,27 @@ async function periodChange(
   // 24h compares whole hours (1h rows); 7d and longer compare whole UTC days (1d rows,
   // with 1h rows for days not compacted yet).
   const size = span > DAY_MS ? DAY_MS : HOUR_MS;
-  const end = floorTo(input.now, size);
+  const end = floorTo(Math.min(input.now, freshness.value.coreThrough ?? input.now), size);
   const start = end - 2 * span;
   const retentionDays = size === DAY_MS ? freshness.capacity.coreDailyRetentionDays : 8;
   if (input.now - start > retentionDays * DAY_MS) {
     return null;
   }
-  const spans =
-    size === DAY_MS
+  const spans = [
+    ...(size === DAY_MS
       ? [
           { grain: '1d' as const, from: start, to: end },
           { grain: '1h' as const, from: Math.max(start, end - 8 * DAY_MS), to: end },
         ]
-      : [{ grain: '1h' as const, from: start, to: end }];
+      : [{ grain: '1h' as const, from: start, to: end }]),
+    // With several shards, the newest closed hour has no 1h row until its shard's bundle
+    // (up to :47); its 5m rows count instead, as in the series.
+    {
+      grain: '5m' as const,
+      from: Math.max(start, floorTo(input.now, HOUR_MS) - 6 * HOUR_MS),
+      to: end,
+    },
+  ];
   const rows = effectiveCoreRows(await readCoreRows(input.db, input.projectId, spans), size);
   return {
     current: rows.filter((row) => row.start >= end - span),

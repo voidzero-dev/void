@@ -57,7 +57,11 @@ export type ProjectAnalyticsBody = Partial<InsightsMeta> & {
   hosts: Array<string>;
   /** `traffic` filters only the five top lists. */
   filter: { host: string | null; path: string | null; traffic: VisitTraffic };
-  /** Humans and bots, whatever `filter.traffic` is: `views` = `humanViews` + `botViews`. */
+  /**
+   * Humans and bots, whatever `filter.traffic` is: `views` = `humanViews` + `botViews`.
+   * From the Insights rollups, `documentViews` and `navViews` split the views of the hours
+   * the hourly lists hold, so they can add up to less than `views` in the current hour.
+   */
   totals: {
     views: number;
     humanViews: number;
