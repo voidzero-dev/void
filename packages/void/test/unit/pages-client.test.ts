@@ -1503,6 +1503,56 @@ describe('createVoidRouter', () => {
     }));
   }
 
+  describe('static-host URLs', () => {
+    // Static page data serves every query and spelling of /docs, so its url is just the path.
+    async function visit(url: string) {
+      stubClientGlobals();
+      vi.mocked(history.pushState).mockImplementation((_state, _title, next) => {
+        const target = new URL(String(next), window.location.origin);
+        Object.assign(window.location, {
+          pathname: target.pathname,
+          search: target.search,
+          hash: target.hash,
+        });
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Response.json({ component: 'home', props: {}, url: '/docs' })),
+      );
+      const applyUpdate = vi.fn<ApplyUpdate>();
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: true,
+        adapter: { applyUpdate },
+      });
+      try {
+        await router.visit(url);
+        const rendered = applyUpdate.mock.calls.at(-1)![3].url;
+        return { rendered, committed: router.url.pathname + router.url.search + router.url.hash };
+      } finally {
+        router.flushAll();
+      }
+    }
+
+    it("keeps the visitor's query on a page rendered from static page data", async () => {
+      expect(await visit('/docs?sort=new#intro')).toEqual({
+        rendered: '/docs?sort=new#intro',
+        committed: '/docs?sort=new#intro',
+      });
+    });
+
+    it.each(['/docs.html?sort=new', '/docs/?sort=new'])(
+      'keeps the page path when the host spells it %s',
+      async (url) => {
+        expect(await visit(url)).toEqual({
+          rendered: '/docs?sort=new',
+          committed: '/docs?sort=new',
+        });
+      },
+    );
+  });
+
   describe('hydration URL', () => {
     // Static page data for /posts/1 leaves out the visitor's query.
     async function hydrate(ssr: string | null) {
