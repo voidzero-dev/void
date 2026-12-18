@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -38,21 +38,21 @@ const apiUrl = 'https://platform.example.test';
 const input = { key: 'checkout', value: false };
 let root: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetAllMocks();
-  root = mkdtempSync(join(tmpdir(), 'void-flags-cli-'));
-  mkdirSync(join(root, '.void'));
+  root = await mkdtemp(join(tmpdir(), 'void-flags-cli-'));
+  await mkdir(join(root, '.void'));
   getApiUrl.mockReturnValue(apiUrl);
   getToken.mockReturnValue('fixture');
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllGlobals();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
-function destination(data: Record<string, string>): void {
-  writeFileSync(join(root, '.void/project.json'), JSON.stringify(data));
+async function destination(data: Record<string, string>): Promise<void> {
+  await writeFile(join(root, '.void/project.json'), JSON.stringify(data));
 }
 
 it.each([
@@ -101,7 +101,7 @@ it.each([undefined, 'none', 'void'])(
   'requires a configured target or link (%s)',
   async (platform) => {
     if (platform !== undefined) {
-      destination({ platform });
+      await destination({ platform });
     }
     await expect(runFlagCommand(root, input)).rejects.toThrow(/void init|void project link/);
     expect(getToken).not.toHaveBeenCalled();
@@ -110,7 +110,7 @@ it.each([undefined, 'none', 'void'])(
 );
 
 it('requires the saved managed link to match the selected origin', async () => {
-  destination({
+  await destination({
     platform: 'void',
     platformUrl: 'https://other.example.test',
     projectId: 'proj',
@@ -123,7 +123,12 @@ it('requires the saved managed link to match the selected origin', async () => {
 it.each([200, 403, 502])(
   'uses configure access and confirms the managed update (%i)',
   async (status) => {
-    destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
+    await destination({
+      platform: 'void',
+      platformUrl: apiUrl,
+      projectId: 'proj_test',
+      slug: 'app',
+    });
     const fetch = vi.fn(async (url: string) => {
       if (isPlatformDiscoveryRequest(url)) {
         return platformDiscoveryResponse(url);
@@ -156,8 +161,13 @@ it.each([200, 403, 502])(
 );
 
 it('sets the pinned direct flag and reports success only after the operation succeeds', async () => {
-  destination({ platform: 'cloudflare', platformUrl: apiUrl, projectId: 'retained', slug: 'app' });
-  writeFileSync(
+  await destination({
+    platform: 'cloudflare',
+    platformUrl: apiUrl,
+    projectId: 'retained',
+    slug: 'app',
+  });
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({
       cloudflare: { flagship: [{ binding: 'FLAGS', app_id: 'app-pinned' }] },
@@ -195,7 +205,7 @@ it.each([
 });
 
 it('confirms a JSON default returned by the managed platform independent of object key order', async () => {
-  destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
+  await destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
   const fetch = vi.fn(async (url: string) =>
     isPlatformDiscoveryRequest(url)
       ? platformDiscoveryResponse(url)

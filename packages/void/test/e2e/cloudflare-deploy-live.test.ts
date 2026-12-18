@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -39,7 +39,7 @@ let d1Name = '';
 let kvTitle = '';
 let deployOutput = '';
 let deployStatus: number | null = null;
-let firstResourceIds: ReturnType<typeof resourceIds>;
+let firstResourceIds: Awaited<ReturnType<typeof resourceIds>>;
 let createdEmail = '';
 let kvKey = '';
 let kvValue = '';
@@ -49,8 +49,8 @@ function uniqueRecordSuffix(): string {
   return `${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
 }
 
-function resourceIds() {
-  const config = JSON.parse(readFileSync(join(app, '.void-wrangler.jsonc'), 'utf8')) as {
+async function resourceIds() {
+  const config = JSON.parse(await readFile(join(app, '.void-wrangler.jsonc'), 'utf8')) as {
     d1_databases?: Array<{ binding: string; database_id: string }>;
     kv_namespaces?: Array<{ binding: string; id: string }>;
   };
@@ -181,7 +181,7 @@ async function cfWorkerApi(path: string, signal?: AbortSignal): Promise<Response
 }
 
 describe('void deploy --platform cloudflare (live account)', () => {
-  beforeAll(() => {
+  beforeAll(async () => {
     if (!e2eEnabled()) {
       return;
     }
@@ -194,30 +194,32 @@ describe('void deploy --platform cloudflare (live account)', () => {
     workerName = `void-e2e-cf-deploy-${namespace}`;
     d1Name = `${workerName}-db`;
     kvTitle = `${workerName}-kv`;
-    app = createIsolatedPlayground(ROOT, 'playground/spa').root;
+    app = (await createIsolatedPlayground(ROOT, 'playground/spa')).root;
     // Start from fixture source, not an operator's environment or old provider identity.
-    for (const name of readdirSync(app)) {
-      if (
-        name === '.env' ||
-        name.startsWith('.env.') ||
-        name === '.dev.vars' ||
-        name.startsWith('.dev.vars.') ||
-        [
-          '.void-wrangler.jsonc',
-          'void.lock.json',
-          'wrangler.jsonc',
-          'wrangler.json',
-          'wrangler.toml',
-        ].includes(name)
-      ) {
-        rmSync(join(app, name), { force: true });
-      }
-    }
+    await Promise.all(
+      (await readdir(app)).map(async (name) => {
+        if (
+          name === '.env' ||
+          name.startsWith('.env.') ||
+          name === '.dev.vars' ||
+          name.startsWith('.dev.vars.') ||
+          [
+            '.void-wrangler.jsonc',
+            'void.lock.json',
+            'wrangler.jsonc',
+            'wrangler.json',
+            'wrangler.toml',
+          ].includes(name)
+        ) {
+          await rm(join(app, name), { force: true });
+        }
+      }),
+    );
 
     // The explicit account-local namespace is reserved for this suite. The production provisioner
     // discovers and pins its actual D1/KV IDs, including on retry after a partial deployment.
     const config = readConfig(app);
-    writeFileSync(
+    await writeFile(
       join(app, 'void.config.ts'),
       renderVoidConfig({
         ...config,
@@ -248,14 +250,14 @@ describe('void deploy --platform cloudflare (live account)', () => {
     }
   });
 
-  it('deploys the worker to the live account', (ctx) => {
+  it('deploys the worker to the live account', async (ctx) => {
     ctx.skip(!e2eEnabled(), NO_CREDS_NOTE);
     expect(deployStatus, deployOutput).toBe(0);
     const url = extractWorkerUrl(deployOutput);
     expect(url, deployOutput).toBeDefined();
     const workerLabel = new URL(url!).hostname.split('.')[0];
     expect(workerLabel, `deployed host for ${url}`).toBe(workerName);
-    firstResourceIds = resourceIds();
+    firstResourceIds = await resourceIds();
     expect(firstResourceIds.d1).toBeTruthy();
     expect(firstResourceIds.kv).toBeTruthy();
   });
@@ -371,7 +373,7 @@ describe('void deploy --platform cloudflare (live account)', () => {
     expect(base, output).toBeDefined();
     expect(new URL(base!).hostname.split('.')[0], output).toBe(workerName);
     const root = base!.replace(/\/$/, '');
-    expect(resourceIds()).toEqual(firstResourceIds);
+    expect(await resourceIds()).toEqual(firstResourceIds);
     // Verify the records survive the update, not only that the bindings answer.
     const served = await fetchWithRetry(`${root}/api/hello`, {}, 15, 2000, ctx.signal);
     expect(served.status).toBe(200);

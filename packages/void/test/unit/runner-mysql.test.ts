@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -1148,8 +1148,8 @@ describe('MySQL Better Auth migrations under the lock', () => {
 
   // `vp dev` passes the database it holds the lock of.
   it('runs local Better Auth migrations on the database it is given', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-auth-url-'));
-    writeFileSync(join(root, '.env'), 'DATABASE_URL=mysql://localhost/env\n');
+    const root = await mkdtemp(join(tmpdir(), 'void-auth-url-'));
+    await writeFile(join(root, '.env'), 'DATABASE_URL=mysql://localhost/env\n');
     vi.stubEnv('DATABASE_URL', 'mysql://localhost/shell');
     try {
       await runLocalVoidAuthMigrations(
@@ -1162,7 +1162,7 @@ describe('MySQL Better Auth migrations under the lock', () => {
       );
     } finally {
       vi.unstubAllEnvs();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
 
     expect(mysqlConnections).toEqual(['mysql://localhost/locked']);

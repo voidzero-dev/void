@@ -2444,7 +2444,9 @@ describe('durable execution of modules in the content-addressed store', () => {
     // Same size, different bytes: only the streamed digest check can tell.
     await env.STATIC_ASSETS_R2.put(key, wrong);
     // R2 deletes take no condition: one could remove a repair that just landed.
-    const deleted = await storeDeletes(() => run(id).then(() => {}));
+    const deleted = await storeDeletes(async () => {
+      await run(id);
+    });
     expect((await getDeployment(env.db, id))?.status).toBe('failed');
     expect(deleted).toEqual([]);
     expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(wrong);

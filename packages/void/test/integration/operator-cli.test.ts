@@ -1,18 +1,11 @@
 import { spawn } from 'node:child_process';
-import {
-  closeSync,
-  existsSync,
-  mkdtempSync,
-  mkdirSync,
-  openSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, open, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const CLI_ENTRY = join(import.meta.dirname, '..', '..', 'dist', 'cli', 'cli.mjs');
 let directory: string;
@@ -27,7 +20,7 @@ const requests: Array<{
 let reply: (path: string, body: Record<string, unknown>) => { status?: number; body: unknown };
 
 beforeEach(async () => {
-  directory = mkdtempSync(join(tmpdir(), 'void-operator-subprocess-'));
+  directory = await mkdtemp(join(tmpdir(), 'void-operator-subprocess-'));
   requests.length = 0;
   reply = (path, body) =>
     body.dryRun
@@ -66,7 +59,7 @@ afterEach(async () => {
   await new Promise<void>((resolve) => {
     server.close(() => resolve());
   });
-  rmSync(directory, { recursive: true, force: true });
+  await rm(directory, { recursive: true, force: true });
 });
 
 function run(
@@ -105,14 +98,14 @@ function shellQuote(value: string): string {
   return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
-function runPty(args: Array<string>): Promise<{ output: string; code: number }> {
-  return new Promise((resolve, reject) => {
+async function runPty(args: Array<string>): Promise<{ output: string; code: number }> {
+  const input = await open('/dev/null', 'r');
+  const result = new Promise<{ output: string; code: number }>((resolve, reject) => {
     const command = [process.execPath, CLI_ENTRY, 'platform', ...args];
     const scriptArgs =
       process.platform === 'darwin'
         ? ['-q', '-e', '/dev/null', ...command]
         : ['-q', '-e', '-c', command.map(shellQuote).join(' '), '/dev/null'];
-    const input = openSync('/dev/null', 'r');
     const child = spawn('/usr/bin/script', scriptArgs, {
       cwd: directory,
       env: {
@@ -123,9 +116,8 @@ function runPty(args: Array<string>): Promise<{ output: string; code: number }> 
         VOID_API_URL: origin,
         VOID_OPERATOR_TOKEN: 'test-operator',
       },
-      stdio: [input, 'pipe', 'pipe'],
+      stdio: [input.fd, 'pipe', 'pipe'],
     });
-    closeSync(input);
     let output = '';
     child.stdout!.on('data', (data) => {
       output += String(data);
@@ -136,12 +128,16 @@ function runPty(args: Array<string>): Promise<{ output: string; code: number }> 
     child.on('error', reject);
     child.on('close', (code) => resolve({ output, code: code ?? 1 }));
   });
+  // The child has its own copy of the descriptor once spawned. Promise.all observes the result
+  // right away, so a spawn error is never an unhandled rejection while the handle closes.
+  const [value] = await Promise.all([result, input.close()]);
+  return value;
 }
 
-describe('operator CLI (real subprocess and HTTP)', () => {
+describe('operator CLI (real subprocess and HTTP)', async () => {
   it('ignores repository platform metadata and emits clean paginated JSON', async () => {
-    mkdirSync(join(directory, '.void'));
-    writeFileSync(
+    await mkdir(join(directory, '.void'));
+    await writeFile(
       join(directory, '.void', 'project.json'),
       JSON.stringify({
         apiUrl: 'https://untrusted.example',
@@ -158,7 +154,7 @@ describe('operator CLI (real subprocess and HTTP)', () => {
       authorization: 'Bearer test-operator',
     });
   });
-  it.runIf(process.platform !== 'win32' && existsSync('/usr/bin/script'))(
+  it.runIf(process.platform !== 'win32' && (await pathExists('/usr/bin/script')))(
     'honors leading operator flags in a real pseudo-terminal',
     async () => {
       const result = await runPty(['--json', 'user', 'list']);

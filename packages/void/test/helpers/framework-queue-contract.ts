@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,14 +8,14 @@ import { generateWrapper } from '../../src/cli/wrapper.ts';
 export async function assertFrameworkQueueDelivery(dispatch: {
   queue(batch: never, env: never): Promise<void>;
 }): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), 'void-framework-queue-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-framework-queue-'));
   try {
-    mkdirSync(join(root, 'queues'));
-    writeFileSync(
+    await mkdir(join(root, 'queues'));
+    await writeFile(
       join(root, 'index.mjs'),
       'export default { fetch() { return new Response("framework fallback"); } };',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'queues/emails.ts'),
       `export default function(batch, env) {
       env.received.push(batch.messages.map(m => ({ id: m.id, year: m.timestamp.getUTCFullYear() })));
@@ -72,6 +72,6 @@ export async function assertFrameworkQueueDelivery(dispatch: {
     expect(batch.messages[1].retry).toHaveBeenCalledWith({ delaySeconds: 9 });
     expect(batch.retryAll).not.toHaveBeenCalled();
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }

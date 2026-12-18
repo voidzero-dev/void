@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
@@ -7,10 +7,10 @@ import { parseRootWranglerConfig, writeCloudflareFrameworkDeployConfig } from '.
 describe('Cloudflare framework deployment', () => {
   it.each([undefined, 'AUTHORED_VERSION'])(
     'adds native readiness metadata without overwriting an existing binding (%s)',
-    (authored) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-framework-metadata-'));
+    async (authored) => {
+      const root = await mkdtemp(join(tmpdir(), 'void-framework-metadata-'));
       const configPath = join(root, 'wrangler.jsonc');
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify(authored ? { version_metadata: { binding: authored } } : {}),
       );
@@ -32,14 +32,14 @@ describe('Cloudflare framework deployment', () => {
     },
   );
 
-  it('preserves root state and points Wrangler at the standalone Worker', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-framework-config-'));
+  it('preserves root state and points Wrangler at the standalone Worker', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-framework-config-'));
     const configPath = join(root, 'wrangler.jsonc');
     const pointerPath = join(root, '.wrangler/deploy/config.json');
     const assetsDirectory = '.svelte-kit/cloudflare';
-    mkdirSync(join(root, assetsDirectory), { recursive: true });
-    writeFileSync(join(root, assetsDirectory, '.assetsignore'), '# framework rule\n.keep-out\n');
-    writeFileSync(
+    await mkdir(join(root, assetsDirectory), { recursive: true });
+    await writeFile(join(root, assetsDirectory, '.assetsignore'), '# framework rule\n.keep-out\n');
+    await writeFile(
       configPath,
       `{
   // retain operator context
@@ -66,7 +66,7 @@ describe('Cloudflare framework deployment', () => {
     expect(writeCloudflareFrameworkDeployConfig(input)).toBe(true);
     expect(writeCloudflareFrameworkDeployConfig(input)).toBe(false);
 
-    const raw = readFileSync(configPath, 'utf8');
+    const raw = await readFile(configPath, 'utf8');
     expect(raw).toContain('// retain operator context');
     expect(parseRootWranglerConfig(configPath)).toMatchObject({
       name: 'my-sveltekit-app',
@@ -86,21 +86,21 @@ describe('Cloudflare framework deployment', () => {
       triggers: { crons: ['0 * * * *'] },
       secrets: { required: ['MANUAL_SECRET', 'API_TOKEN'] },
     });
-    expect(JSON.parse(readFileSync(pointerPath, 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(pointerPath, 'utf8'))).toEqual({
       configPath: '../../wrangler.jsonc',
       auxiliaryWorkers: [],
     });
-    expect(readFileSync(join(root, assetsDirectory, '.assetsignore'), 'utf8')).toBe(
+    expect(await readFile(join(root, assetsDirectory, '.assetsignore'), 'utf8')).toBe(
       '# framework rule\n.keep-out\n_worker.js\n_routes.json\n',
     );
   });
 
   it.each([[['/__void', '/__void/*']], [false]])(
     'writes the given run_worker_first over the value an earlier deploy wrote (%j)',
-    (runWorkerFirst) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-framework-config-'));
+    async (runWorkerFirst) => {
+      const root = await mkdtemp(join(tmpdir(), 'void-framework-config-'));
       const configPath = join(root, 'wrangler.jsonc');
-      writeFileSync(
+      await writeFile(
         configPath,
         JSON.stringify({ assets: { run_worker_first: true, not_found_handling: 'none' } }),
       );
@@ -131,10 +131,10 @@ describe('Cloudflare framework deployment', () => {
     [{ binding: 'BROWSER', remote: true }, { binding: 'BROWSER' }, undefined],
   ])(
     'adds the inferred Browser Run binding only when none is declared (%j)',
-    (authored, browser, runtimeVar) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-framework-browser-'));
+    async (authored, browser, runtimeVar) => {
+      const root = await mkdtemp(join(tmpdir(), 'void-framework-browser-'));
       const configPath = join(root, 'wrangler.jsonc');
-      writeFileSync(configPath, JSON.stringify(authored ? { browser: authored } : {}));
+      await writeFile(configPath, JSON.stringify(authored ? { browser: authored } : {}));
       const input = {
         configPath,
         deployPointerPath: join(root, '.wrangler/deploy/config.json'),
@@ -155,12 +155,12 @@ describe('Cloudflare framework deployment', () => {
     },
   );
 
-  it('removes stale cron schedules when the current source has none', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-framework-config-'));
+  it('removes stale cron schedules when the current source has none', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-framework-config-'));
     const configPath = join(root, 'wrangler.jsonc');
     const pointerPath = join(root, '.wrangler/deploy/config.json');
-    mkdirSync(join(root, 'dist/assets'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'dist/assets'), { recursive: true });
+    await writeFile(
       configPath,
       JSON.stringify({ triggers: { crons: ['0 * * * *'] } }, null, 2) + '\n',
     );
@@ -179,12 +179,12 @@ describe('Cloudflare framework deployment', () => {
     expect(parseRootWranglerConfig(configPath)).toMatchObject({ triggers: { crons: [] } });
   });
 
-  it('rejects a malformed existing secrets.required field without writing', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-framework-config-'));
+  it('rejects a malformed existing secrets.required field without writing', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-framework-config-'));
     const configPath = join(root, 'wrangler.jsonc');
     const pointerPath = join(root, '.wrangler/deploy/config.json');
     const original = '{ "secrets": { "required": "API_TOKEN" } }\n';
-    writeFileSync(configPath, original);
+    await writeFile(configPath, original);
 
     expect(() =>
       writeCloudflareFrameworkDeployConfig({
@@ -198,6 +198,6 @@ describe('Cloudflare framework deployment', () => {
         requiredSecrets: ['API_TOKEN'],
       }),
     ).toThrow('malformed secrets.required');
-    expect(readFileSync(configPath, 'utf8')).toBe(original);
+    expect(await readFile(configPath, 'utf8')).toBe(original);
   });
 });

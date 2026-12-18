@@ -13,16 +13,16 @@ vi.mock('void/sandbox', () => ({
   SandboxLimitError: class extends Error {},
 }));
 
-let fixture: ReturnType<typeof kitchenSinkSourceFixture>;
+let fixture: Awaited<ReturnType<typeof kitchenSinkSourceFixture>>;
 let app: Hono<CloudEnv>;
 beforeAll(async () => {
-  fixture = kitchenSinkSourceFixture(['routes/api/sandbox.ts', 'lib/sandbox-demo.ts']);
+  fixture = await kitchenSinkSourceFixture(['routes/api/sandbox.ts', 'lib/sandbox-demo.ts']);
   const { POST } = (await import(join(fixture.root, 'routes/api/sandbox.ts'))) as {
     POST(context: Context<CloudEnv>): Promise<Response>;
   };
   app = new Hono<CloudEnv>().post('/', (c) => POST(c));
 });
-afterAll(() => fixture?.cleanup());
+afterAll(async () => await fixture?.cleanup());
 const request = (marker: string) =>
   app.request('/', {
     method: 'POST',

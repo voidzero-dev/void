@@ -190,7 +190,7 @@ describe('normalizeEmail', () => {
       },
     ],
   ])('rejects an unbreakable token in %s rather than emitting a >998 octet line', async (_w, o) => {
-    await expect(normalizeEmail(o as never).then((e) => buildMime(e))).rejects.toThrow(
+    await expect(async () => buildMime(await normalizeEmail(o as never))).rejects.toThrow(
       /998|line length/i,
     );
   });

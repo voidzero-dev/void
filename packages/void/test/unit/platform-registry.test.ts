@@ -1,16 +1,6 @@
 import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs';
+import { renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { hostname, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import {
@@ -20,6 +10,7 @@ import {
 } from '@void/platform';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   acquirePlatformLifecycleLock,
@@ -91,8 +82,8 @@ beforeEach(() => {
   process.env.VOID_PLATFORM_RECOVERY_KEY = Buffer.alloc(32, 7).toString('base64');
 });
 
-function temporaryRegistry(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-registry-'));
+async function temporaryRegistry(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-registry-'));
   roots.push(directory);
   return directory;
 }
@@ -116,20 +107,22 @@ function exampleInstallation() {
   );
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   race.afterStat = null;
   keychain.locked = false;
   keychain.passwords.clear();
   delete process.env.VOID_PLATFORM_RECOVERY_KEY;
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('platform registry', () => {
-  it('serializes mutating lifecycle operations per installation', () => {
-    const directory = temporaryRegistry();
+  it('serializes mutating lifecycle operations per installation', async () => {
+    const directory = await temporaryRegistry();
     const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
     expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
       'Another lifecycle operation is active',
@@ -156,8 +149,8 @@ describe('platform registry', () => {
       );
     }
 
-    it('names the holder and the lock file when a lifecycle lock is busy', () => {
-      const directory = temporaryRegistry();
+    it('names the holder and the lock file when a lifecycle lock is busy', async () => {
+      const directory = await temporaryRegistry();
       const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
       expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
@@ -169,16 +162,19 @@ describe('platform registry', () => {
     });
 
     // Windows can't remove a directory while the lock file in it is open.
-    it.skipIf(process.platform === 'win32')('releases a lock whose directory was removed', () => {
-      const directory = temporaryRegistry();
-      const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
-      rmSync(join(directory, 'locks'), { recursive: true });
+    it.skipIf(process.platform === 'win32')(
+      'releases a lock whose directory was removed',
+      async () => {
+        const directory = await temporaryRegistry();
+        const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
+        await rm(join(directory, 'locks'), { recursive: true });
 
-      expect(release).not.toThrow();
-    });
+        expect(release).not.toThrow();
+      },
+    );
 
-    function lifecycleLockPath(directory: string): string {
-      mkdirSync(join(directory, 'locks'), { recursive: true });
+    async function lifecycleLockPath(directory: string): Promise<string> {
+      await mkdir(join(directory, 'locks'), { recursive: true });
       return join(directory, 'locks', 'account_123-example.lock');
     }
 
@@ -195,10 +191,10 @@ describe('platform registry', () => {
 
     it.each(Object.keys(replace) as Array<keyof typeof replace>)(
       'lets only one of two racing processes take over a lifecycle lock, replaced by %s',
-      (replacement) => {
-        const directory = temporaryRegistry();
-        const lockPath = lifecycleLockPath(directory);
-        writeFileSync(lockPath, owner(deadPid));
+      async (replacement) => {
+        const directory = await temporaryRegistry();
+        const lockPath = await lifecycleLockPath(directory);
+        await writeFile(lockPath, owner(deadPid));
         const other = owner(process.pid);
         const kill = process.kill.bind(process);
         // Another CLI process also finds the owner dead, and takes the lock over first.
@@ -213,14 +209,14 @@ describe('platform registry', () => {
         expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
           'platform: Another lifecycle operation is active for example in account account_123.',
         );
-        expect(readFileSync(lockPath, 'utf8')).toBe(other);
+        expect(await readFile(lockPath, 'utf8')).toBe(other);
       },
     );
 
-    it('lets only one of two processes remove the same stale lifecycle lock', () => {
-      const directory = temporaryRegistry();
-      const lockPath = lifecycleLockPath(directory);
-      writeFileSync(lockPath, owner(deadPid));
+    it('lets only one of two processes remove the same stale lifecycle lock', async () => {
+      const directory = await temporaryRegistry();
+      const lockPath = await lifecycleLockPath(directory);
+      await writeFile(lockPath, owner(deadPid));
       const kill = process.kill.bind(process);
       let other: (() => void) | Error | undefined;
       let raced = false;
@@ -246,15 +242,15 @@ describe('platform registry', () => {
       const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
       expectHeldGuard(other);
-      expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+      expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
       release();
-      expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+      expect(await readdir(join(directory, 'locks'))).toEqual([]);
     });
 
-    it('takes over a lifecycle lock left by a crashed process', () => {
-      const directory = temporaryRegistry();
-      const lockPath = lifecycleLockPath(directory);
-      writeFileSync(lockPath, owner(deadPid));
+    it('takes over a lifecycle lock left by a crashed process', async () => {
+      const directory = await temporaryRegistry();
+      const lockPath = await lifecycleLockPath(directory);
+      await writeFile(lockPath, owner(deadPid));
       const kill = process.kill.bind(process);
       vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
         if (pid === deadPid) {
@@ -264,10 +260,10 @@ describe('platform registry', () => {
       });
 
       const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
-      expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+      expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
       release();
-      expect(existsSync(lockPath)).toBe(false);
-      expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+      expect(await pathExists(lockPath)).toBe(false);
+      expect(await readdir(join(directory, 'locks'))).toEqual([]);
     });
 
     describe('with a takeover guard', () => {
@@ -286,19 +282,19 @@ describe('platform registry', () => {
       }
 
       // A taker guards its removal of a stale file with a file named for that exact file.
-      function guardPathFor(path: string): string {
+      async function guardPathFor(path: string): Promise<string> {
         const id = createHash('sha256')
-          .update(`${statSync(path, { bigint: true }).ino}\n${readFileSync(path, 'utf8')}`)
+          .update(`${(await stat(path, { bigint: true })).ino}\n${await readFile(path, 'utf8')}`)
           .digest('hex')
           .slice(0, 16);
         return `${path}.takeover-${id}`;
       }
 
-      function crashedGuard(path: string): string {
-        const guardPath = guardPathFor(path);
-        writeFileSync(guardPath, `${deadPid} crashed\n`);
+      async function crashedGuard(path: string): Promise<string> {
+        const guardPath = await guardPathFor(path);
+        await writeFile(guardPath, `${deadPid} crashed\n`);
         const minuteAgo = new Date(Date.now() - 60 * 1000);
-        utimesSync(guardPath, minuteAgo, minuteAgo);
+        await utimes(guardPath, minuteAgo, minuteAgo);
         return guardPath;
       }
 
@@ -308,11 +304,11 @@ describe('platform registry', () => {
       }
 
       // Sets up a stale lifecycle lock, and runs `steps` once this process has judged it stale.
-      function staleLifecycleLock(...steps: Array<() => void>) {
-        const directory = temporaryRegistry();
-        const lockPath = lifecycleLockPath(directory);
+      async function staleLifecycleLock(...steps: Array<() => void>) {
+        const directory = await temporaryRegistry();
+        const lockPath = await lifecycleLockPath(directory);
         const crashed = owner(deadPid);
-        writeFileSync(lockPath, crashed);
+        await writeFile(lockPath, crashed);
         const kill = process.kill.bind(process);
         let judged = false;
         vi.spyOn(process, 'kill').mockImplementation((pid, signal) => {
@@ -328,42 +324,42 @@ describe('platform registry', () => {
         return { crashed, directory, lockPath };
       }
 
-      it('takes over a lifecycle lock after a crash during an earlier takeover', () => {
-        const { directory, lockPath } = staleLifecycleLock();
-        crashedGuard(lockPath);
+      it('takes over a lifecycle lock after a crash during an earlier takeover', async () => {
+        const { directory, lockPath } = await staleLifecycleLock();
+        await crashedGuard(lockPath);
         // The crashed takeover's own guard was left by a second crash.
-        crashedGuard(crashedGuard(lockPath));
+        await crashedGuard(await crashedGuard(lockPath));
 
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
-        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
-        expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
+        expect(await readdir(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
         release();
-        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+        expect(await readdir(join(directory, 'locks'))).toEqual([]);
       });
 
-      it('keeps the guard of a takeover that replaced a crashed guard', () => {
+      it('keeps the guard of a takeover that replaced a crashed guard', async () => {
         let guardPath = '';
         // While this process reads the crashed guard, another removes it and starts a takeover.
-        const { crashed, directory, lockPath } = staleLifecycleLock(() =>
+        const { crashed, directory, lockPath } = await staleLifecycleLock(() =>
           replaceFile(guardPath, 'other takeover\n'),
         );
-        guardPath = crashedGuard(lockPath);
+        guardPath = await crashedGuard(lockPath);
 
         expect(() => acquirePlatformLifecycleLock('account_123', 'example', directory)).toThrow(
           busy,
         );
-        expect(readFileSync(guardPath, 'utf8')).toBe('other takeover\n');
-        expect(readFileSync(lockPath, 'utf8')).toBe(crashed);
-        expect(readdirSync(join(directory, 'locks')).sort()).toEqual([
+        expect(await readFile(guardPath, 'utf8')).toBe('other takeover\n');
+        expect(await readFile(lockPath, 'utf8')).toBe(crashed);
+        expect((await readdir(join(directory, 'locks'))).sort()).toEqual([
           'account_123-example.lock',
           basename(guardPath),
         ]);
       });
 
-      it('lets only one of two processes remove the same crashed guard', () => {
+      it('lets only one of two processes remove the same crashed guard', async () => {
         let other: (() => void) | Error | undefined;
-        const { directory, lockPath } = staleLifecycleLock(
+        const { directory, lockPath } = await staleLifecycleLock(
           // This process reads the crashed guard, then creates and reads its own guard.
           () => {},
           () => {},
@@ -376,19 +372,19 @@ describe('platform registry', () => {
             }
           },
         );
-        crashedGuard(lockPath);
+        await crashedGuard(lockPath);
 
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
         expectHeldGuard(other);
-        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
         release();
-        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+        expect(await readdir(join(directory, 'locks'))).toEqual([]);
       });
 
-      it('keeps the guard of a taker that stalls inside it', () => {
+      it('keeps the guard of a taker that stalls inside it', async () => {
         let other: (() => void) | Error | undefined;
-        const { directory, lockPath } = staleLifecycleLock(
+        const { directory, lockPath } = await staleLifecycleLock(
           // This process creates and reads its own guard.
           () => {},
           // It has read the stale lock and stalls before removing it. Meanwhile a second process
@@ -407,14 +403,14 @@ describe('platform registry', () => {
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
         expectHeldGuard(other);
-        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
         release();
-        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+        expect(await readdir(join(directory, 'locks'))).toEqual([]);
       });
 
-      it('leaves a lock to the process taking it over when its owner releases it', () => {
-        const directory = temporaryRegistry();
-        const lockPath = lifecycleLockPath(directory);
+      it('leaves a lock to the process taking it over when its owner releases it', async () => {
+        const directory = await temporaryRegistry();
+        const lockPath = await lifecycleLockPath(directory);
         const releaseOwner = acquirePlatformLifecycleLock('account_123', 'example', directory);
         let created = false;
         const kill = process.kill.bind(process);
@@ -444,33 +440,33 @@ describe('platform registry', () => {
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
         expect(created).toBe(false);
-        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
         release();
-        expect(readdirSync(join(directory, 'locks'))).toEqual([]);
+        expect(await readdir(join(directory, 'locks'))).toEqual([]);
       });
 
-      it('releases only its own guard', () => {
+      it('releases only its own guard', async () => {
         let guardPath = '';
         // After this process creates its guard, another process replaces it.
-        const { directory, lockPath } = staleLifecycleLock(
+        const { directory, lockPath } = await staleLifecycleLock(
           () => {},
           () => replaceFile(guardPath, 'other takeover\n'),
         );
-        guardPath = guardPathFor(lockPath);
+        guardPath = await guardPathFor(lockPath);
 
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
 
-        expect(JSON.parse(readFileSync(lockPath, 'utf8')).pid).toBe(process.pid);
-        expect(readFileSync(guardPath, 'utf8')).toBe('other takeover\n');
+        expect(JSON.parse(await readFile(lockPath, 'utf8')).pid).toBe(process.pid);
+        expect(await readFile(guardPath, 'utf8')).toBe('other takeover\n');
         release();
       });
     });
 
     it.each(Object.keys(replace) as Array<keyof typeof replace>)(
       'releases only its own lifecycle lock, replaced by %s',
-      (replacement) => {
-        const directory = temporaryRegistry();
-        const lockPath = lifecycleLockPath(directory);
+      async (replacement) => {
+        const directory = await temporaryRegistry();
+        const lockPath = await lifecycleLockPath(directory);
         const release = acquirePlatformLifecycleLock('account_123', 'example', directory);
         // Another host judged this lock stale and replaced it.
         const other = `${JSON.stringify({ host: 'other-host', pid: 1, startedAt: new Date().toISOString() })}\n`;
@@ -478,8 +474,8 @@ describe('platform registry', () => {
 
         release();
 
-        expect(readFileSync(lockPath, 'utf8')).toBe(other);
-        expect(readdirSync(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
+        expect(await readFile(lockPath, 'utf8')).toBe(other);
+        expect(await readdir(join(directory, 'locks'))).toEqual(['account_123-example.lock']);
       },
     );
 
@@ -493,17 +489,17 @@ describe('platform registry', () => {
       proxyUrl: null,
     } as const;
 
-    function staleRegistryLock(directory: string): string {
+    async function staleRegistryLock(directory: string): Promise<string> {
       const lockPath = join(directory, '.registry.lock');
-      writeFileSync(lockPath, '');
+      await writeFile(lockPath, '');
       const hourAgo = new Date(Date.now() - 60 * 60 * 1000);
-      utimesSync(lockPath, hourAgo, hourAgo);
+      await utimes(lockPath, hourAgo, hourAgo);
       return lockPath;
     }
 
-    it('lets only one of two racing processes take over the registry lock', () => {
-      const directory = temporaryRegistry();
-      const lockPath = staleRegistryLock(directory);
+    it('lets only one of two racing processes take over the registry lock', async () => {
+      const directory = await temporaryRegistry();
+      const lockPath = await staleRegistryLock(directory);
       const crashed = join(directory, 'crashed.lock');
       // Another CLI process also finds the lock stale, and takes it over first. It moves the
       // file aside rather than deleting it, since Windows keeps an open file's name.
@@ -515,27 +511,27 @@ describe('platform registry', () => {
       expect(() => savePlatformConnection(connection, directory)).toThrow(
         'platform: Another process is updating the platform registry.',
       );
-      rmSync(crashed);
-      expect(readdirSync(directory)).toEqual(['.registry.lock']);
+      await rm(crashed);
+      expect(await readdir(directory)).toEqual(['.registry.lock']);
       expect(listPlatformConnections(directory)).toEqual([]);
     });
 
-    it('takes over a registry lock left by a crashed process', () => {
-      const directory = temporaryRegistry();
-      staleRegistryLock(directory);
+    it('takes over a registry lock left by a crashed process', async () => {
+      const directory = await temporaryRegistry();
+      await staleRegistryLock(directory);
 
       savePlatformConnection(connection, directory);
 
-      expect(readdirSync(directory)).toEqual(['registry.json']);
+      expect(await readdir(directory)).toEqual(['registry.json']);
       expect(listPlatformConnections(directory).map(({ apiUrl }) => apiUrl)).toEqual([
         'https://platform.example.com',
       ]);
     });
   });
 
-  it('never replaces the recovery key when the keychain cannot be read', () => {
+  it('never replaces the recovery key when the keychain cannot be read', async () => {
     delete process.env.VOID_PLATFORM_RECOVERY_KEY;
-    const directory = temporaryRegistry();
+    const directory = await temporaryRegistry();
     const first = exampleInstallation();
     writeInstallationManifest(first, directory);
     writePendingInstallationSecrets(first, { databaseUrl: 'postgres://first' }, directory);
@@ -564,8 +560,8 @@ describe('platform registry', () => {
     });
   });
 
-  it('rejects a fresh installation slug after a competing checkpoint appears', () => {
-    const directory = temporaryRegistry();
+  it('rejects a fresh installation slug after a competing checkpoint appears', async () => {
+    const directory = await temporaryRegistry();
     writeInstallationManifest({ ...exampleInstallation(), status: 'planned' }, directory);
 
     expect(() => assertPlatformInstallationSlugAvailable('example', directory)).toThrow(
@@ -593,8 +589,8 @@ describe('platform registry', () => {
     );
   });
 
-  it('automatically selects one connection and persists an explicit selection', () => {
-    const directory = temporaryRegistry();
+  it('automatically selects one connection and persists an explicit selection', async () => {
+    const directory = await temporaryRegistry();
     const first = savePlatformConnection(
       {
         accountId: null,
@@ -623,18 +619,18 @@ describe('platform registry', () => {
     expect(selectPlatformConnection('One', directory).id).toBe(first.id);
     expect(getActivePlatformConnection(directory)?.displayName).toBe('One');
     expect(listPlatformConnections(directory)).toHaveLength(2);
-    expect(readFileSync(join(directory, 'registry.json'), 'utf8')).not.toContain('token');
+    expect(await readFile(join(directory, 'registry.json'), 'utf8')).not.toContain('token');
   });
 
-  it('writes and discovers exact installation manifests', () => {
-    const directory = temporaryRegistry();
+  it('writes and discovers exact installation manifests', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     expect(listInstallationManifests(directory)).toEqual([manifest]);
   });
 
-  it('keeps an installed platform selectable by slug after changing its API origin', () => {
-    const directory = temporaryRegistry();
+  it('keeps an installed platform selectable by slug after changing its API origin', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     const old = savePlatformConnection(
@@ -656,8 +652,8 @@ describe('platform registry', () => {
     expect(findPlatformConnections('example', directory)).toEqual([current]);
   });
 
-  it('resolves a local installation slug for selection without changing the default on lookup', () => {
-    const directory = temporaryRegistry();
+  it('resolves a local installation slug for selection without changing the default on lookup', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     const connection = savePlatformConnection(
@@ -672,10 +668,10 @@ describe('platform registry', () => {
       },
       directory,
     );
-    const before = readFileSync(join(directory, 'registry.json'), 'utf8');
+    const before = await readFile(join(directory, 'registry.json'), 'utf8');
     expect(platformConnectionSlug(connection, [manifest])).toBe('example');
     expect(findPlatformConnections('example', directory)).toEqual([connection]);
-    expect(readFileSync(join(directory, 'registry.json'), 'utf8')).toBe(before);
+    expect(await readFile(join(directory, 'registry.json'), 'utf8')).toBe(before);
     expect(selectPlatformConnection('example', directory).id).toBe(connection.id);
     expect(
       platformConnectionSlug({ ...connection, accountId: 'another-account' }, [manifest]),
@@ -683,8 +679,8 @@ describe('platform registry', () => {
     expect(platformConnectionSlug(connection, [{ ...manifest, status: 'uninstalled' }])).toBeNull();
   });
 
-  it('refuses an ambiguous slug and lets an API URL select the intended account', () => {
-    const directory = temporaryRegistry();
+  it('refuses an ambiguous slug and lets an API URL select the intended account', async () => {
+    const directory = await temporaryRegistry();
     const first = exampleInstallation();
     const second = {
       ...first,
@@ -713,8 +709,8 @@ describe('platform registry', () => {
     );
   });
 
-  it('resolves connection IDs to local installations without changing the active connection', () => {
-    const directory = temporaryRegistry();
+  it('resolves connection IDs to local installations without changing the active connection', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     const connection = savePlatformConnection(
@@ -741,19 +737,19 @@ describe('platform registry', () => {
       },
       directory,
     );
-    const registryBeforeLookup = readFileSync(join(directory, 'registry.json'), 'utf8');
+    const registryBeforeLookup = await readFile(join(directory, 'registry.json'), 'utf8');
     for (const selector of [manifest.id, 'example', 'Example', connection.id]) {
       expect(resolveInstallationManifest(selector, directory)).toEqual(manifest);
     }
-    expect(readFileSync(join(directory, 'registry.json'), 'utf8')).toBe(registryBeforeLookup);
+    expect(await readFile(join(directory, 'registry.json'), 'utf8')).toBe(registryBeforeLookup);
     expect(getActivePlatformConnection(directory)?.id).toBe(otherConnection.id);
     expect(() => resolveInstallationManifest(otherConnection.id, directory)).toThrow(
       'No local installation matches',
     );
   });
 
-  it('rejects connection IDs with mismatched, uninstalled, or missing local installations', () => {
-    const directory = temporaryRegistry();
+  it('rejects connection IDs with mismatched, uninstalled, or missing local installations', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     const connection = savePlatformConnection(
@@ -778,14 +774,14 @@ describe('platform registry', () => {
     expect(() => resolveInstallationManifest(connection.id, directory)).toThrow(
       'No local installation matches',
     );
-    rmSync(join(directory, manifest.account.id), { recursive: true });
+    await rm(join(directory, manifest.account.id), { recursive: true });
     expect(() => resolveInstallationManifest(connection.id, directory)).toThrow(
       'No local installation matches',
     );
   });
 
-  it('keeps recovery material private and removes it explicitly', () => {
-    const directory = temporaryRegistry();
+  it('keeps recovery material private and removes it explicitly', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     writePendingInstallationSecrets(manifest, { databaseUrl: 'postgres://secret' }, directory);
@@ -795,9 +791,9 @@ describe('platform registry', () => {
     promoteInstallationSecrets(manifest, directory);
     const recoveryPath = join(directory, 'account_123', 'example-a1b2c3d4.recovery.enc');
     if (process.platform !== 'win32') {
-      expect(statSync(recoveryPath).mode & 0o777).toBe(0o600);
+      expect((await stat(recoveryPath)).mode & 0o777).toBe(0o600);
     }
-    expect(readFileSync(recoveryPath, 'utf8')).not.toContain('postgres://secret');
+    expect(await readFile(recoveryPath, 'utf8')).not.toContain('postgres://secret');
     expect(readInstallationRecoverySecrets(manifest, directory)).toEqual({
       databaseUrl: 'postgres://secret',
     });
@@ -810,26 +806,26 @@ describe('platform registry', () => {
     expect(readInstallationRecoverySecrets(manifest, directory)).toBeNull();
   });
 
-  it('migrates legacy plaintext recovery material to an encrypted envelope', () => {
-    const directory = temporaryRegistry();
+  it('migrates legacy plaintext recovery material to an encrypted envelope', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     const legacyPath = join(directory, 'account_123', 'example-a1b2c3d4.recovery');
-    writeFileSync(legacyPath, JSON.stringify({ databaseUrl: 'postgres://legacy-secret' }), {
+    await writeFile(legacyPath, JSON.stringify({ databaseUrl: 'postgres://legacy-secret' }), {
       mode: 0o600,
     });
 
     expect(readInstallationRecoverySecrets(manifest, directory)).toEqual({
       databaseUrl: 'postgres://legacy-secret',
     });
-    expect(existsSync(legacyPath)).toBe(false);
+    expect(await pathExists(legacyPath)).toBe(false);
     expect(
-      readFileSync(join(directory, 'account_123', 'example-a1b2c3d4.recovery.enc'), 'utf8'),
+      await readFile(join(directory, 'account_123', 'example-a1b2c3d4.recovery.enc'), 'utf8'),
     ).not.toContain('legacy-secret');
   });
 
-  it('authenticates encrypted recovery material to the installation identity', () => {
-    const directory = temporaryRegistry();
+  it('authenticates encrypted recovery material to the installation identity', async () => {
+    const directory = await temporaryRegistry();
     const manifest = exampleInstallation();
     writeInstallationManifest(manifest, directory);
     writePendingInstallationSecrets(manifest, { databaseUrl: 'postgres://secret' }, directory);

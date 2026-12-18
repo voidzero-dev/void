@@ -1,4 +1,4 @@
-import { readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getWorkerBundleDir, getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import {
@@ -19,22 +19,22 @@ it.each(
     const path = join(getWorkerBundleDir(prepared.directory), name);
     const configPath = getWorkerConfigPath(prepared.directory);
     if (kind === 'symlink') {
-      symlinkSync(configPath, path);
+      await symlink(configPath, path);
     } else {
-      writeFileSync(path, 'application text');
+      await writeFile(path, 'application text');
       if (kind === 'declared') {
-        const config = JSON.parse(readFileSync(configPath, 'utf8'));
+        const config = JSON.parse(await readFile(configPath, 'utf8'));
         config.manifest.modules[name] = { type: 'text' };
-        writeFileSync(configPath, JSON.stringify(config));
+        await writeFile(configPath, JSON.stringify(config));
       }
     }
-    const original = readFileSync(path, 'utf8');
+    const original = await readFile(path, 'utf8');
     await expect(
       withCloudflareVersionMessage(prepared.directory, { message }, () => {
         throw new Error('Unexpected upload');
       }),
     ).rejects.toThrow(name);
-    expect(readFileSync(path, 'utf8')).toBe(original);
+    expect(await readFile(path, 'utf8')).toBe(original);
   } finally {
     await prepared.dispose();
   }

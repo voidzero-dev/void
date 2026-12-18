@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { ConfigEnv, Plugin, UserConfig } from 'vite';
@@ -19,29 +19,33 @@ export const BUILD: ConfigEnv = { command: 'build', mode: 'production' };
 const tempDirs: Array<string> = [];
 
 /** Writes an app with the given `void.json` settings and source files to a temp directory. */
-export function createVoidProject(
+export async function createVoidProject(
   voidConfig: Record<string, unknown>,
   files: Record<string, string>,
-): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-plugin-config-'));
+): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-plugin-config-'));
   tempDirs.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' }, ...voidConfig }),
   );
-  for (const [path, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, content]) => {
+      await mkdir(dirname(join(root, path)), { recursive: true });
+      await writeFile(join(root, path), content);
+    }),
+  );
   return root;
 }
 
 /** Removes projects from {@link createVoidProject}; call it from `afterEach`. */
-export function removeVoidProjects(): void {
-  for (const dir of tempDirs.splice(0)) {
-    rmSync(dir, { recursive: true, force: true });
-  }
+export async function removeVoidProjects(): Promise<void> {
+  await Promise.all(
+    tempDirs.splice(0).map(async (dir) => {
+      await rm(dir, { recursive: true, force: true });
+    }),
+  );
 }
 
 /**

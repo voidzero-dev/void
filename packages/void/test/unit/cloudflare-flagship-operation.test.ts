@@ -21,7 +21,7 @@ const flag = {
 type Reply = { status: number; body?: unknown; location?: string };
 
 async function apiFixture(replies: Array<Reply>) {
-  const directory = temporaryDirectory('void-cf-flagship-');
+  const directory = await temporaryDirectory('void-cf-flagship-');
   const requests: Array<{
     method: string | undefined;
     path: string | undefined;

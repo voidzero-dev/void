@@ -1,22 +1,22 @@
-import { execSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { execAsync } from '../../../../test/child-process.ts';
 import { createPackageFixtureDir } from '../../../../test/integration-helpers.ts';
 
 const packageDir = join(import.meta.dirname, '../..');
 
-function workerBundleText(root: string): string {
+async function workerBundleText(root: string): Promise<string> {
   const output = join(root, '.cloudflare/output');
-  return readdirSync(output, { recursive: true, encoding: 'utf8' })
-    .filter((file) => file.endsWith('.js') && file.replaceAll('\\', '/').includes('/bundle/'))
-    .map((file) => readFileSync(join(output, file), 'utf8'))
-    .join('\n');
+  const files = (await readdir(output, { recursive: true, encoding: 'utf8' })).filter(
+    (file) => file.endsWith('.js') && file.replaceAll('\\', '/').includes('/bundle/'),
+  );
+  return (await Promise.all(files.map((file) => readFile(join(output, file), 'utf8')))).join('\n');
 }
 
-it('bundles only the streaming React renderer into a production Worker', () => {
-  const root = createPackageFixtureDir(packageDir, '__tmp_streaming_ssr_');
+it('bundles only the streaming React renderer into a production Worker', async () => {
+  const root = await createPackageFixtureDir(packageDir, '__tmp_streaming_ssr_');
   try {
     const plugin = pathToFileURL(join(packageDir, 'dist/plugin.mjs')).href;
     const files = {
@@ -30,15 +30,17 @@ export default defineConfig({ worker: { compatibility_date: '2026-02-24' } });
 `,
       'pages/index.tsx': 'export default function Home() { return <h1>Home</h1>; }',
     };
-    for (const [file, content] of Object.entries(files)) {
-      mkdirSync(dirname(join(root, file)), { recursive: true });
-      writeFileSync(join(root, file), content);
-    }
-    execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
-    const bundle = workerBundleText(root);
+    await Promise.all(
+      Object.entries(files).map(async ([file, content]) => {
+        await mkdir(dirname(join(root, file)), { recursive: true });
+        await writeFile(join(root, file), content);
+      }),
+    );
+    await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+    const bundle = await workerBundleText(root);
     expect(bundle.includes('renderToReadableStream')).toBe(true);
     expect(bundle.includes('renderToStaticMarkup'), 'legacy renderer in the Worker').toBe(false);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }, 120_000);

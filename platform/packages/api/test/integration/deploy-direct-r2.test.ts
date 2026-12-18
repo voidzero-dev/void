@@ -275,9 +275,10 @@ describe('POST /projects/:id/deploy/upload-urls', () => {
     const project = await createTestProject(env.db, user.id, 'uu-race');
 
     let calls = 0;
-    setGetProjectOverride(({ original, argsList }) => {
+    setGetProjectOverride(async ({ original, argsList }) => {
       calls++;
-      return original(...argsList).then((p) => (p ? { ...p, status: 'deleting' as const } : p));
+      const p = await original(...argsList);
+      return p ? { ...p, status: 'deleting' as const } : p;
     });
 
     try {

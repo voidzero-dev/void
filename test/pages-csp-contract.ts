@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { createServer } from 'vite';
 import type { Plugin, PluginOption, UserConfig } from 'vite';
@@ -107,10 +107,12 @@ export async function loadPagesRenderer(options: {
   vite: Pick<UserConfig, 'resolve' | 'ssr' | 'plugins'>;
 }): Promise<{ renderPage: RenderPage; close: () => Promise<void> }> {
   const { root } = options;
-  for (const [file, source] of Object.entries(options.files)) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), source);
-  }
+  await Promise.all(
+    Object.entries(options.files).map(async ([file, source]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), source);
+    }),
+  );
   const pages = options.pagesPlugin(join(root, 'pages')) as PagesPluginHooks;
   handler(pages.config)({}, { command: options.mode === 'dev' ? 'serve' : 'build' });
   await handler(pages.buildStart).call({});
@@ -148,7 +150,7 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
     let renderPage: RenderPage;
 
     beforeAll(async () => {
-      root = createPackageFixtureDir(framework.packageDir, '.tmp-csp-nonce-');
+      root = await createPackageFixtureDir(framework.packageDir, '.tmp-csp-nonce-');
       ({ renderPage, close } = await loadPagesRenderer({
         root,
         mode,
@@ -160,7 +162,7 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
 
     afterAll(async () => {
       await close?.();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     });
 
     it('adds the secureHeaders nonce to every script and style', async () => {
@@ -207,12 +209,12 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
     ) => Promise<string>;
 
     beforeAll(async () => {
-      root = createPackageFixtureDir(framework.packageDir, '.tmp-csp-island-');
+      root = await createPackageFixtureDir(framework.packageDir, '.tmp-csp-island-');
       const pagesDir = join(root, 'pages');
-      mkdirSync(pagesDir, { recursive: true });
-      writeFileSync(join(pagesDir, `index.island.${framework.extension}`), framework.islandPage);
+      await mkdir(pagesDir, { recursive: true });
+      await writeFile(join(pagesDir, `index.island.${framework.extension}`), framework.islandPage);
       if (framework.islandPendingPage) {
-        writeFileSync(
+        await writeFile(
           join(pagesDir, `pending.island.${framework.extension}`),
           framework.islandPendingPage,
         );
@@ -236,7 +238,7 @@ export function definePagesCspContract(framework: PagesCspFramework): void {
 
     afterAll(async () => {
       await close?.();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     });
 
     it("gives the page's useNonce() style the nonce, with its CSS raw", async () => {

@@ -1,9 +1,9 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vite-plus/test';
 import { DEPLOYMENT_EXECUTION_LEASE_MS } from '../../src/deployment-execution.ts';
 
-it('lets staging smoke tests observe deployment recovery and retain diagnostics', () => {
-  const workflow = readFileSync(
+it('lets staging smoke tests observe deployment recovery and retain diagnostics', async () => {
+  const workflow = await readFile(
     new URL('../../../../../.github/workflows/platform-smoke-test.yml', import.meta.url),
     'utf8',
   );
