@@ -2,16 +2,28 @@
  * App-to-app calls (record 0105) end to end: the real dispatch Worker and two real Void apps,
  * built as a managed platform build and packaged with `void/deploy` as a deploy would, run in
  * Miniflare. The dashboard calls the inbox with `callApp()`, through its `__VOID_APP_*` service
- * binding to dispatch's `AppCallDispatcher`, which delivers the call to the inbox's Worker.
+ * binding to dispatch's `AppCallDispatcher`, which delivers the call to the inbox's Worker. The
+ * dashboard's `void/live` stream also relays the inbox's topics to its tabs over the same path.
  *
  * The harness does what the API does at deploy: it binds each app in a caller's `apps` to
  * `AppCallDispatcher` with props naming the caller and target, sets the platform bindings, writes
  * each project's routing entry (`callsApps`, and `appCallers` and `appCallRoutes` from the manifest),
- * stores the person grant key, and runs the inbox's migrations through `/__void/migrate/*`.
+ * binds each app's live Durable Object, stores the person grant key, and runs the inbox's
+ * migrations through `/__void/migrate/*`.
  */
 import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
-import { cp, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -169,8 +181,28 @@ async function buildApp(name: 'dashboard' | 'inbox'): Promise<DeployArtifact> {
     await runNode(root, [voidCli, 'db', 'generate'], env);
   }
   await runNode(root, [vp, 'build'], env);
+  // `prepareDeployArtifact` refuses an app that imports `void/live`, which `void deploy` packages
+  // itself. The build above emitted the live Durable Object from `src/live.ts`; packaging runs
+  // with it set aside, and the manifest gets the `live` entry a first `void deploy` writes.
+  await rename(join(root, 'src/live.ts'), join(root, 'live.ts'));
   await runNode(root, ['--input-type=module', '-e', PACKAGE_SCRIPT], env);
-  return JSON.parse(await readFile(join(root, 'artifact.json'), 'utf8')) as DeployArtifact;
+  const artifact = JSON.parse(
+    await readFile(join(root, 'artifact.json'), 'utf8'),
+  ) as DeployArtifact;
+  const className = 'VoidLiveStreamDurableObject';
+  return {
+    ...artifact,
+    manifest: {
+      ...artifact.manifest,
+      live: {
+        bindingName: 'VOID_LIVE',
+        className,
+        storage: 'sqlite',
+        classes: [className],
+        migrations: [{ tag: 'live-v1', newSqliteClasses: [className] }],
+      },
+    },
+  };
 }
 
 async function bundleDispatch(): Promise<string> {
@@ -231,6 +263,11 @@ function appBindings(tenant: Tenant) {
       ];
     }),
   );
+}
+
+function liveBinding(tenant: Tenant) {
+  const { live } = tenant.artifact.manifest;
+  return live ? { [live.bindingName]: { className: live.className, useSQLite: true } } : {};
 }
 
 /** The production routing entry the API writes at cutover (`resolveAppCallRouting`). */
@@ -400,6 +437,8 @@ beforeAll(async () => {
           d1Databases: tenant.artifact.manifest.bindings.d1?.length
             ? { DB: `db-${tenant.slug}` }
             : {},
+          // The `void/live` namespace the API binds (`buildLiveUploadBindings`).
+          durableObjects: liveBinding(tenant),
           bindings: {
             __PROJECT_ID: PROJECT_IDS[tenant.slug],
             __VOID_PROXY_TOKEN: PROXY_TOKEN,
@@ -887,4 +926,246 @@ describe('nesting', () => {
     });
     expect(deepest).toBeGreaterThanOrEqual(4);
   }, 120_000);
+});
+
+/** One SSE event a dashboard tab received, its data parsed. */
+type TabEvent = { event: string; data: { topic?: string; data?: unknown } };
+
+/** What the inbox's stream saw from other apps: see `fixtures/app-calls/inbox/src/live.ts`. */
+type InboxLiveStats = {
+  connects: number;
+  subscribes: Array<{
+    topic: string;
+    caller: { app: string } | null;
+    owner: string | null;
+    person: { email: string } | null;
+  }>;
+};
+
+async function waitFor<Value>(
+  read: () => Promise<Value>,
+  done: (value: Value) => boolean,
+  label: string,
+  timeoutMs = 15_000,
+): Promise<Value> {
+  const deadline = Date.now() + timeoutMs;
+  let value = await read();
+  while (!done(value)) {
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${label}: ${JSON.stringify(value)}`);
+    }
+    await sleep(50);
+    value = await read();
+  }
+  return value;
+}
+
+/**
+ * A browser tab on the dashboard's stream at `path`, through dispatch and Access: the `void/live`
+ * protocol by hand, a stream opened with a connection id and subscribes posted beside it.
+ */
+async function openDashboardTab(path: string, person: Person | null) {
+  const connectionId = crypto.randomUUID();
+  const response = await visit('dashboard', `${path}?connectionId=${connectionId}`, person, {
+    headers: { accept: 'text/event-stream' },
+  });
+  expect(response.status).toBe(200);
+  const events: Array<TabEvent> = [];
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+  let buffered = '';
+  const reading = (async () => {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        return;
+      }
+      buffered += value;
+      let end: number;
+      while ((end = buffered.indexOf('\n\n')) !== -1) {
+        const block = buffered.slice(0, end);
+        buffered = buffered.slice(end + 2);
+        const event = /^event: (.*)$/m.exec(block)?.[1];
+        const data = /^data: (.*)$/m.exec(block)?.[1];
+        if (event && data) {
+          events.push({ event, data: JSON.parse(data) as TabEvent['data'] });
+        }
+      }
+    }
+  })().catch(() => {});
+  const ready = await waitFor(
+    async () => events.find((event) => event.event === 'ready'),
+    (event) => event !== undefined,
+    'the ready event',
+  );
+  const { generation } = ready!.data as { generation: number };
+  return {
+    events,
+    /** Every `message` event the tab received on `topic`. */
+    messages(topic: string) {
+      return events.filter((event) => event.event === 'message' && event.data.topic === topic);
+    },
+    async send(operations: Array<Record<string, unknown>>) {
+      const answer = await visit('dashboard', path, person, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ connectionId, generation, operations }),
+      });
+      expect(answer.status, await answer.clone().text()).toBe(200);
+      return (await answer.json()) as { results: Array<{ ok: boolean }> };
+    },
+    async subscribe(topic: string) {
+      const { results } = await this.send([{ kind: 'subscribe', id: topic, topic }]);
+      expect(results).toMatchObject([{ ok: true }]);
+    },
+    async close() {
+      await reader.cancel().catch(() => {});
+      await reading;
+    },
+  };
+}
+
+async function inboxLive(init?: Record<string, unknown>, query = ''): Promise<Response> {
+  const inbox = await platform.getWorker('inbox');
+  return await inbox.fetch(`https://inbox.void.app/live-stats${query}`, init);
+}
+
+async function inboxLiveStats(): Promise<InboxLiveStats> {
+  return (await (await inboxLive()).json()) as InboxLiveStats;
+}
+
+async function publishFromInbox(topic: string, data: unknown): Promise<void> {
+  const response = await inboxLive(
+    { method: 'POST', body: JSON.stringify(data) },
+    `?topic=${encodeURIComponent(topic)}`,
+  );
+  expect(response.status).toBe(204);
+}
+
+type DataPoint = { indexes: Array<string>; blobs: Array<string>; doubles: Array<number> };
+
+async function appRequestsToInbox(): Promise<Array<DataPoint>> {
+  const points = (await (await control('/data-points')).json()) as Array<DataPoint>;
+  return points.filter(
+    (point) => point.blobs[1] === 'app' && point.indexes[0] === PROJECT_IDS.inbox,
+  );
+}
+
+describe('live subscriptions relayed between apps', () => {
+  beforeEach(async () => {
+    await inboxLive({ method: 'DELETE' });
+  });
+
+  it("delivers the inbox's publish to every dashboard tab over one upstream", async () => {
+    const first = await openDashboardTab('/live', ALICE);
+    const second = await openDashboardTab('/live', BOB);
+    try {
+      await first.subscribe('inbox:presence');
+      await second.subscribe('inbox:presence');
+      await waitFor(
+        inboxLiveStats,
+        (stats) => stats.subscribes.length >= 1,
+        'the relay to subscribe',
+      );
+      // The second tab joins the first tab's upstream instead of opening its own.
+      await sleep(500);
+      const stats = await inboxLiveStats();
+      expect(stats.connects).toBe(1);
+      expect(stats.subscribes.map((seen) => seen.topic)).toEqual(['presence']);
+
+      await publishFromInbox('presence', { online: 2 });
+      await waitFor(
+        async () => [first.messages('inbox:presence'), second.messages('inbox:presence')],
+        ([a, b]) => a.length === 1 && b.length === 1,
+        'both tabs to receive the event',
+      );
+      expect(first.messages('inbox:presence')[0].data).toMatchObject({ data: { online: 2 } });
+      expect(second.messages('inbox:presence')[0].data).toMatchObject({ data: { online: 2 } });
+    } finally {
+      await first.close();
+      await second.close();
+    }
+  }, 60_000);
+
+  it('subscribes as the dashboard alone, even for a tab with Access identity', async () => {
+    // The dashboard's stream takes no anonymous tabs, so this tab's request carried Alice.
+    const anonymous = await visit('dashboard', `/live?connectionId=${crypto.randomUUID()}`, null);
+    expect(anonymous.status).toBe(403);
+    await anonymous.body?.cancel();
+
+    const tab = await openDashboardTab('/live', ALICE);
+    try {
+      await tab.subscribe('inbox:Person:2');
+      const { subscribes } = await waitFor(
+        inboxLiveStats,
+        (stats) => stats.subscribes.length >= 1,
+        'the relay to subscribe',
+      );
+      expect(subscribes).toEqual([
+        { topic: 'Person:2', caller: { app: 'dashboard' }, owner: 'app:dashboard', person: null },
+      ]);
+    } finally {
+      await tab.close();
+    }
+  }, 60_000);
+
+  it('refuses the relay at a stream route without allowApps for the dashboard', async () => {
+    // Dispatch refuses the route itself, as for any call to it.
+    const answer = await rawCall('inbox', `/private-live?connectionId=${crypto.randomUUID()}`, {});
+    expect(answer.status).toBe(403);
+    expect(answer.headers[VoidHeader.AppError.name.toLowerCase()]).toBe('refused');
+
+    // The same topic through the dashboard's stream that relays the allowed route, beside it.
+    const refused = await openDashboardTab('/private-relay', ALICE);
+    const allowed = await openDashboardTab('/live', ALICE);
+    try {
+      await refused.subscribe('inbox:Person:3');
+      await allowed.subscribe('inbox:Person:3');
+      await waitFor(
+        inboxLiveStats,
+        (stats) => stats.subscribes.length >= 1,
+        'the allowed relay to subscribe',
+      );
+      await publishFromInbox('Person:3', { name: 'Ada' });
+      await waitFor(
+        async () => allowed.messages('inbox:Person:3'),
+        (messages) => messages.length === 1,
+        'the allowed tab to receive the event',
+      );
+      await sleep(500);
+      expect(refused.messages('inbox:Person:3')).toEqual([]);
+      // Only the allowed relay reached the inbox's stream.
+      expect(await inboxLiveStats()).toMatchObject({
+        connects: 1,
+        subscribes: [{ topic: 'Person:3', caller: { app: 'dashboard' } }],
+      });
+    } finally {
+      await refused.close();
+      await allowed.close();
+    }
+  }, 60_000);
+
+  it("meters the relay's connect and subscribe as app requests to the inbox", async () => {
+    const tab = await openDashboardTab('/live', ALICE);
+    try {
+      await tab.subscribe('inbox:Person:4');
+      await waitFor(
+        inboxLiveStats,
+        (stats) => stats.subscribes.length >= 1,
+        'the relay to subscribe',
+      );
+      await sleep(500);
+      const app = await appRequestsToInbox();
+      console.info('[app-calls] relay metering', {
+        appRequests: app.map((point) => point.blobs.slice(1, 4).join(' ')),
+      });
+      // The SSE connect, then the control request that subscribes.
+      expect(app.map((point) => point.blobs.slice(0, 5))).toEqual([
+        [PROJECT_IDS.inbox, 'app', 'GET', '200', 'inbox'],
+        [PROJECT_IDS.inbox, 'app', 'POST', '200', 'inbox'],
+      ]);
+      expect(app.map((point) => point.doubles[0])).toEqual([1, 1]);
+    } finally {
+      await tab.close();
+    }
+  }, 60_000);
 });
