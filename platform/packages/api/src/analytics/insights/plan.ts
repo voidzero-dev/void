@@ -25,8 +25,8 @@ export const CATCH_UP_HORIZON_MS = 24 * HOUR_MS;
 const CATCH_UP_CHUNK_MS = 6 * HOUR_MS;
 /** Calls in one hourly bundle per shard: SETTLE plus D1-D5. */
 export const BUNDLE_CALLS = 6;
-/** Calls of one shard's daily AE pass: D1-D5 over the closed UTC day. */
-export const DAILY_CALLS = 5;
+/** Calls of one shard's daily AE pass: CORE grouped by hour plus D1-D5 over the closed UTC day. */
+export const DAILY_CALLS = 6;
 /** Calls of one backfilled day: CORE grouped by hour plus D1-D5. */
 export const DAY_JOB_CALLS = 6;
 /** Calls of one caught-up DIMS hour: D1-D5. */

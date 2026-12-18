@@ -1127,13 +1127,20 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         return;
       }
       const range = rangeOf(shard);
+      const day: Span = [yesterday, today];
       dailyGroups.push({
         lane: 'daily',
         range,
+        // The 1h rows added up first, so the day has a 1d row even when its CORE call fails.
         before: async (open) => {
           report.rowsWritten += await compactCoreDay(open(), yesterday, range);
         },
-        jobs: dimsJobs('daily', range, [yesterday, today], { scale: 'daily' }),
+        // CORE by hour over the closed day reads rows that reached AE after their hour was
+        // settled, and writes those hours and the 1d row from the answer.
+        jobs: [
+          makeJob({ family: 'coreDay', lane: 'daily', range, span: day }),
+          ...dimsJobs('daily', range, day, { scale: 'daily' }),
+        ],
         finish: (target) => {
           target.dailyThrough = today;
           queueLists(target, today);

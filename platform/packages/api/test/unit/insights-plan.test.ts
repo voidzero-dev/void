@@ -145,7 +145,7 @@ describe('insights job plan', () => {
     // The ladder fits the planned peak of 37 shards under the soft cap.
     expect(degradeLadder(hosted, cap).peak).toBeLessThanOrEqual(hosted.insightsSoftCap);
     // No tick of the day (hour 0 holds the daily pass) passes the per-tick cap of 75;
-    // with 38 shards a tick of hour 0 would plan 82 calls.
+    // with 38 shards a tick of hour 0 would plan 86 calls.
     const slowest = degradeLadder(hosted, cap).capacity;
     const busiest = (count: number) =>
       Math.max(
@@ -154,7 +154,7 @@ describe('insights job plan', () => {
         ),
       );
     expect(busiest(cap)).toBeLessThanOrEqual(75);
-    expect(busiest(cap + 1)).toBe(82);
+    expect(busiest(cap + 1)).toBe(86);
     expect(maxShards({ ...hosted, insightsSoftCap: 10 })).toBe(4);
     expect(maxShards({ ...hosted, insightsSoftCap: 1 })).toBe(1);
   });

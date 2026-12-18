@@ -270,15 +270,11 @@ describe('hourly bundle', () => {
 });
 
 describe('daily job', () => {
-  it('compacts 1h core into 1d, writes exact 1d lists, builds 30d/90d lists and prunes', async () => {
+  it('re-reads the day of core into 1d, writes exact 1d lists, builds 30d/90d lists and prunes', async () => {
     const { id } = await project();
     const other = await project();
     const fake = fakeAnalytics();
     const yesterday = TODAY - DAY_MS;
-    await writeCoreRows(env.db, '1h', [
-      coreRow(id, yesterday + 3 * HOUR_MS, 5),
-      coreRow(id, yesterday + 20 * HOUR_MS, 7),
-    ]);
     // Expired rows of every grain, and rows just inside retention.
     const midnight = TODAY + 12 * MINUTE_MS;
     await writeCoreRows(env.db, '5m', [
@@ -315,22 +311,21 @@ describe('daily job', () => {
     const h = harness({ state: backfilledState({ dailyThrough: yesterday }) });
     await h.tick(midnight);
 
-    expect(h.state().lastTick).toMatchObject({ daily: { ok: 5, failed: 0 } });
+    expect(h.state().lastTick).toMatchObject({ daily: { ok: 6, failed: 0 } });
     expect(h.state().shards[0].dailyThrough).toBe(TODAY);
-    // Postgres: 24 × 1h → 1d (quantiles cannot be added; bins can).
+    // CORE by hour over the day → its 1h rows and a 1d row (quantiles cannot be added; bins can).
     const [daily] = await env.db
       .select()
       .from(insightCore)
       .where(and(eq(insightCore.project_id, id), eq(insightCore.grain, '1d')));
-    expect(daily).toMatchObject({
-      requests: 12,
-      views: 12,
-      p50_ms: null,
-      p95_ms: null,
-      deploy_id: 'v1',
-    });
-    expect(daily.latency_bins[3]).toBe(12);
-    expect(daily.latency_bins.reduce((total, count) => total + count, 0)).toBe(12);
+    expect(daily).toMatchObject({ requests: 650, views: 650, p50_ms: null, p95_ms: null });
+    expect(daily.latency_bins.reduce((total, count) => total + count, 0)).toBe(650);
+    const hours = await env.db
+      .select({ requests: insightCore.requests })
+      .from(insightCore)
+      .where(and(eq(insightCore.project_id, id), eq(insightCore.grain, '1h')));
+    expect(hours).toHaveLength(10);
+    expect(hours.reduce((total, row) => total + row.requests, 0)).toBe(650);
 
     // 1d pages: daily K is 500, so the exact top 500 of the day, with the rest in other.
     const pagesRow = await dimsRow(id, '1d', yesterday, 'pages');
@@ -362,6 +357,32 @@ describe('daily job', () => {
       .orderBy(insightCore.grain, insightCore.bucket_start);
     expect(left.map((row) => row.grain)).toEqual(['1d', '5m']);
     expect(await dimsRow(other.id, '1h', oldHour, 'pages')).toBeUndefined();
+  });
+
+  it('counts a row that reached AE after its hour was settled in that hour and its day', async () => {
+    const { id } = await project();
+    const fake = fakeAnalytics();
+    const yesterday = TODAY - DAY_MS;
+    const hour = yesterday + 3 * HOUR_MS;
+    // SETTLE wrote 5 requests for the hour; 2 more reached AE after it ran.
+    await writeCoreRows(env.db, '1h', [coreRow(id, hour, 5, { deployId: 'v1' })]);
+    for (let minute = 0; minute < 7; minute++) {
+      fake.events.push({ project: id, at: hour + minute * MINUTE_MS, deploy: 'v1', view: true });
+    }
+    const h = harness({ state: backfilledState({ dailyThrough: yesterday }) });
+    await h.tick(TODAY + 12 * MINUTE_MS);
+
+    const rows = await env.db
+      .select({ grain: insightCore.grain, requests: insightCore.requests })
+      .from(insightCore)
+      .where(eq(insightCore.project_id, id))
+      .orderBy(insightCore.grain);
+    expect(rows).toEqual([
+      { grain: '1d', requests: 7 },
+      { grain: '1h', requests: 7 },
+    ]);
+    // One more call per shard per day: CORE by hour plus D1-D5.
+    expect(h.state().lastTick).toMatchObject({ daily: { ok: 6, failed: 0 } });
   });
 
   it('strips stored path lists in minimal mode and the read path hides them', async () => {

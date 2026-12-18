@@ -57,7 +57,7 @@ Query families, each one cross-project query per shard:
 | SETTLE | CORE columns over the closed hour, exact 1h row           | 1h (bundle) | 1h          |
 | D1-D4  | pages, sources, audience, bots (top-K lists)              | 1h (bundle) | 1h          |
 | D5     | failing and slow paths                                    | 30m         | 1h          |
-| DAILY  | 1h→1d in Postgres; D1-D5 over the closed UTC day          | 00:10 UTC   | same        |
+| DAILY  | CORE by hour and D1-D5 over the closed UTC day            | 00:10 UTC   | same        |
 | Tier 2 | one compiled custom report                                | report tier | same        |
 
 ## Decisions
@@ -65,7 +65,7 @@ Query families, each one cross-project query per shard:
 | #   | Decision                                                                                                                                                                                                  |
 | --- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | D1  | Incremental rollup pyramid: read only the newest window from AE, one query for all projects, build every range in Postgres.                                                                               |
-| D2  | Families CORE, SETTLE, D1-D5, plus a daily AE pass of D1-D5 over the closed UTC day. Deploys come from CORE through blob19.                                                                               |
+| D2  | Families CORE, SETTLE, D1-D5, plus a daily AE pass of CORE by hour and D1-D5 over the closed UTC day. Deploys come from CORE through blob19.                                                              |
 | D3  | Tiers: CORE 5m hosted / 15m self-hosted; D5 30m / 1h; SETTLE + D1-D5 hourly as one per-shard bundle in 10 slots (hh+1:02 … :47); new projects D1-D4 every 15 min for 2 h; deploy boost D5 at 15m for 2 h. |
 | D4  | SETTLE re-reads each closed hour at hour grain. 5m rows self-correct through the CORE overlap.                                                                                                            |
 | D5  | p50/p95 from `quantileExactWeighted` per bucket; a geometric histogram for merged points, marked ≈. Bins: see Phase 0 check 3.                                                                            |
@@ -298,7 +298,7 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 
 ```
  tick ─▶ degrade ladder ─▶ CORE ─▶ bundle (SETTLE + D1-D5, closed hour, shard slot)
-      ─▶ daily (hour 0 UTC, slot = bundle slot + 2: 1h→1d core in Postgres, D1-D5 over the day)
+      ─▶ daily (hour 0 UTC, slot = bundle slot + 2: CORE by hour → 1h + 1d core, D1-D5 over the day)
       ─▶ fast provisional passes (D5 at 30m: :35 … :55; D1-D4 only if set below 1h)
       ─▶ low lanes, from what is left: new projects ─▶ boost ─▶ catch-up ─▶ backfill
       ─▶ Postgres only: 30d/90d lists (100 projects per tick; a failing one goes to the back)
@@ -343,6 +343,14 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   hours of today before its first bundle for hourly catch-up, so the launch day's 1d row sums
   every hour. A daily pass missed in hour 0 also moves to that lane. Catch-up of a SETTLE hour
   inside an already compacted day compacts the day again.
+- Late rows (PR #1270 review): SETTLE reads each closed hour once, about 2 minutes after it
+  closes, and the 1d row was only the sum of the 1h rows, so a row that reached AE later was
+  lost from its hour, its day and the 7d/30d/90d numbers. The daily pass now also runs the
+  backfill's day query (CORE grouped by hour over the closed UTC day) and writes that day's 1h
+  rows and its 1d row from the answer. It still adds the 1h rows into the 1d row first, so the
+  day has a row when that call fails. Cost: 6 calls per shard per day instead of 5 (+1 per
+  shard in hour 0; at the 37-shard cap the busiest tick of hour 0 plans 73 of the 75 calls). A
+  row that reaches AE after the daily pass (about 00:12) is still missed.
 - `x-abr-multiplier` > 1 splits a shard only when the answer holds rows of 2+ projects. One
   busy project is sampled however small its shard, so splitting it would only add shards.
   The sampled answer is not written: both halves read again in the same tick, and a later list
