@@ -297,11 +297,11 @@ The dashboard allows the inbox the whole type in its stream's `onSubscribe`, wit
 | `not_configured` | This app has no target for that name. Thrown without a network call.                                             |
 | `refused`        | The inbox doesn't list this app in `callers`, the route's `allowApps` doesn't name it, or calls nested too deep. |
 | `unavailable`    | The platform is in maintenance, or the inbox has no deployment, is suspended, threw or ran past its limits.      |
-| `timeout`        | The call ran past its signal, 5 seconds by default.                                                              |
+| `timeout`        | The call ran past its signal, or without one, the inbox took over 5 seconds to send its headers.                 |
 
 Any response the inbox's code returns, including a 404 or 500, comes back as a `Response`.
 
-Without a `signal`, a call aborts after 5 seconds. Pass a shorter one for calls on a page's critical path, so a slow inbox costs one part of the page instead of the whole request:
+Without a `signal`, a call aborts if the inbox takes over 5 seconds to send its headers. The body can take as long as it needs, so a large download or a slow upload isn't cut off. A `signal` you pass, or the one on a `Request` you pass as input, replaces that default and covers the whole call, body included. Pass a shorter one for calls on a page's critical path, so a slow inbox costs one part of the page instead of the whole request:
 
 ```ts
 import { AppCallError, callApp } from 'void/apps';

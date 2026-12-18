@@ -5,7 +5,6 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { VoidHeader } from '@void/edge';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { AppCallError, callApp } from '../../src/runtime/app-call/apps.ts';
@@ -23,6 +22,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
   await Promise.all(envs.splice(0).map((env) => env.dispose()));
   await rm(root, { recursive: true, force: true });
 });
@@ -115,32 +115,19 @@ describe('callApp() with a stand-in app', () => {
     expect(network).not.toHaveBeenCalled();
   });
 
-  it('times out after 5 seconds without a signal', async () => {
-    // Node's AbortSignal.timeout() runs on its own timer, so shorten it and check what was asked.
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    const requested = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(20));
-    const inbox = recording(
-      (request) =>
-        new Promise<Response>((_resolve, reject) => {
-          request.signal.addEventListener('abort', () => reject(request.signal.reason));
-        }),
-    );
-    const env = await start({ inbox: inbox.handler });
-    const error = await appCallError(env.run(() => callApp('inbox', '/api/slow')));
-    expect(error.code).toBe('timeout');
-    expect(requested).toHaveBeenCalledWith(5000);
-  });
-
-  it('times out when the stand-in never answers', async () => {
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(20));
+  it("times out when the stand-in's headers take over 5 seconds without a signal", async () => {
+    // The stand-in runs in this process, so fake timers drive the default headers timeout.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     // A Worker service binding rejects when the call's signal aborts, whatever the callee does.
     const env = await start({ inbox: () => new Promise<Response>(() => {}) });
-    const outcome = await Promise.race([
-      appCallError(env.run(() => callApp('inbox', '/api/hangs'))).then((error) => error.code),
-      delay(2000, 'still waiting after 2s'),
-    ]);
-    expect(outcome).toBe('timeout');
+    let settled = false;
+    const call = appCallError(env.run(() => callApp('inbox', '/api/hangs'))).finally(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect((await call).code).toBe('timeout');
   });
 
   it("uses the caller's signal instead of the default timeout", async () => {

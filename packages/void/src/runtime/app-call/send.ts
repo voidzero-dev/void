@@ -17,7 +17,7 @@ import { readRuntimeEnv } from '../env/current.ts';
 import { readAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
-/** Without a `signal`, a call aborts after this long. */
+/** Without a signal of its own, a call aborts if the callee's headers take longer than this. */
 const DEFAULT_TIMEOUT_MS = 5000;
 
 /**
@@ -29,7 +29,8 @@ const DEFAULT_TIMEOUT_MS = 5000;
  *   name it, or the call was too deep.
  * - `unavailable`: the platform is in maintenance, or the callee has no deployment, is suspended,
  *   threw or ran past its limits.
- * - `timeout`: the call's `signal` timed out, 5 seconds by default.
+ * - `timeout`: the call's `signal` timed out, or without one, the callee's headers took over 5
+ *   seconds.
  */
 export class AppCallError extends Error {
   override name = 'AppCallError';
@@ -108,7 +109,11 @@ export async function sendAppCall(
         : `callApp("${name}"): this app has no target for "${name}". Declare it in \`apps\` in void.config.ts with the project to call.`,
     );
   }
-  const signal = init?.signal ?? AbortSignal.timeout(DEFAULT_TIMEOUT_MS);
+  // The caller's own signal covers the whole call, body included, as `fetch`'s does. The default
+  // covers only the wait for the headers, so a long download or slow upload isn't cut off.
+  const own = init?.signal ?? (typeof input === 'string' ? null : input.signal);
+  const headersTimeout = new AbortController();
+  const signal = own ?? headersTimeout.signal;
   const source = new Request(
     typeof input === 'string' ? new URL(input, 'https://app-call.invalid') : input,
     { ...init, signal },
@@ -133,6 +138,12 @@ export async function sendAppCall(
   if (dev) {
     request.headers.set(VoidHeader.CallerProject.name, dev.project);
   }
+  const timer = own
+    ? undefined
+    : setTimeout(
+        () => headersTimeout.abort(new DOMException('The callee sent no headers.', 'TimeoutError')),
+        DEFAULT_TIMEOUT_MS,
+      );
   let response: Response;
   try {
     response = binding ? await binding.fetch(request) : await fetch(request);
@@ -145,6 +156,8 @@ export async function sendAppCall(
       throw new AppCallError('timeout', `callApp("${name}") timed out.`, { cause: error });
     }
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
   const code = response.headers.get(VoidHeader.AppError.name);
   if (isAppCallErrorCode(code)) {
