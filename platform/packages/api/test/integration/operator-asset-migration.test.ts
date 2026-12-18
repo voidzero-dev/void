@@ -1,4 +1,5 @@
 import { Buffer } from 'node:buffer';
+import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -11,6 +12,10 @@ import {
   vi,
 } from 'vite-plus/test';
 import type { Env as DispatchEnv } from '../../../dispatch/src/env.ts';
+import {
+  collectAssetSegments,
+  ensureAssetLocationsBackfilled,
+} from '../../src/asset-segments/lifecycle.ts';
 import { computeAssetHash, KV_THRESHOLD } from '../../src/assets.ts';
 import { getDeployment, getProject } from '../../src/db.ts';
 import { app } from '../../src/index.ts';
@@ -286,6 +291,51 @@ async function assertMigrated(id: string, projectId: string, entries: Array<Asse
 }
 
 describe('operator deployment asset migration', () => {
+  test('keeps serving an object it reused from an abandoned upload after GC', async () => {
+    const entry = asset('/index.html', 'Existing KV app', 'kv');
+    const { project, deployment } = await fixture([entry]);
+    await env.STATIC_ASSETS.put(`assets/${project.id}/${entry.hash}`, entry.bytes);
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    // An older CLI uploads the same file and never finishes its deploy.
+    const urls = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/deploy/upload-urls`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${owner.jwt}`,
+          'Content-Type': 'application/json',
+          'X-Void-CLI-Version': '0.8.3',
+        },
+        body: JSON.stringify({
+          assets: [
+            {
+              blake3: entry.hash,
+              md5: createHash('md5').update(new Uint8Array(entry.bytes)).digest('hex'),
+              size: entry.size,
+              contentType: 'text/html; charset=utf-8',
+            },
+          ],
+        }),
+      }),
+      env,
+    );
+    expect(urls.status, await urls.clone().text()).toBe(200);
+    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${entry.hash}`, entry.bytes, {
+      httpMetadata: { contentType: 'text/html; charset=utf-8' },
+    });
+
+    const response = await apply(deployment.id);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(await response.json()).toMatchObject({ copied: 0, complete: true });
+    // The upload's protection runs out, and GC runs.
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    await collectAssetSegments(env, env.db, project.id);
+
+    expect(await env.STATIC_ASSETS_R2.head(`assets/${project.id}/${entry.hash}`)).not.toBeNull();
+    await serveAsset(project, entry);
+  });
+
   test.each(['scoped', 'unscoped'] as const)(
     'copies %s KV assets without changing routing, active identity, or source',
     async (source) => {
@@ -740,6 +790,8 @@ describe('operator deployment asset migration', () => {
     const entry = asset('/index.html', 'Verified app survives failed database commit', 'kv');
     const { project, deployment } = await fixture([entry]);
     await env.STATIC_ASSETS.put(`assets/${entry.hash}`, entry.bytes);
+    // The project's one-time backfill commits first; only the publication rolls back.
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
     const plan = await preview(deployment.id);
     const transaction = env.db.transaction.bind(env.db);
     const failedCommit = vi.spyOn(env.db, 'transaction').mockImplementation(async (callback) =>

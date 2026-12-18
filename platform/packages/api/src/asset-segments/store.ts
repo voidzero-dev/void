@@ -70,6 +70,11 @@ export function legacyAssetKey(projectId: string, hash: string, approvalId?: str
     : `${approvalUploadPrefix(projectId, approvalId)}assets/${hash}`;
 }
 
+/** Take the project row lock that GC, admission and cutover serialize on. */
+export async function lockProject(tx: DbOrTx, projectId: string): Promise<void> {
+  await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
+}
+
 /** A location with the row it comes from. */
 export type AssetSegmentLocation = AssetLocation & Readonly<{ segmentId: string; stored: boolean }>;
 
@@ -84,13 +89,16 @@ type LocationRow = {
 
 /**
  * The best location of each hash: the most recently stored segment holding it,
- * else an unexpired pending one. Hashes travel as one string parameter, since
- * a deployment may declare more hashes than PostgreSQL accepts parameters.
+ * else an unexpired pending one. With `perAsset`, only the hash's per-asset
+ * object (`legacyAssetKey`), which deployments without an asset index serve.
+ * Hashes travel as one string parameter, since a deployment may declare more
+ * hashes than PostgreSQL accepts parameters.
  */
 export async function findAssetLocations(
   db: DbOrTx,
   projectId: string,
   hashes: Iterable<string>,
+  perAsset = false,
 ): Promise<Map<string, AssetSegmentLocation>> {
   const list = [...new Set(hashes)];
   const found = new Map<string, AssetSegmentLocation>();
@@ -105,6 +113,7 @@ export async function findAssetLocations(
     WHERE l.project_id = ${projectId}
       AND l.hash = ANY(string_to_array(${list.join(',')}, ','))
       AND (s.state = 'stored' OR s.expires_at > now())
+      AND ${perAsset ? sql`s.key = ${legacyAssetKey(projectId, '')} || l.hash` : sql`TRUE`}
     ORDER BY l.hash, (s.state = 'stored') DESC, s.stored_at DESC NULLS LAST, s.created_at DESC
   `);
   for (const row of result.rows) {
@@ -120,11 +129,12 @@ export async function findAssetLocations(
 }
 
 /**
- * Every unexpired pending segment holding a hash that no stored segment holds.
- * Two deploys may pack the same asset into different segments, and either may
- * never finish its upload, so admission checks them all rather than the
- * newest. With `approvalId`, only that approval's uploads; without, none of
- * any approval's.
+ * Every unexpired pending segment holding one of the hashes. Two deploys may
+ * pack the same asset into different segments, and either may never finish its
+ * upload, so admission checks them all rather than the newest. Hashes already
+ * stored elsewhere count too: preflight asks for them again to repack scattered
+ * objects, and the repack must be stored to replace them. With `approvalId`,
+ * only that approval's uploads; without, none of any approval's.
  */
 export async function findPendingSegments(
   db: DbOrTx,
@@ -150,14 +160,6 @@ export async function findPendingSegments(
           ? sql`NOT starts_with(s.key, ${approvalUploadsPrefix(projectId)})`
           : sql`starts_with(s.key, ${approvalUploadPrefix(projectId, approvalId)})`
       }
-      AND NOT EXISTS (
-        SELECT 1
-        FROM asset_locations held
-        JOIN asset_segments stored ON stored.id = held.segment_id
-        WHERE held.project_id = l.project_id
-          AND held.hash = l.hash
-          AND stored.state = 'stored'
-      )
   `);
   for (const row of result.rows) {
     found.set(row.key, { id: row.id, size: Number(row.size) });
@@ -326,25 +328,96 @@ export async function registerPendingSegments(
 /**
  * Mark verified pending segments stored, unless GC revoked them meanwhile.
  * Revoking always removes a segment's locations, so a pending row that still
- * has them was not revoked, even if its protection ran out since admission
- * found it.
+ * has them was not revoked, even if its protection ran out since it was
+ * verified.
  */
-export async function markSegmentsStored(
+async function markSegmentsStored(
   tx: DbOrTx,
-  segmentIds: ReadonlyArray<string>,
+  projectId: string,
+  keys: ReadonlyArray<string>,
 ): Promise<void> {
-  if (segmentIds.length === 0) {
+  if (keys.length === 0) {
     return;
   }
   await tx.execute(sql`
     UPDATE asset_segments SET state = 'stored', stored_at = now(), expires_at = NULL
-    WHERE id = ANY(string_to_array(${segmentIds.join(',')}, ','))
+    WHERE project_id = ${projectId}
+      AND key = ANY(string_to_array(${keys.join(',')}, ','))
       AND state = 'pending'
       AND EXISTS (SELECT 1 FROM asset_locations l WHERE l.segment_id = asset_segments.id)
   `);
 }
 
-/** Record that a deployment reads these segments, which protects them from GC. */
+/** Where admission found every hash of a deployment, or the hashes it did not find stored. */
+export type SegmentAdmission =
+  | Readonly<{ locations: ReadonlyMap<string, AssetSegmentLocation>; missing?: undefined }>
+  | Readonly<{ missing: ReadonlyArray<string>; locations?: undefined }>;
+
+/**
+ * Make uploaded bytes part of a deployment. Every path that publishes asset
+ * locations goes through this step: deploy admission, the per-project
+ * backfill of older per-asset objects and the operator asset migration.
+ *
+ * Under the project lock GC takes, it marks stored the uploads the caller
+ * verified (each path verifies its own way: a HEAD, a read-back, or a
+ * protected deployment already listing the object), finds the newest stored
+ * location of every hash, and binds the deployment to exactly those segments.
+ * That replaces whatever the deployment was bound to before: the reused
+ * segments it was given at creation and segments a repack superseded.
+ *
+ * When nothing is missing, every location returned is in a stored segment the
+ * deployment is bound to, so GC keeps it for as long as the deployment is
+ * protected. When something is missing, nothing is bound or replaced.
+ */
+export async function admitSegments(
+  tx: DbOrTx,
+  projectId: string,
+  deploymentId: string,
+  admission: Readonly<{
+    /** Keys of pending uploads the caller checked hold their declared bytes. */
+    verified: ReadonlyArray<string>;
+    /** Each hash the deployment serves and its size, or null when its paths disagree. */
+    sizes: ReadonlyMap<string, number | null>;
+    /** Serve each hash from its per-asset object, as deployments without an index do. */
+    perAsset?: boolean;
+  }>,
+): Promise<SegmentAdmission> {
+  await lockProject(tx, projectId);
+  await markSegmentsStored(tx, projectId, admission.verified);
+  const locations = await findAssetLocations(
+    tx,
+    projectId,
+    admission.sizes.keys(),
+    admission.perAsset,
+  );
+  const missing: Array<string> = [];
+  const segmentIds = new Set<string>();
+  for (const [hash, size] of admission.sizes) {
+    const location = locations.get(hash);
+    if (size === null || !location?.stored || location.size !== size) {
+      missing.push(hash);
+    } else {
+      segmentIds.add(location.segmentId);
+    }
+  }
+  if (missing.length > 0) {
+    return { missing };
+  }
+  const ids = [...segmentIds].join(',');
+  await tx.execute(sql`
+    DELETE FROM deployment_segments
+    WHERE deployment_id = ${deploymentId}
+      AND NOT (segment_id = ANY(string_to_array(${ids}, ',')))
+  `);
+  await bindDeploymentSegments(tx, deploymentId, segmentIds);
+  return { locations };
+}
+
+/**
+ * Record that a deployment reads these segments, which protects them from GC.
+ * Deploys call it at creation for the stored segments they reuse, so GC keeps
+ * them until `admitSegments` binds the deployment's final set.
+ */
 export async function bindDeploymentSegments(
   tx: DbOrTx,
   deploymentId: string,

@@ -1,6 +1,9 @@
 import { extname } from 'node:path/posix';
 import { and, count, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
+import { persistedR2AssetSizes } from '../asset-inventory.ts';
+import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
+import { admitSegments, legacyAssetKey, registerPendingSegments } from '../asset-segments/store.ts';
 import {
   computeAssetHash,
   computeAssetStreamHashes,
@@ -227,7 +230,7 @@ async function verifyObject(object: R2ObjectBody, asset: Asset) {
 
 async function copyAsset(context: Context<ApiEnv>, projectId: string, asset: Asset) {
   const r2 = context.env.STATIC_ASSETS_R2;
-  const key = `assets/${projectId}/${asset.hash}`;
+  const key = legacyAssetKey(projectId, asset.hash);
   const existing = await r2.get(key);
   if (existing) {
     await verifyObject(existing, asset);
@@ -279,7 +282,12 @@ async function copyAsset(context: Context<ApiEnv>, projectId: string, asset: Ass
   return true;
 }
 
-/** Copy a bounded page, then publish under the same project fence as cutover/GC. */
+/**
+ * Copy a bounded page, then publish under the same project fence as cutover
+ * and GC. Each copied object, or an existing one this page read back, is
+ * admitted for the deployment before its serving manifest names it, so GC
+ * keeps it for as long as the deployment is protected.
+ */
 export async function migrateOperatorDeploymentAssets(
   context: Context<ApiEnv>,
   deploymentId: string,
@@ -324,6 +332,8 @@ export async function migrateOperatorDeploymentAssets(
       copied++;
     }
   }
+  // Earlier pages and older uploads are registered before this page is admitted.
+  await ensureAssetLocationsBackfilled(context.env, context.get('db'), initial.project.id);
   await context.get('db').transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${initial.project.id} FOR UPDATE`);
     const fresh = await snapshot(context, deploymentId, tx);
@@ -340,9 +350,27 @@ export async function migrateOperatorDeploymentAssets(
         fresh.serving[path] = `!${asset.hash}`;
       }
     }
+    const assetHashes = JSON.stringify(fresh.entries);
+    const objects = page.batch.map((asset) => ({
+      key: legacyAssetKey(initial.project.id, asset.hash),
+      size: asset.size,
+      assets: [{ hash: asset.hash, size: asset.size }],
+    }));
+    await registerPendingSegments(tx, initial.project.id, objects);
+    // Every object this page read back holds its bytes, whoever uploaded it.
+    const admission = await admitSegments(tx, initial.project.id, deploymentId, {
+      verified: objects.map((object) => object.key),
+      sizes: persistedR2AssetSizes(assetHashes),
+      perAsset: true,
+    });
+    if (admission.missing) {
+      invalid(
+        `Assets ${admission.missing.join(', ')} are served from project storage but not stored there. Investigate this deployment before migrating assets.`,
+      );
+    }
     await tx
       .update(deployments)
-      .set({ asset_hashes: JSON.stringify(fresh.entries) })
+      .set({ asset_hashes: assetHashes })
       .where(eq(deployments.id, deploymentId));
     await context.env.ROUTING.put(`manifest:${deploymentId}`, JSON.stringify(fresh.serving));
   });

@@ -554,6 +554,19 @@ describe('asset segment uploads', () => {
     // deployment within the limit.
     expect(needed.size).toBeGreaterThanOrEqual(21);
     expect(needed.size).toBeLessThan(list.length);
+
+    const repacked = list.filter((asset) => needed.has(asset.path));
+    const bundle = await client.uploadSegment(repacked);
+    const deploymentId = await client.deploy(list);
+
+    // The bundle replaces the objects it packed, for this deployment and the next.
+    const bound = await env.db.execute<{ key: string }>(sql`
+      SELECT s.key FROM deployment_segments ds JOIN asset_segments s ON s.id = ds.segment_id
+      WHERE ds.deployment_id = ${deploymentId}
+    `);
+    expect(bound.rows.map((row) => row.key)).toContain(bundle);
+    expect(bound.rows).toHaveLength(list.length - repacked.length + 1);
+    expect((await client.preflight(list, true)).size).toBe(0);
   });
 
   it('stores only bytes that hash to the segment key', async () => {
