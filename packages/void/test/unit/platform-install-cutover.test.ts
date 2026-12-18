@@ -13,6 +13,7 @@ import {
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { resolvePlatformRuntime } from '@void/platform/installer';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { hyperdriveOriginFromConnectionString } from '../../src/cli/platform-cloudflare.ts';
@@ -21,6 +22,7 @@ import {
   recordWorkerLiveVersion,
   verifyPlatformWorkerCutoverVersions,
 } from '../../src/cli/platform-installer-cutover.ts';
+import { PROXY_PLATFORM_KEY_STEP } from '../../src/cli/platform-installer-secrets.ts';
 import type {
   PlatformInstallerDependencies,
   PlatformInstallationSecrets,
@@ -637,6 +639,25 @@ async function createFakeCloudflare() {
       const worker = workers.get(name)!;
       const active = worker.versions.get(worker.deployments[0].versions[0].version_id)!;
       const replacement = { ...structuredClone(active), id: randomUUID() };
+      worker.versions.set(replacement.id, replacement);
+      activate(name, replacement.id);
+    },
+    activeSecretNames: (name: string) =>
+      workers
+        .get(name)!
+        .versions.get(workers.get(name)!.deployments[0].versions[0].version_id)!
+        .resources.bindings.filter((binding) => binding.type === 'secret_text')
+        .map((binding) => binding.name),
+    // Activate a copy of the live version that holds these secrets instead of its own.
+    replaceActiveSecrets: (name: string, secrets: ReadonlyArray<string>) => {
+      const worker = workers.get(name)!;
+      const active = worker.versions.get(worker.deployments[0].versions[0].version_id)!;
+      const replacement = structuredClone(active);
+      replacement.id = randomUUID();
+      replacement.resources.bindings = [
+        ...replacement.resources.bindings.filter((binding) => binding.type !== 'secret_text'),
+        ...secrets.map((secret) => ({ name: secret, type: 'secret_text' as const })),
+      ];
       worker.versions.set(replacement.id, replacement);
       activate(name, replacement.id);
     },
@@ -1640,6 +1661,40 @@ function cloudflareWorkMark(cloud: Awaited<ReturnType<typeof createFakeCloudflar
     checkpointWrites: cloud.checkpointWrites(),
   };
 }
+
+it('gives a proxy that only holds the root its own key and drops the root on upgrade', async () => {
+  const cloud = await createFakeCloudflare();
+  const installed = await runInstall(cloud, null);
+  const { proxyWorker } = installed.manifest.deployment.resources;
+  // An installation from before the proxy held its own key: the proxy has only the root.
+  cloud.replaceActiveSecrets(proxyWorker, [
+    ...cloud.activeSecretNames(proxyWorker).filter((name) => name !== 'PLATFORM_PROXY_KEY'),
+    'JWT_SECRET',
+  ]);
+  const legacy = {
+    ...installed.manifest,
+    steps: installed.manifest.steps.filter((step) => step.key !== PROXY_PLATFORM_KEY_STEP),
+  };
+  cloud.secretUploads.length = 0;
+
+  const upgraded = await runInstall(cloud, legacy, {
+    secrets: createPlatformInstallationSecrets({
+      ...installationSecrets(),
+      checkpoint: readInstallationRecoverySecrets(installed.manifest),
+      existingInstallation: true,
+    }),
+  });
+
+  expect(upgraded.manifest.status).toBe('installed');
+  expect(cloud.secretUploads).toContainEqual({
+    worker: proxyWorker,
+    secrets: { PLATFORM_PROXY_KEY: await ProxyKeyring.serialize(TEST_PLATFORM_JWT_SECRET) },
+  });
+  const live = cloud.activeSecretNames(proxyWorker);
+  expect(live).toContain('PLATFORM_PROXY_KEY');
+  expect(live).not.toContain('JWT_SECRET');
+  expect(upgraded.manifest.steps.map((step) => step.key)).toContain(PROXY_PLATFORM_KEY_STEP);
+});
 
 it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
   const cloud = await createFakeCloudflare();
