@@ -112,6 +112,32 @@ describe('signup allowlist conversion at upgrade', () => {
     ]);
   });
 
+  it('defers conversion if an admin edits the allowlist during a GitHub lookup', async () => {
+    const username = { type: 'github', pattern: 'octocat' };
+    const email = { type: 'email', pattern: 'teammate@example.com' };
+    kv.set(ALLOWLIST_KEY, JSON.stringify([username, { type: 'github', pattern: 'hubot' }]));
+    vi.mocked(fetch).mockImplementationOnce(async (input, init) => {
+      // The admin adds an email and removes hubot before the first lookup finishes.
+      kv.set(ALLOWLIST_KEY, JSON.stringify([username, email]));
+      return fakeServices(input, init);
+    });
+
+    const client = kvClient();
+    const put = vi.spyOn(client, 'putKvValue');
+    await expect(convertSignupAllowlistUsernames(client, ACCOUNT_ID, ROUTING_KV)).resolves.toEqual({
+      converted: 0,
+      unresolved: ['octocat'],
+    });
+    expect(put).not.toHaveBeenCalled();
+    expect(savedAllowlist()).toEqual([username, email]);
+
+    await convertSignupAllowlistUsernames(client, ACCOUNT_ID, ROUTING_KV);
+    expect(savedAllowlist()).toEqual([
+      { type: 'identity', connectionId: 'github', subject: '583231', note: 'GitHub @octocat' },
+      email,
+    ]);
+  });
+
   it('does not grant an account twice and leaves an allowlist without usernames untouched', async () => {
     kv.set(
       ALLOWLIST_KEY,

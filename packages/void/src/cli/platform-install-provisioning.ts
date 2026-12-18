@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   parsePlatformSignupAllowlistEntry,
   recordInstallationStep,
@@ -392,6 +393,12 @@ export async function convertSignupAllowlistUsernames(
     });
   }
   if (resolved > 0) {
+    // GitHub lookups can take a while. If an admin edited the list, leave it for the next
+    // upgrade. KV reads and writes are separate, so this cannot catch edits after the read.
+    const current = await readSignupAllowlist(client, accountId, routingKvId);
+    if (!isDeepStrictEqual(current, entries)) {
+      return { converted: 0, unresolved: signupAllowlistUsernames(current) };
+    }
     await client.putKvValue(
       accountId,
       routingKvId,
