@@ -6,7 +6,8 @@
  * more. A bearer passes only if its signature, audience and expiry hold and its database row is still
  * live; `authenticateBearer` does the row checks, exactly as for opaque bearers.
  */
-import { fromBase64Url, PlatformKey } from '@void/platform/platform-key';
+import { PlatformKey } from '@void/platform/platform-key';
+import { decodeBase64Url } from '../base64url.ts';
 
 /** What an old bearer names: a session row, or a CI credential row. */
 export type LegacyBearerClaim =
@@ -66,9 +67,9 @@ export async function readLegacyBearer(
     return null;
   }
   const [header, body, signature] = parts as [string, string, string];
-  const headerBytes = fromBase64Url(header);
-  const bodyBytes = fromBase64Url(body);
-  const signatureBytes = fromBase64Url(signature);
+  const headerBytes = decodeBase64Url(header);
+  const bodyBytes = decodeBase64Url(body);
+  const signatureBytes = decodeBase64Url(signature);
   if (!headerBytes || !bodyBytes || signatureBytes?.byteLength !== 32) {
     return null;
   }
@@ -127,7 +128,7 @@ export async function verifyInstallerSignature(
   if (await PlatformKey.verify(root, purpose, message, signature)) {
     return true;
   }
-  const bytes = fromBase64Url(signature);
+  const bytes = decodeBase64Url(signature);
   if (bytes?.byteLength !== 32) {
     return false;
   }

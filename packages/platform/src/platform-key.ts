@@ -52,8 +52,7 @@ const HKDF_INPUTS: Readonly<Record<PlatformKeyPurpose, readonly [salt: string, i
 const encoder = new TextEncoder();
 const PROXY_KEY_VERSION = 'v1';
 
-/** Unpadded base64url, the encoding of every platform key, signature and bearer. */
-export function toBase64Url(bytes: Uint8Array): string {
+function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (const byte of bytes) {
     binary += String.fromCharCode(byte);
@@ -61,8 +60,7 @@ export function toBase64Url(bytes: Uint8Array): string {
   return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
 }
 
-/** Decode unpadded base64url, or `null` when `value` is not base64url. */
-export function fromBase64Url(value: string): Uint8Array<ArrayBuffer> | null {
+function fromBase64Url(value: string): Uint8Array<ArrayBuffer> | null {
   if (!/^[A-Za-z0-9_-]*$/.test(value)) {
     return null;
   }

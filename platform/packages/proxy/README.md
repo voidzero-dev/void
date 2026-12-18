@@ -40,8 +40,10 @@ store. Every bearer goes to the API's `POST /internal/authorize-proxy`, signed
 with `x-void-proxy-internal` over the exact request body. The API answers with
 a grant or a refusal `{ error, message }`, which the proxy relays with its
 status (401 `invalid_token` or `session_revoked`; 403 `forbidden`,
-`credential_revoked`, `deploy_build_inactive`, `parent_credential_inactive`, `credential_scope_missing`,
-`credential_project_mismatch` or `company_identity_required`). If the route cannot be
+`credential_revoked`, `deploy_build_inactive`, `parent_credential_inactive`,
+`credential_scope_missing`, `credential_project_mismatch` or
+`company_identity_required`; 503 `project_token_state_unavailable` when a
+tenant token from before key rotation can't be checked). If the route cannot be
 reached or answers anything else, the proxy fails closed with 503
 `authorization_unavailable`.
 

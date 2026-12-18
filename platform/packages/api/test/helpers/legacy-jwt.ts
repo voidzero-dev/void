@@ -1,4 +1,4 @@
-import { toBase64Url as base64Url } from '@void/platform/platform-key';
+import { encodeBase64Url as base64Url } from '../../src/base64url.ts';
 
 export { base64Url };
 

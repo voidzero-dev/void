@@ -1,5 +1,6 @@
 import { PLATFORM_USAGE_PROTOCOL_VERSION } from '@void/platform';
 import { PlatformKey } from '@void/platform/platform-key';
+import { encodeBase64Url } from './base64url.ts';
 
 export const USAGE_PROTOCOL_VERSION = PLATFORM_USAGE_PROTOCOL_VERSION;
 
@@ -22,14 +23,6 @@ export type SignedUsageEnvelope<T = unknown> = Readonly<{
 }>;
 
 const encoder = new TextEncoder();
-
-function base64url(bytes: ArrayBuffer): string {
-  let binary = '';
-  for (const byte of new Uint8Array(bytes)) {
-    binary += String.fromCharCode(byte);
-  }
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
-}
 
 function decodeBase64url(value: string): Uint8Array {
   const normalized = value.replaceAll('-', '+').replaceAll('_', '/');
@@ -62,7 +55,7 @@ export async function ensureUsageSigningKey(routing: KVNamespace, root: string):
   if (existing) {
     return existing;
   }
-  const derived = base64url((await PlatformKey.derive(root, 'usage-events')).buffer);
+  const derived = encodeBase64Url((await PlatformKey.derive(root, 'usage-events')).buffer);
   await routing.put(USAGE_SIGNING_KEY_KV_KEY, derived);
   return derived;
 }
@@ -91,7 +84,7 @@ export async function signUsageEvent<T>(
     source,
     eventId,
     event,
-    signature: base64url(
+    signature: encodeBase64Url(
       await hmac(signedPayload(USAGE_PROTOCOL_VERSION, source, eventId, event), key),
     ),
   };
