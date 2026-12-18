@@ -295,7 +295,6 @@ export async function buildCloudflareWorker(input: {
       configPath: lifecycleConfigPath,
       workerName,
       accountId,
-      apiBaseUrl,
       allowPendingAtomicMigration: atomic,
     });
   } catch (error) {

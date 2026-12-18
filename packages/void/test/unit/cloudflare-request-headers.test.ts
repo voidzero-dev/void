@@ -1,6 +1,7 @@
 import { cloudflareBearerAuth } from '@void/deploy-cloudflare/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { cloudflareApiForCredentials } from '../../src/cli/cloudflare-session.ts';
+import { fetchWithSessionBearer } from '../../src/cli/email-cloudflare.ts';
 import { setD1ReadReplicationViaApi } from '../../src/cli/provision.ts';
 
 const ci = vi.hoisted(() => ({ value: false }));
@@ -72,13 +73,7 @@ afterEach(() => {
 /** Send one request through the client the CLI builds for a deploy, and return its headers. */
 async function deployRequestHeaders(): Promise<Headers> {
   const api = cloudflareApiForCredentials(
-    {
-      kind: 'api-token',
-      auth: cloudflareBearerAuth('token'),
-      profile: 'default',
-      environmentVariable: 'CLOUDFLARE_API_TOKEN',
-      token: 'token',
-    },
+    { auth: cloudflareBearerAuth('token') },
     { apiBaseUrl: 'https://api.example.test/client/v4' },
   );
   await api.request('GET', '/user');
@@ -157,11 +152,49 @@ describe('CLOUDFLARE_API_HEADERS', () => {
     ['["a"]', 'must be a JSON object with string values.'],
     ['{"X-Count":1}', 'must contain only string values.'],
     ['{"Bad Name":"x"}', 'contains an invalid HTTP header name or value.'],
+    [JSON.stringify({ 'X-A': 'a\u0001b' }), 'contains an invalid HTTP header name or value.'],
+    [JSON.stringify({ 'X-A': 'a\u007fb' }), 'contains an invalid HTTP header name or value.'],
     ['{"Content-Type":"text/plain"}', 'cannot set the protected header "Content-Type".'],
     ['{"X-A":"1","x-a":"2"}', 'contains duplicate header "x-a".'],
   ])("refuses %s with cf's message and sends nothing", async (value, reason) => {
     vi.stubEnv('CLOUDFLARE_API_HEADERS', value);
     await expect(deployRequestHeaders()).rejects.toThrow(`CLOUDFLARE_API_HEADERS ${reason}`);
+    expect(sent).toEqual([]);
+  });
+});
+
+describe('every Cloudflare request outside the deploy client', () => {
+  const base = 'https://api.example.test/client/v4';
+
+  it('sends CLOUDFLARE_API_HEADERS with the email session bearer', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway' }));
+    const reply = await fetchWithSessionBearer(
+      undefined,
+      'bearer',
+      'GET',
+      '/zones',
+      undefined,
+      base,
+    );
+    expect(reply.ok).toBe(true);
+    expect(sent.at(-1)!.get('X-Gateway')).toBe('gateway');
+    expect(sent.at(-1)!.get('Authorization')).toBe('Bearer bearer');
+  });
+
+  it('sends CLOUDFLARE_API_HEADERS with D1 read replication', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway' }));
+    await setD1ReadReplicationViaApi(
+      { databaseId: 'db', accountId: 'acct', apiBaseUrl: base, readReplication: true },
+      'token',
+    );
+    expect(sent.at(-1)!.get('X-Gateway')).toBe('gateway');
+  });
+
+  it('stops on an invalid CLOUDFLARE_API_HEADERS instead of reporting a failed request', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', 'not json');
+    await expect(
+      fetchWithSessionBearer(undefined, 'bearer', 'GET', '/zones', undefined, base),
+    ).rejects.toThrow('CLOUDFLARE_API_HEADERS must be a JSON object with string values.');
     expect(sent).toEqual([]);
   });
 });

@@ -6565,7 +6565,6 @@ describe('Cloudflare version activation', () => {
           configPath,
           workerName: 'first-with-existing-secret',
           accountId: 'account',
-          apiBaseUrl: 'https://api.cloudflare.test/client/v4',
           readMigrationTag,
         });
         expect(readMigrationTag).toHaveBeenCalledTimes(2);

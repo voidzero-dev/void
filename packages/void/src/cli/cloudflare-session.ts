@@ -72,6 +72,8 @@ export type CloudflareWhoami =
 export type CloudflareProjectApiInit = Readonly<{
   /** Defaults to `CLOUDFLARE_API_BASE_URL`, or the API for the compliance region. */
   apiBaseUrl?: string;
+  /** Sends each request; defaults to the global `fetch`. Cloudflare's CLI headers are added either way. */
+  fetch?: typeof fetch;
 }>;
 
 const silentLogger: CloudflareAuthLogger = {
@@ -200,15 +202,23 @@ export async function readCloudflareProfileCredentials(
 
 /** A Cloudflare API client for these credentials. */
 export function cloudflareApiForCredentials(
-  credentials: CloudflareCredentials,
+  credentials: Pick<CloudflareCredentials, 'auth'>,
   init: CloudflareProjectApiInit = {},
 ): CloudflareApi {
   applyCloudflareProxyEnvironment();
   return createCloudflareApi({
     auth: credentials.auth,
     baseUrl: (init.apiBaseUrl ?? resolvePinnedApiBaseUrl()).replace(/\/+$/, ''),
-    fetch: withCloudflareCliHeaders(),
+    fetch: withCloudflareCliHeaders(init.fetch),
   });
+}
+
+/** A Cloudflare API client for one API token, such as the session bearer or a token a command was given. */
+export function cloudflareApiForToken(
+  token: string,
+  init: CloudflareProjectApiInit = {},
+): CloudflareApi {
+  return cloudflareApiForCredentials({ auth: cloudflareBearerAuth(token) }, init);
 }
 
 /** A Cloudflare API client for the project's credentials. Throws when there are none. */

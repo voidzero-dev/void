@@ -22,7 +22,12 @@ type CloudflareVersionUploadInput = {
 export type CloudflareOperation =
   | ({ type: 'auth.whoami' | 'auth.login' | 'auth.logout' | 'auth.token' } & ConfigTarget)
   | ({
-      type: 'd1.list' | 'kv.namespace.list' | 'containers.list' | 'workers.subdomain.get';
+      type:
+        | 'd1.list'
+        | 'kv.namespace.list'
+        | 'containers.list'
+        | 'workers.list'
+        | 'workers.subdomain.get';
     } & ConfigTarget)
   | ({ type: 'd1.info'; name: string } & ConfigTarget)
   | ({ type: 'flagship.app.get'; appId: string } & ConfigTarget)

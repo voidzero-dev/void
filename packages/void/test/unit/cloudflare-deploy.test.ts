@@ -1784,9 +1784,6 @@ function fakeCloudflareAccount(live?: FakeLiveWorker, secrets: ReadonlyArray<str
     },
     /** The most recently uploaded version, which readiness probes report. */
     latestVersionId: (): string | undefined => versions.at(-1)?.id,
-    /** The account's Workers as `/workers/scripts` lists them. */
-    scripts: (): Array<{ id: string; migration_tag: string | null }> =>
-      deployment && workerName ? [{ id: workerName, migration_tag: migrationTag }] : [],
     /** Another client deploys a new version to all traffic. */
     redeploy(versionId: string): void {
       const latest = versions.at(-1);
@@ -1807,6 +1804,11 @@ function fakeCloudflareAccount(live?: FakeLiveWorker, secrets: ReadonlyArray<str
         return at === -1 ? undefined : args[at + 1];
       };
       workerName ??= flag('--name');
+      if (args[0] === 'workers' && args[1] === 'list') {
+        return ok(
+          deployment && workerName ? [{ id: workerName, migration_tag: migrationTag }] : [],
+        );
+      }
       if (args[0] === 'secret' && args[1] === 'list') {
         // A Worker that was never deployed has no secrets to list.
         if (!deployment && secretNames.size === 0) {
@@ -1929,10 +1931,10 @@ function fakeCloudflareAccount(live?: FakeLiveWorker, secrets: ReadonlyArray<str
 }
 
 /**
- * The requests a deploy sends outside its Cloudflare runner, against the fake account: the
- * Durable Object migration read lists the account's Workers, D1 read replication updates its
- * databases, and every other request is a readiness probe the most recent upload answers. A test that needs the network to answer
- * otherwise stubs `fetch` again after the harness.
+ * The requests a deploy sends outside its Cloudflare runner, against the fake account: D1 read
+ * replication updates its databases, and every other request is a readiness probe the most
+ * recent upload answers. A test that needs the network to answer otherwise stubs `fetch` again
+ * after the harness.
  */
 function stubReadinessFetch(account: ReturnType<typeof fakeCloudflareAccount>): void {
   const localFetch = globalThis.fetch;
@@ -1943,14 +1945,6 @@ function stubReadinessFetch(account: ReturnType<typeof fakeCloudflareAccount>): 
       // A test's own local API server still answers its requests.
       if (url.hostname === '127.0.0.1' || url.hostname === 'localhost') {
         return localFetch(input, init);
-      }
-      if (url.pathname.endsWith('/workers/scripts')) {
-        return Response.json({
-          success: true,
-          errors: [],
-          messages: [],
-          result: account.scripts(),
-        });
       }
       const database = url.pathname.match(/\/d1\/database\/([^/]+)$/);
       if (database && init?.method === 'PUT') {
@@ -2894,6 +2888,9 @@ describe('existing Cloudflare site handoff', () => {
           return { ...cleanExit, data: { loggedIn: true, accounts: [] } };
         case 'auth.token':
           return { ...cleanExit, data: { type: 'api_token', token: 'test-token' } };
+        // The Worker already applied migration v1.
+        case 'workers.list':
+          return { ...cleanExit, data: [{ id: 'wrangler-canary', migration_tag: 'v1' }] };
         case 'deployments.status':
           return { ...cleanExit, data: { id: deploymentId, versions: traffic } };
         case 'versions.list':
@@ -2934,15 +2931,8 @@ describe('existing Cloudflare site handoff', () => {
       runCloudflare: runWrangler,
       runBuild: async () => await build(root),
     });
-    // The Worker already applied migration v1, and the candidate reports itself ready.
-    vi.stubGlobal('fetch', async (input: string | URL | Request) =>
-      String(input).endsWith('/workers/scripts')
-        ? Response.json({
-            success: true,
-            result: [{ id: 'wrangler-canary', migration_tag: 'v1' }],
-          })
-        : Response.json({ ready: true, versionId: next }),
-    );
+    // The candidate reports itself ready.
+    vi.stubGlobal('fetch', async () => Response.json({ ready: true, versionId: next }));
     const deploy = () => runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     const output = await captureDeployOutput(async () => {
       await expect(deploy()).rejects.toBeInstanceOf(ExitError);
@@ -6123,6 +6113,10 @@ describe('runCloudflareDeploy — secrets gate', () => {
       if (operation.type === 'versions.list') {
         return { ...cleanExit, data: [draft] };
       }
+      // The draft has applied no Durable Object migration.
+      if (operation.type === 'workers.list') {
+        return { ...cleanExit, data: [{ id: 'secret-do-app', migration_tag: null }] };
+      }
       if (operation.type === 'versions.view') {
         return { ...cleanExit, data: draft };
       }
@@ -6163,16 +6157,7 @@ describe('runCloudflareDeploy — secrets gate', () => {
           requiredKeys: ['API_TOKEN'],
         }),
     });
-    vi.stubGlobal('fetch', async (input: string) => {
-      // The draft has applied no Durable Object migration.
-      if (input.endsWith('/workers/scripts')) {
-        return Response.json({
-          success: true,
-          errors: [],
-          messages: [],
-          result: [{ id: 'secret-do-app', migration_tag: null }],
-        });
-      }
+    vi.stubGlobal('fetch', async () => {
       expect(operations.at(-2)?.type).toBe('triggers.clear-crons');
       expect(operations.at(-1)?.type).toBe('deployments.status');
       return Response.json({ ready: true, versionId: active });
@@ -6189,6 +6174,7 @@ describe('runCloudflareDeploy — secrets gate', () => {
       'versions.list',
       'versions.view',
       'secret.list',
+      'workers.list',
     ]);
     expect(
       operations.flatMap((operation) => (reads.has(operation.type) ? [] : [operation.type])),

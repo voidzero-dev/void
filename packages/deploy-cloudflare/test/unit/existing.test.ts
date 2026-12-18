@@ -562,7 +562,6 @@ describe('existing Worker preservation', () => {
           configPath,
           workerName: 'app',
           accountId: 'account',
-          apiBaseUrl: 'https://api.cloudflare.test/client/v4',
           readMigrationTag: async () => 'v1',
         }),
       ).rejects.toThrow(/atomic Cloudflare deployment[\s\S]*v2/);
@@ -572,7 +571,6 @@ describe('existing Worker preservation', () => {
           configPath,
           workerName: 'app',
           accountId: 'account',
-          apiBaseUrl: 'https://api.cloudflare.test/client/v4',
           readMigrationTag: async () => 'v1',
           allowPendingAtomicMigration: true,
         }),
@@ -603,7 +601,6 @@ describe('existing Worker preservation', () => {
             configPath,
             workerName: 'first',
             accountId: 'account',
-            apiBaseUrl: 'https://api.cloudflare.test/client/v4',
           }),
         ).resolves.toBeUndefined();
         await expect(
@@ -612,7 +609,6 @@ describe('existing Worker preservation', () => {
             configPath,
             workerName: 'app',
             accountId: 'account',
-            apiBaseUrl: 'https://api.cloudflare.test/client/v4',
             readMigrationTag: async () => 'v1',
           }),
         ).resolves.toBeUndefined();
@@ -678,7 +674,6 @@ describe('existing Worker preservation', () => {
             configPath,
             workerName: 'app',
             accountId: 'account',
-            apiBaseUrl: 'https://api.cloudflare.test/client/v4',
             readMigrationTag: async () => null,
           });
           if (scenario === 'placeholder' || scenario === 'api-placeholder') {
@@ -750,7 +745,6 @@ describe('existing Worker preservation', () => {
             configPath,
             workerName: 'app',
             accountId: 'account',
-            apiBaseUrl: 'https://api.cloudflare.test/client/v4',
           }),
         ).rejects.toBeInstanceOf(CloudflareWorkerInspectionError);
       },
@@ -778,7 +772,6 @@ describe('existing Worker preservation', () => {
           configPath,
           workerName: 'app',
           accountId: 'account',
-          apiBaseUrl: 'https://api.cloudflare.test/client/v4',
           readMigrationTag: async () => null,
         }),
       ).resolves.toBeUndefined();
@@ -796,7 +789,6 @@ describe('existing Worker preservation', () => {
           configPath,
           workerName: 'app',
           accountId: 'account',
-          apiBaseUrl: 'https://api.cloudflare.test/client/v4',
         }),
       ).resolves.toBeUndefined();
       expect(runWrangler).not.toHaveBeenCalled();
@@ -847,7 +839,6 @@ describe('existing Worker preservation', () => {
             configPath,
             workerName: 'app',
             accountId: 'account',
-            apiBaseUrl: 'https://api.cloudflare.test/client/v4',
             readMigrationTag: async () => tag,
           }),
         ).rejects.toThrow(/atomic Cloudflare deployment[\s\S]*live-v1/);
@@ -877,39 +868,18 @@ describe('existing Worker preservation', () => {
   it('reads the authoritative migration tag from Worker script metadata', async () => {
     const runWrangler = operationFixture(() => ({
       status: 0,
-      stdout: JSON.stringify({ type: 'oauth', token: 'private-token' }),
+      stdout: JSON.stringify([
+        { id: 'other', migration_tag: 'v0' },
+        { id: 'app', migration_tag: 'v2' },
+      ]),
       stderr: '',
     }));
-    const fetchMock = vi.fn(async () =>
-      Response.json({
-        success: true,
-        result: [
-          { id: 'other', migration_tag: 'v0' },
-          { id: 'app', migration_tag: 'v2' },
-        ],
-      }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-    try {
-      await expect(
-        readCloudflareWorkerMigrationTag({
-          runWrangler,
-          accountId: 'account/id',
-          apiBaseUrl: 'https://api.cloudflare.test/client/v4/',
-          workerName: 'app',
-        }),
-      ).resolves.toBe('v2');
-      expect(runWrangler).toHaveBeenCalledWith(['auth', 'token', '--json'], { capture: true });
-      expect(fetchMock).toHaveBeenCalledWith(
-        'https://api.cloudflare.test/client/v4/accounts/account%2Fid/workers/scripts',
-        expect.objectContaining({
-          headers: { Authorization: 'Bearer private-token' },
-          redirect: 'error',
-        }),
-      );
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    await expect(
+      readCloudflareWorkerMigrationTag({ runWrangler, workerName: 'app' }),
+    ).resolves.toBe('v2');
+    expect(runWrangler).toHaveBeenCalledWith(['workers', 'list', '--json', '--env='], {
+      capture: true,
+    });
   });
 
   it('rejects migration state that changes during lifecycle verification', async () => {
@@ -934,7 +904,6 @@ describe('existing Worker preservation', () => {
             configPath,
             workerName: 'app',
             accountId: 'account',
-            apiBaseUrl: 'https://api.cloudflare.test/client/v4',
             readMigrationTag,
           }),
         ).rejects.toThrow('migration state changed');

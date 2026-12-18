@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseRootWranglerConfig, readWranglerTopLevelString } from '@void/deploy-cloudflare';
+import { CLOUDFLARE_API_BASE_URL, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { join } from 'pathslash';
 import { readConfig } from '../config.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -11,7 +12,7 @@ import { getToken, openBrowser } from './auth.ts';
 import { PlatformApiError, PlatformClient } from './client.ts';
 import type { EmailDomainResponse, EmailOperationResponse, EmailSharedInbound } from './client.ts';
 import { writeClipboard } from './clipboard.ts';
-import { cloudflareCliFetch, withCloudflareCliHeaders } from './cloudflare-request-headers.ts';
+import { cloudflareApiForToken } from './cloudflare-session.ts';
 import {
   createDeployWranglerRunner,
   deriveWorkerName,
@@ -351,27 +352,18 @@ type CfTokenVerification = 'active' | 'inactive' | 'unknown';
 
 /**
  * Local active check. 'unknown' means the check could not run (network or CF error); the
- * caller proceeds and the platform verifies authoritatively. The token is never logged.
+ * caller proceeds and the platform verifies authoritatively. The token is never logged. An
+ * invalid CLOUDFLARE_API_HEADERS throws, since every other Cloudflare request would fail too.
  */
 async function verifyCfApiToken(token: string): Promise<CfTokenVerification> {
-  let res: Response;
+  const api = cloudflareApiForToken(token, { apiBaseUrl: CLOUDFLARE_API_BASE_URL });
   try {
-    res = await cloudflareCliFetch('https://api.cloudflare.com/client/v4/user/tokens/verify', {
-      headers: { authorization: `Bearer ${token}` },
-    });
-  } catch {
-    return 'unknown';
-  }
-  if (res.status === 401 || res.status === 403) {
-    return 'inactive';
-  }
-  if (!res.ok) {
-    return 'unknown';
-  }
-  try {
-    const body = await res.json<{ result?: { status?: unknown } }>();
-    return body.result?.status === 'active' ? 'active' : 'inactive';
-  } catch {
+    const result = await api.request<{ status?: unknown }>('GET', '/user/tokens/verify');
+    return result?.status === 'active' ? 'active' : 'inactive';
+  } catch (error) {
+    if (error instanceof CloudflareApiError && (error.status === 401 || error.status === 403)) {
+      return 'inactive';
+    }
     return 'unknown';
   }
 }
@@ -1118,7 +1110,7 @@ async function runEmailCloudflareCommandInConfig(
     apiBaseUrl,
     runWrangler,
     getSessionBearer,
-    fetchImpl: withCloudflareCliHeaders(deps.fetchImpl),
+    fetchImpl: deps.fetchImpl,
     dns: deps.dns ?? (await createNodeEmailDns()),
   };
 
