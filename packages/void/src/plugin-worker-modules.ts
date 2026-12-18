@@ -4,17 +4,29 @@ import type { Plugin } from 'vite';
 import { cloudflare } from './plugin-cloudflare.ts';
 import type { WorkerConfig } from './plugin-cloudflare.ts';
 import { DEFAULT_WORKER_ENVIRONMENT_NAME } from './plugin-worker-environment.ts';
+import { workerModuleEmitter } from './plugin-worker-module-emitter.ts';
 
 export function cloudflareWithModuleRules(
   root: string,
   options: Parameters<typeof cloudflare>[0],
 ): Array<Plugin> {
   let rules: WorkerConfig['rules'] = [];
+  const modules = new Map<string, 'text' | 'data'>();
+  const emitter = workerModuleEmitter((name) =>
+    modules.set(name, name.endsWith('.txt') ? 'text' : 'data'),
+  );
   return [
     {
       name: 'void:worker-modules',
+      // The Worker render hook and the builder's manifest hook need the same emitted files.
+      sharedDuringBuild: true,
       enforce: 'pre',
       applyToEnvironment: (environment) => environment.name === DEFAULT_WORKER_ENVIRONMENT_NAME,
+      buildStart() {
+        modules.clear();
+        emitter.buildStart();
+      },
+      renderChunk: emitter.renderChunk,
       async resolveId(source, importer) {
         if (!rules?.length || !importer || source.includes('?') || source.startsWith('\0')) {
           return;
@@ -26,6 +38,11 @@ export function cloudflareWithModuleRules(
         const path = relative(root, result.id);
         const rule = rules.find((r) => r.globs.some((glob) => matchesGlob(path, glob)));
         if (rule) {
+          // Keep the source extension out of the upload. A Text rule may match JS.
+          if (this.environment.config.command === 'build') {
+            this.addWatchFile(result.id);
+            return emitter.external(result.id, rule.type === 'Text' ? '.txt' : '.bin');
+          }
           return result.id + (rule.type === 'Text' ? '?raw' : '?void-data');
         }
       },
@@ -40,6 +57,7 @@ export function cloudflareWithModuleRules(
     },
     ...cloudflare({
       ...options,
+      workerEntry: { modules },
       config(resolved) {
         // Prebuilt Workers must resolve module rules before upload.
         if (resolved.rules?.every((rule) => rule.type === 'Text' || rule.type === 'Data')) {

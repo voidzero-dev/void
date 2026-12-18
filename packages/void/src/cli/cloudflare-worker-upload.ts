@@ -12,7 +12,7 @@
  * The Build Output is read through `readBuildOutput`, which validates it against
  * `@cloudflare/config`'s schema, and Cloudflare's replies are read through the named types below.
  */
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import {
   getWorkerAssetsDir,
@@ -46,8 +46,9 @@ import type {
 } from '@void/deploy-cloudflare/api';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
-import { extname, join, relative } from 'pathslash';
+import { extname, join, relative, toSlash } from 'pathslash';
 import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
+import { workerAssetFiles } from '../shared/worker-assets.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { safePositional } from './cf-command-values.ts';
 import {
@@ -830,21 +831,10 @@ export async function uploadBuildOutputAssets(
   const directory = getWorkerAssetsDir(output.directory);
   const manifest: Record<string, { hash: string; size: number }> = {};
   const paths = new Map<string, string>();
-  const ignored = cloudflareAssetIgnore(directory);
-  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      continue;
-    }
-    if (!entry.isFile()) {
-      throw new Error('The Cloudflare asset output contains an unsupported entry.');
-    }
-    const path = join(entry.parentPath, entry.name);
-    const relativeName = relative(directory, path);
-    if (ignored.ignores(relativeName)) {
-      continue;
-    }
+  for (const path of workerAssetFiles(directory)) {
+    const relativeName = toSlash(relative(directory, path));
     const bytes = readFileSync(path);
-    const hash = cloudflareAssetHash(bytes, extname(entry.name), createHasher);
+    const hash = cloudflareAssetHash(bytes, extname(path), createHasher);
     manifest[`/${relativeName}`] = { hash, size: bytes.byteLength };
     paths.set(hash, path);
   }

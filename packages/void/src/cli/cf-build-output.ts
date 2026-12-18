@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import {
   cpSync,
   copyFileSync,
@@ -29,6 +28,8 @@ import { BuildOutputContainerConfigSchema } from '@cloudflare/config';
 import type { ModuleType } from '@cloudflare/config';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { Plugin } from 'vite';
+import { assertAssetSymlinksInside } from '../path-inside.ts';
+import { workerModuleEmitter } from '../plugin-worker-module-emitter.ts';
 import { cloudflareAssetIgnore, isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { codeUpdateStrategy, migrateBuiltWranglerConfig, record } from './cf-config-migrate.ts';
 import { buildContainerImage } from './container-image.ts';
@@ -71,19 +72,6 @@ const moduleTypes = new Map<string, ModuleType>([
 function isInside(directory: string, path: string): boolean {
   const child = relative(directory, path);
   return child !== '' && child !== '..' && !child.startsWith('../') && !isAbsolute(child);
-}
-
-/** Asset copies follow symlinks, so a link may not reach outside the asset directory. */
-function assertAssetSymlinksInside(directory: string): void {
-  const realDirectory = realpathSync(directory);
-  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
-    if (
-      entry.isSymbolicLink() &&
-      !isInside(realDirectory, realpathSync(join(entry.parentPath, entry.name)))
-    ) {
-      throw new Error('The Worker assets contain a symlink outside the asset directory.');
-    }
-  }
 }
 
 function copyBundle(source: string, destination: string) {
@@ -475,23 +463,6 @@ export async function stageNativeBuildOutput(
 const ADDITIONAL_MODULE_FILTER = /\.(?:wasm(?:\?module)?|bin|txt|html|sql)$/;
 const ADDITIONAL_MODULE_EXTENSIONS = new Set(['.wasm', '.bin', '.txt', '.html', '.sql']);
 
-/** Keep letters, digits, `.`, `_` and `-`: the name ends up inside a JS import string. */
-function safeFileStem(stem: string): string {
-  let safe = '';
-  for (const char of stem) {
-    const code = char.charCodeAt(0);
-    const allowed =
-      (code >= 48 && code <= 57) ||
-      (code >= 65 && code <= 90) ||
-      (code >= 97 && code <= 122) ||
-      char === '.' ||
-      char === '_' ||
-      char === '-';
-    safe += allowed ? char : '_';
-  }
-  return safe || 'module';
-}
-
 /** The file behind a resolved id that is uploaded as a Worker module, if it is one. */
 function additionalModulePath(id: string): string | undefined {
   const query = id.indexOf('?');
@@ -507,15 +478,7 @@ function additionalModulePath(id: string): string | undefined {
  * `@cloudflare/vite-plugin` does, so `copyBundle` uploads them as Worker modules.
  */
 function additionalModulesPlugin(): Plugin {
-  // The external id carries a key, not the path: Rolldown escapes ids in the output.
-  // The random marker keeps app strings that look like an id from being rewritten.
-  const marker = `__VOID_MODULE_${randomBytes(8).toString('hex')}__`;
-  const paths: Array<string> = [];
-  const keys = new Map<string, number>();
-  // Each file keeps its own name and extension. Assets with the same bytes would
-  // otherwise be merged, and the extension picks the module type.
-  const fileNames = new Map<string, string>();
-  const usedFileNames = new Set<string>();
+  const emitter = workerModuleEmitter();
   return {
     name: 'void:additional-modules',
     enforce: 'pre',
@@ -527,62 +490,10 @@ function additionalModulesPlugin(): Plugin {
         if (!path) {
           return resolved;
         }
-        let key = keys.get(path);
-        if (key === undefined) {
-          key = paths.push(path) - 1;
-          keys.set(path, key);
-        }
-        return { id: `${marker}${key}${marker}`, external: true };
+        return emitter.external(path);
       },
     },
-    renderChunk: {
-      filter: { code: marker },
-      handler(code, chunk) {
-        const emit = (path: string): string => {
-          let fileName = fileNames.get(path);
-          if (fileName === undefined) {
-            const extension = extname(path);
-            const stem = safeFileStem(basename(path, extension));
-            fileName = stem + extension;
-            for (let count = 2; usedFileNames.has(fileName); count++) {
-              fileName = `${stem}${count}${extension}`;
-            }
-            usedFileNames.add(fileName);
-            fileNames.set(path, fileName);
-            this.emitFile({
-              type: 'asset',
-              fileName,
-              originalFileName: path,
-              source: readFileSync(path),
-            });
-          }
-          return fileName;
-        };
-        let output = '';
-        let cursor = 0;
-        let start = code.indexOf(marker);
-        while (start !== -1) {
-          const keyStart = start + marker.length;
-          const end = code.indexOf(marker, keyStart);
-          if (end === -1) {
-            break;
-          }
-          const keyText = code.slice(keyStart, end);
-          const path = keyText === String(Number(keyText)) ? paths[Number(keyText)] : undefined;
-          if (path === undefined) {
-            start = code.indexOf(marker, keyStart);
-            continue;
-          }
-          const importPath = relative(dirname(chunk.fileName), emit(path));
-          output +=
-            code.slice(cursor, start) +
-            (importPath.startsWith('.') ? importPath : `./${importPath}`);
-          cursor = end + marker.length;
-          start = code.indexOf(marker, cursor);
-        }
-        return output + code.slice(cursor);
-      },
-    },
+    renderChunk: emitter.renderChunk,
   };
 }
 
