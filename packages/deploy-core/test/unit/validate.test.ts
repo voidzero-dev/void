@@ -744,3 +744,40 @@ describe('worker readiness capability', () => {
     );
   });
 });
+
+describe('app-to-app calls', () => {
+  it('accepts apps and callers on version 12', () => {
+    expect(
+      validateManifestShape({
+        version: 12,
+        bindings: {},
+        apps: { inbox: { project: 'inbox-prod' } },
+        callers: { dashboard: { project: 'dashboard-prod', routes: ['/api/notifications'] } },
+      }),
+    ).toBeNull();
+  });
+
+  it('needs version 12, so an older platform refuses the deploy instead of dropping the calls', () => {
+    expect(
+      validateManifestShape({ version: 11, bindings: {}, apps: { inbox: { project: 'inbox' } } }),
+    ).toContain('apps requires manifest version 12');
+    expect(
+      validateManifestShape({
+        version: 11,
+        bindings: {},
+        callers: { dashboard: { project: 'dashboard', routes: [] } },
+      }),
+    ).toContain('callers requires manifest version 12');
+  });
+
+  it.each([
+    [{ apps: { '1inbox': { project: 'inbox' } } }, 'apps name "1inbox"'],
+    [{ apps: { inbox: { project: 'Inbox Prod' } } }, 'apps.inbox.project'],
+    [{ apps: { inbox: { project: 'inbox', routes: [] } } }, 'apps.inbox.project'],
+    [{ apps: { 'feed-app': { project: 'a' }, feed_app: { project: 'b' } } }, 'differ by more'],
+    [{ callers: { dashboard: { project: 'dashboard' } } }, 'callers.dashboard.routes'],
+    [{ callers: { dashboard: { project: 'dashboard', routes: ['api'] } } }, 'routes'],
+  ])('rejects %j', (fields, message) => {
+    expect(validateManifestShape({ version: 12, bindings: {}, ...fields })).toContain(message);
+  });
+});
