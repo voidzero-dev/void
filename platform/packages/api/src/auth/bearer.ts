@@ -5,6 +5,7 @@ import {
   platformHumanSessions,
   platformLoginConnections,
   projectCredentials,
+  projectDeployCredentials,
   users,
 } from '../schema.ts';
 import { isAdminSuspended } from '../suspension.ts';
@@ -154,9 +155,16 @@ async function authenticateCredential(
   { companyIdentity }: BearerContext,
 ): Promise<BearerAuthentication> {
   const [row] = await db
-    .select({ credential: projectCredentials, user: users })
+    .select({
+      credential: projectCredentials,
+      user: users,
+      previousRevokedAt: projectDeployCredentials.revoked_at,
+    })
     .from(projectCredentials)
     .innerJoin(users, eq(users.id, projectCredentials.issued_by))
+    // The previous runtime keeps revoking in its own table until the upgrade switches over, after
+    // the migration copied it. Honour those revocations until that table is dropped.
+    .leftJoin(projectDeployCredentials, eq(projectDeployCredentials.id, projectCredentials.id))
     .where(
       'tokenHash' in lookup
         ? eq(projectCredentials.token_hash, lookup.tokenHash)
@@ -170,6 +178,9 @@ async function authenticateCredential(
     );
   if (!row) {
     return 'tokenHash' in lookup ? INVALID : { refusal: { reason: 'credential-ended' } };
+  }
+  if (row.previousRevokedAt !== null) {
+    return { refusal: { reason: 'credential-ended' } };
   }
   if (isAdminSuspended(row.user.suspended_reason)) {
     return { refusal: { reason: 'suspended' } };
