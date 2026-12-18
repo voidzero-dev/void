@@ -448,6 +448,10 @@ export const live = defineLiveStream({
 
 A tab that closes without unsubscribing keeps its place until Void notices it's gone. A publish notices, and so does a check each topic runs every minute. Before a full topic refuses a subscriber, it also checks the 256 subscribers in its first Durable Object.
 
+## Deploying
+
+Void exports one Durable Object class for live streams, named `VoidLiveStreamDurableObject` unless another Durable Object, WebSocket route or Workflow in the app already uses that name. Keep that name free once you deploy. A managed platform refuses a deployment whose live stream class differs from the active one, because the deployed streams' Durable Objects would no longer be exported. The error names the class to free; rename the resource that uses it and deploy again.
+
 ## Delivery Semantics
 
 Events are ordered within a topic and delivered at most once. That holds for large topics too: Void sends each event to every part before it sends the next, so subscribers in different parts may receive an event a few milliseconds apart, each in publish order. Deploys, rollbacks, restarts, and reconnects can drop live state, so clients may miss events. A connection or part of a large topic that doesn't answer in time misses that event, and `publish()` still resolves: retrying would deliver it twice to everyone else. `revoke()` rejects instead when a part doesn't answer, because a revoke must hold, so call it again. Raw HTTP clients must resubscribe after reconnecting.
