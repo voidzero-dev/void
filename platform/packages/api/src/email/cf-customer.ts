@@ -12,7 +12,6 @@ import {
   RELAY_ZONE_BINDING,
 } from './relay-worker.ts';
 
-export const CF_CUSTOMER_API_BASE = 'https://api.cloudflare.com/client/v4';
 const LIST_PAGE_SIZE = 50;
 const LIST_ENTRY_CAP = 1000;
 const LIST_PAGE_CAP = LIST_ENTRY_CAP / LIST_PAGE_SIZE;

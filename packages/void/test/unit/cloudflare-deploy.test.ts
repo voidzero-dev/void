@@ -351,25 +351,29 @@ it('stops a publish that failed with a 502 while another deploy went live', asyn
   onTestFinished(() => buildOutput.dispose());
   // Deploy A's publish fails before Cloudflare applies it, and deploy B goes live meanwhile.
   let deployment = { id: 'live-deployment', versions: [{ version_id: live, percentage: 100 }] };
-  const { api, requests } = fakeCloudflareApi(({ method, path }) => {
-    if (method === 'GET' && path.endsWith('/workers/scripts/site/deployments')) {
-      return { deployments: [deployment] };
-    }
-    if (method === 'GET' && path.endsWith('/workers/scripts/site/settings')) {
-      return { bindings: [] };
-    }
-    if (method === 'GET' && path.endsWith(`/workers/workers/site/versions/${other}`)) {
-      return { id: other, urls: ['https://site.example.workers.dev'] };
-    }
-    if (method === 'POST' && path.endsWith('/workers/workers')) {
-      return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
-    }
-    if (method === 'POST' && path.endsWith('/workers/workers/site/versions')) {
-      deployment = { id: 'deployment-b', versions: [{ version_id: other, percentage: 100 }] };
-      return new Response('<title>502 Bad Gateway</title>', { status: 502 });
-    }
-    return undefined;
-  });
+  const { api, requests } = fakeCloudflareApi(
+    ({ method, path }) => {
+      if (method === 'GET' && path.endsWith('/workers/scripts/site/deployments')) {
+        return { deployments: [deployment] };
+      }
+      if (method === 'GET' && path.endsWith('/workers/scripts/site/settings')) {
+        return { bindings: [] };
+      }
+      if (method === 'GET' && path.endsWith(`/workers/workers/site/versions/${other}`)) {
+        return { id: other, urls: ['https://site.example.workers.dev'] };
+      }
+      if (method === 'POST' && path.endsWith('/workers/workers')) {
+        return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
+      }
+      if (method === 'POST' && path.endsWith('/workers/workers/site/versions')) {
+        deployment = { id: 'deployment-b', versions: [{ version_id: other, percentage: 100 }] };
+        return new Response('<title>502 Bad Gateway</title>', { status: 502 });
+      }
+      return undefined;
+    },
+    // The client's own retries, as in production, so a retried publish would show here.
+    { attempts: 4, baseDelayMs: 0, maxDelayMs: 0 },
+  );
   const operations: Array<string> = [];
   const runWrangler: CloudflareDeployRun = (operation) => {
     operations.push(operation.type);
