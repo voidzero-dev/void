@@ -35,7 +35,12 @@ export type ProjectPeopleSettingsBody = {
 /** The people root could not be read or written, so "on" changed nothing. */
 export class PeopleRootUnavailableError extends Error {}
 
-const MARKER_RETRY_MS = 100;
+/**
+ * Workers KV takes one write per key per second and answers 429 inside it. An "on" right
+ * after an "off" writes the marker again just after the "off" deleted it, so the retry waits
+ * out that second.
+ */
+const MARKER_RETRY_MS = 1000;
 
 /** Puts or deletes the dispatch marker, with one retry. Logs a failure and never throws. */
 async function writePeopleMarker(

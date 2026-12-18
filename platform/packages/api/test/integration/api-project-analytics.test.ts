@@ -1872,6 +1872,41 @@ describe('PUT /projects/:id/analytics/people', () => {
     });
   });
 
+  it('writes the marker of an "on" sent right after an "off", within one KV write per key per second', async () => {
+    const { owner, project } = await setup();
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    // Workers KV takes one write per key per second and answers 429 to the next one inside it.
+    const lastWrite = new Map<string, number>();
+    const limit = (key: string) => {
+      const last = lastWrite.get(key);
+      if (last !== undefined && Date.now() - last < 1000) {
+        throw new Error('KV PUT failed: 429 Too Many Requests');
+      }
+      lastWrite.set(key, Date.now());
+    };
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    const remove = env.ROUTING.delete.bind(env.ROUTING);
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (key, value) => {
+      limit(key);
+      return put(key, value);
+    });
+    vi.spyOn(env.ROUTING, 'delete').mockImplementation(async (key) => {
+      limit(key);
+      return remove(key);
+    });
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect((await putPeople(project.id, owner.jwt, { enabled: false })).status).toBe(200);
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+
+    expect(await peopleState(project.id)).toMatchObject({
+      enabled: true,
+      generation: 2,
+      marker: '2',
+    });
+    expect(errors).not.toHaveBeenCalled();
+  });
+
   it('rejects a body without a boolean', async () => {
     const { owner, project } = await setup();
     const res = await putPeople(project.id, owner.jwt, { enabled: 'yes' });

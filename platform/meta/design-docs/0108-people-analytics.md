@@ -40,7 +40,7 @@ by default per project, and only for projects on a Void platform with Project Ze
    off: erase key shared, lock project row, check caller again
         ─▶ UPDATE projects (enabled=false, since=NULL) + DELETE people_stats   (one transaction)
    then best effort: read the row again FOR SHARE ─▶ put project-people:<id> = gen while on,
-        else delete it (one retry)
+        else delete it (one retry, 1 s later)
 
  request ─▶ Access ─▶ dispatch (verify JWT, sub) ─▶ meter()
               recordRequest ─▶ AE void_requests          unchanged: no actor, no area
@@ -269,9 +269,10 @@ neither.
   take the same lock, so an admin removed after the first check gets 403 and changes nothing.
   One UPDATE bumps the generation only on off → on;
   "on" twice keeps the generation and start time. "Off" also deletes the stats row. Then the
-  marker, best effort, one retry, decided on a fresh read of the project row `FOR SHARE` held
+  marker, best effort, decided on a fresh read of the project row `FOR SHARE` held
   until the KV write is done, as the hourly fix-up does: when "off" and "on" race, the last
-  marker write matches the last commit. Answers `{projectId, enabled, startedAt}`, the name the report uses in `people.startedAt`.
+  marker write matches the last commit. A failed write is tried once more 1 s later: KV takes
+  one write per key per second and answers 429 inside it, which an "on" right after an "off" hits. Answers `{projectId, enabled, startedAt}`, the name the report uses in `people.startedAt`.
 - **Erase.** `POST /operator/v1/people/erase {sub, project?, dryRun?}` behind `operatorAuth`
   and `operatorAudit`. The `sub` must be 1-320 printable characters without spaces. Projects =
   the one given (404 if unknown) or all with `people_generation > 0`. For each generation
