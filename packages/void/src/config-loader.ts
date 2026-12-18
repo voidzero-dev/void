@@ -1,15 +1,11 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { walk } from 'estree-walker';
 import { createJiti } from 'jiti';
 import type { Jiti } from 'jiti';
 import { dirname, isAbsolute, join, resolve, toSlash } from 'pathslash';
 import { parseSync } from 'vite';
 import { aliasHint } from './host/alias-hint.ts';
-import { isCallExpression, isIdentifier } from './shared/ast.ts';
-import type { AstNode } from './shared/ast.ts';
 import { staticModuleReferences } from './shared/module-references.ts';
-import { staticLiteral } from './shared/static-exports.ts';
 import { withoutUnsetConfigKeys } from './shared/unset-options.ts';
 
 export const LEGACY_CONFIG_FILE = 'void.json';
@@ -90,7 +86,7 @@ function readInput(path: string): string | undefined {
 }
 
 /**
- * Record the local modules `file` imports or requires, and theirs. Package imports are left out: their files
+ * Record the local modules `file` imports, and theirs. Package imports are left out: their files
  * don't change while a dev server or build runs.
  */
 function addImportedModules(file: string, source: string, inputs: ConfigInputs): void {
@@ -103,24 +99,6 @@ function addImportedModules(file: string, source: string, inputs: ConfigInputs):
     if (literal) {
       specifiers.push(literal[2]);
     }
-  }
-  // jiti runs the config as CommonJS, so it can also `require()` a local file.
-  if (/\brequire\b/.test(source)) {
-    walk(parsed.program as Parameters<typeof walk>[0], {
-      enter(node) {
-        const current = node as AstNode;
-        if (
-          isCallExpression(current) &&
-          isIdentifier(current.callee) &&
-          current.callee.name === 'require'
-        ) {
-          const required = staticLiteral(current.arguments?.[0]);
-          if (typeof required === 'string') {
-            specifiers.push(required);
-          }
-        }
-      },
-    });
   }
   const parentURL = pathToFileURL(file).href;
   for (const specifier of specifiers) {
