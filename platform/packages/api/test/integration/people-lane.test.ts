@@ -3,6 +3,7 @@
 import { eq, sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
+import type { PgTransactionConfig } from 'drizzle-orm/pg-core';
 import {
   afterAll,
   afterEach,
@@ -16,7 +17,7 @@ import {
 import { HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
 import { PEOPLE_PROJECTS_PER_PASS } from '../../src/analytics/people/stats.ts';
 import type { StoredPeopleBody } from '../../src/analytics/people/stats.ts';
-import type { Db } from '../../src/db.ts';
+import type { Db, DbOrTx, Tx } from '../../src/db.ts';
 import app from '../../src/index.ts';
 import { peopleDays, peopleFirstSeen, peopleStats, projects } from '../../src/schema.ts';
 import {
@@ -26,6 +27,7 @@ import {
   createTestUser,
   setupEnv,
   teardownEnv,
+  withTestTransaction,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 import { HOUR, backfilledState, fakeAnalytics, schedulerHarness } from './insights-harness.ts';
@@ -105,49 +107,93 @@ async function statsCount(): Promise<number> {
 }
 
 /**
- * The test database, with `before` run just before the lane's first people_stats write
- * (or each one, with `every`); every other call passes through.
+ * The test database with each `execute` run through `execute(query, target)`, for the
+ * database and for every transaction it opens, so a lane query is seen wherever it runs.
  */
-function beforeStatsWrite(before: () => Promise<void>, every = false): Db {
+function withExecute(execute: (query: SQL, target: DbOrTx) => Promise<unknown>): Db {
+  const wrap = <T extends DbOrTx>(target: T): T =>
+    new Proxy(target, {
+      get(object, property, receiver): unknown {
+        if (property === 'execute') {
+          return (query: SQL) => execute(query, object);
+        }
+        if (property === 'transaction') {
+          return (run: (tx: Tx) => Promise<unknown>, config?: PgTransactionConfig) =>
+            (object as Db).transaction((tx) => run(wrap(tx)), config);
+        }
+        // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
+        return Reflect.get(object, property, receiver);
+      },
+    });
+  return wrap(env.db);
+}
+
+/** The test database, with `before` run just before each people_stats write of the lane. */
+function beforeEachStatsWrite(before: () => Promise<void>): Db {
   const dialect = new PgDialect();
+  return withExecute(async (query, target) => {
+    if (dialect.sqlToQuery(query).sql.includes('INSERT INTO people_stats')) {
+      await before();
+    }
+    return target.execute(query);
+  });
+}
+
+/**
+ * The test database, with `after` run once, when the lane's first snapshot read has committed
+ * and before it writes the stats.
+ */
+function afterFirstRead(after: () => Promise<void>): Db {
   let done = false;
-  return new Proxy(env.db, {
-    get(target, property, receiver): unknown {
-      if (property === 'execute') {
-        return async (query: SQL) => {
-          if (
-            (every || !done) &&
-            dialect.sqlToQuery(query).sql.includes('INSERT INTO people_stats')
-          ) {
-            done = true;
-            await before();
-          }
-          return target.execute(query);
-        };
-      }
-      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
-      return Reflect.get(target, property, receiver);
-    },
+  return withTestTransaction(env.db, async (run, config) => {
+    const result = await env.db.transaction(run, config);
+    if (!done && config?.isolationLevel === 'repeatable read') {
+      done = true;
+      await after();
+    }
+    return result;
   });
 }
 
 /** The test database, failing every people query (the lane) and passing the rest. */
 function failingPeopleDb(onFail: () => void): Db {
   const dialect = new PgDialect();
-  return new Proxy(env.db, {
-    get(target, property, receiver): unknown {
-      if (property === 'execute') {
-        return async (query: SQL) => {
-          if (dialect.sqlToQuery(query).sql.includes('people_')) {
-            onFail();
-            throw Object.assign(new Error('people lane down'), { code: '57P01' });
-          }
-          return target.execute(query);
-        };
+  return withExecute(async (query, target) => {
+    if (dialect.sqlToQuery(query).sql.includes('people_')) {
+      onFail();
+      throw Object.assign(new Error('people lane down'), { code: '57P01' });
+    }
+    return target.execute(query);
+  });
+}
+
+/**
+ * The test database, where the build of `projectId` never returns, as when the runtime kills
+ * the alarm during it: its first query rolls its transaction back and the call never settles.
+ */
+function stuckProjectDb(projectId: string, onStuck: () => void): Db {
+  const dialect = new PgDialect();
+  const killed = new Error('alarm killed');
+  const never = () => new Promise<never>(() => {});
+  const db = withExecute(async (query, target) => {
+    if (dialect.sqlToQuery(query).params.includes(projectId)) {
+      onStuck();
+      if (target === env.db) {
+        return never();
       }
-      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
-      return Reflect.get(target, property, receiver);
-    },
+      throw killed;
+    }
+    return target.execute(query);
+  });
+  return withTestTransaction(db, async (run, config) => {
+    try {
+      return await db.transaction(run, config);
+    } catch (error) {
+      if (error === killed) {
+        return never();
+      }
+      throw error;
+    }
   });
 }
 
@@ -185,25 +231,47 @@ function slowFailingProjectDb(projectId: string, onFail: () => void): Db {
  */
 function firstDayPlans(plans: Array<string>): Db {
   const dialect = new PgDialect();
-  return new Proxy(env.db, {
-    get(target, property, receiver): unknown {
-      if (property === 'execute') {
-        return async (query: SQL) => {
-          const text = dialect.sqlToQuery(query).sql;
-          if (text.includes('FROM people_first_seen') && text.includes('first_day >=')) {
-            const plan = await target.transaction(async (tx) => {
-              await tx.execute(sql`SET LOCAL enable_seqscan = off`);
-              return tx.execute<{ 'QUERY PLAN': string }>(sql`EXPLAIN ${query}`);
-            });
-            plans.push(plan.rows.map((row) => row['QUERY PLAN']).join('\n'));
-          }
-          return target.execute(query);
-        };
-      }
-      // oxlint-disable-next-line quality/no-reflect-get -- Keep the receiver for every other database property.
-      return Reflect.get(target, property, receiver);
-    },
+  return withExecute(async (query, target) => {
+    const text = dialect.sqlToQuery(query).sql;
+    if (text.includes('FROM people_first_seen') && text.includes('first_day >=')) {
+      // The lane reads these in its snapshot transaction; plan them there.
+      await target.execute(sql`SET LOCAL enable_seqscan = off`);
+      const plan = await target.execute<{ 'QUERY PLAN': string }>(sql`EXPLAIN ${query}`);
+      await target.execute(sql`SET LOCAL enable_seqscan = on`);
+      plans.push(plan.rows.map((row) => row['QUERY PLAN']).join('\n'));
+    }
+    return target.execute(query);
   });
+}
+
+/**
+ * Runs `statement` in a transaction of its own that stays open until `release`, so its locks
+ * are held meanwhile. PostgreSQL only: PGlite has one connection.
+ */
+function holdInOtherSession(statement: SQL) {
+  let ready!: () => void;
+  const holding = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const done = env.db
+    .transaction(async (tx) => {
+      await tx.execute(statement);
+      ready();
+      await released;
+      tx.rollback();
+    })
+    .catch(() => {});
+  return {
+    ready: holding,
+    release: async () => {
+      release();
+      await done;
+    },
+  };
 }
 
 describe('People lane in the InsightsScheduler alarm', () => {
@@ -525,9 +593,9 @@ describe('People lane in the InsightsScheduler alarm', () => {
     const h = schedulerHarness(env, PAUSED);
     // Each stats write takes 15 s of the faked clock, so a pass starts only 2 projects.
     setTestDb(
-      beforeStatsWrite(async () => {
+      beforeEachStatsWrite(async () => {
         vi.setSystemTime(Date.now() + 15_000);
-      }, true),
+      }),
     );
 
     await h.tick(HOUR + 2 * MINUTE_MS);
@@ -607,13 +675,173 @@ describe('People lane in the InsightsScheduler alarm', () => {
     }
   });
 
+  it('leaves a project whose build the runtime killed for the next hour, and builds the rest', async () => {
+    const user = await owner();
+    const ids: Array<string> = [];
+    for (let index = 0; index < 3; index++) {
+      ids.push(await peopleProject(user.id));
+    }
+    // With no stats yet, the lowest ID comes first.
+    const [stuck, ...rest] = [...ids].sort();
+    const h = schedulerHarness(env, PAUSED);
+    let started!: () => void;
+    const building = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    setTestDb(stuckProjectDb(stuck, () => started()));
+
+    // This alarm never ends: the runtime kills it during the build of `stuck`.
+    void h.tick(HOUR + 2 * MINUTE_MS);
+    await building;
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: true, failed: [stuck] });
+
+    // The next alarm goes on without it.
+    setTestDb(env.db);
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    expect(await statsOf(stuck)).toBeUndefined();
+    for (const id of rest) {
+      expect(await statsOf(id)).toBeDefined();
+    }
+    expect(h.storage.get('insights:people')).toEqual({ hour: HOUR, more: false, failed: [stuck] });
+
+    // The next hour builds it.
+    await h.tick(HOUR + HOUR_MS + 2 * MINUTE_MS);
+    expect(await statsOf(stuck)).toBeDefined();
+  });
+
+  // Lock and statement timeouts need PostgreSQL: PGlite has one connection and no timers.
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'gives up on a build that waits for a lock, and builds the rest',
+    async () => {
+      const user = await owner();
+      const ids: Array<string> = [];
+      for (let index = 0; index < 3; index++) {
+        ids.push(await peopleProject(user.id));
+      }
+      const [blocked, ...rest] = [...ids].sort();
+      await seedDays(blocked, [['a1', TODAY]]);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      // Another session holds the project row and does not finish, so the build waits.
+      const hold = holdInOtherSession(
+        sql`SELECT id FROM projects WHERE id = ${blocked} FOR UPDATE`,
+      );
+      const h = schedulerHarness(env, PAUSED);
+      try {
+        await hold.ready;
+        await h.tick(HOUR + 2 * MINUTE_MS);
+      } finally {
+        await hold.release();
+      }
+
+      expect(errors).toHaveBeenCalledWith('[people] stats build failed', {
+        project: blocked,
+        code: '55P03',
+      });
+      expect(h.storage.get('insights:people')).toEqual({
+        hour: HOUR,
+        more: false,
+        failed: [blocked],
+      });
+      for (const id of rest) {
+        expect(await statsOf(id)).toBeDefined();
+      }
+    },
+    20_000,
+  );
+
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'gives up on the due projects query when it waits for a lock, and tries again next alarm',
+    async () => {
+      const user = await owner();
+      const projectId = await peopleProject(user.id);
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      // A migration holds people_stats and does not finish.
+      const hold = holdInOtherSession(sql`LOCK TABLE people_stats IN ACCESS EXCLUSIVE MODE`);
+      const h = schedulerHarness(env, PAUSED);
+      try {
+        await hold.ready;
+        await h.tick(HOUR + 2 * MINUTE_MS);
+      } finally {
+        await hold.release();
+      }
+
+      expect(errors).toHaveBeenCalledWith('[people] lane failed', { code: '55P03' });
+      expect(h.storage.has('insights:people')).toBe(false);
+      await h.tick(HOUR + 7 * MINUTE_MS);
+      expect(await statsOf(projectId)).toBeDefined();
+    },
+    20_000,
+  );
+
+  it.runIf(Boolean(process.env.VOID_TEST_DATABASE_URL))(
+    'reads actives and new people, and cohorts and their returns, from one snapshot',
+    async () => {
+      const user = await owner();
+      const projectId = await peopleProject(user.id, '2026-11-30T08:00:00Z');
+      const six = ['p1', 'p2', 'p3', 'p4', 'p5', 'p6'];
+      // Six new people on Monday 11-30, and all six back the next week.
+      await seedDays(projectId, [
+        ...six.map((name): [string, string] => [name, '2026-11-30']),
+        ...six.map((name): [string, string] => [name, '2026-12-07']),
+      ]);
+      // An erase commits after the first read of each pair and before the second: p6 between
+      // actives and new people, p5 between cohort sizes and returns.
+      const dialect = new PgDialect();
+      const pairOf = (text: string) =>
+        text.includes('AS monthly') || text.includes('GROUP BY first_day')
+          ? 'counts'
+          : text.includes('weeks_after') || text.includes('AS week, count(*)')
+            ? 'cohorts'
+            : null;
+      const erasedFor = { counts: 'p6', cohorts: 'p5' } as const;
+      const erases = new Map<'counts' | 'cohorts', Promise<void>>();
+      setTestDb(
+        withExecute(async (query, target) => {
+          const pair = pairOf(dialect.sqlToQuery(query).sql);
+          if (pair === null) {
+            return target.execute(query);
+          }
+          const erase = erases.get(pair);
+          if (erase) {
+            await erase;
+            return target.execute(query);
+          }
+          let done!: () => void;
+          erases.set(
+            pair,
+            new Promise<void>((resolve) => {
+              done = resolve;
+            }),
+          );
+          const result = await target.execute(query);
+          const gone = actor(erasedFor[pair]);
+          await env.db.delete(peopleDays).where(eq(peopleDays.actor, gone));
+          await env.db.delete(peopleFirstSeen).where(eq(peopleFirstSeen.actor, gone));
+          done();
+          return result;
+        }),
+      );
+
+      await schedulerHarness(env, PAUSED).tick(HOUR + 2 * MINUTE_MS);
+
+      expect([...erases.keys()].sort()).toEqual(['cohorts', 'counts']);
+      const body = (await statsOf(projectId))?.body;
+      const monday = body?.series.find((entry) => entry.day === '2026-11-30');
+      expect(monday?.new).toBe(monday?.daily);
+      const [cohort] = body?.cohorts ?? [];
+      expect(cohort?.week).toBe('2026-11-30');
+      expect(cohort?.weeks[0]).toBe(cohort?.people);
+    },
+    20_000,
+  );
+
   it('leaves no stats row when People is turned off during a pass', async () => {
     const user = await owner();
     const projectId = await peopleProject(user.id);
     await seedDays(projectId, [['a1', TODAY]]);
     const h = schedulerHarness(env, PAUSED);
     setTestDb(
-      beforeStatsWrite(async () => {
+      afterFirstRead(async () => {
         const response = await app.fetch(
           new Request(`http://localhost/projects/${projectId}/analytics/people`, {
             method: 'PUT',

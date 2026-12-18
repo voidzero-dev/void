@@ -7,10 +7,13 @@
  *            same hour and no `more` ─▶ nothing (no Postgres)
  *            else ─▶ due projects (≤ 50, oldest stats first, none that failed
  *                    this hour) ─▶ for each, under a 20 s budget:
- *                     merge people_first_seen ─▶ actives and new people per day
- *                     ─▶ daily part (first pass at or after 01:00 UTC): areas,
+ *                     save the state with this project in `failed`
+ *                     merge people_first_seen
+ *                     ─▶ one snapshot: actives and new people per day, and the
+ *                        daily part (first pass at or after 01:00 UTC): areas,
  *                        new people per week, weekly cohorts
  *                     ─▶ upsert people_stats only while People is still on
+ *            every transaction: statement timeout 10 s, lock timeout 5 s
  *
  * Areas and weekly return cells under 5 people are hidden here, so every stored body is
  * already safe to show. Actives, new people and cohort sizes are kept as they are.
@@ -42,6 +45,12 @@ const WEEKS = 12;
 const COHORT_FOLLOW_WEEKS = 8;
 const AREAS_LISTED = 50;
 const STATE_KEY = 'insights:people';
+/**
+ * Limits for each lane statement. The 20 s budget is checked only between projects, so these
+ * keep one build, or a wait behind an erase or a migration, from running on.
+ */
+export const PEOPLE_STATEMENT_TIMEOUT_MS = 10_000;
+export const PEOPLE_LOCK_TIMEOUT_MS = 5000;
 
 export const PEOPLE_RANGES = ['7d', '30d', '90d'] as const;
 export type PeopleRange = (typeof PEOPLE_RANGES)[number];
@@ -270,6 +279,13 @@ export async function lockPeopleProjects(
   );
 }
 
+/** Sets the lane's statement and lock timeouts for the rest of this transaction. */
+async function limitLaneStatements(tx: DbOrTx): Promise<void> {
+  await tx.execute(sql`SELECT
+    set_config('statement_timeout', ${String(PEOPLE_STATEMENT_TIMEOUT_MS)}, true),
+    set_config('lock_timeout', ${String(PEOPLE_LOCK_TIMEOUT_MS)}, true)`);
+}
+
 /** Folds `people_days` from `from` through `today` into `people_first_seen`, while People is on. */
 async function mergeFirstSeen(
   db: DbOrTx,
@@ -302,8 +318,8 @@ async function activesByDay(
   today: string,
 ): Promise<Map<string, PeopleSeriesDay>> {
   const span = Math.round((dayStartMs(today) - dayStartMs(from)) / DAY_MS);
-  const [actives, fresh] = await Promise.all([
-    db.execute<{ day: string; daily: number; weekly: number; monthly: number }>(sql`
+  const actives = await db.execute<{ day: string; daily: number; weekly: number; monthly: number }>(
+    sql`
       SELECT to_char(d.day, 'YYYY-MM-DD') AS day,
         (count(DISTINCT pd.actor) FILTER (WHERE pd.day = d.day))::int AS daily,
         (count(DISTINCT pd.actor) FILTER (WHERE pd.day > d.day - 7))::int AS weekly,
@@ -311,14 +327,14 @@ async function activesByDay(
       FROM (SELECT ${from}::date + n AS day FROM generate_series(0, ${span}::int) AS n) d
       JOIN people_days pd ON pd.project_id = ${project.id} AND pd.generation = ${project.generation}
         AND pd.day > d.day - 30 AND pd.day <= d.day
-      GROUP BY d.day`),
-    db.execute<{ day: string; people: number }>(sql`
-      SELECT to_char(first_day, 'YYYY-MM-DD') AS day, count(*)::int AS people
-      FROM people_first_seen
-      WHERE project_id = ${project.id} AND generation = ${project.generation}
-        AND first_day >= ${from}::date AND first_day <= ${today}::date
-      GROUP BY first_day`),
-  ]);
+      GROUP BY d.day`,
+  );
+  const fresh = await db.execute<{ day: string; people: number }>(sql`
+    SELECT to_char(first_day, 'YYYY-MM-DD') AS day, count(*)::int AS people
+    FROM people_first_seen
+    WHERE project_id = ${project.id} AND generation = ${project.generation}
+      AND first_day >= ${from}::date AND first_day <= ${today}::date
+    GROUP BY first_day`);
   const days = new Map<string, PeopleSeriesDay>();
   for (let day = from; day <= today; day = addDays(day, 1)) {
     days.set(day, { day, daily: 0, weekly: 0, monthly: 0, new: 0 });
@@ -403,14 +419,14 @@ async function weeksThrough(
   }
   const lastDay = addDays(lastWeek, 6);
   const cohortWeek = sql`(first_day - (extract(isodow from first_day)::int - 1))`;
-  const [sizes, returns] = await Promise.all([
-    db.execute<{ week: string; people: number }>(sql`
-      SELECT to_char(${cohortWeek}, 'YYYY-MM-DD') AS week, count(*)::int AS people
-      FROM people_first_seen
-      WHERE project_id = ${project.id} AND generation = ${project.generation}
-        AND first_day >= ${firstWeek}::date AND first_day <= ${lastDay}::date
-      GROUP BY 1`),
-    db.execute<{ week: string; weeks_after: number; people: number }>(sql`
+  const sizes = await db.execute<{ week: string; people: number }>(sql`
+    SELECT to_char(${cohortWeek}, 'YYYY-MM-DD') AS week, count(*)::int AS people
+    FROM people_first_seen
+    WHERE project_id = ${project.id} AND generation = ${project.generation}
+      AND first_day >= ${firstWeek}::date AND first_day <= ${lastDay}::date
+    GROUP BY 1`);
+  const returns = await db.execute<{ week: string; weeks_after: number; people: number }>(
+    sql`
       WITH cohort AS (
         SELECT actor, ${cohortWeek} AS week
         FROM people_first_seen
@@ -424,8 +440,8 @@ async function weeksThrough(
         AND pd.generation = ${project.generation} AND pd.actor = c.actor
         AND pd.day >= c.week + 7 AND pd.day < c.week + ${7 * (COHORT_FOLLOW_WEEKS + 1)}::int
         AND pd.day <= ${lastDay}::date
-      GROUP BY c.week, 2`),
-  ]);
+      GROUP BY c.week, 2`,
+  );
   const sizeOf = new Map(sizes.rows.map((row) => [row.week, Number(row.people)]));
   const returned = new Map(
     returns.rows.map((row) => [`${row.week}/${Number(row.weeks_after)}`, Number(row.people)]),
@@ -521,42 +537,53 @@ export async function buildPeopleStats(
   }
   from = earlierDay(from, today);
 
-  let previous = emptyStoredPeopleBody();
-  if (!fresh) {
-    const [row] = (
-      await db.execute<{ body: unknown }>(
-        sql`SELECT body FROM people_stats WHERE project_id = ${project.id}`,
-      )
-    ).rows;
-    previous = parseStoredPeopleBody(row?.body);
-  }
-
   await db.transaction(async (tx) => {
+    await limitLaneStatements(tx);
     await lockPeopleProjects(tx, [project.id], 'shared');
     await mergeFirstSeen(tx, project, from, today);
   });
-  const recent = await activesByDay(db, project, from, today);
-  const keepFrom = addDays(today, -(PEOPLE_SERIES_DAYS - 1));
-  const series = [
-    ...previous.series.filter((entry) => entry.day >= keepFrom && entry.day < from),
-    ...recent.values(),
-  ];
 
-  const body: StoredPeopleBody = { ...previous, series };
-  let dailyThrough = fresh ? null : project.dailyThrough;
   const dailyDue =
     new Date(now).getUTCHours() >= PEOPLE_DAILY_HOUR &&
     (sinceDay === null || sinceDay <= yesterday) &&
-    (dailyThrough === null || dailyThrough < yesterday);
-  if (dailyDue) {
-    Object.assign(
-      body,
-      await areasThrough(db, project, yesterday),
-      await weeksThrough(db, project, yesterday, sinceDay),
-    );
-    dailyThrough = yesterday;
-  }
-  return writeStats(db, project, body, now, dailyThrough, today);
+    (fresh || project.dailyThrough === null || project.dailyThrough < yesterday);
+  // Every read sees one snapshot, so an erase that commits meanwhile cannot show more people
+  // coming back than a cohort holds, or more new people on a day than were active.
+  const body = await db.transaction(
+    async (tx) => {
+      await limitLaneStatements(tx);
+      let previous = emptyStoredPeopleBody();
+      if (!fresh) {
+        const [row] = (
+          await tx.execute<{ body: unknown }>(
+            sql`SELECT body FROM people_stats WHERE project_id = ${project.id}`,
+          )
+        ).rows;
+        previous = parseStoredPeopleBody(row?.body);
+      }
+      const recent = await activesByDay(tx, project, from, today);
+      const keepFrom = addDays(today, -(PEOPLE_SERIES_DAYS - 1));
+      const series = [
+        ...previous.series.filter((entry) => entry.day >= keepFrom && entry.day < from),
+        ...recent.values(),
+      ];
+      const built: StoredPeopleBody = { ...previous, series };
+      if (dailyDue) {
+        Object.assign(
+          built,
+          await areasThrough(tx, project, yesterday),
+          await weeksThrough(tx, project, yesterday, sinceDay),
+        );
+      }
+      return built;
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' },
+  );
+  const dailyThrough = dailyDue ? yesterday : fresh ? null : project.dailyThrough;
+  return db.transaction(async (tx) => {
+    await limitLaneStatements(tx);
+    return writeStats(tx, project, body, now, dailyThrough, today);
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -599,8 +626,8 @@ export function peopleErrorCode(error: unknown): string {
 /**
  * One pass. It opens Postgres only in a new hour or while the last pass left work
  * (`more`), so a quiet tick touches only Durable Object storage. A full page or a used-up
- * budget sets `more`. A project that fails is logged and waits for the next hour, so a slow
- * failure cannot use up every pass.
+ * budget sets `more`. A project that fails, or whose build never returns, is logged or left
+ * in `failed` and waits for the next hour, so a slow failure cannot use up every pass.
  */
 export async function runPeopleLane(input: PeopleLaneInput): Promise<PeopleLaneResult> {
   if (input.minimal) {
@@ -617,7 +644,10 @@ export async function runPeopleLane(input: PeopleLaneInput): Promise<PeopleLaneR
       : [];
   const deadline = Date.now() + input.budgetMs;
   const db = input.db();
-  const due = await dueProjects(db, hourStart, failed);
+  const due = await db.transaction(async (tx) => {
+    await limitLaneStatements(tx);
+    return dueProjects(tx, hourStart, failed);
+  });
   let more = due.length >= PEOPLE_PROJECTS_PER_PASS;
   let built = 0;
   for (const project of due) {
@@ -625,6 +655,13 @@ export async function runPeopleLane(input: PeopleLaneInput): Promise<PeopleLaneR
       more = true;
       break;
     }
+    // Saved first with this project in `failed`: if the runtime kills the alarm during its
+    // build, the next alarm goes on with the rest and leaves this one for the next hour.
+    await input.storage.put(STATE_KEY, {
+      hour: hourStart,
+      more: true,
+      failed: [...failed, project.id],
+    } satisfies PeopleLaneState);
     try {
       if (await buildPeopleStats(db, project, input.now)) {
         built++;
