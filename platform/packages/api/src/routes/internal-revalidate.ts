@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import { getProject } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { isProjectId } from '../id.ts';
@@ -17,22 +18,37 @@ app.post('/:id', async (context) => {
 
   const token = context.req.header('x-void-internal');
   if (!token) {
-    return context.json({ error: 'missing internal auth' }, 401);
+    return apiError(context, 401, 'internal_auth_required', 'Send the project revalidation token.');
   }
   if (!isProjectId(projectId)) {
-    return context.json({ error: 'invalid internal auth' }, 403);
+    return apiError(
+      context,
+      403,
+      'invalid_internal_auth',
+      'The project token is not valid for this project.',
+    );
   }
   const tokenCheck = await checkTenantProxyToken(context.get('db'), context.env, projectId, token);
   if (tokenCheck === 'unavailable') {
-    return context.json({ error: 'project token state unavailable' }, 503);
+    return apiError(
+      context,
+      503,
+      'project_token_state_unavailable',
+      'The project token state could not be read. Retry shortly.',
+    );
   }
   if (tokenCheck === 'invalid') {
-    return context.json({ error: 'invalid internal auth' }, 403);
+    return apiError(
+      context,
+      403,
+      'invalid_internal_auth',
+      'The project token is not valid for this project.',
+    );
   }
 
   const project = await getProject(context.get('db'), projectId);
   if (!project) {
-    return context.json({ error: 'project not found' }, 404);
+    return apiError(context, 404, 'project_not_found', 'Project not found.');
   }
 
   const body = await context.req.json<{ paths?: Array<string>; all?: boolean }>();

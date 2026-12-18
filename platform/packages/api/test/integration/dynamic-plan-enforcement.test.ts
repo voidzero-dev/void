@@ -138,7 +138,8 @@ describe('dynamic plan enforcement', () => {
       expect(response.status, await response.clone().text()).toBe(status);
       if (status === 403) {
         expect(await response.json()).toMatchObject({
-          error: expect.stringContaining('selected plan'),
+          error: 'project_slug_too_short',
+          message: expect.stringContaining('selected plan'),
         });
       }
     },

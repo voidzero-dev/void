@@ -990,7 +990,7 @@ describe('POST /github/join/complete', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid join_code' });
+    expect(await res.json()).toEqual({ error: 'invalid_join_code', message: expect.any(String) });
     expect(await countMemberRows(env.db, '700', joiner.id)).toBe(0);
   });
 
@@ -1023,7 +1023,7 @@ describe('POST /github/join/complete', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid join_code' });
+    expect(await res.json()).toEqual({ error: 'invalid_join_code', message: expect.any(String) });
     expect(await countMemberRows(env.db, '700', joiner.id)).toBe(0);
   });
 

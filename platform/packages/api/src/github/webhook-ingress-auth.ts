@@ -17,18 +17,22 @@ const EVENT_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 const DELIVERY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const SIGNATURE_PATTERN = /^sha256=[0-9a-f]{64}$/i;
 
+const GITHUB_WEBHOOK_REQUEST_MESSAGES = {
+  body_too_large: `The webhook body is larger than ${GITHUB_WEBHOOK_MAX_BODY_BYTES} bytes.`,
+  invalid_content_length: 'The Content-Length header does not match the webhook body.',
+  invalid_content_type: 'Webhook requests must use Content-Type application/json.',
+  invalid_delivery: `The ${GITHUB_DELIVERY_HEADER} header is missing or malformed.`,
+  invalid_event: `The ${GITHUB_EVENT_HEADER} header is missing or malformed.`,
+  invalid_signature_header: `The ${GITHUB_SIGNATURE_HEADER} header is missing or malformed.`,
+} as const;
+
+/** A webhook request rejected before its signature is checked; `code` is its API error code. */
 export class GitHubWebhookRequestError extends Error {
   constructor(
-    readonly code:
-      | 'body_too_large'
-      | 'invalid_content_length'
-      | 'invalid_content_type'
-      | 'invalid_delivery'
-      | 'invalid_event'
-      | 'invalid_signature_header',
+    readonly code: keyof typeof GITHUB_WEBHOOK_REQUEST_MESSAGES,
     readonly status: 400 | 413,
   ) {
-    super(code);
+    super(GITHUB_WEBHOOK_REQUEST_MESSAGES[code]);
   }
 }
 

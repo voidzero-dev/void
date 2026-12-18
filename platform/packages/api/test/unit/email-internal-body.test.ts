@@ -28,7 +28,7 @@ describe('readBoundedInternalJson', () => {
   it('refuses a body past the limit, declared or streamed', async () => {
     expect(await failure(post('{}', { 'content-length': '17' }))).toEqual({
       status: 413,
-      message: 'body too large',
+      message: 'The request body is too large.',
     });
     const cancel = vi.fn();
     const stream = new ReadableStream<Uint8Array>({
@@ -37,18 +37,27 @@ describe('readBoundedInternalJson', () => {
       },
       cancel,
     });
-    expect(await failure(post(stream))).toEqual({ status: 413, message: 'body too large' });
+    expect(await failure(post(stream))).toEqual({
+      status: 413,
+      message: 'The request body is too large.',
+    });
     expect(cancel).toHaveBeenCalledOnce();
   });
 
   it('refuses invalid UTF-8, non-objects and a missing body', async () => {
     expect(await failure(post(new Uint8Array([0xff])))).toEqual({
       status: 400,
-      message: 'invalid body',
+      message: 'The request body is not a JSON object.',
     });
-    expect(await failure(post('[1]'))).toEqual({ status: 400, message: 'invalid body' });
+    expect(await failure(post('[1]'))).toEqual({
+      status: 400,
+      message: 'The request body is not a JSON object.',
+    });
     const empty = new Request('https://api/internal/email/resolve-ingress', { method: 'POST' });
-    expect(await failure(empty)).toEqual({ status: 400, message: 'invalid body' });
+    expect(await failure(empty)).toEqual({
+      status: 400,
+      message: 'The request body is not a JSON object.',
+    });
   });
 
   it('times out a stalled body and cancels it without awaiting cancellation', async () => {
@@ -66,7 +75,7 @@ describe('readBoundedInternalJson', () => {
     const stream = new ReadableStream<Uint8Array>({ cancel });
     const outcome = failure(post(stream));
     await vi.advanceTimersByTimeAsync(5000);
-    expect(await outcome).toEqual({ status: 408, message: 'body timed out' });
+    expect(await outcome).toEqual({ status: 408, message: 'The request body timed out.' });
     expect(cancel).toHaveBeenCalledOnce();
   });
 });

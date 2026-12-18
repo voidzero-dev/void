@@ -1533,7 +1533,7 @@ describe('registered OAuth applications', () => {
     const flow = await publishApproval(token.access_token, 'alias-slug');
     const response = await approve(flow.id, flow.cookie);
     expect(response.status).toBe(400);
-    expect(await response.text()).toContain('slug already taken');
+    expect(await response.text()).toContain('This project slug is already taken.');
   });
   it('leaves no AI logging policy behind for a new project when approval fails', async () => {
     await setPlatformSetting(env.db, PLAN_AI_LOGGING_SETTING, { modes: { free: 'off' } });

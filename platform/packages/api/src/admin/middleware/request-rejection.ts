@@ -1,5 +1,6 @@
 import { browserPageLead, browserPageStatus } from '@void/platform/browser-page';
 import type { Context } from 'hono';
+import { apiError } from '../../api-error.ts';
 import { platformBrowserPage } from '../../browser-page.ts';
 import type { ApiEnv } from '../../env.ts';
 
@@ -22,10 +23,15 @@ export function adminAccessRejected(
   );
 }
 
+/** Why an admin write was refused before it reached a handler. */
+export type AdminRequestRejection =
+  | 'cross_site_request'
+  | 'invalid_request_origin'
+  | 'missing_request_origin';
+
 export function adminRequestRejected(
   context: Context<ApiEnv>,
-  error: string,
-  format: 'json' | 'text',
+  rejection: AdminRequestRejection,
 ): Response {
   const message = 'Refresh the dashboard and try again.';
   if (context.req.header('Accept')?.includes('text/html')) {
@@ -38,7 +44,5 @@ export function adminRequestRejected(
       403,
     );
   }
-  return format === 'json'
-    ? context.json({ error, message }, 403)
-    : context.text(`${error} ${message}`, 403);
+  return apiError(context, 403, rejection, message);
 }

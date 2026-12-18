@@ -491,7 +491,10 @@ describe('POST /projects/:id/github', () => {
     for (const request of requests) {
       const response = await app.fetch(request, env);
       expect(response.status).toBe(409);
-      expect(await response.json()).toEqual({ error: 'project is being deleted' });
+      expect(await response.json()).toEqual({
+        error: 'project_deleting',
+        message: expect.any(String),
+      });
     }
     expect((await getGitHubConnection(env.db, project.id))?.branch).toBe('main');
   });
@@ -696,7 +699,7 @@ describe('POST /projects/:id/github', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid branch');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_branch');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -786,7 +789,7 @@ describe('POST /projects/:id/github', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid workflowPath');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_workflow_path');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -816,7 +819,7 @@ describe('POST /projects/:id/github', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid workflowPath');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_workflow_path');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -850,7 +853,7 @@ describe('POST /projects/:id/github', () => {
     );
 
     expect(res.status).toBe(409);
-    expect((await res.json<{ error: string }>()).error).toBe('installation is not active');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_inactive');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1041,7 +1044,10 @@ describe('POST /projects/:id/github', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid repoFullName' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_repo_full_name',
+      message: expect.any(String),
+    });
     expect(fetchMock).not.toHaveBeenCalled();
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
@@ -1058,7 +1064,10 @@ describe('POST /projects/:id/github', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'invalid installationId' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_installation_id',
+      message: expect.any(String),
+    });
   });
 
   // Fail-closed: even under an `all` install, a repo the installation can't
@@ -1282,7 +1291,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(404);
-    expect((await res.json<{ error: string }>()).error).toBe('installation not found');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_not_found');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1308,7 +1317,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
       env, // App user OAuth OMITTED — the kill switch is off.
     );
     expect(existing.status).toBe(404);
-    expect((await existing.json<{ error: string }>()).error).toBe('installation not found');
+    expect((await existing.json<{ error: string }>()).error).toBe('installation_not_found');
 
     // Nonexistent install, SAME unset-OAuth env → identical opaque 404, so the
     // response leaks nothing about install existence.
@@ -1321,7 +1330,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
       env,
     );
     expect(nonexistent.status).toBe(404);
-    expect((await nonexistent.json<{ error: string }>()).error).toBe('installation not found');
+    expect((await nonexistent.json<{ error: string }>()).error).toBe('installation_not_found');
 
     // Neither probe created a connection.
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
@@ -1442,7 +1451,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(404);
-    expect((await res.json<{ error: string }>()).error).toBe('installation not found');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_not_found');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1502,7 +1511,10 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
 
     const second = await connect();
     expect(second.status).toBe(409);
-    expect(await second.json()).toEqual({ error: 'project already connected' });
+    expect(await second.json()).toEqual({
+      error: 'project_already_connected',
+      message: expect.any(String),
+    });
     expect(await getGitHubConnection(env.db, project.id)).toEqual(original);
   });
 
@@ -1526,7 +1538,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1550,7 +1562,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1575,7 +1587,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1603,7 +1615,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1628,7 +1640,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1654,7 +1666,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1679,7 +1691,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1704,7 +1716,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1730,7 +1742,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(409);
-    expect((await res.json<{ error: string }>()).error).toBe('installation is not active');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_inactive');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1756,7 +1768,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(404);
-    expect((await res.json<{ error: string }>()).error).toBe('installation not found');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_not_found');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1787,7 +1799,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -1897,7 +1909,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -2011,7 +2023,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
       codeVerifier: CONNECT_VERIFIER,
     });
     expect(connectRes.status).toBe(403);
-    expect((await connectRes.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await connectRes.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -2048,7 +2060,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     });
 
     expect(res.status).toBe(403);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid connect grant');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_connect_grant');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -2159,7 +2171,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({
       error: 'github_oauth_not_configured',
-      message: 'GitHub App user OAuth is not configured',
+      message: 'GitHub App user OAuth is not configured on this platform.',
     });
     expect(
       (await getTestGitHubInstallationMembers(env.db, INSTALL)).some(
@@ -2201,7 +2213,7 @@ describe('POST /projects/:id/github — non-owner member connect grant', () => {
     expect(res.status).toBe(503);
     expect(await res.json()).toEqual({
       error: 'github_oauth_not_configured',
-      message: 'GitHub App user OAuth is not configured',
+      message: 'GitHub App user OAuth is not configured on this platform.',
     });
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
@@ -2274,7 +2286,7 @@ describe('POST /projects/:id/github — locked-row ownership re-derivation', () 
     );
 
     expect(res.status).toBe(404);
-    expect((await res.json<{ error: string }>()).error).toBe('installation not found');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_not_found');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -2328,7 +2340,7 @@ describe('POST /projects/:id/github — locked-row ownership re-derivation', () 
     );
 
     expect(res.status).toBe(404);
-    expect((await res.json<{ error: string }>()).error).toBe('installation not found');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_not_found');
     // The stale-owner connect must NOT have planted a connection.
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
     // The live repo id was actually resolved, so the owner path really ran.
@@ -2397,7 +2409,7 @@ describe('POST /projects/:id/github — post-lock status + coverage re-check', (
     );
 
     expect(res.status).toBe(409);
-    expect((await res.json<{ error: string }>()).error).toBe('installation is not active');
+    expect((await res.json<{ error: string }>()).error).toBe('installation_inactive');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -2451,9 +2463,7 @@ describe('POST /projects/:id/github — post-lock status + coverage re-check', (
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe(
-      'repository not accessible by installation',
-    );
+    expect((await res.json<{ error: string }>()).error).toBe('repository_not_accessible');
     expect(await getGitHubConnection(env.db, project.id)).toBeNull();
   });
 
@@ -2651,7 +2661,7 @@ describe('PATCH /projects/:id/github', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('invalid workflowPath');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_workflow_path');
     // The connection's workflow_path is unchanged (still the default).
     const persisted = await getGitHubConnection(env.db, project.id);
     expect(persisted?.workflow_path).toBe('.github/workflows/void-deploy.yml');
@@ -3468,7 +3478,10 @@ describe('GET /github/install-url', () => {
       { ...env, GITHUB_APP_SLUG: 'void-deploy' },
     );
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: 'github_identity_required' });
+    expect(await res.json()).toEqual({
+      error: 'github_identity_required',
+      message: 'Link your GitHub account with `void github link`, then retry this operation.',
+    });
   });
 });
 
@@ -3496,7 +3509,7 @@ describe('GET /github/callback', () => {
     async function expectRejected(state: string): Promise<void> {
       const res = await callbackWith(state);
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: 'invalid state' });
+      expect(await res.json()).toEqual({ error: 'invalid_state', message: expect.any(String) });
       expect(await getGitHubInstallation(env.db, '5151')).toBeNull();
     }
 
@@ -3547,7 +3560,10 @@ describe('GET /github/callback', () => {
       );
 
       expect(res.status).toBe(400);
-      expect(await res.json()).toEqual({ error: 'invalid installation_id' });
+      expect(await res.json()).toEqual({
+        error: 'invalid_installation_id',
+        message: expect.any(String),
+      });
       expect(fetch).not.toHaveBeenCalled();
     },
   );
@@ -3819,7 +3835,10 @@ describe('GET /github/callback', () => {
     );
 
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: 'installation does not belong to the caller' });
+    expect(await res.json()).toEqual({
+      error: 'installation_not_owned',
+      message: expect.any(String),
+    });
     expect(calls.userInstallations).toBe(true);
     const persisted = await getGitHubInstallation(env.db, '6060');
     expect(persisted?.user_id).toBeNull();
@@ -3850,7 +3869,10 @@ describe('GET /github/callback', () => {
     );
 
     expect(res.status).toBe(403);
-    expect(await res.json()).toEqual({ error: 'installation does not belong to the caller' });
+    expect(await res.json()).toEqual({
+      error: 'installation_not_owned',
+      message: expect.any(String),
+    });
     expect(await getGitHubInstallation(env.db, '7070')).toBeNull();
   });
 
@@ -4017,7 +4039,7 @@ describe('GET /github/callback', () => {
 
     // Ownership 403 — not shareable.
     expect(res.status).toBe(403);
-    expect(await res.text()).toContain('installation does not belong to the caller');
+    expect(await res.text()).toContain('"error":"installation_not_owned"');
 
     // NO membership row minted for A (or anyone) on this personal install.
     const members = await env.db
@@ -4150,7 +4172,7 @@ describe('GET /github/callback', () => {
     );
 
     expect(res.status).toBe(403);
-    expect(await res.text()).toContain('does not belong to the caller');
+    expect(await res.text()).toContain('"error":"installation_not_owned"');
     expect(calls.user).toBe(true);
     // Nothing was linked — the org installation stays unclaimed.
     expect(await getGitHubInstallation(env.db, '5000')).toBeNull();
@@ -4240,7 +4262,7 @@ describe('GET /github/callback', () => {
     );
 
     expect(res.status).toBe(502);
-    expect(await res.text()).toContain('unable to resolve installation account');
+    expect(await res.text()).toContain('"error":"installation_account_lookup_failed"');
     // Nothing was persisted (no fabricated row).
     expect(await getGitHubInstallation(env.db, '6200')).toBeNull();
   });
@@ -4308,7 +4330,7 @@ describe('GET /github/callback', () => {
     );
 
     expect(res.status).toBe(403);
-    expect(await res.text()).toContain('installation access revoked');
+    expect(await res.text()).toContain('"error":"installation_access_revoked"');
     // NOT re-adopted — the owner pointer stays null.
     expect((await getGitHubInstallation(env.db, '9100'))?.user_id).toBeNull();
     // No membership backstop row either (this is the owner path, not the member
@@ -4486,7 +4508,7 @@ describe('GET /github/callback', () => {
     );
 
     expect(res.status).toBe(403);
-    expect(await res.text()).toContain('installation access revoked');
+    expect(await res.text()).toContain('"error":"installation_access_revoked"');
     const members = await env.db
       .select()
       .from(githubInstallationMembers)

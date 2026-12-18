@@ -2,6 +2,7 @@ import { mapPool } from '@void/deploy-core/async';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import { DEFAULT_RATE_LIMIT_SECONDS } from '../cloudflare-read-budget-store.ts';
 import {
   PlatformBusyError,
@@ -13,22 +14,19 @@ import type { ReadBudget } from '../cloudflare-read-budget.ts';
 import type { Db } from '../db.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { deriveAiUsageTag } from '../proxy-token.ts';
 import { parseRetryAfter } from '../retry-after.ts';
 import { projectOwnershipPeriods, projects as projectsTable } from '../schema.ts';
 import { getCurrentBillingPeriodStart } from '../tiers.ts';
 import type { Project } from '../types.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
 
 const projectUsage = new Hono<ApiEnv>()
 
   // Project usage for current billing period
-  .get('/:id/usage', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/usage', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
 
     // Dev bypass — skip slow CF Analytics Engine API calls
     if (isDevBypass(context.env)) {
@@ -74,7 +72,12 @@ const projectUsage = new Hono<ApiEnv>()
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
       }
-      return context.json({ error: 'usage unavailable' }, 503);
+      return apiError(
+        context,
+        503,
+        'usage_unavailable',
+        'Usage is unavailable right now. Try again in a minute.',
+      );
     }
 
     return context.json({
@@ -155,7 +158,12 @@ const accountUsage = new Hono<ApiEnv>()
       if (error instanceof PlatformBusyError) {
         return busyResponse(context, error.retryAfterSeconds);
       }
-      return context.json({ error: 'usage unavailable' }, 503);
+      return apiError(
+        context,
+        503,
+        'usage_unavailable',
+        'Usage is unavailable right now. Try again in a minute.',
+      );
     }
     const projectUsages = projectWindows.map(({ project }, i) => ({
       projectId: project.id,

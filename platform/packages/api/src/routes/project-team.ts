@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import {
   createOrRefreshProjectInvitation,
   getPendingProjectInvitationsByUserId,
@@ -18,6 +19,7 @@ import {
 import { sendProjectInvitationEmail } from '../email.ts';
 import type { ApiEnv } from '../env.ts';
 import { cancelContainerBuildDos } from '../github/cancel-builds.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
 import { proxyTokenRotationWarnings } from '../proxy-token-rotation.ts';
 import type {
@@ -28,7 +30,6 @@ import type {
   User,
 } from '../types.ts';
 import { dayBucket, minuteBucket, parseCounter } from './email.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
 
 const MEMBER_ROLES = new Set<ProjectMemberRole>(['reader', 'collaborator', 'admin']);
 const INVITATION_EMAILS_PER_MINUTE = 5;
@@ -106,21 +107,21 @@ function mutationErrorResponse(context: Context<ApiEnv>, error: unknown): Respon
   if (!(error instanceof ProjectTeamMutationError)) {
     throw error;
   }
-  const errors: Record<ProjectTeamMutationError['reason'], string> = {
-    'project-not-found': 'project not found',
-    'project-deleting': 'project is being deleted',
-    'target-user-not-found': 'registered user not found',
-    'owner-conflict': 'the project owner cannot be invited or changed as a member',
-    'member-conflict': 'user is already a project member',
-    'member-not-found': 'project member not found',
-    'invitation-not-found': 'project invitation not found',
-    'invitation-not-pending': 'project invitation is no longer pending',
+  const codes = {
+    'project-not-found': 'project_not_found',
+    'project-deleting': 'project_deleting',
+    'target-user-not-found': 'registered_user_not_found',
+    'owner-conflict': 'project_owner_not_member',
+    'member-conflict': 'project_member_exists',
+    'member-not-found': 'project_member_not_found',
+    'invitation-not-found': 'project_invitation_not_found',
+    'invitation-not-pending': 'project_invitation_not_pending',
     'invitation-not-target': 'forbidden',
-    'invitation-expired': 'project invitation has expired',
-    'pending-invitation-limit': 'project has too many pending invitations',
-    'owner-suspended': 'project owner suspended',
+    'invitation-expired': 'project_invitation_expired',
+    'pending-invitation-limit': 'too_many_pending_invitations',
+    'owner-suspended': 'project_owner_suspended',
     forbidden: 'forbidden',
-  };
+  } as const satisfies Record<ProjectTeamMutationError['reason'], string>;
   const messages: Record<ProjectTeamMutationError['reason'], string> = {
     'project-not-found': PROJECT_PERMISSION_MESSAGES['not-found'],
     'project-deleting':
@@ -146,10 +147,7 @@ function mutationErrorResponse(context: Context<ApiEnv>, error: unknown): Respon
     'owner-suspended': PROJECT_PERMISSION_MESSAGES['owner-suspended'],
     forbidden: PROJECT_PERMISSION_MESSAGES.members,
   };
-  return context.json(
-    { error: errors[error.reason], message: messages[error.reason] },
-    error.status,
-  );
+  return apiError(context, error.status, codes[error.reason], messages[error.reason]);
 }
 
 export async function deliverInvitation(
@@ -209,13 +207,14 @@ async function consumeInvitationEmailDelivery(
   return true;
 }
 
+function invalidRole(context: Context) {
+  return apiError(context, 400, 'invalid_role', 'The role must be reader, collaborator or admin.');
+}
+
 export const projectTeamRoutes = new Hono<ApiEnv>()
-  .get('/:id/members', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/members', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     const members = await getProjectMembers(context.get('db'), projectId);
     const warnings = await proxyTokenRotationWarnings(
       context.get('db'),
@@ -236,12 +235,8 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
     });
   })
 
-  .get('/:id/invitations', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'members');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/invitations', projectAccess('members'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     const invitations = await getProjectInvitations(context.get('db'), projectId);
     const targets = await getUsersByIds(
       context.get('db'),
@@ -256,20 +251,22 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
     });
   })
 
-  .post('/:id/invitations', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'members');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/invitations', projectAccess('members'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     const body = await readJsonObject(context);
     const role = parseRole(body?.role);
     const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
     if (!email || email.length > 320 || !/^[^\s@]+@[^\s@]+$/.test(email)) {
-      return context.json({ error: 'a valid registered email is required' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_email',
+        'Enter the email address of a registered account.',
+      );
     }
     if (!role) {
-      return context.json({ error: 'role must be reader, collaborator, or admin' }, 400);
+      return invalidRole(context);
     }
     try {
       const result = await createOrRefreshProjectInvitation(context.get('db'), {
@@ -297,12 +294,9 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
     }
   })
 
-  .post('/:id/invitations/:invitationId/resend', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'members');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/invitations/:invitationId/resend', projectAccess('members'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     try {
       const result = await resendProjectInvitation(context.get('db'), {
         projectId,
@@ -323,12 +317,8 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
     }
   })
 
-  .delete('/:id/invitations/:invitationId', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'members');
-    if (access instanceof Response) {
-      return access;
-    }
+  .delete('/:id/invitations/:invitationId', projectAccess('members'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     try {
       await revokeProjectInvitation(context.get('db'), {
         projectId,
@@ -341,16 +331,12 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
     }
   })
 
-  .patch('/:id/members/:userId', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'members');
-    if (access instanceof Response) {
-      return access;
-    }
+  .patch('/:id/members/:userId', projectAccess('members'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     const body = await readJsonObject(context);
     const role = parseRole(body?.role);
     if (!role) {
-      return context.json({ error: 'role must be reader, collaborator, or admin' }, 400);
+      return invalidRole(context);
     }
     try {
       const { member, cancelledBuilds } = await setProjectMemberRole(context.get('db'), {
@@ -366,13 +352,11 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
       );
       const user = await getUser(context.get('db'), member.user_id);
       if (!user) {
-        return context.json(
-          {
-            error: 'project member not found',
-            message:
-              'This project member could not be found. Refresh the member list and send a new invitation if access is still needed.',
-          },
+        return apiError(
+          context,
           404,
+          'project_member_not_found',
+          'This project member could not be found. Refresh the member list and send a new invitation if access is still needed.',
         );
       }
       return context.json({ member: memberJson(member, user) });
@@ -381,12 +365,8 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
     }
   })
 
-  .delete('/:id/members/:userId', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'members');
-    if (access instanceof Response) {
-      return access;
-    }
+  .delete('/:id/members/:userId', projectAccess('members'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     try {
       const { cancelledBuilds } = await removeProjectMember(context.get('db'), {
         projectId,
@@ -404,20 +384,15 @@ export const projectTeamRoutes = new Hono<ApiEnv>()
     }
   })
 
-  .post('/:id/leave', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/leave', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     if (access.role === 'owner') {
-      return context.json(
-        {
-          error: 'the project owner cannot leave the project',
-          message:
-            'The project owner cannot leave. Ask a platform administrator to transfer ownership before leaving the project.',
-        },
+      return apiError(
+        context,
         409,
+        'project_owner_cannot_leave',
+        'The project owner cannot leave. Ask a platform administrator to transfer ownership before leaving the project.',
       );
     }
     try {
@@ -487,14 +462,13 @@ export const myProjectInvitationRoutes = new Hono<ApiEnv>().get(
   },
 );
 
-async function respond(context: Context<ApiEnv>, response: 'accept' | 'decline') {
-  const invitationId = context.req.param('invitationId');
-  if (!invitationId) {
-    return context.json({ error: 'Invitation not found' }, 404);
-  }
+async function respond(
+  context: Context<ApiEnv, '/:invitationId/accept' | '/:invitationId/decline'>,
+  response: 'accept' | 'decline',
+) {
   try {
     const result = await respondToProjectInvitation(context.get('db'), {
-      invitationId,
+      invitationId: context.req.param('invitationId'),
       actorUserId: context.get('user').id,
       response,
     });

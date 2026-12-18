@@ -73,7 +73,7 @@ export function securityOperatorError<T>(error: T): T | OperatorError {
   }
   if (error instanceof ZeroTrustUnavailableError) {
     // Today's reply for a Zero Trust change that cannot run now; nothing was recorded.
-    return new OperatorError(409, error.message, 'zero trust not ready');
+    return new OperatorError(409, error.message, 'zero_trust_not_ready');
   }
   return error;
 }

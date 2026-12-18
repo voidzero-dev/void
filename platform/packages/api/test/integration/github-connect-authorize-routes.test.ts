@@ -267,16 +267,16 @@ describe('GET /github/connect-authorize-url', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('installationId is required');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_installation_id');
   });
 
   // Both values are signed into the state and later interpolated into
   // `GET /user/installations/:id/repositories` under the caller's token.
   it.each([
-    ['installationId', '700/../../user', 'invalid installationId'],
-    ['installationId', '700?per_page=1', 'invalid installationId'],
-    ['repoFullName', 'acct/../../orgs/acct', 'invalid repoFullName'],
-    ['repoFullName', 'acct/app?per_page=1', 'invalid repoFullName'],
+    ['installationId', '700/../../user', 'invalid_installation_id'],
+    ['installationId', '700?per_page=1', 'invalid_installation_id'],
+    ['repoFullName', 'acct/../../orgs/acct', 'invalid_repo_full_name'],
+    ['repoFullName', 'acct/app?per_page=1', 'invalid_repo_full_name'],
   ])('rejects %s %j', async (name, value, error) => {
     const user = await createTestUser(env.db);
     const challenge = await createCodeChallenge(CODE_VERIFIER);
@@ -311,7 +311,7 @@ describe('GET /github/connect-authorize-url', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('repoFullName is required');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_repo_full_name');
   });
 
   it('rejects a missing code_challenge', async () => {
@@ -327,7 +327,7 @@ describe('GET /github/connect-authorize-url', () => {
     );
 
     expect(res.status).toBe(400);
-    expect((await res.json<{ error: string }>()).error).toBe('code_challenge is required');
+    expect((await res.json<{ error: string }>()).error).toBe('invalid_code_challenge');
   });
 
   it('rejects a non-S256 code_challenge_method', async () => {

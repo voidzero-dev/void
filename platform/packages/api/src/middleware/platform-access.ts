@@ -1,4 +1,5 @@
 import type { MiddlewareHandler } from 'hono';
+import { apiError } from '../api-error.ts';
 import { platformAccessVerifier } from '../auth/access.ts';
 import { readAuthSettings } from '../auth/configuration.ts';
 import { readLegacyBearer } from '../auth/legacy-jwt.ts';
@@ -33,17 +34,21 @@ function internallyAuthenticated(method: string, path: string): boolean {
 export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (context, next) => {
   const settings = await readAuthSettings(context.get('db'));
   if (settings && context.env.PLATFORM_AUTH_DATABASE_UNCACHED !== 'true') {
-    return context.json(
-      {
-        error: 'auth_database_cache_enabled',
-        message: 'Upgrade the platform to verify uncached authentication database reads.',
-      },
+    return apiError(
+      context,
       503,
+      'auth_database_cache_enabled',
+      'Upgrade the platform to verify uncached authentication database reads.',
     );
   }
   if (!settings?.protection) {
     if (settings?.admission.mode === 'company' && settings.admission.access) {
-      return context.json({ error: 'company_protection_unavailable' }, 503);
+      return apiError(
+        context,
+        503,
+        'company_protection_unavailable',
+        'Company sign-in requires Cloudflare Access protection, which is not configured. Ask a platform administrator to repair the authentication settings.',
+      );
     }
     return next();
   }
@@ -122,20 +127,18 @@ export const platformAccessProtection: MiddlewareHandler<ApiEnv> = async (contex
         return next();
       }
     }
-    return context.json(
-      {
-        error: 'access_human_identity_required',
-        message: 'This operation requires a company user identity, not an Access service token.',
-      },
+    return apiError(
+      context,
       403,
+      'access_human_identity_required',
+      'This operation requires a company user identity, not an Access service token.',
     );
   } catch {
-    return context.json(
-      {
-        error: 'access_required',
-        message: 'Authenticate through the configured Cloudflare Access application.',
-      },
+    return apiError(
+      context,
       403,
+      'access_required',
+      'Authenticate through the configured Cloudflare Access application.',
     );
   }
 };

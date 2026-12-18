@@ -56,7 +56,10 @@ describe('secret limits', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'secret value too large' });
+    expect(await res.json()).toEqual({
+      error: 'secret_value_too_large',
+      message: 'Secret values can be at most 131072 bytes.',
+    });
   });
 
   it('rejects secret name that is too long', async () => {
@@ -78,6 +81,9 @@ describe('secret limits', () => {
     );
 
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'secret name too long' });
+    expect(await res.json()).toEqual({
+      error: 'secret_name_too_long',
+      message: expect.any(String),
+    });
   });
 });

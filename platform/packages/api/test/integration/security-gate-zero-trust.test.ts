@@ -37,7 +37,7 @@ describe('public gate and installation Zero Trust (I6)', () => {
     await askPublic(s);
     await expect(disablePlatformZeroTrust(s.platform, env.db)).rejects.toMatchObject({
       status: 409,
-      code: 'security public gate on',
+      code: 'security_public_gate_on',
     });
     expect(await readZeroTrustConfigurationStrict(env.db)).toMatchObject({ enabled: true });
     expect((await ztRow(s)).desired_protected).toBe(true);

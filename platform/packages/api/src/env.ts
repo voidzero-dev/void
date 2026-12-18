@@ -1,5 +1,6 @@
 import type { Env } from 'hono';
 import type { Db } from './db.ts';
+import type { ProjectAccess } from './project-access.ts';
 import type { SandboxConcurrencyCounter } from './sandbox-concurrency-counter.ts';
 import type { SecurityScanScheduler } from './security/scheduler.ts';
 import type { User } from './types.ts';
@@ -214,6 +215,8 @@ export type ApiEnv = Env & {
   Variables: {
     platformTrafficPaused: boolean;
     user: User;
+    /** Set by the `projectAccess` middleware on `/projects/:id` routes. */
+    projectAccess: ProjectAccess;
     db: Db;
     /** The operator child session `operatorAuth` authenticated. */
     operatorSession: import('./auth/sessions.ts').PlatformHumanSession;

@@ -21,7 +21,7 @@ export const adminAuthMiddleware: MiddlewareHandler<ApiEnv> = async (context, ne
     const requestHost = new URL(context.req.url).host;
     const sourceHost = origin ? safeHost(origin) : referer ? safeHost(referer) : null;
     if (sourceHost === null || sourceHost !== requestHost) {
-      return adminRequestRejected(context, 'cross-site request blocked', 'json');
+      return adminRequestRejected(context, 'cross_site_request');
     }
   }
 

@@ -1,6 +1,7 @@
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError, apiErrorSentence } from '../api-error.ts';
 import {
   issueProjectCredential,
   PROJECT_CREDENTIAL_MAX_DAYS,
@@ -11,6 +12,7 @@ import type { ApiEnv } from '../env.ts';
 import { PROJECT_PERMISSION_MESSAGES } from '../project-access.ts';
 import { projectCredentials, projects } from '../schema.ts';
 import type { Project } from '../types.ts';
+import { projectDeleting } from './project-access.ts';
 
 const app = new Hono<ApiEnv>();
 
@@ -67,35 +69,29 @@ async function lockOwnedProject(
 }
 
 function projectNotFound(context: Context<ApiEnv>) {
-  return context.json(
-    { error: 'project not found', message: PROJECT_PERMISSION_MESSAGES['not-found'] },
-    404,
-  );
+  return apiError(context, 404, 'project_not_found', PROJECT_PERMISSION_MESSAGES['not-found']);
 }
 
 function tokensForbidden(context: Context<ApiEnv>) {
-  return context.json({ error: 'forbidden', message: PROJECT_PERMISSION_MESSAGES.tokens }, 403);
-}
-
-function projectDeleting(context: Context<ApiEnv>) {
-  return context.json(
-    {
-      error: 'project is being deleted',
-      message:
-        'This project is being deleted. Wait for deletion to finish and select another project.',
-    },
-    409,
-  );
+  return apiError(context, 403, 'forbidden', PROJECT_PERMISSION_MESSAGES.tokens);
 }
 
 function credentialNotFound(context: Context<ApiEnv>) {
-  return context.json(
-    {
-      error: 'active credential not found',
-      message:
-        'This active deploy token could not be found. Refresh the token list; it may have been revoked or renewed.',
-    },
+  return apiError(
+    context,
     404,
+    'project_credential_not_found',
+    'This active deploy token could not be found. Refresh the token list; it may have been revoked or renewed.',
+  );
+}
+
+/** `parseName` and `parseExpiryDays` throw an Error whose message says what to fix. */
+function invalidTokenRequest(context: Context<ApiEnv>, error: unknown) {
+  return apiError(
+    context,
+    400,
+    'invalid_request',
+    apiErrorSentence(error instanceof Error ? error.message : 'invalid request'),
   );
 }
 
@@ -139,7 +135,7 @@ app.post('/:projectId/tokens', async (context) => {
     name = parseName(body.name);
     days = parseExpiryDays(body.expiresInDays);
   } catch (error) {
-    return context.json({ error: error instanceof Error ? error.message : 'invalid request' }, 400);
+    return invalidTokenRequest(context, error);
   }
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
   const user = context.get('user');
@@ -165,7 +161,7 @@ app.post('/:projectId/tokens', async (context) => {
     return tokensForbidden(context);
   }
   if (row === 'project-deleting') {
-    return projectDeleting(context);
+    return projectDeleting(context, 409, 'Wait for deletion to finish and select another project.');
   }
   if (!row) {
     return projectNotFound(context);
@@ -182,7 +178,7 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
   try {
     days = parseExpiryDays(body.expiresInDays);
   } catch (error) {
-    return context.json({ error: error instanceof Error ? error.message : 'invalid request' }, 400);
+    return invalidTokenRequest(context, error);
   }
   const user = context.get('user');
   const expiresAt = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
@@ -234,7 +230,7 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
     return tokensForbidden(context);
   }
   if (result === 'project-deleting') {
-    return projectDeleting(context);
+    return projectDeleting(context, 409, 'Wait for deletion to finish and select another project.');
   }
   if (!result) {
     return credentialNotFound(context);

@@ -45,6 +45,10 @@
       "types": "./dist/browser-page.d.mts",
       "import": "./dist/browser-page.mjs"
     },
+    "./legacy-errors": {
+      "types": "./dist/legacy-errors.d.mts",
+      "import": "./dist/legacy-errors.mjs"
+    },
     "./security-models": {
       "types": "./dist/security-models.d.mts",
       "import": "./dist/security-models.mjs"

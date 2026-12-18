@@ -241,7 +241,7 @@ describe('managed feature flag deployments', () => {
     const provider = mockCfApi();
     const res = await deploy(test, FLAGS_MANIFEST);
     expect(res.status).toBe(400);
-    expect(await res.text()).toContain('project secrets use binding names: FLAGS');
+    expect(await res.text()).toContain('Project secrets use binding names: FLAGS');
     expect(provider).not.toHaveBeenCalled();
   });
 
@@ -517,6 +517,31 @@ describe('flag names and write authorization', () => {
     const missing = await request(path, test.jwt, 'PUT', { value: true }, withFlagsEnabled());
     expect(missing.status).toBe(404);
     expect(await missing.text()).toContain('Deploy a Worker that imports void/flags');
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['no body', 'probe', undefined],
+    ['a non-object body', 'probe', ['value', true]],
+    ['a missing value', 'probe', {}],
+    ['a null value', 'probe', { value: null }],
+    ['an invalid key', 'bad.key', { value: true }],
+  ])('refuses %s as invalid_flag before contacting the provider', async (_, key, body) => {
+    const { project, jwt } = await fixture();
+    await createResource(env.db, project.id, 'flagship', APP_ID, 'FLAGS');
+    const provider = mockCfApi();
+    const response = await request(
+      `/projects/${project.id}/flags/${key}`,
+      jwt,
+      'PUT',
+      body,
+      withFlagsEnabled(),
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_flag',
+      message: 'A valid flag key and flag value are required.',
+    });
     expect(provider).not.toHaveBeenCalled();
   });
 

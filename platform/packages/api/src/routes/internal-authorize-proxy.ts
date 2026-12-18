@@ -1,6 +1,7 @@
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { platformAccessVerifier } from '../auth/access.ts';
 import { authenticateBearer } from '../auth/bearer.ts';
 import type { BearerRefusal, PlatformPrincipal } from '../auth/bearer.ts';
@@ -90,7 +91,7 @@ const BEARER_REFUSALS: Readonly<Record<BearerRefusal['reason'], ProxyAuthorizati
 
 function refuse(context: Context<ApiEnv>, refusal: ProxyAuthorizationRefusal): Response {
   const { status, message } = REFUSALS[refusal];
-  return context.json({ error: refusal, message }, status);
+  return apiError(context, status, refusal, message);
 }
 
 function grant(context: Context<ApiEnv>, value: ProxyAuthorizationGrant): Response {
@@ -174,25 +175,26 @@ async function authorizePrincipal(
 app.post('/', async (context) => {
   const mac = context.req.header(PROXY_INTERNAL_AUTH_HEADER);
   if (!mac) {
-    return context.json(
-      { error: 'internal_auth_required', message: 'Only the platform proxy may call this route.' },
+    return apiError(
+      context,
       401,
+      'internal_auth_required',
+      'Only the platform proxy may call this route.',
     );
   }
   const raw = await context.req.text();
   const keyring = ProxyKeyring.fromRoot(context.env.JWT_SECRET);
   if (!(await verifyProxyAuthorization(keyring, raw, mac))) {
-    return context.json(
-      { error: 'invalid_internal_auth', message: 'Only the platform proxy may call this route.' },
+    return apiError(
+      context,
       403,
+      'invalid_internal_auth',
+      'Only the platform proxy may call this route.',
     );
   }
   const request = parseRequest(raw);
   if (!request || (request.projectId !== undefined && !isProjectId(request.projectId))) {
-    return context.json(
-      { error: 'invalid_request', message: 'The authorization request is malformed.' },
-      400,
-    );
+    return apiError(context, 400, 'invalid_request', 'The authorization request is malformed.');
   }
   const db = context.get('db');
 

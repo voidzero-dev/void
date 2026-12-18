@@ -95,7 +95,7 @@ describe('GET /projects', () => {
     );
     // Deleting the account deletes its sessions, so the bearer no longer exists.
     expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ error: 'invalid or expired token' });
+    expect(await res.json()).toMatchObject({ error: 'invalid_token' });
   });
 
   it('returns 403 when user is admin-suspended', async () => {
@@ -113,7 +113,7 @@ describe('GET /projects', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'account suspended',
+      error: 'account_suspended',
       message: expect.stringMatching(/contact a platform administrator/i),
     });
   });
@@ -546,7 +546,7 @@ describe('GET /projects/:id', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.any(String),
     });
   });
@@ -657,7 +657,7 @@ describe('project CI credential ownership', () => {
       );
       expect(missingResponse.status).toBe(404);
       expect(await missingResponse.json()).toEqual({
-        error: 'project not found',
+        error: 'project_not_found',
         message: expect.any(String),
       });
     }
@@ -1395,7 +1395,8 @@ describe('PUT /projects/:id/database-url', () => {
 
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
-      error: 'Connection string must start with "postgres://", "postgresql://", or "mysql://".',
+      error: 'invalid_connection_string',
+      message: 'Connection string must start with "postgres://", "postgresql://", or "mysql://".',
     });
     expect(cf).not.toHaveBeenCalled();
   });
@@ -1473,7 +1474,8 @@ describe('PUT /projects/:id/database-url', () => {
 
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({
-      error: 'Failed to provision Hyperdrive',
+      error: 'hyperdrive_provision_failed',
+      message: 'Failed to provision Hyperdrive: Origin database is unreachable.',
       detail: 'origin database is unreachable',
     });
   });
@@ -1589,7 +1591,10 @@ describe('GET /projects/:id/database-url', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'Project is being deleted' });
+    expect(await res.json()).toEqual({
+      error: 'project_deleting',
+      message: 'This project is being deleted.',
+    });
     // Bailed before touching Cloudflare — no Hyperdrive create attempted.
     expect(cf).not.toHaveBeenCalled();
   });
@@ -1679,7 +1684,10 @@ describe('GET /projects/:id/database-url', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'Project is being deleted' });
+    expect(await res.json()).toEqual({
+      error: 'project_deleting',
+      message: 'This project is being deleted.',
+    });
     expect(cf).not.toHaveBeenCalled();
   });
 
@@ -2018,7 +2026,8 @@ describe('POST /projects', () => {
     );
     expect(res.status).toBe(400);
     expect(await res.json()).toEqual({
-      error: 'slug must be lowercase alphanumeric with dashes',
+      error: 'invalid_project_slug',
+      message: 'Slug must be lowercase alphanumeric with dashes.',
     });
   });
 
@@ -2040,7 +2049,10 @@ describe('POST /projects', () => {
         env,
       );
       expect(res.status, slug).toBe(400);
-      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+      expect(await res.json()).toEqual({
+        error: 'invalid_project_slug',
+        message: 'This name is reserved.',
+      });
     }
   });
 
@@ -2072,7 +2084,10 @@ describe('POST /projects', () => {
     for (const slug of ['void', 'console', 'internal']) {
       const res = await create(slug);
       expect(res.status, slug).toBe(400);
-      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+      expect(await res.json()).toEqual({
+        error: 'invalid_project_slug',
+        message: 'This name is reserved.',
+      });
     }
     // Neither names a hostname directly under the application domain.
     for (const slug of ['edge-proxy', 'inbound-mail']) {
@@ -2097,7 +2112,10 @@ describe('POST /projects', () => {
         env,
       );
       expect(res.status, slug).toBe(400);
-      expect(await res.json()).toEqual({ error: 'this name is reserved' });
+      expect(await res.json()).toEqual({
+        error: 'invalid_project_slug',
+        message: 'This name is reserved.',
+      });
     }
   });
 
@@ -2143,7 +2161,10 @@ describe('POST /projects', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'slug must be at most 56 characters' });
+    expect(await res.json()).toEqual({
+      error: 'invalid_project_slug',
+      message: 'Slug must be at most 56 characters.',
+    });
     // Refused before allocation: nothing was inserted.
     expect(await env.db.select().from(projects).where(eq(projects.slug, slug))).toEqual([]);
   });
@@ -2164,7 +2185,8 @@ describe('POST /projects', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'the selected plan does not permit short slugs (5 characters or fewer)',
+      error: 'project_slug_too_short',
+      message: 'The selected plan does not permit short slugs (5 characters or fewer).',
     });
   });
 
@@ -2203,7 +2225,10 @@ describe('POST /projects', () => {
       env,
     );
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'slug already taken' });
+    expect(await res.json()).toEqual({
+      error: 'project_slug_taken',
+      message: 'This project slug is already taken. Choose another slug.',
+    });
   });
 
   // A slug is also a mailbox on the shared mail domain, so it may not take
@@ -2228,7 +2253,10 @@ describe('POST /projects', () => {
       env,
     );
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'slug already taken' });
+    expect(await res.json()).toEqual({
+      error: 'project_slug_taken',
+      message: 'This project slug is already taken. Choose another slug.',
+    });
     expect(await env.db.select().from(projects).where(eq(projects.slug, 'taken-alias'))).toEqual(
       [],
     );
@@ -2649,7 +2677,7 @@ describe('POST /projects/:id/rollback', () => {
       env,
     );
     expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ error: 'workflow schedule limit' });
+    expect(await res.json()).toMatchObject({ error: 'workflow_schedule_limit_exceeded' });
   });
 
   it('restores the target deployment type and Worker asset metadata', async () => {
@@ -2809,7 +2837,7 @@ describe('POST /projects/:id/rollback', () => {
       env,
     );
     expect(res.status).toBe(400);
-    expect(await res.json()).toEqual({ error: 'deployment not retained (worker script evicted)' });
+    expect(await res.json()).toMatchObject({ error: 'deployment_not_retained' });
   });
 
   it('rejects rollback while a deployment is in progress', async () => {
@@ -2845,7 +2873,10 @@ describe('POST /projects/:id/rollback', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: `deploy in progress: ${pending.id}` });
+    expect(await res.json()).toMatchObject({
+      error: 'deployment_in_progress',
+      deployment: pending.id,
+    });
     expect((await db.getProject(env.db, project.id))?.active_deployment_id).toBe(current.id);
     expect(await env.ROUTING.get(project.slug)).toBeNull();
   });
@@ -2871,7 +2902,7 @@ describe('POST /projects/:id/rollback', () => {
       env,
     );
     expect(res.status).toBe(404);
-    expect(await res.json()).toEqual({ error: 'deployment not found' });
+    expect(await res.json()).toMatchObject({ error: 'deployment_not_found' });
   });
 
   it('returns migrationDiff when rolling back past migrations', async () => {
@@ -3645,7 +3676,7 @@ describe('GET /projects/:id/logs', () => {
     expect(res.status).toBe(502);
     const json = await res.json<{ error: string; status: number; detail: string }>();
     expect(json).toMatchObject({
-      error: 'log query failed',
+      error: 'log_query_failed',
       status: 400,
       detail: 'SQL compilation failed',
     });
@@ -3866,9 +3897,9 @@ describe('GET /projects/:id/logs', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const json = await res.json<{ error: string }>();
-    expect(json.error).toMatch(/invalid level parameter/);
-    expect(json.error).toMatch(/error, warn, info, log, debug/);
+    const json = await res.json<{ error: string; message: string }>();
+    expect(json.error).toBe('invalid_level');
+    expect(json.message).toMatch(/error, warn, info, log, debug/);
     expect(aeCalls).toBe(0);
   });
 
@@ -4879,7 +4910,7 @@ describe('shared Cloudflare read budget', () => {
     expect(Number(res.headers.get('Retry-After'))).toBeGreaterThan(0);
     const body = await res.json<Record<string, unknown>>();
     expect(body).toEqual({
-      error: 'platform busy',
+      error: 'platform_busy',
       message: expect.stringContaining('The platform is busy right now. Try again in about '),
       retryAfterSeconds: expect.any(Number),
     });

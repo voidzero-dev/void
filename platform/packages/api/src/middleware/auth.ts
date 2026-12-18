@@ -1,5 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import type { Context, MiddlewareHandler } from 'hono';
+import { apiError } from '../api-error.ts';
 import { authenticateBearer } from '../auth/bearer.ts';
 import type { BearerRefusal } from '../auth/bearer.ts';
 import type { ProjectCredentialScope } from '../auth/project-credentials.ts';
@@ -104,34 +105,32 @@ export function credentialReaches(
   );
 }
 
-const REFUSALS: Readonly<
-  Record<BearerRefusal['reason'], Readonly<{ status: 401 | 403; error: string; message: string }>>
-> = {
+const REFUSALS = {
   invalid: {
     status: 401,
-    error: 'invalid or expired token',
+    error: 'invalid_token',
     message:
       'Your sign-in or credential is invalid or has expired. Sign in again, or replace the credential used by your automation.',
   },
   'session-ended': {
     status: 401,
-    error: 'session revoked; sign in again',
+    error: 'session_revoked',
     message: 'Your session is no longer active. Sign in to this platform again before continuing.',
   },
   suspended: {
     status: 403,
-    error: 'account suspended',
+    error: 'account_suspended',
     message: 'Your account is suspended. Contact a platform administrator to restore access.',
   },
   'credential-ended': {
     status: 401,
-    error: 'deploy credential revoked or expired',
+    error: 'deploy_credential_revoked',
     message:
       'This deploy credential has expired or been revoked. Ask the project owner to issue a new credential and update your deployment configuration.',
   },
   'build-inactive': {
     status: 403,
-    error: 'deploy token build is no longer active',
+    error: 'deploy_build_inactive',
     message:
       'This build is no longer active. Start a new build to obtain a valid deployment credential.',
   },
@@ -142,14 +141,17 @@ const REFUSALS: Readonly<
   },
   'parent-inactive': {
     status: 401,
-    error: 'invalid or expired token',
+    error: 'invalid_token',
     message: 'The sign-in or credential that issued this credential has ended.',
   },
-};
+} as const satisfies Record<
+  BearerRefusal['reason'],
+  Readonly<{ status: 401 | 403; error: string; message: string }>
+>;
 
 export function bearerRefused(context: Context<ApiEnv>, refusal: BearerRefusal): Response {
   const { status, error, message } = REFUSALS[refusal.reason];
-  return context.json({ error, message }, status);
+  return apiError(context, status, error, message);
 }
 
 export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) => {
@@ -168,10 +170,7 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
 
   const header = context.req.header('Authorization');
   if (!header?.startsWith('Bearer ')) {
-    return context.json(
-      { error: 'unauthorized', message: 'Sign in to this platform before continuing.' },
-      401,
-    );
+    return apiError(context, 401, 'unauthorized', 'Sign in to this platform before continuing.');
   }
 
   const db = context.get('db');
@@ -208,9 +207,11 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
         context.req.path === '/projects/' + projectId
       )
     ) {
-      return context.json(
-        { error: 'Private preview projects can only be updated with preview authorization.' },
+      return apiError(
+        context,
         403,
+        'preview_authorization_required',
+        'Private preview projects can only be updated with preview authorization.',
       );
     }
   }
@@ -230,15 +231,13 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
       credential.project_id,
     )
   ) {
-    return context.json(
-      {
-        error: 'forbidden',
-        message:
-          credential.kind === 'approval'
-            ? 'This credential permits only the approved deployment.'
-            : 'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.',
-      },
+    return apiError(
+      context,
       403,
+      'forbidden',
+      credential.kind === 'approval'
+        ? 'This credential permits only the approved deployment.'
+        : 'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.',
     );
   }
   context.set('credential', credential);
@@ -267,12 +266,11 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
           ),
         );
       if (!receipt) {
-        return context.json(
-          {
-            error: 'invalid_token',
-            message: 'This credential can read only its own deployment receipt.',
-          },
+        return apiError(
+          context,
           403,
+          'invalid_token',
+          'This credential can read only its own deployment receipt.',
         );
       }
     }

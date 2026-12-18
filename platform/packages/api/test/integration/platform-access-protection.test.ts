@@ -278,7 +278,10 @@ describe('Access-protected platform requests', () => {
       { 'x-void-internal': 'invalid' },
     );
     expect(refused.status).toBe(403);
-    expect(await refused.json()).toEqual({ error: 'invalid internal auth' });
+    expect(await refused.json()).toEqual({
+      error: 'invalid_internal_auth',
+      message: expect.any(String),
+    });
     for (const operation of ['probe', 'resolve'] as const) {
       const body = {
         accountId: 'account',
@@ -411,7 +414,10 @@ describe('Access-protected platform requests', () => {
     expect((await revalidate(route)).status).toBe(401);
     const forged = await revalidate(route, 'forged');
     expect(forged.status).toBe(403);
-    expect(await forged.json()).toEqual({ error: 'invalid internal auth' });
+    expect(await forged.json()).toEqual({
+      error: 'invalid_internal_auth',
+      message: expect.any(String),
+    });
     for (const path of [
       `${route}/extra`,
       `/internal/revalidatex/${project.id}`,

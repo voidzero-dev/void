@@ -169,7 +169,7 @@ describe('DELETE /projects/:id', () => {
     );
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({
-      error: 'project not found',
+      error: 'project_not_found',
       message: expect.stringMatching(/check the project ID/i),
     });
   });
@@ -213,7 +213,10 @@ describe('DELETE /projects/:id', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'project operation in progress' });
+    expect(await res.json()).toEqual({
+      error: 'project_operation_in_progress',
+      message: 'Project operation in progress. Retry when it finishes.',
+    });
     expect(await db.getProject(env.db, project.id)).not.toBeNull();
   });
 
@@ -1465,7 +1468,10 @@ describe('POST /projects/:id/email/destinations — losing the teardown race', (
     // generic 500 — this is the same "not inserted" answer the sibling-DELETE
     // race already gives, not a new code.
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'destination concurrently modified, try again' });
+    expect(await res.json()).toEqual({
+      error: 'email_destination_conflict',
+      message: 'The destination changed during the request. Try again.',
+    });
 
     // And the account-level address is handed back rather than burning a slot
     // of the shared 200-destination cap forever.

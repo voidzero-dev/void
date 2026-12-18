@@ -510,7 +510,7 @@ describe('deploy token scope enforcement', () => {
 
     const res = await read();
     expect(res.status).toBe(401);
-    expect(await res.json()).toMatchObject({ error: 'deploy credential revoked or expired' });
+    expect(await res.json()).toMatchObject({ error: 'deploy_credential_revoked' });
   });
 
   // A signed deploy token names no revocable row unless it carries a CI credential, so build-token
@@ -543,7 +543,7 @@ describe('deploy token scope enforcement', () => {
       const res = await app.fetch(request, env);
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({
-        error: 'invalid or expired token',
+        error: 'invalid_token',
         message:
           'Your sign-in or credential is invalid or has expired. Sign in again, or replace the credential used by your automation.',
       });
@@ -591,7 +591,7 @@ describe('deploy token scope enforcement', () => {
         );
         expect(res.status).toBe(403);
         expect(await res.json()).toEqual({
-          error: 'deploy token build is no longer active',
+          error: 'deploy_build_inactive',
           message: expect.stringMatching(/start a new build/i),
         });
       });

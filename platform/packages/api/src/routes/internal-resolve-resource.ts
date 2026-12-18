@@ -1,5 +1,6 @@
 import { FLAGS_BINDING } from '@void/deploy-core';
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import { getResourceByBinding } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { requireProxyInternalAuth } from '../internal-proxy-auth.ts';
@@ -28,18 +29,23 @@ app.post('/:projectId', async (context) => {
     binding: string;
   }>();
   if (!type || !binding) {
-    return context.json({ error: 'type and binding required' }, 400);
+    return apiError(context, 400, 'invalid_request', 'Send a resource type and binding name.');
   }
 
   if (type === 'flagship' && binding !== FLAGS_BINDING) {
-    return context.json({ error: 'Feature flags require the FLAGS binding' }, 400);
+    return apiError(
+      context,
+      400,
+      'flags_binding_required',
+      `Feature flags require the ${FLAGS_BINDING} binding.`,
+    );
   }
   const resource = await getResourceByBinding(context.get('db'), projectId, type, binding);
   if (!resource) {
     if (type === 'flagship') {
       return context.body(null, 204);
     }
-    return context.json({ error: `unknown binding "${binding}"` }, 404);
+    return apiError(context, 404, 'binding_not_found', `Unknown binding "${binding}".`);
   }
 
   return context.json({ cf_id: resource.cf_id });

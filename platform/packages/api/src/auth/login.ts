@@ -9,6 +9,7 @@ import type { Context } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { adminAccessRejected } from '../admin/middleware/request-rejection.ts';
+import { apiError } from '../api-error.ts';
 import { acceptsBrowserHtml, platformBrowserError, platformBrowserPage } from '../browser-page.ts';
 import { acceptInvitationByEmail, linkGitHubInstallationToUser, storeAuthCode } from '../db.ts';
 import { sendWelcomeEmail } from '../email.ts';
@@ -114,7 +115,7 @@ function authenticationError(
   if (error instanceof LoginFailure) {
     const hint = loginFailureHint(error.code);
     if (!browser) {
-      return context.json({ error: 'login_failed', code: error.code, message: hint.message }, 400);
+      return apiError(context, 400, 'login_failed', hint.message, { code: error.code });
     }
     const bootstrap = attempt.purpose === 'bootstrap';
     const groups = error.code === 'oidc_group_not_allowed';
@@ -155,10 +156,7 @@ function authenticationError(
           : ['Login failed', error.message];
       return platformBrowserError(context, title, message, error.status as ContentfulStatusCode);
     }
-    return context.json(
-      { error: error.code, message: error.message },
-      error.status as ContentfulStatusCode,
-    );
+    return apiError(context, error.status as ContentfulStatusCode, error.code, error.message);
   }
   if (browser) {
     return platformBrowserError(
@@ -168,13 +166,11 @@ function authenticationError(
       400,
     );
   }
-  return context.json(
-    {
-      error: 'login_failed',
-      message:
-        'Login could not be completed. Start a new login or check the provider configuration.',
-    },
+  return apiError(
+    context,
     400,
+    'login_failed',
+    'Login could not be completed. Start a new login or check the provider configuration.',
   );
 }
 
@@ -438,10 +434,7 @@ export async function ensureLoginSettings(context: Context<ApiEnv>): Promise<Res
     return null;
   }
   if (context.env.PLATFORM_AUTH_SETUP_TOKEN) {
-    return context.json(
-      { error: 'setup_pending', message: 'Finish platform administrator setup first.' },
-      503,
-    );
+    return apiError(context, 503, 'setup_pending', 'Finish platform administrator setup first.');
   }
   try {
     await importLegacyAuthentication(db, context.env);

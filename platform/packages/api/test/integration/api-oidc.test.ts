@@ -412,9 +412,11 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 't', project: project.slug });
 
     expect(res.status).toBe(401);
-    expect((await res.json<{ error: string }>()).error).toBe(
-      'no authorized github actions connection for repository; reconnect the repository',
-    );
+    expect(await res.json()).toEqual({
+      error: 'github_actions_connection_not_found',
+      message:
+        'No project is connected to this repository for GitHub Actions deploys. Reconnect the repository.',
+    });
     expect(await getProjectBuilds(env.db, project.id)).toEqual([]);
   });
 
@@ -434,6 +436,7 @@ describe('POST /auth/github-oidc', () => {
     setVerifyResult(makeClaims());
     const res = await exchange(app, env, { oidcToken: 't', project: project.slug });
     expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: 'github_actions_connection_not_found' });
   });
 
   it('returns 401 when the declared project slug does not match the connection', async () => {
@@ -666,7 +669,7 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'project owner suspended',
+      error: 'project_owner_suspended',
       message: expect.any(String),
     });
     expect(await getProjectBuilds(env.db, project.id)).toEqual([]);
@@ -778,7 +781,10 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(401);
     const json = await res.json<{ error?: string }>();
-    expect(json.error).toBe('oidc token missing run_attempt');
+    expect(json).toEqual({
+      error: 'oidc_token_claim_missing',
+      message: 'The GitHub Actions OIDC token has no run_attempt claim.',
+    });
     expect((await getProjectBuilds(env.db, project.id)).length).toBe(0);
   });
 
@@ -1589,8 +1595,9 @@ describe('POST /auth/github-oidc', () => {
 
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(409);
-    expect(await res.json<{ error: string }>()).toEqual({
-      error: 'connected branch changed concurrently',
+    expect(await res.json()).toEqual({
+      error: 'github_branch_changed',
+      message: expect.any(String),
     });
 
     // No build was created from the now-untrusted old branch.
@@ -1980,7 +1987,10 @@ describe('POST /auth/github-oidc', () => {
     const res = await exchange(app, env, { oidcToken: 'good' });
     expect(res.status).toBe(401);
     const json = await res.json<{ error?: string }>();
-    expect(json.error).toContain('multiple projects');
+    expect(json).toEqual({
+      error: 'github_actions_project_ambiguous',
+      message: 'Multiple projects are connected to this repository. Pass --project to choose one.',
+    });
 
     expect((await getProjectBuilds(env.db, projectA.id)).length).toBe(0);
     expect((await getProjectBuilds(env.db, projectB.id)).length).toBe(0);
@@ -2320,8 +2330,9 @@ describe('POST /auth/github-oidc', () => {
 
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(409);
-    expect(await res.json<{ error: string }>()).toEqual({
-      error: 'oidc sha is not the current branch head',
+    expect(await res.json()).toEqual({
+      error: 'oidc_commit_not_branch_head',
+      message: expect.stringContaining('is not the current head of branch "main"'),
     });
 
     // The row WAS created (it passed the pre-check) but must be terminal —
@@ -2355,8 +2366,9 @@ describe('POST /auth/github-oidc', () => {
 
     const res = await exchange(app, env, { oidcToken: 'good', project: project.slug });
     expect(res.status).toBe(503);
-    expect(await res.json<{ error: string }>()).toEqual({
-      error: 'unable to verify branch head; retry',
+    expect(await res.json()).toEqual({
+      error: 'branch_head_check_failed',
+      message: 'GitHub could not confirm the branch head. Retry the workflow.',
     });
 
     const rows = await getProjectBuilds(env.db, project.id);

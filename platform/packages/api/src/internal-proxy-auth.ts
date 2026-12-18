@@ -1,5 +1,6 @@
 import { ProxyKeyring } from '@void/platform/platform-key';
 import type { Context } from 'hono';
+import { apiError } from './api-error.ts';
 import type { DbOrTx } from './db/client.ts';
 import type { ApiEnv } from './env.ts';
 import { isProjectId } from './id.ts';
@@ -61,7 +62,12 @@ export async function requireProxyInternalAuth(
 ): Promise<Response | null> {
   const proxyAuth = context.req.header(PROXY_INTERNAL_AUTH_HEADER);
   if (!proxyAuth) {
-    return context.json({ error: 'missing internal auth' }, 401);
+    return apiError(
+      context,
+      401,
+      'internal_auth_required',
+      'Send the proxy internal credential for this route.',
+    );
   }
   if (
     !isProjectId(projectId) ||
@@ -72,7 +78,12 @@ export async function requireProxyInternalAuth(
       proxyAuth,
     ))
   ) {
-    return context.json({ error: 'invalid internal auth' }, 403);
+    return apiError(
+      context,
+      403,
+      'invalid_internal_auth',
+      'The proxy internal credential is not valid for this route and project.',
+    );
   }
   return null;
 }

@@ -3,6 +3,7 @@ import type { PlatformKeyPurpose } from '@void/platform/platform-key';
 import { and, asc, eq } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import {
   CLI_CODE_CHALLENGE_METHOD,
   createCodeChallenge,
@@ -46,9 +47,10 @@ import {
 } from '../github/user-installations.ts';
 import { localhostRedirectResponse } from '../html-redirect.ts';
 import { authMiddleware } from '../middleware/auth.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { githubConnections, githubInstallations, oauthAccounts, projects } from '../schema.ts';
 import type { GitHubConnection } from '../types.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 
 const GITHUB_API_BASE = 'https://api.github.com';
 const GITHUB_API_VERSION = '2026-03-10';
@@ -274,10 +276,14 @@ async function verifyLinkPayload<T extends LinkPayload>(
 
 type AppUserOAuthFlow = 'link' | 'join' | 'connect-authorize';
 
-const APP_USER_OAUTH_NOT_CONFIGURED = {
-  error: 'github_oauth_not_configured',
-  message: 'GitHub App user OAuth is not configured',
-} as const;
+function appUserOAuthNotConfigured(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    503,
+    'github_oauth_not_configured',
+    'GitHub App user OAuth is not configured on this platform.',
+  );
+}
 
 // The GitHub App user-OAuth callback URL for a flow in THIS environment, derived
 // from the request origin (no new env var). The begin route sends it as
@@ -307,16 +313,16 @@ function appUserAuthorizeUrl(
 function readLocalhostRedirectQuery(context: Context<ApiEnv>): string | Response {
   const redirect = context.req.query('redirect');
   if (!redirect) {
-    return context.json({ error: 'redirect parameter is required' }, 400);
+    return apiError(context, 400, 'invalid_redirect', 'The redirect query parameter is required.');
   }
   let redirectUrl: URL;
   try {
     redirectUrl = new URL(redirect);
   } catch {
-    return context.json({ error: 'redirect must be a localhost URL' }, 400);
+    return apiError(context, 400, 'invalid_redirect', 'The redirect must be a localhost URL.');
   }
   if (!isLocalhostRedirect(redirectUrl)) {
-    return context.json({ error: 'redirect must be a localhost URL' }, 400);
+    return apiError(context, 400, 'invalid_redirect', 'The redirect must be a localhost URL.');
   }
   return redirect;
 }
@@ -326,12 +332,22 @@ function readCodeChallengeQuery(context: Context<ApiEnv>): string | Response {
   const codeChallenge = context.req.query('code_challenge');
   const codeChallengeMethod = context.req.query('code_challenge_method');
   if (!codeChallenge) {
-    return context.json({ error: 'code_challenge is required' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_code_challenge',
+      'The code_challenge query parameter is required.',
+    );
   }
   // Method is optional, but if present it MUST be S256 (the only method we
   // verify against at redemption) — mirror the CLI-login PKCE guard.
   if (codeChallengeMethod !== undefined && codeChallengeMethod !== CLI_CODE_CHALLENGE_METHOD) {
-    return context.json({ error: 'code_challenge_method must be S256' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_code_challenge',
+      'The code_challenge_method must be S256.',
+    );
   }
   return codeChallenge;
 }
@@ -355,7 +371,7 @@ async function verifyCallbackState<T extends LinkState | JoinState | ConnectStat
   const code = context.req.query('code');
   const stateParam = context.req.query('state');
   if (!stateParam) {
-    return context.json({ error: 'missing state' }, 400);
+    return apiError(context, 400, 'invalid_state', 'The state query parameter is required.');
   }
   const state = await verifyLinkPayload<T>(stateParam, context.env.JWT_SECRET, purpose);
   if (
@@ -367,16 +383,31 @@ async function verifyCallbackState<T extends LinkState | JoinState | ConnectStat
     typeof state.codeChallenge !== 'string' ||
     !hasValidFields(state)
   ) {
-    return context.json({ error: 'invalid state' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_state',
+      'The authorization state is invalid or expired. Start the GitHub flow again.',
+    );
   }
   let redirectUrl: URL;
   try {
     redirectUrl = new URL(state.redirect);
   } catch {
-    return context.json({ error: 'invalid state' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_state',
+      'The authorization state is invalid or expired. Start the GitHub flow again.',
+    );
   }
   if (!isLocalhostRedirect(redirectUrl)) {
-    return context.json({ error: 'invalid state' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_state',
+      'The authorization state is invalid or expired. Start the GitHub flow again.',
+    );
   }
   if (!code) {
     redirectUrl.searchParams.set('error', context.req.query('error') || 'github_oauth_failed');
@@ -480,7 +511,12 @@ export const githubRoutes = new Hono<ApiEnv>()
   .get('/install-url', authMiddleware, async (context) => {
     const slug = context.env.GITHUB_APP_SLUG;
     if (typeof slug !== 'string' || slug === '') {
-      return context.json({ error: 'GitHub App is not configured' }, 503);
+      return apiError(
+        context,
+        503,
+        'github_app_not_configured',
+        'The GitHub App is not configured on this platform.',
+      );
     }
 
     const user = context.get('user');
@@ -491,7 +527,12 @@ export const githubRoutes = new Hono<ApiEnv>()
     // identity cannot establish that proof, so they cannot connect.
     const githubAccountId = await getCallerGitHubAccountId(context.get('db'), user.id);
     if (githubAccountId === null) {
-      return context.json({ error: 'github_identity_required' }, 403);
+      return apiError(
+        context,
+        403,
+        'github_identity_required',
+        'Link your GitHub account with `void github link`, then retry this operation.',
+      );
     }
 
     const state = await signLinkPayload(
@@ -546,7 +587,7 @@ export const githubRoutes = new Hono<ApiEnv>()
   // redirect + PKCE challenge and an expiry, but NO Void user id.
   .get('/link-url', authMiddleware, async (context) => {
     if (!isAppUserOAuthConfigured(context.env)) {
-      return context.json(APP_USER_OAUTH_NOT_CONFIGURED, 503);
+      return appUserOAuthNotConfigured(context);
     }
 
     const redirect = readLocalhostRedirectQuery(context);
@@ -625,7 +666,12 @@ export const githubRoutes = new Hono<ApiEnv>()
       .json<{ link_code?: unknown; code_verifier?: unknown }>()
       .catch(() => null);
     if (!body || typeof body.link_code !== 'string' || typeof body.code_verifier !== 'string') {
-      return context.json({ error: 'link_code and code_verifier are required' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_request',
+        'The link_code and code_verifier fields are required.',
+      );
     }
 
     const linkCode = await verifyLinkPayload<LinkCode>(
@@ -634,10 +680,20 @@ export const githubRoutes = new Hono<ApiEnv>()
       'link-code',
     );
     if (!linkCode || typeof linkCode.providerId !== 'string') {
-      return context.json({ error: 'invalid link_code' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_link_code',
+        'The GitHub link code is invalid or expired. Start the link again.',
+      );
     }
     if (typeof linkCode.exp !== 'number' || Date.now() >= linkCode.exp) {
-      return context.json({ error: 'invalid link_code' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_link_code',
+        'The GitHub link code is invalid or expired. Start the link again.',
+      );
     }
 
     // PKCE: the verifier must be well-formed AND its S256 challenge must equal
@@ -647,7 +703,12 @@ export const githubRoutes = new Hono<ApiEnv>()
       !isValidCodeVerifier(body.code_verifier) ||
       (await createCodeChallenge(body.code_verifier)) !== linkCode.codeChallenge
     ) {
-      return context.json({ error: 'invalid_verifier' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_verifier',
+        'The code verifier does not match the code challenge.',
+      );
     }
 
     const user = context.get('user');
@@ -667,10 +728,20 @@ export const githubRoutes = new Hono<ApiEnv>()
       return context.json({ status: result });
     } catch (error) {
       if (error instanceof GitHubIdentityAlreadyLinkedError) {
-        return context.json({ error: 'github_already_linked' }, 409);
+        return apiError(
+          context,
+          409,
+          'github_already_linked',
+          'Your account is already linked to a different GitHub account.',
+        );
       }
       if (error instanceof GitHubIdentityConflictError) {
-        return context.json({ error: 'github_identity_conflict' }, 409);
+        return apiError(
+          context,
+          409,
+          'github_identity_conflict',
+          'This GitHub account is already linked to another account.',
+        );
       }
       throw error;
     }
@@ -693,7 +764,7 @@ export const githubRoutes = new Hono<ApiEnv>()
   // redirect + PKCE challenge and an expiry, but NO Void user id.
   .get('/join-url', authMiddleware, async (context) => {
     if (!isAppUserOAuthConfigured(context.env)) {
-      return context.json(APP_USER_OAUTH_NOT_CONFIGURED, 503);
+      return appUserOAuthNotConfigured(context);
     }
 
     const redirect = readLocalhostRedirectQuery(context);
@@ -814,13 +885,18 @@ export const githubRoutes = new Hono<ApiEnv>()
     // pre-minted join_code redemption too when the config was removed, so the
     // config is a true kill switch — the begin route (/join-url) already 503s.
     if (!isAppUserOAuthConfigured(context.env)) {
-      return context.json(APP_USER_OAUTH_NOT_CONFIGURED, 503);
+      return appUserOAuthNotConfigured(context);
     }
     const body = await context.req
       .json<{ join_code?: unknown; code_verifier?: unknown }>()
       .catch(() => null);
     if (!body || typeof body.join_code !== 'string' || typeof body.code_verifier !== 'string') {
-      return context.json({ error: 'join_code and code_verifier are required' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_request',
+        'The join_code and code_verifier fields are required.',
+      );
     }
 
     const joinCode = await verifyLinkPayload<JoinCode>(
@@ -835,14 +911,24 @@ export const githubRoutes = new Hono<ApiEnv>()
       typeof joinCode.githubAccountId !== 'string' ||
       joinCode.githubAccountId === ''
     ) {
-      return context.json({ error: 'invalid join_code' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_join_code',
+        'The GitHub join code is invalid or expired. Start the join again.',
+      );
     }
     if (
       typeof joinCode.exp !== 'number' ||
       Date.now() >= joinCode.exp ||
       typeof joinCode.iat !== 'number'
     ) {
-      return context.json({ error: 'invalid join_code' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_join_code',
+        'The GitHub join code is invalid or expired. Start the join again.',
+      );
     }
 
     // PKCE: the verifier must be well-formed AND its S256 challenge must equal
@@ -852,7 +938,12 @@ export const githubRoutes = new Hono<ApiEnv>()
       !isValidCodeVerifier(body.code_verifier) ||
       (await createCodeChallenge(body.code_verifier)) !== joinCode.codeChallenge
     ) {
-      return context.json({ error: 'invalid_verifier' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_verifier',
+        'The code verifier does not match the code challenge.',
+      );
     }
 
     const db = context.get('db');
@@ -938,7 +1029,7 @@ export const githubRoutes = new Hono<ApiEnv>()
   // redirect + PKCE challenge and an expiry, but NO Void user id.
   .get('/connect-authorize-url', authMiddleware, async (context) => {
     if (!isAppUserOAuthConfigured(context.env)) {
-      return context.json(APP_USER_OAUTH_NOT_CONFIGURED, 503);
+      return appUserOAuthNotConfigured(context);
     }
 
     const redirect = readLocalhostRedirectQuery(context);
@@ -948,16 +1039,26 @@ export const githubRoutes = new Hono<ApiEnv>()
     const installationId = context.req.query('installationId');
     const repoFullName = context.req.query('repoFullName');
     if (!installationId) {
-      return context.json({ error: 'installationId is required' }, 400);
+      return apiError(context, 400, 'invalid_installation_id', 'The installationId is required.');
     }
     if (!isGitHubInstallationId(installationId)) {
-      return context.json({ error: 'invalid installationId' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_installation_id',
+        'The installationId must be a numeric GitHub installation ID.',
+      );
     }
     if (!repoFullName) {
-      return context.json({ error: 'repoFullName is required' }, 400);
+      return apiError(context, 400, 'invalid_repo_full_name', 'The repoFullName is required.');
     }
     if (!isGitHubRepoFullName(repoFullName)) {
-      return context.json({ error: 'invalid repoFullName' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_repo_full_name',
+        'The repoFullName must name a GitHub repository as owner/name.',
+      );
     }
     const codeChallenge = readCodeChallengeQuery(context);
     if (codeChallenge instanceof Response) {
@@ -1060,7 +1161,12 @@ export const githubRoutes = new Hono<ApiEnv>()
   // state minted by `/install-url`; there is no session cookie.
   .get('/callback', async (context) => {
     if (!isGitHubAppConfigured(context.env)) {
-      return context.json({ error: 'GitHub App is not configured' }, 503);
+      return apiError(
+        context,
+        503,
+        'github_app_not_configured',
+        'The GitHub App is not configured on this platform.',
+      );
     }
 
     const installationId = context.req.query('installation_id');
@@ -1070,7 +1176,7 @@ export const githubRoutes = new Hono<ApiEnv>()
     const code = context.req.query('code');
 
     if (!stateParam) {
-      return context.json({ error: 'missing state' }, 400);
+      return apiError(context, 400, 'invalid_state', 'The state query parameter is required.');
     }
     const state = await verifyLinkPayload<InstallState>(
       stateParam,
@@ -1089,7 +1195,12 @@ export const githubRoutes = new Hono<ApiEnv>()
       typeof state.githubAccountId !== 'string' ||
       state.githubAccountId === ''
     ) {
-      return context.json({ error: 'invalid state' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_state',
+        'The authorization state is invalid or expired. Start the GitHub flow again.',
+      );
     }
     const userId = state.userId;
     const stateGitHubAccountId = state.githubAccountId;
@@ -1098,10 +1209,20 @@ export const githubRoutes = new Hono<ApiEnv>()
     // user edits repo selection. Either way `installation_id` must be present;
     // its absence means the user cancelled.
     if (!installationId) {
-      return context.json({ error: 'missing installation_id' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_installation_id',
+        'GitHub did not return an installation ID. The installation was cancelled or did not finish.',
+      );
     }
     if (!isGitHubInstallationId(installationId)) {
-      return context.json({ error: 'invalid installation_id' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_installation_id',
+        'The installation_id must be a numeric GitHub installation ID.',
+      );
     }
 
     // Mint an installation token and read the installation's repositories. The
@@ -1121,7 +1242,12 @@ export const githubRoutes = new Hono<ApiEnv>()
     if (account === null) {
       const resolved = await getInstallationAccount(context.env, installationId);
       if (resolved === null) {
-        return context.json({ error: 'unable to resolve installation account' }, 502);
+        return apiError(
+          context,
+          502,
+          'installation_account_lookup_failed',
+          'Could not look up the GitHub account that owns this installation. Try again.',
+        );
       }
       account = { login: resolved.login, id: resolved.accountId, type: resolved.type };
     }
@@ -1186,14 +1312,24 @@ export const githubRoutes = new Hono<ApiEnv>()
     const codeHolderIsInitiator = authResult.callerAccountId === stateGitHubAccountId;
     const accountType = account.type;
     if (accountType !== 'Organization' && accountType !== 'User') {
-      return context.json({ error: 'installation does not belong to the caller' }, 403);
+      return apiError(
+        context,
+        403,
+        'installation_not_owned',
+        'This GitHub installation does not belong to your linked GitHub account.',
+      );
     }
     const ownsInstallation =
       accountType === 'Organization'
         ? authResult.authorized && codeHolderIsInitiator
         : account.id === stateGitHubAccountId && (!authResult.authorized || codeHolderIsInitiator);
     if (!ownsInstallation) {
-      return context.json({ error: 'installation does not belong to the caller' }, 403);
+      return apiError(
+        context,
+        403,
+        'installation_not_owned',
+        'This GitHub installation does not belong to your linked GitHub account.',
+      );
     }
 
     // Visibility + tombstone gates under an INSTALL-row lock. member_removed and
@@ -1288,10 +1424,20 @@ export const githubRoutes = new Hono<ApiEnv>()
     });
 
     if (result.kind === 'conflict') {
-      return context.json({ error: 'installation already linked to another user' }, 403);
+      return apiError(
+        context,
+        403,
+        'installation_linked_to_another_user',
+        'This GitHub installation is already linked to another user.',
+      );
     }
     if (result.kind === 'revoked') {
-      return context.json({ error: 'installation access revoked' }, 403);
+      return apiError(
+        context,
+        403,
+        'installation_access_revoked',
+        'Access to this GitHub installation was revoked. Ask its administrator to restore access, then run `void github join`.',
+      );
     }
     // Redirect to the dashboard connections page (personal owner and organization
     // member flows share the same target). Prod DASHBOARD_URL is https, so the
@@ -1299,6 +1445,10 @@ export const githubRoutes = new Hono<ApiEnv>()
     const dashboardUrl = context.env.DASHBOARD_URL ?? DEFAULT_DASHBOARD_URL;
     return context.redirect(`${dashboardUrl}/settings/connections`);
   });
+
+function invalidJsonBody(context: Context<ApiEnv>) {
+  return apiError(context, 400, 'invalid_json', 'The request body must be a JSON object.');
+}
 
 // The OIDC exchange (`routes/auth-oidc.ts`) binds a deploy token to the
 // workflow file at the connection's `workflow_path`. GitHub only runs workflows
@@ -1324,55 +1474,81 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
   .use('/:id/github', capabilityMiddleware('managedBuilds'))
 
   // Connect a project to a repo within one of the caller's installations.
-  .post('/:id/github', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/github', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
 
-    const body = await context.req.json<{
-      installationId?: unknown;
-      repoFullName?: unknown;
-      branch?: unknown;
-      buildExecutor?: unknown;
-      workflowPath?: unknown;
-      connectGrant?: unknown;
-      codeVerifier?: unknown;
-    }>();
+    const body = await context.req
+      .json<{
+        installationId?: unknown;
+        repoFullName?: unknown;
+        branch?: unknown;
+        buildExecutor?: unknown;
+        workflowPath?: unknown;
+        connectGrant?: unknown;
+        codeVerifier?: unknown;
+      } | null>()
+      .catch(() => null);
+    if (!body) {
+      return invalidJsonBody(context);
+    }
 
     if (typeof body.installationId !== 'string' || body.installationId === '') {
-      return context.json({ error: 'installationId is required' }, 400);
+      return apiError(context, 400, 'invalid_installation_id', 'The installationId is required.');
     }
     if (!isGitHubInstallationId(body.installationId)) {
-      return context.json({ error: 'invalid installationId' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_installation_id',
+        'The installationId must be a numeric GitHub installation ID.',
+      );
     }
     if (typeof body.repoFullName !== 'string' || body.repoFullName === '') {
-      return context.json({ error: 'repoFullName is required' }, 400);
+      return apiError(context, 400, 'invalid_repo_full_name', 'The repoFullName is required.');
     }
     if (!isGitHubRepoFullName(body.repoFullName)) {
-      return context.json({ error: 'invalid repoFullName' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_repo_full_name',
+        'The repoFullName must name a GitHub repository as owner/name.',
+      );
     }
     if (
       body.buildExecutor !== undefined &&
       body.buildExecutor !== 'container' &&
       body.buildExecutor !== 'github_actions'
     ) {
-      return context.json({ error: 'invalid buildExecutor' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_build_executor',
+        "The buildExecutor must be 'container' or 'github_actions'.",
+      );
     }
     if (body.branch !== undefined && (typeof body.branch !== 'string' || body.branch === '')) {
-      return context.json({ error: 'invalid branch' }, 400);
+      return apiError(context, 400, 'invalid_branch', 'The branch must be a non-empty string.');
     }
     if (
       body.workflowPath !== undefined &&
       (typeof body.workflowPath !== 'string' || !isValidWorkflowPath(body.workflowPath))
     ) {
-      return context.json({ error: 'invalid workflowPath' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_workflow_path',
+        'The workflowPath must be a .yml or .yaml file under .github/workflows/.',
+      );
     }
 
     const installation = await getGitHubInstallation(context.get('db'), body.installationId);
     if (!installation) {
-      return context.json({ error: 'installation not found' }, 404);
+      return apiError(
+        context,
+        404,
+        'installation_not_found',
+        'This GitHub installation could not be found.',
+      );
     }
     const caller = context.get('user').id;
     const isOwner = installation.account_type === 'User' && installation.user_id === caller;
@@ -1393,7 +1569,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         caller,
       );
       if (!isMember) {
-        return context.json({ error: 'installation not found' }, 404);
+        return apiError(
+          context,
+          404,
+          'installation_not_found',
+          'This GitHub installation could not be found.',
+        );
       }
       // Org-share connect is Organization-only. Memberships are only ever written for
       // organization installs; this gate keeps a personal install unreachable through
@@ -1402,7 +1583,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       // organization back into a personal account, so the pre-lock row is
       // authoritative (no locked re-read).
       if (installation.account_type !== 'Organization') {
-        return context.json({ error: 'installation not found' }, 404);
+        return apiError(
+          context,
+          404,
+          'installation_not_found',
+          'This GitHub installation could not be found.',
+        );
       }
       // Fail closed: the organization connect path depends on App user OAuth (the membership +
       // connect_grant were minted via it). Reject a pre-minted connect_grant redemption when
@@ -1411,13 +1597,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       // distinguish an existing install from a nonexistent one. Personal-account owners
       // connect directly and skip this block.
       if (!isAppUserOAuthConfigured(context.env)) {
-        return context.json(
-          {
-            error: 'github_oauth_not_configured',
-            message: 'GitHub App user OAuth is not configured',
-          },
-          503,
-        );
+        return appUserOAuthNotConfigured(context);
       }
     }
 
@@ -1426,7 +1606,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
     // resolver requires status='active', so connecting it would produce a
     // connection that never builds.
     if (installation.status !== 'active') {
-      return context.json({ error: 'installation is not active' }, 409);
+      return apiError(
+        context,
+        409,
+        'installation_inactive',
+        'The GitHub installation is not active. Re-install the GitHub App and try again.',
+      );
     }
 
     // Resolve the repo's immutable numeric id. `repo_full_name` is mutable
@@ -1465,7 +1650,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
           body.repoFullName,
         );
         if (resolvedId === null) {
-          return context.json({ error: 'repository not accessible by installation' }, 400);
+          return apiError(
+            context,
+            400,
+            'repository_not_accessible',
+            'This installation cannot access the repository. Check that the GitHub App has access to it.',
+          );
         }
         repositoryId = resolvedId;
       } else {
@@ -1473,7 +1663,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
           (repo) => repo.full_name === body.repoFullName,
         );
         if (!matchedRepo) {
-          return context.json({ error: 'repository not accessible by installation' }, 400);
+          return apiError(
+            context,
+            400,
+            'repository_not_accessible',
+            'This installation cannot access the repository. Check that the GitHub App has access to it.',
+          );
         }
         repositoryId = matchedRepo.id;
       }
@@ -1483,7 +1678,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       // round-trip; every other verification failure is a hard 'invalid connect
       // grant' the CLI does NOT loop on.
       if (typeof body.connectGrant !== 'string' || typeof body.codeVerifier !== 'string') {
-        return context.json({ error: 'connect_authorization_required' }, 403);
+        return apiError(
+          context,
+          403,
+          'connect_authorization_required',
+          'This GitHub repository requires authorization. Run `void github connect` in an interactive terminal to authorize access, then retry.',
+        );
       }
       const grant = await verifyLinkPayload<ConnectGrant>(
         body.connectGrant,
@@ -1499,7 +1699,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         grant.installationId !== body.installationId ||
         grant.repoFullName !== body.repoFullName
       ) {
-        return context.json({ error: 'invalid connect grant' }, 403);
+        return apiError(
+          context,
+          403,
+          'invalid_connect_grant',
+          'GitHub authorization failed or expired. Run `void github connect` again.',
+        );
       }
       // PKCE: the presented verifier must hash (S256) to the challenge the grant
       // was minted with — proves the redeemer is the one who initiated authorize.
@@ -1508,7 +1713,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         !isValidCodeVerifier(body.codeVerifier) ||
         (await createCodeChallenge(body.codeVerifier)) !== grant.codeChallenge
       ) {
-        return context.json({ error: 'invalid connect grant' }, 403);
+        return apiError(
+          context,
+          403,
+          'invalid_connect_grant',
+          'GitHub authorization failed or expired. Run `void github connect` again.',
+        );
       }
       // Threat L1: the GitHub identity that PROVED per-repo access
       // (grant.githubAccountId) must equal the redeeming bearer's OWN linked
@@ -1516,7 +1726,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       // B's proof" — A's linked id != B's grant id.
       const callerGithubId = await getGitHubAccountIdForUser(context.get('db'), caller);
       if (callerGithubId === null || callerGithubId !== grant.githubAccountId) {
-        return context.json({ error: 'invalid connect grant' }, 403);
+        return apiError(
+          context,
+          403,
+          'invalid_connect_grant',
+          'GitHub authorization failed or expired. Run `void github connect` again.',
+        );
       }
       // Trust the id the connecting user proved with their OWN token; the
       // installation-token resolution is SKIPPED — this is the confused-deputy
@@ -1569,7 +1784,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       // The install row can vanish between the pre-lock read and here (a concurrent
       // installation.deleted) — treat a missing row as not-found (opaque 404).
       if (!lockedInstall) {
-        return { ok: false as const, status: 404 as const, error: 'installation not found' };
+        return apiError(
+          context,
+          404,
+          'installation_not_found',
+          'This GitHub installation could not be found.',
+        );
       }
       // Serialize project-role changes with connection creation. The install row
       // remains first (the established GitHub lifecycle lock order), followed by
@@ -1587,7 +1807,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         return lockedAccess;
       }
       if (lockedAccess.project.status === 'deleting') {
-        return context.json({ error: 'project is being deleted' }, 409);
+        return projectDeleting(context, 409);
       }
       // Re-derive ownership from the LOCKED row, not the stale pre-tx snapshot. If
       // the personal owner pointer changed while we waited on the lock, the
@@ -1599,7 +1819,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       const lockedIsOwner =
         lockedInstall.account_type === 'User' && lockedInstall.user_id === caller;
       if (isOwner && !lockedIsOwner) {
-        return { ok: false as const, status: 404 as const, error: 'installation not found' };
+        return apiError(
+          context,
+          404,
+          'installation_not_found',
+          'This GitHub installation could not be found.',
+        );
       }
       // Re-verify the NON-OWNER gates AFTER acquiring the lock. A revocation that
       // committed between the pre-check and here is now visible and wins. The
@@ -1607,7 +1832,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       // but still locks + checks existing + inserts — one code path, harmless lock.
       if (!lockedIsOwner) {
         if (!(await hasActiveInstallationMembership(tx, installationId, caller))) {
-          return { ok: false as const, status: 404 as const, error: 'installation not found' };
+          return apiError(
+            context,
+            404,
+            'installation_not_found',
+            'This GitHub installation could not be found.',
+          );
         }
         // Key the tombstone check on the grant's GitHub account id (X),
         // the durable identity `member_removed` always tombstones. A non-owner
@@ -1617,7 +1847,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         // rejected the owner-turned-non-owner case above, so this is only ever a
         // defensive belt).
         if (memberGrantAccountId === undefined || memberGrantIat === undefined) {
-          return { ok: false as const, status: 403 as const, error: 'invalid connect grant' };
+          return apiError(
+            context,
+            403,
+            'invalid_connect_grant',
+            'GitHub authorization failed or expired. Run `void github connect` again.',
+          );
         }
         const revokedAtMs = await getInstallationRevocationAt(
           tx,
@@ -1625,7 +1860,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
           memberGrantAccountId,
         );
         if (revokedAtMs !== null && revokedAtMs >= memberGrantIat) {
-          return { ok: false as const, status: 403 as const, error: 'invalid connect grant' };
+          return apiError(
+            context,
+            403,
+            'invalid_connect_grant',
+            'GitHub authorization failed or expired. Run `void github connect` again.',
+          );
         }
       }
       // A concurrent installation.deleted/suspend that won the lock first marks the
@@ -1634,7 +1874,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
       // row). Applies to owner AND member paths — status is
       // authoritative and has no cache lag.
       if (lockedInstall.status !== 'active') {
-        return { ok: false as const, status: 409 as const, error: 'installation is not active' };
+        return apiError(
+          context,
+          409,
+          'installation_inactive',
+          'The GitHub installation is not active. Re-install the GitHub App and try again.',
+        );
       }
       // OWNER path only: the owner resolved repositoryId from the install's cached
       // `repositories` (pre-lock, the `selected` branch above) — re-check that
@@ -1650,17 +1895,23 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         lockedInstall.repository_selection === 'selected' &&
         !lockedInstall.repositories.some((repo) => repo.full_name === repoFullName)
       ) {
-        return {
-          ok: false as const,
-          status: 400 as const,
-          error: 'repository not accessible by installation',
-        };
+        return apiError(
+          context,
+          400,
+          'repository_not_accessible',
+          'This installation cannot access the repository. Check that the GitHub App has access to it.',
+        );
       }
       const existing = await getGitHubConnection(tx, projectId);
       if (existing) {
-        return { ok: false as const, status: 409 as const, error: 'project already connected' };
+        return apiError(
+          context,
+          409,
+          'project_already_connected',
+          'This project is already connected to a GitHub repository.',
+        );
       }
-      const connection = await createGitHubConnection(tx, {
+      return createGitHubConnection(tx, {
         projectId,
         installationId,
         repoFullName,
@@ -1670,64 +1921,77 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         buildExecutor,
         workflowPath,
       });
-      return { ok: true as const, connection };
     });
     if (result instanceof Response) {
       return result;
     }
-    if (!result.ok) {
-      return context.json({ error: result.error }, result.status);
-    }
-    return context.json(publicGitHubConnection(result.connection));
+    return context.json(publicGitHubConnection(result));
   })
 
-  .get('/:id/github', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/github', projectAccess('read'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
 
     const connection = await getGitHubConnection(context.get('db'), projectId);
     if (!connection) {
-      return context.json({ error: 'connection not found' }, 404);
+      return apiError(
+        context,
+        404,
+        'github_connection_not_found',
+        'This project is not connected to a GitHub repository. Run `void github connect` first.',
+      );
     }
 
     return context.json(publicGitHubConnection(connection));
   })
 
-  .patch('/:id/github', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .patch('/:id/github', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
 
     const connection = await getGitHubConnection(context.get('db'), projectId);
     if (!connection) {
-      return context.json({ error: 'connection not found' }, 404);
+      return apiError(
+        context,
+        404,
+        'github_connection_not_found',
+        'This project is not connected to a GitHub repository. Run `void github connect` first.',
+      );
     }
 
-    const body = await context.req.json<{
-      branch?: unknown;
-      buildExecutor?: unknown;
-      workflowPath?: unknown;
-    }>();
+    const body = await context.req
+      .json<{
+        branch?: unknown;
+        buildExecutor?: unknown;
+        workflowPath?: unknown;
+      } | null>()
+      .catch(() => null);
+    if (!body) {
+      return invalidJsonBody(context);
+    }
     if (body.branch !== undefined && (typeof body.branch !== 'string' || body.branch === '')) {
-      return context.json({ error: 'invalid branch' }, 400);
+      return apiError(context, 400, 'invalid_branch', 'The branch must be a non-empty string.');
     }
     if (
       body.buildExecutor !== undefined &&
       body.buildExecutor !== 'container' &&
       body.buildExecutor !== 'github_actions'
     ) {
-      return context.json({ error: 'invalid buildExecutor' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_build_executor',
+        "The buildExecutor must be 'container' or 'github_actions'.",
+      );
     }
     if (
       body.workflowPath !== undefined &&
       (typeof body.workflowPath !== 'string' || !isValidWorkflowPath(body.workflowPath))
     ) {
-      return context.json({ error: 'invalid workflowPath' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_workflow_path',
+        'The workflowPath must be a .yml or .yaml file under .github/workflows/.',
+      );
     }
     const newBranch: string | undefined = body.branch;
     const newExecutor = body.buildExecutor;
@@ -1752,7 +2016,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         return lockedAccess;
       }
       if (lockedAccess.project.status === 'deleting') {
-        return context.json({ error: 'project is being deleted' }, 409);
+        return projectDeleting(context, 409);
       }
       await tx
         .select({ id: githubConnections.id })
@@ -1820,7 +2084,12 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
     const { cancelled, updated, gone } = result;
 
     if (gone || !updated) {
-      return context.json({ error: 'connection not found' }, 404);
+      return apiError(
+        context,
+        404,
+        'github_connection_not_found',
+        'This project is not connected to a GitHub repository. Run `void github connect` first.',
+      );
     }
 
     // AFTER the tx commits (never while holding the connection lock), best-effort
@@ -1831,12 +2100,8 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
   })
 
   // Disconnect the project.
-  .delete('/:id/github', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .delete('/:id/github', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
 
     // Terminalize ALL in-flight builds (queued + active, both executors) for
     // this project BEFORE dropping the connection, then drop it — in one tx
@@ -1859,7 +2124,7 @@ export const githubProjectRoutes = new Hono<ApiEnv>()
         return lockedAccess;
       }
       if (lockedAccess.project.status === 'deleting') {
-        return context.json({ error: 'project is being deleted' }, 409);
+        return projectDeleting(context, 409);
       }
       // Lock the connection row(s) so an in-flight OIDC exchange (which re-reads +
       // FOR UPDATE-locks the same row before inserting its build) is serialized:
