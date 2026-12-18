@@ -22,10 +22,11 @@ export type VueAppHooks = {
 
 /** The app's `appSetup` module: it configures the app and may return hooks for its state. */
 export type VueAppSetup = Readonly<{
-  /** The module's default export, which apps write in JavaScript too. */
-  setup: (app: App) => VueAppHooks | void;
-  /** The module's file, for error messages. */
-  file: string;
+  /**
+   * Runs the module's default export on the app. The entry generates it with the same checks
+   * as the server renderer: the export must be a synchronous function.
+   */
+  setup: (app: App) => VueAppHooks | undefined;
   /**
    * `hydrateAppState` from `void/pages-server`, which the entry imports only for an app with
    * `appSetup`. Island pages import that module too, so a static import here would put it in the
@@ -41,20 +42,6 @@ export type VuePagesConfig = PagesClientConfig<Component> &
 
 export { patchProps } from './patch-props.ts';
 
-/** Run the app's setup module on the app, as the server renderer does, and restore its state. */
-function setupVueApp(app: App, appSetup: VueAppSetup): void {
-  const option = `voidVue appSetup (${appSetup.file})`;
-  if (typeof appSetup.setup !== 'function') {
-    throw new TypeError(`${option} must default-export a function.`);
-  }
-  const appHooks = appSetup.setup(app);
-  if (appHooks instanceof Promise) {
-    void appHooks.catch(() => {});
-    throw new TypeError(`${option} must be synchronous.`);
-  }
-  appSetup.hydrateAppState(appHooks ?? undefined);
-}
-
 function replaceRecord(target: Record<string, unknown>, source: object | null | undefined) {
   for (const key of Object.keys(target)) {
     delete target[key];
@@ -64,6 +51,7 @@ function replaceRecord(target: Record<string, unknown>, source: object | null | 
 
 /** Start the client router and hydrate the Vue app the server rendered. */
 export async function startVuePages(config: VuePagesConfig): Promise<{ router: VoidRouter }> {
+  const { appSetup, ...routerConfig } = config;
   const dev = !!config.dev;
   const shared = reactive<Record<string, unknown>>({});
   const params = reactive<Record<string, string>>({});
@@ -94,7 +82,7 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
     start,
     commitInitialRender,
   } = await createVoidRouter<Component>({
-    ...config,
+    ...routerConfig,
     adapter: {
       createDeferred: () => createDeferred(),
       resolveDeferred(deferred: DeferredRef, value) {
@@ -229,8 +217,8 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
   // Reaches only failures no boundary caught. One that leaves the page on screen keeps Vue's
   // usual handling: the app's own errorHandler, or the console. A failed render, or one before
   // the page mounted, shows the fallback screen, after the app's handler has seen it.
-  if (config.appSetup) {
-    setupVueApp(app, config.appSetup);
+  if (appSetup) {
+    appSetup.hydrateAppState(appSetup.setup(app));
   }
   const handleAppError = app.config.errorHandler;
   // A boundary stops propagation so outer boundaries keep their content, then calls this.

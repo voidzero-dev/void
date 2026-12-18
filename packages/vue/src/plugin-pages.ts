@@ -5,7 +5,7 @@ import { createPagesPlugin, generateComponentManifest } from 'void/pages';
 import type { PageScanResult, PagesPluginOptions } from 'void/pages';
 import { babelParse, parse } from 'vue/compiler-sfc';
 import type { SFCScriptCompileOptions } from 'vue/compiler-sfc';
-import { generateSsrAppSetup, generateSsrRender } from './app-render.ts';
+import { generateSetupCall, generateSsrAppSetup, generateSsrRender } from './app-render.ts';
 import type { AppSetupModule } from './app-render.ts';
 
 export type { PrefetchConfig } from 'void/pages';
@@ -231,7 +231,7 @@ export function pagesPlugin(
         options,
         ...(appSetup && {
           imports: `import setupApp from ${JSON.stringify(appSetup.id)};\nimport { hydrateAppState } from "void/pages-server";`,
-          config: `appSetup: { setup: setupApp, file: ${JSON.stringify(appSetup.file)}, hydrateAppState },`,
+          config: `appSetup: {\n    setup(app) {${generateSetupCall(appSetup)}\n      return appHooks ?? undefined;\n    },\n    hydrateAppState,\n  },`,
         }),
       },
       config({ isDev }): UserConfig | undefined {
