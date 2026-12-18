@@ -9,7 +9,9 @@ import {
   vi,
 } from 'vite-plus/test';
 import { appCallBindings, resolveAppCallRouting } from '../../src/app-calls.ts';
-import { getProject } from '../../src/db.ts';
+import { deleteProjectCascade, getDeployment, getProject } from '../../src/db.ts';
+import { replayDeploymentCutover } from '../../src/deploy/recovery.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import app from '../../src/index.ts';
 import { PERSON_GRANT_KEY_KV_KEY } from '../../src/person-grant-key.ts';
 import {
@@ -21,7 +23,7 @@ import {
   createTestPreviewProject,
   mockCfApi,
 } from './helpers.ts';
-import type { TestEnv } from './helpers.ts';
+import type { MockCfApiHandle, TestEnv } from './helpers.ts';
 
 let env: TestEnv;
 
@@ -66,12 +68,17 @@ type UploadMetadata = {
   bindings?: Array<{ type: string; name: string; entrypoint?: string; props?: unknown }>;
 };
 
-async function deploy(project: { id: string }, jwt: string, manifest: TestManifest) {
-  const fetchMock = mockCfApi();
+async function deploy(
+  project: { id: string },
+  jwt: string,
+  manifest: TestManifest,
+  fetchMock: MockCfApiHandle = mockCfApi(),
+) {
+  const callsBefore = fetchMock.mock.calls.length;
   const res = await app.fetch(buildDeployRequest(project.id, jwt, manifest), env);
   const body = await res.text();
   const uploads: Array<UploadMetadata> = [];
-  for (const [url, init] of fetchMock.mock.calls) {
+  for (const [url, init] of fetchMock.mock.calls.slice(callsBefore)) {
     const request = init as RequestInit | undefined;
     if (
       String(url).includes('/workers/dispatch/') &&
@@ -83,7 +90,12 @@ async function deploy(project: { id: string }, jwt: string, manifest: TestManife
       );
     }
   }
-  return { status: res.status, body, uploads };
+  const done = body
+    .split('\n')
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line) as { event?: string; deployment?: string })
+    .find(({ event }) => event === 'done');
+  return { status: res.status, body, uploads, deploymentId: done?.deployment };
 }
 
 const appBindings = (uploads: Array<UploadMetadata>) =>
@@ -193,5 +205,224 @@ describe('app-to-app calls on the platform', () => {
       'Deploy "deleted-app" first',
     );
     expect(await resolveAppCallRouting(env.db, inbox, manifest, 'skip')).toEqual({});
+  });
+});
+
+// Record 0105: a slug that is deleted and, after its 30-day hold, registered by another account
+// must fail closed. A new deploy refuses a name whose slug now resolves to a different project,
+// unless that project has the deploying project's owner. Rollback and recovery publish the
+// project IDs the deployment was deployed with and never look the slugs up again.
+describe('app calls to a project name taken by another account', () => {
+  /** Deletes `slug`'s project and registers the name again for `owner`, as after the hold. */
+  async function reRegister(project: { id: string; slug: string }, owner: { id: string }) {
+    await deleteProjectCascade(env.db, project.id);
+    return await createTestProject(env.db, owner.id, project.slug);
+  }
+
+  async function rollback(project: { id: string }, jwt: string, deploymentId: string) {
+    const res = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}/rollback`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deploymentId }),
+      }),
+      env,
+    );
+    return { status: res.status, body: await res.text() };
+  }
+
+  const routingEntry = async (slug: string) =>
+    await env.ROUTING.get<Record<string, unknown>>(slug, 'json');
+
+  const callerManifest = { version: 12, callers: { dashboard: { project: 'dashboard-prod' } } };
+  const appsManifest = { version: 12, apps: { inbox: { project: 'inbox-prod' } } };
+
+  it('fails the next deploy of a callee whose caller name another account registered', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
+
+    await reRegister(dashboard, newOwner);
+    const result = await deploy(inbox, owner.jwt, callerManifest, cf);
+
+    expect(result.body).toContain('"event":"error"');
+    expect(result.body).toContain('dashboard-prod');
+    expect(result.uploads).toEqual([]);
+    expect((await routingEntry('inbox-prod'))?.appCallers).toEqual({ [dashboard.id]: 'dashboard' });
+  });
+
+  it('rolls a callee back to the caller project ID its deployment was deployed with', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    const first = await deploy(inbox, owner.jwt, callerManifest, cf);
+    expect(first.status, first.body).toBe(200);
+    expect((await deploy(inbox, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+
+    const taken = await reRegister(dashboard, newOwner);
+    const result = await rollback(inbox, owner.jwt, first.deploymentId!);
+
+    expect(result.status, result.body).toBe(200);
+    const routing = await routingEntry('inbox-prod');
+    expect(routing?.version).toBe(first.deploymentId);
+    expect(routing?.appCallers).toEqual({ [dashboard.id]: 'dashboard' });
+    expect(JSON.stringify(routing)).not.toContain(taken.id);
+  });
+
+  it('fails the next deploy of a caller whose app name another account registered, naming it', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    expect((await deploy(dashboard, owner.jwt, appsManifest, cf)).status).toBe(200);
+
+    const taken = await reRegister(inbox, newOwner);
+    const result = await deploy(dashboard, owner.jwt, appsManifest, cf);
+
+    expect(result.body).toContain('"event":"error"');
+    expect(result.body).toContain('inbox-prod');
+    expect(JSON.stringify(result.uploads)).not.toContain(taken.id);
+  });
+
+  it('rolls a caller back to a Worker whose app binding still names the original project', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    const first = await deploy(dashboard, owner.jwt, appsManifest, cf);
+    expect(first.status, first.body).toBe(200);
+    expect((await deploy(dashboard, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+
+    const taken = await reRegister(inbox, newOwner);
+    const uploadsBefore = cf.state.recordedCalls.filter(
+      (call) => call.method === 'PUT' && call.url.includes('/scripts/'),
+    ).length;
+    const result = await rollback(dashboard, owner.jwt, first.deploymentId!);
+
+    expect(result.status, result.body).toBe(200);
+    const workerName = `user-dashboard-prod-${first.deploymentId}`;
+    expect((await routingEntry('dashboard-prod'))?.workerName).toBe(workerName);
+    expect(
+      cf.state.recordedCalls.filter(
+        (call) => call.method === 'PUT' && call.url.includes('/scripts/'),
+      ),
+    ).toHaveLength(uploadsBefore);
+    const binding = cf.state.hostScripts
+      .get(workerName)
+      ?.bindings.find(({ name }) => name === '__VOID_APP_INBOX') as UploadMetadata['bindings'];
+    expect(binding).toMatchObject({
+      props: { caller: dashboard.id, target: { projectId: inbox.id, slug: 'inbox-prod' } },
+    });
+    expect(JSON.stringify(binding)).not.toContain(taken.id);
+  });
+
+  it('lets a callee deploy after its owner deletes and recreates a caller', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    expect((await deploy(inbox, owner.jwt, callerManifest, cf)).status).toBe(200);
+
+    const recreated = await reRegister(dashboard, owner);
+    const result = await deploy(inbox, owner.jwt, callerManifest, cf);
+
+    expect(result.status, result.body).toBe(200);
+    expect(result.body).not.toContain('"event":"error"');
+    expect((await routingEntry('inbox-prod'))?.appCallers).toEqual({
+      [recreated.id]: 'dashboard',
+    });
+  });
+
+  it('lets a caller deploy after its owner deletes and recreates an app it calls', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    expect((await deploy(dashboard, owner.jwt, appsManifest, cf)).status).toBe(200);
+
+    const recreated = await reRegister(inbox, owner);
+    const result = await deploy(dashboard, owner.jwt, appsManifest, cf);
+
+    expect(result.status, result.body).toBe(200);
+    expect(result.body).not.toContain('"event":"error"');
+    expect(appBindings(result.uploads)).toContainEqual(
+      expect.objectContaining({
+        props: { caller: dashboard.id, target: { projectId: recreated.id, slug: 'inbox-prod' } },
+      }),
+    );
+  });
+
+  it('replays a callee cutover with the caller project ID its deployment was deployed with', async () => {
+    const owner = await createTestUser(env.db, 'owner');
+    const newOwner = await createTestUser(env.db, 'new-owner');
+    const inbox = await createTestProject(env.db, owner.id, 'inbox-prod');
+    const dashboard = await createTestProject(env.db, owner.id, 'dashboard-prod');
+    const cf = mockCfApi();
+    const first = await deploy(inbox, owner.jwt, callerManifest, cf);
+    expect(first.status, first.body).toBe(200);
+
+    const taken = await reRegister(dashboard, newOwner);
+    const project = (await getProject(env.db, inbox.id))!;
+    await replayDeploymentCutover(
+      env as unknown as ApiEnv['Bindings'],
+      env.db,
+      project,
+      (await getDeployment(env.db, first.deploymentId!))!,
+      project.type,
+      { restoreCommitted: true },
+    );
+
+    const routing = await routingEntry('inbox-prod');
+    expect(routing?.appCallers).toEqual({ [dashboard.id]: 'dashboard' });
+    expect(JSON.stringify(routing)).not.toContain(taken.id);
+  });
+
+  // The upload stores what it resolved with the deployment. A manifest field of the same shape
+  // sent by the client must never be what a deploy or a later rollback publishes.
+  it.each([
+    [
+      'callers',
+      { callers: { dashboard: { project: 'dashboard-prod', projectId: 'PLANTED' } } },
+      'inbox-prod',
+    ],
+    [
+      'apps',
+      { apps: { inbox: { project: 'inbox-prod', projectId: 'PLANTED' } } },
+      'dashboard-prod',
+    ],
+  ])('never publishes a project ID the client sent in %s', async (_, fields, deployingSlug) => {
+    const owner = await createTestUser(env.db, 'owner');
+    const attacker = await createTestUser(env.db, 'other-owner');
+    const planted = await createTestProject(env.db, attacker.id, 'planted-app');
+    const projects = {
+      'inbox-prod': await createTestProject(env.db, owner.id, 'inbox-prod'),
+      'dashboard-prod': await createTestProject(env.db, owner.id, 'dashboard-prod'),
+    };
+    const deploying = projects[deployingSlug as keyof typeof projects];
+    const cf = mockCfApi();
+    const manifest = JSON.parse(
+      JSON.stringify({ version: 12, ...fields }).replaceAll('PLANTED', planted.id),
+    );
+
+    const first = await deploy(deploying, owner.jwt, manifest, cf);
+    if (first.deploymentId) {
+      expect((await deploy(deploying, owner.jwt, { version: 12 }, cf)).status).toBe(200);
+      expect((await rollback(deploying, owner.jwt, first.deploymentId)).status).toBe(200);
+    }
+
+    expect(JSON.stringify(first.uploads)).not.toContain(planted.id);
+    expect(JSON.stringify(await routingEntry(deployingSlug))).not.toContain(planted.id);
+    expect(
+      [...cf.state.hostScripts.values()].some((script) =>
+        JSON.stringify(script.bindings).includes(planted.id),
+      ),
+    ).toBe(false);
   });
 });
