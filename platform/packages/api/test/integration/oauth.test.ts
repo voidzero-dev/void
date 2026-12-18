@@ -748,6 +748,44 @@ describe('registered OAuth applications', () => {
       ).status,
     ).toBe(401);
   });
+  it('signs asset segments holding only approved assets', async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'segment-app');
+    const bytes = new TextEncoder().encode('approved');
+    const hash = computeAssetHash(bytes.buffer, '/app.js');
+    const prepared = createDeployArtifact({
+      ...artifact,
+      assetManifest: { '/app.js': { blake3: hash, hash, md5: 'a'.repeat(32), size: bytes.length } },
+    });
+    const flow = await publishApproval(token.access_token, project.slug, prepared);
+    const consent = await approve(flow.id, flow.cookie);
+    const { access_token: access } = await (
+      await exchange(new URL(consent.headers.get('Location')!).searchParams.get('code')!)
+    ).json<{ access_token: string }>();
+    const segmentUrls = (assetHash: string) =>
+      request('/projects/' + project.id + '/deploy/asset-segment-urls', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          segments: [
+            {
+              sha256: 'b'.repeat(64),
+              md5: 'c'.repeat(32),
+              size: bytes.length,
+              assets: [{ hash: assetHash, size: bytes.length }],
+            },
+          ],
+        }),
+      });
+
+    const signed = await segmentUrls(hash);
+    expect(signed.status).toBe(200);
+    expect(await signed.json()).toMatchObject({
+      uploads: { ['b'.repeat(64)]: expect.any(Object) },
+    });
+    expect((await segmentUrls('f'.repeat(32))).status).toBe(403);
+  });
+
   it('signs immutable asset uploads and rejects bytes that do not match the approved BLAKE3', async () => {
     const { token } = await connect();
     const project = await createTestProject(env.db, user.id, 'asset-app');

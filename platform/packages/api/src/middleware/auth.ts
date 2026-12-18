@@ -33,6 +33,7 @@ import { isAdminSuspended } from '../suspension.ts';
  *   - `GET  /projects/:id/security`            deploy notice (counts and F-ids only, spec §11.1)
  *   - `POST /projects/:id/deploy/preflight`    asset preflight
  *   - `POST /projects/:id/deploy/upload-urls`  presigned R2 PUT URLs
+ *   - `POST /projects/:id/deploy/asset-segment-urls` presigned asset segment PUTs
  *   - `POST /projects/:id/deploy/worker-upload-urls` presigned Worker module PUTs
  *   - `POST /projects/:id/deploy`              manifest finalize
  *
@@ -53,6 +54,7 @@ const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
   { method: 'GET', segments: ['projects', null, 'security'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'preflight'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'upload-urls'] },
+  { method: 'POST', segments: ['projects', null, 'deploy', 'asset-segment-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy', 'worker-upload-urls'] },
   { method: 'POST', segments: ['projects', null, 'deploy'] },
 ];
@@ -196,7 +198,11 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
       const base = '/projects/' + payload.project;
       const allowed =
         (context.req.method === 'POST' &&
-          [base + '/deploy/upload-urls', base + '/deploy'].includes(path)) ||
+          [
+            base + '/deploy/upload-urls',
+            base + '/deploy/asset-segment-urls',
+            base + '/deploy',
+          ].includes(path)) ||
         (context.req.method === 'GET' &&
           (path === base || (path.startsWith(base + '/deployments/') && path.endsWith('/events'))));
       if (!allowed) {
