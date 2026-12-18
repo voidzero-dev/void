@@ -374,6 +374,23 @@ describe('operator deployment asset migration', () => {
     await serveAsset(project, entry);
   });
 
+  test('keeps serving a Void 0.22 R2 deployment after an abandoned upload of its file expires', async () => {
+    const entry = asset('/index.html', 'Existing R2 app', 'r2');
+    const { project } = await fixture([entry]);
+    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${entry.hash}`, entry.bytes, {
+      httpMetadata: { contentType: 'text/html; charset=utf-8' },
+    });
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    // An older CLI asks to upload the same file again and never deploys.
+    await abandonUpload(project.id, entry);
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    await collectAssetSegments(env, env.db, project.id);
+
+    await serveAsset(project, entry);
+  });
+
   test.each(['scoped', 'unscoped'] as const)(
     'copies %s KV assets without changing routing, active identity, or source',
     async (source) => {
@@ -857,6 +874,12 @@ describe('operator deployment asset migration', () => {
       [entry.path]: `!${entry.hash}`,
     });
     expect(await env.STATIC_ASSETS.get(`assets/${entry.hash}`, 'arrayBuffer')).toEqual(entry.bytes);
+    // KV already serves the copied object. GC runs after the copy's protection runs out.
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    await collectAssetSegments(env, env.db, project.id);
+    await serveAsset(project, entry);
     const retry = await apply(deployment.id);
     expect(retry.status, await retry.clone().text()).toBe(200);
     await assertMigrated(deployment.id, project.id, [entry]);

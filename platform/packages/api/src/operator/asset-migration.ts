@@ -1,15 +1,7 @@
 import { extname } from 'node:path/posix';
 import { and, count, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { persistedR2AssetSizes } from '../asset-inventory.ts';
-import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
-import {
-  admitSegments,
-  legacyAssetKey,
-  lockProject,
-  registerPendingSegments,
-  registeredSegments,
-} from '../asset-segments/store.ts';
+import { legacyAssetKey } from '../asset-segments/store.ts';
 import {
   computeAssetHash,
   computeAssetStreamHashes,
@@ -290,9 +282,8 @@ async function copyAsset(context: Context<ApiEnv>, projectId: string, asset: Ass
 
 /**
  * Copy a bounded page, then publish under the same project fence as cutover
- * and GC. Each copied object, or an existing one this page read back, is
- * admitted for the deployment before its serving manifest names it, so GC
- * keeps it for as long as the deployment is protected.
+ * and GC. The deployment is protected and lists every hash it copies, so GC
+ * keeps those objects throughout (design doc 0107).
  */
 export async function migrateOperatorDeploymentAssets(
   context: Context<ApiEnv>,
@@ -330,34 +321,11 @@ export async function migrateOperatorDeploymentAssets(
       'preview_changed',
     );
   }
-  const projectId = initial.project.id;
-  // Earlier pages and older uploads are registered before this page.
-  await ensureAssetLocationsBackfilled(context.env, context.get('db'), projectId);
-  // Register this page's objects before reading them. That keeps a pending
-  // row from expiring until it is admitted below; a row already stored but
-  // bound to no deployment stays stored, and GC may still collect it meanwhile.
-  // Admission takes these row ids, not keys, so an object GC deleted leaves no
-  // row with that id and is reported missing, and applying the page again
-  // copies it; it is never trusted by its key.
-  const objects = page.batch.map((asset) => ({
-    key: legacyAssetKey(projectId, asset.hash),
-    size: asset.size,
-    assets: [{ hash: asset.hash, size: asset.size }],
-  }));
-  const rows = await context.get('db').transaction(async (tx) => {
-    await lockProject(tx, projectId);
-    await registerPendingSegments(tx, projectId, objects);
-    return await registeredSegments(
-      tx,
-      projectId,
-      objects.map((object) => object.key),
-    );
-  });
   let copied = 0;
   // Serial processing bounds memory and requests. An oversized R2 object gets
   // its own streaming page, without holding a database connection during copy.
   for (const asset of page.batch) {
-    if (await copyAsset(context, projectId, asset)) {
+    if (await copyAsset(context, initial.project.id, asset)) {
       copied++;
     }
   }
@@ -377,21 +345,9 @@ export async function migrateOperatorDeploymentAssets(
         fresh.serving[path] = `!${asset.hash}`;
       }
     }
-    const assetHashes = JSON.stringify(fresh.entries);
-    // Every object this page read back holds its bytes, whoever uploaded it.
-    const admission = await admitSegments(tx, projectId, deploymentId, {
-      verified: [...rows.values()].map((row) => row.id),
-      sizes: persistedR2AssetSizes(assetHashes),
-      perAsset: true,
-    });
-    if (admission.missing) {
-      invalid(
-        `Assets ${admission.missing.join(', ')} are not stored in project storage. Preview this deployment again and apply it; investigate it if this repeats.`,
-      );
-    }
     await tx
       .update(deployments)
-      .set({ asset_hashes: assetHashes })
+      .set({ asset_hashes: JSON.stringify(fresh.entries) })
       .where(eq(deployments.id, deploymentId));
     await context.env.ROUTING.put(`manifest:${deploymentId}`, JSON.stringify(fresh.serving));
   });

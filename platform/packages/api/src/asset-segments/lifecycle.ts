@@ -1,7 +1,7 @@
 /**
  * The asset segment steps of a deploy (design doc 0107): registering legacy
  * objects once per project, admitting a deployment's assets, and collecting
- * segments no protected deployment reads.
+ * segments no protected deployment serves.
  */
 import { errorMessage } from '@void/deploy-core';
 import { mapPool } from '@void/deploy-core/async';
@@ -9,22 +9,24 @@ import { eq, sql } from 'drizzle-orm';
 import { persistedR2AssetSizes, findR2Assets } from '../asset-inventory.ts';
 import { R2_DELETE_BATCH } from '../assets.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
-import type { Db } from '../db/client.ts';
+import type { Db, DbOrTx } from '../db/client.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import { projects } from '../schema.ts';
+import { readAssetIndexSegments } from './deployment-index.ts';
 import type { AssetLocation } from './reader.ts';
 import {
   admitSegments,
   declaredAssetSizes,
   findPendingSegments,
+  indexedProtectedDeployments,
   legacyAssetKey,
   lockProject,
-  registerPendingSegments,
-  registeredSegments,
-  revokeUnreferencedSegments,
+  PROTECTED_DEPLOYMENT,
+  registerListedSegments,
   takeRevokedSegments,
   revokeSegments,
   segmentAssetLocations,
+  unboundSegmentKeys,
 } from './store.ts';
 import type { AssetSegmentDeclaration, SegmentAdmission } from './store.ts';
 
@@ -33,11 +35,11 @@ const revokedAssetsPrefix = (projectId: string) => `revoked-assets/${projectId}/
 
 /**
  * Register, once per project, the per-asset objects its protected deployments
- * list in `asset_hashes` as single-asset segments those deployments read.
- * Nothing is copied: each object is registered and admitted for every
- * protected deployment listing it, since that listing proves an admission saw
- * the object. Hashes 0099 marked revoked are left out, so preflight asks for
- * them again. Until this has run, GC leaves the project alone.
+ * list in `asset_hashes` as stored single-asset segments, so new deploys reuse
+ * them. Nothing is copied: the listing proves an admission saw the object.
+ * Hashes 0099 marked revoked are left out, so preflight asks for them again.
+ * GC keeps these objects because the deployments list them, not because of
+ * this.
  */
 export async function ensureAssetLocationsBackfilled(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
@@ -72,52 +74,23 @@ export async function ensureAssetLocationsBackfilled(
     if (locked.rows[0]?.done !== null) {
       return;
     }
-    const protectedRows = await tx.execute<{ id: string; asset_hashes: string }>(sql`
-      SELECT d.id, d.asset_hashes FROM deployments d JOIN projects p ON p.id = d.project_id
-      WHERE d.project_id = ${projectId} AND d.asset_hashes IS NOT NULL
-        AND (d.retained OR d.bundle_stored OR d.id = p.active_deployment_id
-          OR d.status NOT IN ('live', 'failed', 'canceled'))
+    const protectedRows = await tx.execute<{ asset_hashes: string }>(sql`
+      SELECT d.asset_hashes FROM deployments d JOIN projects p ON p.id = d.project_id
+      WHERE d.project_id = ${projectId} AND d.asset_hashes IS NOT NULL AND ${PROTECTED_DEPLOYMENT}
     `);
     const sizes = new Map<string, number>();
-    const hashesByDeployment = new Map<string, Set<string>>();
     for (const deployment of protectedRows.rows) {
-      const hashes = new Set<string>();
       for (const [hash, size] of persistedR2AssetSizes(deployment.asset_hashes)) {
         if (!revoked.has(hash)) {
           sizes.set(hash, size);
-          hashes.add(hash);
         }
       }
-      hashesByDeployment.set(deployment.id, hashes);
     }
     const objects: Array<AssetSegmentDeclaration> = [];
     for (const [hash, size] of sizes) {
       objects.push({ key: legacyAssetKey(projectId, hash), size, assets: [{ hash, size }] });
     }
-    await registerPendingSegments(tx, projectId, objects);
-    const rows = await registeredSegments(
-      tx,
-      projectId,
-      objects.map((object) => object.key),
-    );
-    const verified = [...rows.values()].map((row) => row.id);
-    const prefix = legacyAssetKey(projectId, '');
-    for (const [deploymentId, hashes] of hashesByDeployment) {
-      // Each hash at the size of the row registered for it above, which an
-      // older CLI's earlier row keeps. Every row is stored with its location
-      // in this transaction, so admission finds each hash and binds them all.
-      const deploymentSizes = new Map<string, number>();
-      for (const [key, row] of rows) {
-        if (hashes.has(key.slice(prefix.length))) {
-          deploymentSizes.set(key.slice(prefix.length), row.size);
-        }
-      }
-      await admitSegments(tx, projectId, deploymentId, {
-        verified,
-        sizes: deploymentSizes,
-        perAsset: true,
-      });
-    }
+    await registerListedSegments(tx, projectId, objects);
     await tx
       .update(projects)
       .set({ asset_locations_backfilled_at: sql`now()` })
@@ -215,20 +188,60 @@ export async function admitDeploymentAssets(
 }
 
 /**
- * Delete every segment of the project no protected deployment reads.
+ * Revoke every segment of the project that no protected deployment serves
+ * (design doc 0107), and return their ids for `deleteRevokedSegments`. The
+ * database rules run first: bindings, which protect a deployment until it
+ * publishes its index, and legacy deployments' `asset_hashes`. Only when
+ * something is left does it read the segment list of each protected
+ * deployment's index object, and it revokes what none names. Revoking removes
+ * locations, so once this commits no preflight skips those assets and no
+ * admission binds them, even while the R2 delete is still running or after it
+ * fails. Run under the project lock.
+ */
+export async function revokeUnreferencedSegments(
+  env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
+  tx: DbOrTx,
+  projectId: string,
+): Promise<Array<string>> {
+  const candidates = await unboundSegmentKeys(tx, projectId);
+  if (candidates.length === 0) {
+    return [];
+  }
+  const served = new Set<string>();
+  await mapPool(
+    await indexedProtectedDeployments(tx, projectId),
+    async (deploymentId) => {
+      const keys = await readAssetIndexSegments(env.STATIC_ASSETS_R2, projectId, deploymentId);
+      for (const key of keys) {
+        served.add(key);
+      }
+    },
+    { concurrency: R2_CALLS_AWAITING_HEADERS },
+  );
+  const unserved: Array<string> = [];
+  for (const key of candidates) {
+    if (!served.has(key)) {
+      unserved.push(key);
+    }
+  }
+  return await revokeSegments(tx, projectId, unserved);
+}
+
+/**
+ * Delete every segment of the project no protected deployment serves.
  *
  * Invariant: GC deletes an object from R2 only under the project lock, in the
  * transaction that deletes its row while that row is still revoked, so no
  * segment a deploy can find, register or bind ever loses its object.
  *
- * The first transaction revokes the segments, removing their locations so no
- * preflight skips their assets and no admission binds them. Then, one R2
- * delete batch per transaction, it takes the lock again, keeps only the
- * segments still revoked (a deploy may have registered the same key in
- * between), deletes their rows and then their objects. Registration and
- * admission wait on the lock, so nothing revives a row mid-delete. A failed
- * delete rolls back its own batch only: those rows stay revoked and the next
- * run finishes them.
+ * The first transaction revokes the segments (`revokeUnreferencedSegments`).
+ * Then, one R2 delete batch per transaction, it takes the lock again, keeps
+ * only the segments still revoked (a deploy may have registered the same key
+ * in between), deletes their rows and then their objects. Nothing new can
+ * name a revoked key meanwhile: admission finds only rows with locations.
+ * Registration and admission wait on the lock, so nothing revives a row
+ * mid-delete. A failed delete rolls back its own batch only: those rows stay
+ * revoked and the next run finishes them.
  */
 export async function collectAssetSegments(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
@@ -238,23 +251,18 @@ export async function collectAssetSegments(
   const revoked = await db.transaction(async (tx) => {
     await lockProject(tx, projectId);
     const [project] = await tx
-      .select({ status: projects.status, backfilled: projects.asset_locations_backfilled_at })
+      .select({ status: projects.status })
       .from(projects)
       .where(eq(projects.id, projectId));
-    if (!project || project.status === 'deleting' || project.backfilled === null) {
+    if (!project || project.status === 'deleting') {
       return [];
     }
-    return await revokeUnreferencedSegments(tx, projectId);
+    return await revokeUnreferencedSegments(env, tx, projectId);
   });
   if (revoked.length === 0) {
     return 0;
   }
-  return await deleteRevokedSegments(
-    env,
-    db,
-    projectId,
-    revoked.map((segment) => segment.id),
-  );
+  return await deleteRevokedSegments(env, db, projectId, revoked);
 }
 
 /**

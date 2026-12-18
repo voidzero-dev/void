@@ -23,14 +23,17 @@ import {
   vi,
 } from 'vite-plus/test';
 import {
+  AssetIndexMismatchError,
+  deploymentAssetIndexKey,
+} from '../../src/asset-segments/deployment-index.ts';
+import type { DeploymentAssetIndex } from '../../src/asset-segments/deployment-index.ts';
+import {
   admitDeploymentAssets,
   collectAssetSegments,
   ensureAssetLocationsBackfilled,
-} from '../../src/asset-segments/lifecycle.ts';
-import {
-  DEPLOYMENT_SEGMENT_LIMIT,
   revokeUnreferencedSegments,
-} from '../../src/asset-segments/store.ts';
+} from '../../src/asset-segments/lifecycle.ts';
+import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
 import { computeAssetHash, R2_DELETE_BATCH } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
@@ -573,6 +576,77 @@ describe('asset segment collection', () => {
 
     expect(hasObject(`assets/${project.id}/${inFlight.hash}`)).toBe(true);
   });
+
+  describe('a deployment that published its index', () => {
+    /** A live deployment of one segment whose bindings are gone, so only its index names it. */
+    async function deployWithoutBindings(label: string) {
+      mockCfApi(cloudflareAssets());
+      const user = await createTestUser(env.db, `${label}-owner`);
+      const project = await createTestProject(env.db, user.id, label);
+      const client = deployClient(project, user.jwt);
+      const list = makeAssets(3, label);
+      const key = await client.uploadSegment(list);
+      const deploymentId = await client.deploy(list);
+      await env.db.execute(
+        sql`DELETE FROM deployment_segments WHERE deployment_id = ${deploymentId}`,
+      );
+      return { project, deploymentId, key };
+    }
+
+    it('keeps a segment only its index names', async () => {
+      const { project, key } = await deployWithoutBindings('index-only');
+
+      await collectAssetSegments(env, env.db, project.id);
+
+      expect(hasObject(key)).toBe(true);
+    });
+
+    it('keeps a segment listed past the first read of a long index', async () => {
+      const { project, deploymentId, key } = await deployWithoutBindings('long-index');
+      // As if the deployment first read 2,000 objects an older CLI uploaded.
+      const indexKey = deploymentAssetIndexKey(project.id, deploymentId);
+      const index = await (await env.STATIC_ASSETS_R2.get(indexKey))!.json<DeploymentAssetIndex>();
+      const older = Array.from(
+        { length: 2000 },
+        (_, number) => `assets/${project.id}/${number.toString(16).padStart(32, '0')}`,
+      );
+      await env.STATIC_ASSETS_R2.put(
+        indexKey,
+        JSON.stringify({
+          v: 1,
+          segments: [...older, ...index.segments],
+          files: index.files.map(([path, hash, size, segment, offset]) => [
+            path,
+            hash,
+            size,
+            segment < 0 ? segment : segment + older.length,
+            offset,
+          ]),
+        }),
+      );
+
+      await collectAssetSegments(env, env.db, project.id);
+
+      expect(hasObject(key)).toBe(true);
+    });
+
+    it('revokes nothing while its index object is missing', async () => {
+      const { project, deploymentId, key } = await deployWithoutBindings('missing-index');
+      await env.STATIC_ASSETS_R2.delete(deploymentAssetIndexKey(project.id, deploymentId));
+
+      await expect(collectAssetSegments(env, env.db, project.id)).rejects.toThrow(
+        AssetIndexMismatchError,
+      );
+
+      expect(hasObject(key)).toBe(true);
+      const [row] = (
+        await env.db.execute<{ state: string }>(
+          sql`SELECT state FROM asset_segments WHERE key = ${key}`,
+        )
+      ).rows;
+      expect(row).toEqual({ state: 'stored' });
+    });
+  });
 });
 
 describe('asset segment uploads', () => {
@@ -860,7 +934,7 @@ describe('asset admission', () => {
       await expirePendingUploads();
       // GC's first phase: the expired upload is revoked, its object not yet deleted.
       await env.db.transaction(async (tx) => {
-        await revokeUnreferencedSegments(tx, project.id);
+        await revokeUnreferencedSegments(env, tx, project.id);
       });
     });
 

@@ -3,8 +3,9 @@
  *
  * `asset_segments` has one row per R2 object of asset bytes, `asset_locations`
  * says where each asset hash sits inside one, and `deployment_segments` lists
- * the segments a deployment reads. Preflight, admission and garbage collection
- * are queries over these tables; none lists the bucket or parses a manifest.
+ * the segments a deployment reads until it publishes its index. Preflight and
+ * admission are queries over these tables; none lists the bucket or parses a
+ * manifest. GC also reads protected deployments' index objects (lifecycle.ts).
  */
 import { ASSET_SEGMENT_MAX_ASSETS, sha256Hex } from '@void/deploy-core';
 import { sql } from 'drizzle-orm';
@@ -70,6 +71,14 @@ export function legacyAssetKey(projectId: string, hash: string, approvalId?: str
     : `${approvalUploadPrefix(projectId, approvalId)}assets/${hash}`;
 }
 
+/**
+ * Deployments every collector keeps: retained, holding a stored bundle,
+ * active, or not yet terminal. A condition on `deployments d` joined to
+ * `projects p`.
+ */
+export const PROTECTED_DEPLOYMENT = sql`(d.retained OR d.bundle_stored
+  OR d.id = p.active_deployment_id OR d.status NOT IN ('live', 'failed', 'canceled'))`;
+
 /** Take the project row lock that GC, admission and cutover serialize on. */
 export async function lockProject(tx: DbOrTx, projectId: string): Promise<void> {
   await tx.execute(sql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
@@ -89,16 +98,13 @@ type LocationRow = {
 
 /**
  * The best location of each hash: the most recently stored segment holding it,
- * else an unexpired pending one. With `perAsset`, only the hash's per-asset
- * object (`legacyAssetKey`), which deployments without an asset index serve.
- * Hashes travel as one string parameter, since a deployment may declare more
+ * else an unexpired pending one. Hashes travel as one string parameter, since a deployment may declare more
  * hashes than PostgreSQL accepts parameters.
  */
 export async function findAssetLocations(
   db: DbOrTx,
   projectId: string,
   hashes: Iterable<string>,
-  perAsset = false,
 ): Promise<Map<string, AssetSegmentLocation>> {
   const list = [...new Set(hashes)];
   const found = new Map<string, AssetSegmentLocation>();
@@ -113,7 +119,6 @@ export async function findAssetLocations(
     WHERE l.project_id = ${projectId}
       AND l.hash = ANY(string_to_array(${list.join(',')}, ','))
       AND (s.state = 'stored' OR s.expires_at > now())
-      AND ${perAsset ? sql`s.key = ${legacyAssetKey(projectId, '')} || l.hash` : sql`TRUE`}
     ORDER BY l.hash, (s.state = 'stored') DESC, s.stored_at DESC NULLS LAST, s.created_at DESC
   `);
   for (const row of result.rows) {
@@ -326,27 +331,26 @@ export async function registerPendingSegments(
 }
 
 /**
- * The id and size of each registered segment, by key. Callers read them under
- * the project lock right after registering, so the rows they name are the ones
- * whose objects they go on to verify.
+ * Register per-asset objects protected deployments already list as stored
+ * segments, so new deploys reuse them. The listing proves an admission saw
+ * each object. Run under the project lock, so each key names the row
+ * registered here; one GC revoked gets its locations back first.
  */
-export async function registeredSegments(
+export async function registerListedSegments(
   tx: DbOrTx,
   projectId: string,
-  keys: ReadonlyArray<string>,
-): Promise<Map<string, Readonly<{ id: string; size: number }>>> {
-  const found = new Map<string, Readonly<{ id: string; size: number }>>();
-  if (keys.length === 0) {
-    return found;
+  segments: ReadonlyArray<AssetSegmentDeclaration>,
+): Promise<void> {
+  if (segments.length === 0) {
+    return;
   }
-  const result = await tx.execute<{ id: string; key: string; size: number | string }>(sql`
-    SELECT id, key, size FROM asset_segments
-    WHERE project_id = ${projectId} AND key = ANY(string_to_array(${keys.join(',')}, ','))
+  await registerPendingSegments(tx, projectId, segments);
+  const keys = segments.map((segment) => segment.key).join(',');
+  await tx.execute(sql`
+    UPDATE asset_segments SET state = 'stored', stored_at = now(), expires_at = NULL
+    WHERE project_id = ${projectId} AND key = ANY(string_to_array(${keys}, ','))
+      AND state = 'pending'
   `);
-  for (const row of result.rows) {
-    found.set(row.key, { id: row.id, size: Number(row.size) });
-  }
-  return found;
 }
 
 /**
@@ -376,20 +380,17 @@ export type SegmentAdmission =
   | Readonly<{ missing: ReadonlyArray<string>; locations?: undefined }>;
 
 /**
- * Make uploaded bytes part of a deployment. Every path that publishes asset
- * locations goes through this step: deploy admission, the per-project
- * backfill of older per-asset objects and the operator asset migration.
- *
- * Under the project lock GC takes, it marks stored the upload rows the caller
- * verified (each path verifies its own way: a HEAD, a read-back, or a
- * protected deployment already listing the object), finds the newest stored
- * location of every hash, and binds the deployment to exactly those segments.
- * That replaces whatever the deployment was bound to before: the reused
- * segments it was given at creation and segments a repack superseded.
+ * Make a deploy's uploaded bytes part of its deployment. Under the project
+ * lock GC takes, it marks stored the upload rows admission verified, finds the
+ * newest stored location of every hash, and binds the deployment to exactly
+ * those segments. That replaces whatever the deployment was bound to before:
+ * the reused segments it was given at creation and segments a repack
+ * superseded.
  *
  * When nothing is missing, every location returned is in a stored segment the
- * deployment is bound to, so GC keeps it for as long as the deployment is
- * protected. When something is missing, nothing is bound or replaced.
+ * deployment is bound to, so GC keeps it until the deployment publishes its
+ * index, which then names the same segments. When something is missing,
+ * nothing is bound or replaced.
  */
 export async function admitSegments(
   tx: DbOrTx,
@@ -400,18 +401,11 @@ export async function admitSegments(
     verified: ReadonlyArray<string>;
     /** Each hash the deployment serves and its size, or null when its paths disagree. */
     sizes: ReadonlyMap<string, number | null>;
-    /** Serve each hash from its per-asset object, as deployments without an index do. */
-    perAsset?: boolean;
   }>,
 ): Promise<SegmentAdmission> {
   await lockProject(tx, projectId);
   await markSegmentsStored(tx, admission.verified);
-  const locations = await findAssetLocations(
-    tx,
-    projectId,
-    admission.sizes.keys(),
-    admission.perAsset,
-  );
+  const locations = await findAssetLocations(tx, projectId, admission.sizes.keys());
   const missing: Array<string> = [];
   const segmentIds = new Set<string>();
   for (const [hash, size] of admission.sizes) {
@@ -436,9 +430,10 @@ export async function admitSegments(
 }
 
 /**
- * Record that a deployment reads these segments, which protects them from GC.
- * Deploys call it at creation for the stored segments they reuse, so GC keeps
- * them until `admitSegments` binds the deployment's final set.
+ * Record that a deployment reads these segments, which protects them from GC
+ * until it publishes its index. Deploys call it at creation for the stored
+ * segments they reuse, so GC keeps them until `admitSegments` binds the
+ * deployment's final set.
  */
 export async function bindDeploymentSegments(
   tx: DbOrTx,
@@ -516,41 +511,46 @@ export async function segmentAssetLocations(
 }
 
 /**
- * Revoke every segment of the project that is stored, or pending past its
- * expiry, and that no protected deployment reads, and return them for the
- * caller to delete with `takeRevokedSegments`. Revoking removes
- * their locations, so once this commits no preflight skips their assets and no
- * admission binds them, even while the R2 delete is still running or after it
- * fails. A revoked segment stays an expired pending row, which the next run
- * takes again. Run under the project lock, so no admission binds a segment in
- * between. Protected deployments are the ones every other collector keeps:
- * retained, holding a stored bundle, active, or not yet terminal.
+ * The keys of the project's segments GC may revoke unless a published index
+ * names them: stored, or pending past their expiry, bound to no protected
+ * deployment, and not the per-asset object of a hash a protected legacy
+ * deployment lists in `asset_hashes`, whatever store it records there (see
+ * design doc 0107). Run under the project lock.
  */
-export async function revokeUnreferencedSegments(
+export async function unboundSegmentKeys(tx: DbOrTx, projectId: string): Promise<Array<string>> {
+  const result = await tx.execute<{ key: string }>(sql`
+    WITH protected AS (
+      SELECT d.id, d.asset_hashes, d.asset_index FROM deployments d
+      JOIN projects p ON p.id = d.project_id
+      WHERE d.project_id = ${projectId} AND ${PROTECTED_DEPLOYMENT}
+    ),
+    listed AS (
+      SELECT ${legacyAssetKey(projectId, '')} || (entry.value->>'hash') AS key
+      FROM protected d, jsonb_each(d.asset_hashes::jsonb) AS entry
+      WHERE d.asset_index IS NULL AND d.asset_hashes IS NOT NULL
+    )
+    SELECT s.key FROM asset_segments s
+    WHERE s.project_id = ${projectId}
+      AND (s.state = 'stored' OR s.expires_at <= now())
+      AND NOT EXISTS (
+        SELECT 1 FROM deployment_segments ds JOIN protected d ON d.id = ds.deployment_id
+        WHERE ds.segment_id = s.id
+      )
+      AND NOT EXISTS (SELECT 1 FROM listed WHERE listed.key = s.key)
+  `);
+  return result.rows.map((row) => row.key);
+}
+
+/** The protected deployments of the project that have published an index. */
+export async function indexedProtectedDeployments(
   tx: DbOrTx,
   projectId: string,
-): Promise<Array<Readonly<{ id: string; key: string }>>> {
-  const result = await tx.execute<{ id: string; key: string }>(sql`
-    WITH revoked AS (
-      UPDATE asset_segments s SET state = 'pending', stored_at = NULL, expires_at = now()
-      WHERE s.project_id = ${projectId}
-        AND (s.state = 'stored' OR s.expires_at <= now())
-        AND NOT EXISTS (
-          SELECT 1 FROM deployment_segments ds
-          JOIN deployments d ON d.id = ds.deployment_id
-          JOIN projects p ON p.id = d.project_id
-          WHERE ds.segment_id = s.id
-            AND (d.retained OR d.bundle_stored OR d.id = p.active_deployment_id
-              OR d.status NOT IN ('live', 'failed', 'canceled'))
-        )
-      RETURNING s.id, s.key
-    ),
-    dropped AS (
-      DELETE FROM asset_locations WHERE segment_id IN (SELECT id FROM revoked)
-    )
-    SELECT id, key FROM revoked
+): Promise<Array<string>> {
+  const result = await tx.execute<{ id: string }>(sql`
+    SELECT d.id FROM deployments d JOIN projects p ON p.id = d.project_id
+    WHERE d.project_id = ${projectId} AND d.asset_index IS NOT NULL AND ${PROTECTED_DEPLOYMENT}
   `);
-  return result.rows;
+  return result.rows.map((row) => row.id);
 }
 
 /**

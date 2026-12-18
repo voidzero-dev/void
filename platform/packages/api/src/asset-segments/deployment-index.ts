@@ -221,6 +221,44 @@ export class AssetIndexMismatchError extends Error {
   }
 }
 
+/**
+ * How much of an index object GC reads first. Its `segments` list fits unless
+ * the deployment reads thousands of objects, which only an older CLI's
+ * per-asset uploads produce.
+ */
+const INDEX_SEGMENTS_READ_BYTES = 64 * 1024;
+
+/**
+ * The segment keys a deployment's index object lists, which are every object
+ * the deployment serves. `segments` is written before `files`, so one ranged
+ * read of the start usually holds it; a longer list is read whole. A missing
+ * object throws, so GC revokes nothing it cannot account for.
+ */
+export async function readAssetIndexSegments(
+  bucket: Pick<R2Bucket, 'get'>,
+  projectId: string,
+  deploymentId: string,
+): Promise<ReadonlyArray<string>> {
+  const key = deploymentAssetIndexKey(projectId, deploymentId);
+  const start = await bucket.get(key, {
+    range: { offset: 0, length: INDEX_SEGMENTS_READ_BYTES },
+  });
+  if (!start) {
+    throw new AssetIndexMismatchError(deploymentId);
+  }
+  const text = await start.text();
+  const end = text.indexOf(',"files":');
+  if (end !== -1) {
+    return (JSON.parse(`${text.slice(0, end)}}`) as Pick<DeploymentAssetIndex, 'segments'>)
+      .segments;
+  }
+  const whole = await bucket.get(key);
+  if (!whole) {
+    throw new AssetIndexMismatchError(deploymentId);
+  }
+  return (await whole.json<DeploymentAssetIndex>()).segments;
+}
+
 /** Read an index and check it against the digest its deployment or snapshot recorded. */
 export async function readDeploymentAssetIndex(
   bucket: Pick<R2Bucket, 'get'>,
