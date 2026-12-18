@@ -136,6 +136,27 @@ describe('promptAndCreateProject', () => {
     expect(client.createProject).toHaveBeenNthCalledWith(2, 'longer-app');
   });
 
+  it('does not re-prompt for a slug on a 403 that only mentions slugs', async () => {
+    const { promptAndCreateProject } = await import('../../src/cli/create-project.ts');
+    const { PlatformApiError } = await import('../../src/cli/client.ts');
+    const client = createClient();
+    const refusal = new PlatformApiError(
+      'Failed to create project',
+      403,
+      JSON.stringify({
+        error: 'account_suspended',
+        message: 'Your account is suspended, so the slug my-app cannot be used for a new project.',
+      }),
+    );
+    client.createProject
+      .mockRejectedValueOnce(refusal)
+      .mockResolvedValueOnce({ id: 'proj_new', slug: 'other-app' });
+    mockText.mockResolvedValueOnce('my-app').mockResolvedValueOnce('other-app');
+
+    await expect(promptAndCreateProject(root, client)).rejects.toBe(refusal);
+    expect(client.createProject).toHaveBeenCalledOnce();
+  });
+
   it('surfaces every project creation warning without terminal control characters', async () => {
     const { promptAndCreateProject } = await import('../../src/cli/create-project.ts');
     const client = createClient();
