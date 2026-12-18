@@ -413,3 +413,4 @@ There's no platform in between, so the inbox trusts the binding's claim of which
 - Calls can't open a WebSocket to the other app. Live data goes over [live subscriptions](#live-subscriptions), which are server-sent events, as the app alone.
 - `createTestApp()` doesn't take stand-in apps, so a test can't point a built Worker's relay at `testLiveApp()`.
 - After the inbox is renamed, the dashboard's calls fail with `unavailable` until the dashboard deploys again.
+- If the inbox is deleted and another account later registers its project name, the dashboard's next deploy fails with `app_call_project_changed` instead of calling that project. The same goes for a project in `callers`. Point the entry at the project you mean, or remove it, then deploy again. If you deleted and recreated the project yourself, deploys continue as normal. Rolling back restores the projects the earlier deployment used.
