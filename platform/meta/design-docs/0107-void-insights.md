@@ -475,11 +475,20 @@ active ─5 own failures─▶ paused(failing) · plan downgrade ─▶ newest p
   the scheduled window still bound everyone. The deploy boost reads `caps.boost`.
 - Tier 2 lane in `runInsightsTick`: after the boost lane, before catch-up. It runs only
   after a poke (submit, resume, admin approve, hourly cron) or when `dueAt` has come, so a
-  quiet tick opens no Postgres connection. Share = min(`tier2Per5Min`, window − ordinary
-  Insights peak − boost cap − 10), and per window it spends at most share minus Tier 2
-  calls in the last 310 s, `tier2PerDay` − today's calls, and the tick's own room. Jobs
-  are ordered round-robin by owner from a stored cursor. A slot missed by more than one
-  period writes one `skipped` run and moves to the current slot. Tier 2 calls are kept in
+  quiet tick opens no Postgres connection. Share = min(`tier2Per5Min`, window − Insights
+  calls − boost cap − 10) per 310 s window. A window holds two ticks, so each tick of the
+  day spends at most half of what its busier window leaves, from the Insights calls the
+  plan puts in each tick (hour 0 adds the daily pass), and leaves the per-tick cap room for
+  its own Insights calls, the boost cap and 10 (`tier2TickShares`). Admission checks the
+  same numbers: every tick a report runs in (its offset, once a period) must hold all of
+  that tick's planned runs, so an admitted report runs on time (PR #1270 review: comparing
+  the average load with the whole window share admitted twice what the lane ran, and
+  clustered offsets missed slots). The lane spends at most its tick's share minus this
+  boundary's earlier calls, the window share minus Tier 2 calls in the last 310 s,
+  `tier2PerDay` − today's calls, and the tick's own room. Runs on their own schedule go
+  first, then early first runs, then estimates, each round-robin by owner from a stored
+  cursor. A slot missed by more than one period writes one `skipped` run and moves to the
+  current slot. Tier 2 calls are kept in
   their own record, not in the Insights call record, so they never count against the
   Insights soft cap.
 - Failures (PR #1270 review): every run that reached AE writes a run row and moves

@@ -5,10 +5,12 @@
  *   poked or a run is due ─▶ one Postgres read of the due work
  *   ─▶ skip runs that missed their slot by more than one period (a 'skipped' row)
  *   ─▶ pause each owner's newest reports over the plan caps ('over_cap')
- *   ─▶ room = min(Tier 2 share − Tier 2 calls in the 310 s window,
+ *   ─▶ room = min(this tick's share − Tier 2 calls of this tick,
+ *                 window share − Tier 2 calls in the 310 s window,
  *                 platform runs left today, the tick's own cap)
- *   ─▶ jobs round-robin by owner: submit-time estimates and scheduled runs,
- *      1 `scheduled` unit each, through the same Analytics Engine path
+ *   ─▶ jobs round-robin by owner: runs on their own schedule first, then early
+ *      first runs, then submit-time estimates; 1 `scheduled` unit each, through
+ *      the same Analytics Engine path
  *   ─▶ one Postgres write per job; then the next due time
  *
  * Only a failure of the report's own query counts toward its 5-failure pause:
@@ -18,9 +20,13 @@
  * estimate that meets such trouble stays `estimating` and is tried again on the
  * next tick, up to 6 times.
  *
- * The share is `min(tier2Per5Min, window − Insights peak − boost − 10)`, so
- * Tier 2 never takes Insights' share. A quiet tick (not poked, nothing due)
- * opens no Postgres connection.
+ * The share is `min(tier2Per5Min, window − Insights peak − boost − 10)` per 310 s
+ * window, so Tier 2 never takes Insights' share. A window holds two ticks, so a
+ * tick spends at most half of what its busier window leaves (`tier2TickShares`,
+ * from the Insights calls planned in each tick of the day). Admission checks each
+ * report's run times against those same tick shares, so everything admitted runs
+ * on time and only estimates and first runs wait for leftover room. A quiet tick
+ * (not poked, nothing due) opens no Postgres connection.
  */
 import { sql } from 'drizzle-orm';
 import type { SQL } from 'drizzle-orm';
@@ -32,7 +38,7 @@ import { customReportRuns } from '../../schema.ts';
 import type { CustomReportRunKind, CustomReportRunStatus } from '../../schema.ts';
 import { isAdminSuspended } from '../../suspension.ts';
 import type { InsightTier, InsightsCapacity } from '../insights/capacity.ts';
-import { DAY_MS, HOUR_MS, TICK_MS, recentCalls } from '../insights/plan.ts';
+import { DAY_MS, DAY_TICKS, HOUR_MS, TICK_MS, recentCalls, tickOfDay } from '../insights/plan.ts';
 import type { CompileReportResult } from '../report-sql/index.ts';
 import {
   MAX_ROW_CAP,
@@ -40,9 +46,10 @@ import {
   isInsightTier,
   readOwnerTier2Caps,
   tier2Share,
+  tier2TickShares,
 } from './caps.ts';
 import type { Tier2Caps } from './caps.ts';
-import { buildSnapshot, nextRunAt, tierPeriodMs } from './result.ts';
+import { buildSnapshot, nextRunAt, onSchedule, tierPeriodMs } from './result.ts';
 import type { ReportSnapshot } from './result.ts';
 import {
   MAX_CONSECUTIVE_FAILURES,
@@ -81,15 +88,22 @@ export type Tier2State = {
   dayCalls: number;
   /** `[epoch ms, calls]` per tick, for the share of the 310 s window. */
   calls: Array<[number, number]>;
+  /** Tier 2 calls at one boundary, so a 30 s retry of the tick spends only what is left. */
+  tick: { boundary: number; calls: number } | null;
 };
 
 export function emptyTier2State(): Tier2State {
-  return { dueAt: null, checkedAt: 0, cursor: null, day: 0, dayCalls: 0, calls: [] };
+  return { dueAt: null, checkedAt: 0, cursor: null, day: 0, dayCalls: 0, calls: [], tick: null };
 }
 
 export function normalizeTier2State(stored: unknown): Tier2State {
   const state = { ...emptyTier2State(), ...(stored && typeof stored === 'object' ? stored : {}) };
   state.calls = Array.isArray(state.calls) ? state.calls : [];
+  const tick = state.tick as Partial<Tier2State['tick']> | null;
+  state.tick =
+    tick && typeof tick.boundary === 'number' && typeof tick.calls === 'number'
+      ? { boundary: tick.boundary, calls: tick.calls }
+      : null;
   return state;
 }
 
@@ -116,10 +130,8 @@ type Tier2LaneDeps = Readonly<{
   /** The last poke from a route or the hourly cron, or null. */
   pokedAt: number | null;
   capacity: InsightsCapacity;
-  /** The planned Insights peak of the current hour (after the degrade ladder). */
-  plannedPeak: number;
-  /** The planned Insights peak of an ordinary hour, for admission. */
-  ordinaryPeak: number;
+  /** Planned Insights calls of each tick of a UTC day (`insightsDayPlan`), for the shares. */
+  insightsPlan: ReadonlyArray<number>;
   dataset: string;
   minimal: boolean;
   /** Calls the tick may still make under its own cap. */
@@ -485,19 +497,31 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
   }
   counts.paused += overCap.size;
 
-  // Room: the dynamic share, the daily cap and the tick's own cap.
-  counts.share = tier2Share(capacity, deps.plannedPeak);
+  // Room: the tick share, the window share, the daily cap and the tick's own cap.
+  const tick = tickOfDay(boundary);
+  counts.share = tier2TickShares(capacity, deps.insightsPlan)[tick];
+  const plan = deps.insightsPlan;
+  const windowShare = tier2Share(capacity, plan[(tick + DAY_TICKS - 1) % DAY_TICKS] + plan[tick]);
+  const earlier = state.tick?.boundary === boundary ? state.tick.calls : 0;
   const roomNow = () =>
     Math.min(
-      counts.share - recentCalls(state.calls, now) - counts.calls,
+      counts.share - earlier - counts.calls,
+      windowShare - recentCalls(state.calls, now) - counts.calls,
       capacity.tier2PerDay - state.dayCalls - counts.calls,
       deps.tickRoom(),
     );
 
   let blockedSeconds: number | null = null;
-  const ordered = roundRobin(
-    jobs.filter((job) => job.kind === 'estimate' || !overCap.has(job.row.id)),
-    state.cursor,
+  // Admission planned the runs on their own schedule, so they go first; an early first run
+  // and an estimate take only what they leave.
+  const runnable = jobs.filter((job) => job.kind === 'estimate' || !overCap.has(job.row.id));
+  const rank = (job: Job) =>
+    job.kind === 'estimate' ? 2 : onSchedule(job.row.id, job.tier, job.slot) ? 0 : 1;
+  const ordered = [0, 1, 2].flatMap((group) =>
+    roundRobin(
+      runnable.filter((job) => rank(job) === group),
+      state.cursor,
+    ),
   );
   for (const job of ordered) {
     if (deps.stopped() || blockedSeconds !== null || roomNow() <= 0) {
@@ -626,7 +650,7 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
             tier,
             caps: ownerCaps,
             capacity,
-            insightsPeak: deps.ordinaryPeak,
+            insightsPlan: deps.insightsPlan,
           });
           return admission.ok;
         },
@@ -656,6 +680,7 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
   if (counts.calls > 0) {
     state.calls.push([now, counts.calls]);
     state.dayCalls += counts.calls;
+    state.tick = { boundary, calls: earlier + counts.calls };
   }
   state.dueAt = await nextDue(db, now);
   return { counts, blockedSeconds };

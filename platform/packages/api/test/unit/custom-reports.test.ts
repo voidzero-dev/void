@@ -5,6 +5,7 @@ import {
   parseWindowText,
   tier2CapsFor,
   tier2Share,
+  tier2TickShares,
   withinLimit,
 } from '../../src/analytics/custom-reports/caps.ts';
 import {
@@ -12,6 +13,7 @@ import {
   exportFileName,
   nextRunAt,
   runOffsetMs,
+  runsPerTick,
   snapshotCsv,
 } from '../../src/analytics/custom-reports/result.ts';
 import { HOUR_MS } from '../../src/analytics/insights/plan.ts';
@@ -72,6 +74,26 @@ describe('Tier 2 caps', () => {
     expect(tier2Share(capacity, 70)).toBe(40);
     expect(tier2Share(capacity, 110)).toBe(0);
     expect(tier2Share(capacity, 400)).toBe(0);
+  });
+
+  it('gives each tick half of what its busier window leaves, within the per-tick cap', () => {
+    const capacity = { scheduledWindow: 150, boostCap: 10, tier2Per5Min: 60 };
+    // Two ticks in a window: 60 per window is 30 per tick.
+    expect(tier2TickShares(capacity, [7, 1, 1, 1])).toEqual([30, 30, 30, 30]);
+    expect(tier2TickShares({ ...capacity, tier2Per5Min: 7 }, [7, 1, 1, 1])).toEqual([3, 3, 3, 3]);
+    // Day ticks wrap: 40 sits between 70 and 30, so its busier window leaves
+    // 150 - 110 - 10 - 10 = 20, 10 per tick. The 30 tick: window 70 leaves 60, but the
+    // 75-call tick cap leaves 75 - 30 - 10 - 10 = 25. The 5 tick: (150 - 75 - 20) / 2 = 27.
+    expect(tier2TickShares(capacity, [40, 30, 5, 70])).toEqual([10, 25, 27, 0]);
+    // Any two neighbouring ticks stay within the share of their window.
+    const insights = [40, 30, 5, 70, 12, 3];
+    const shares = tier2TickShares(capacity, insights);
+    insights.forEach((calls, tick) => {
+      const next = (tick + 1) % insights.length;
+      expect(shares[tick] + shares[next]).toBeLessThanOrEqual(
+        tier2Share(capacity, calls + insights[next]),
+      );
+    });
   });
 
   it('parses windows by hand', () => {
@@ -190,6 +212,20 @@ describe('schedule', () => {
     expect(next - after).toBeLessThanOrEqual(HOUR_MS);
     expect((next - runOffsetMs('crp_1', '1h')) % HOUR_MS).toBe(0);
     expect(nextRunAt('crp_1', '1h', next)).toBe(next + HOUR_MS);
+  });
+
+  it('counts the runs each tick of a day plans, at each report offset', () => {
+    const ticks = runsPerTick([
+      { id: 'crp_a', tier: '5m' },
+      { id: 'crp_b', tier: '1h' },
+      { id: 'crp_c', tier: '1d' },
+    ]);
+    expect(ticks).toHaveLength(288);
+    expect(ticks.reduce((sum, count) => sum + count, 0)).toBe(288 + 24 + 1);
+    const hourly = runOffsetMs('crp_b', '1h') / 300_000;
+    expect(ticks[hourly]).toBeGreaterThanOrEqual(2);
+    expect(ticks[hourly + 12]).toBeGreaterThanOrEqual(2);
+    expect(ticks[runOffsetMs('crp_c', '1d') / 300_000]).toBeGreaterThanOrEqual(2);
   });
 });
 

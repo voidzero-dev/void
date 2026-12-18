@@ -177,6 +177,36 @@ export function tier2Share(
   );
 }
 
+/**
+ * Tier 2 calls each tick of a UTC day may make, from the Insights calls planned in each
+ * tick (`insightsDayPlan`). A 310 s window holds two ticks, so a tick takes half the share
+ * its busier window leaves; two neighbouring ticks then stay within their window's share,
+ * and no estimate, retry or late run of one tick can take the next tick's room. A tick
+ * also leaves the per-tick cap room for its own Insights calls, the boost and the
+ * headroom. Admission checks a report's run times against these numbers and the lane
+ * spends at most the number of its tick, so an admitted run fits its tick.
+ */
+export function tier2TickShares(
+  capacity: Pick<InsightsCapacity, 'scheduledWindow' | 'boostCap' | 'tier2Per5Min'>,
+  insights: ReadonlyArray<number>,
+): Array<number> {
+  const ticks = insights.length;
+  const tickCap = Math.floor(capacity.scheduledWindow / 2);
+  return insights.map((calls, tick) => {
+    const busier = Math.max(
+      insights[(tick + ticks - 1) % ticks] + calls,
+      calls + insights[(tick + 1) % ticks],
+    );
+    return Math.max(
+      0,
+      Math.min(
+        Math.floor(tier2Share(capacity, busier) / 2),
+        tickCap - calls - capacity.boostCap - TIER2_HEADROOM,
+      ),
+    );
+  });
+}
+
 export function isInsightTier(value: unknown): value is InsightTier {
   return typeof value === 'string' && (INSIGHT_TIERS as ReadonlyArray<string>).includes(value);
 }

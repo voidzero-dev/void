@@ -1,13 +1,13 @@
 /**
  * Admission inputs the API reads at approve and resume time: the owner's
- * caps, the platform capacity and the planned Insights peak (from the
- * scheduler's shard count, or 1 shard without the scheduler).
+ * caps, the platform capacity and the Insights calls planned in each tick of a
+ * day (from the scheduler's shard count, or 1 shard without the scheduler).
  */
 import type { DbOrTx } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { isSelfHostedPlatform, readInsightsCapacity } from '../insights/capacity.ts';
 import type { InsightTier } from '../insights/capacity.ts';
-import { degradeLadder } from '../insights/plan.ts';
+import { insightsDayPlan } from '../insights/plan.ts';
 import { readOwnerTier2Caps } from './caps.ts';
 import { schedulerShards } from './scheduler-client.ts';
 import { CustomReportError, checkAdmission } from './store.ts';
@@ -40,6 +40,6 @@ export async function admitReport(
     ...input,
     caps: owner.caps,
     capacity,
-    insightsPeak: degradeLadder(capacity, shards).peak,
+    insightsPlan: insightsDayPlan(capacity, shards),
   });
 }

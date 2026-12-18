@@ -4,7 +4,7 @@
  */
 import { INSIGHT_TIER_MINUTES } from '../insights/capacity.ts';
 import type { InsightTier } from '../insights/capacity.ts';
-import { MINUTE_MS, TICK_MS } from '../insights/plan.ts';
+import { DAY_TICKS, MINUTE_MS, TICK_MS } from '../insights/plan.ts';
 import { CACHE_STATUS_NAMES, CONTENT_CLASS_NAMES } from '../report-sql/index.ts';
 import type { ReportColumnInfo } from '../report-sql/index.ts';
 
@@ -221,4 +221,32 @@ export function nextRunAt(reportId: string, tier: InsightTier, after: number): n
 
 export function tierPeriodMs(tier: InsightTier): number {
   return INSIGHT_TIER_MINUTES[tier] * MINUTE_MS;
+}
+
+/** Whether a run at `slot` is on the report's own schedule (not an early first run). */
+export function onSchedule(reportId: string, tier: InsightTier, slot: number): boolean {
+  return slot % tierPeriodMs(tier) === runOffsetMs(reportId, tier);
+}
+
+/** The 5-minute ticks of a UTC day a report runs in. Every tier's period divides a day. */
+export function runTicksOfDay(reportId: string, tier: InsightTier): Array<number> {
+  const step = tierPeriodMs(tier) / TICK_MS;
+  const ticks: Array<number> = [];
+  for (let tick = runOffsetMs(reportId, tier) / TICK_MS; tick < DAY_TICKS; tick += step) {
+    ticks.push(tick);
+  }
+  return ticks;
+}
+
+/** Planned runs in each 5-minute tick of a UTC day. */
+export function runsPerTick(
+  reports: ReadonlyArray<Readonly<{ id: string; tier: InsightTier }>>,
+): Array<number> {
+  const counts = Array.from({ length: DAY_TICKS }, () => 0);
+  for (const report of reports) {
+    for (const tick of runTicksOfDay(report.id, report.tier)) {
+      counts[tick]++;
+    }
+  }
+  return counts;
 }

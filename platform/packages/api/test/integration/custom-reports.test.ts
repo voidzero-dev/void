@@ -12,16 +12,24 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { INSIGHTS_CAPS_SETTING } from '../../src/analytics/custom-reports/caps.ts';
+import { admitReport } from '../../src/analytics/custom-reports/admission.ts';
+import {
+  INSIGHTS_CAPS_SETTING,
+  TIER_RUNS_PER_DAY,
+} from '../../src/analytics/custom-reports/caps.ts';
 import { nextRunAt } from '../../src/analytics/custom-reports/result.ts';
 import { pruneCustomReports } from '../../src/analytics/custom-reports/runner.ts';
 import { pauseReport, resumeReport } from '../../src/analytics/custom-reports/store.ts';
-import { defaultInsightsCapacity } from '../../src/analytics/insights/capacity.ts';
-import type { InsightsCapacity } from '../../src/analytics/insights/capacity.ts';
+import {
+  INSIGHTS_CAPACITY_SETTING,
+  defaultInsightsCapacity,
+} from '../../src/analytics/insights/capacity.ts';
+import type { InsightTier, InsightsCapacity } from '../../src/analytics/insights/capacity.ts';
 import {
   DAY_MS,
   HOUR_MS,
   MINUTE_MS,
+  TICK_MS,
   newShard,
   plannedPeak,
 } from '../../src/analytics/insights/plan.ts';
@@ -895,7 +903,8 @@ describe('Tier 2 lane in the scheduler', () => {
 
   it('uses at most the share and serves owners round-robin, so a busy owner cannot starve another', async () => {
     const fake = fakeAnalytics();
-    const h = harness({ capacity: { tier2Per5Min: 3 } });
+    // A window of 6 holds two ticks: 3 per tick.
+    const h = harness({ capacity: { tier2Per5Min: 6 } });
     const busy = await owner('pro');
     const quiet = await owner('pro');
     for (let index = 0; index < 8; index++) {
@@ -910,6 +919,73 @@ describe('Tier 2 lane in the scheduler', () => {
     // Tier 2 calls have their own record: they do not count against the Insights soft cap.
     expect(h.state().tier2.calls).toEqual([[HOUR + 2 * MINUTE_MS, 3]]);
     expect(h.state().calls.reduce((sum, [, calls]) => sum + calls, 0)).toBe(fake.insights.length);
+  });
+
+  it('admits only reports whose run times have room, and over a day every admitted run is on time', async () => {
+    fakeAnalytics();
+    // A window share of 4 holds two ticks: 2 runs per tick.
+    const capacity = { tier2Per5Min: 4 };
+    const h = harness({ capacity });
+    await setPlatformSetting(env.db, INSIGHTS_CAPACITY_SETTING, {
+      ...defaultInsightsCapacity(false),
+      ...capacity,
+    });
+    const { user, project } = await owner('pro');
+    const start = HOUR;
+    const admitted: Array<{ id: string; tier: InsightTier }> = [];
+    /** Seeds an approved report, keeps it only when admission lets it in, on its own slot. */
+    const tryAdmit = async (tier: InsightTier) => {
+      const report = await seedReport(env.db, project.id, { tier });
+      const admission = await admitReport(h.bindings, env.db, {
+        reportId: report.id,
+        ownerId: user.id,
+        tier,
+      });
+      if (!admission.ok) {
+        expect(admission.code).toBe('platform_share');
+        await env.db.delete(customReports).where(eq(customReports.id, report.id));
+        return false;
+      }
+      await env.db
+        .update(customReports)
+        .set({ next_run_at: new Date(nextRunAt(report.id, tier, start - 1)).toISOString() })
+        .where(eq(customReports.id, report.id));
+      admitted.push({ id: report.id, tier });
+      return true;
+    };
+    for (let index = 0; index < 30; index++) {
+      await tryAdmit('1h');
+    }
+    for (let index = 0; index < 10 && (await tryAdmit('5m')); index++) {
+      // Every 5m report runs in every tick.
+    }
+    expect(admitted.length).toBeGreaterThanOrEqual(12);
+
+    await h.poke();
+    for (let tick = 0; tick < 288; tick++) {
+      await h.tick(start + tick * TICK_MS + 2 * MINUTE_MS);
+    }
+    const runs = await env.db
+      .select({
+        reportId: customReportRuns.report_id,
+        status: customReportRuns.status,
+        to: customReportRuns.window_to,
+      })
+      .from(customReportRuns);
+    expect(runs.filter((run) => run.status !== 'ok' && run.status !== 'truncated')).toEqual([]);
+    for (const report of admitted) {
+      const slots = runs
+        .filter((run) => run.reportId === report.id)
+        .map((run) => Date.parse(run.to))
+        .sort((a, b) => a - b);
+      const expected = Array.from(
+        { length: TIER_RUNS_PER_DAY[report.tier] },
+        (_, index) =>
+          nextRunAt(report.id, report.tier, start - 1) +
+          index * (report.tier === '5m' ? TICK_MS : HOUR_MS),
+      );
+      expect([report.tier, slots]).toEqual([report.tier, expected]);
+    }
   });
 
   it('skips a run that missed its slot by more than one period, then runs the current slot', async () => {

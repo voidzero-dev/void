@@ -31,12 +31,11 @@ import {
   TIER_MAX_WINDOW_SECONDS,
   TIER_RUNS_PER_DAY,
   isInsightTier,
-  tier2LoadPer5Min,
-  tier2Share,
+  tier2TickShares,
   withinLimit,
 } from './caps.ts';
 import type { Tier2Caps } from './caps.ts';
-import { isAsciiAlnum, nextRunAt } from './result.ts';
+import { isAsciiAlnum, nextRunAt, runTicksOfDay, runsPerTick } from './result.ts';
 
 export type CustomReportRow = typeof customReports.$inferSelect;
 export type CustomReportRevisionRow = typeof customReportRevisions.$inferSelect;
@@ -577,15 +576,18 @@ type AdmissionInput = Readonly<{
   tier: InsightTier;
   caps: Tier2Caps;
   capacity: Pick<InsightsCapacity, 'scheduledWindow' | 'boostCap' | 'tier2Per5Min' | 'tier2PerDay'>;
-  /** The planned Insights peak of an ordinary hour. */
-  insightsPeak: number;
+  /** Planned Insights calls of each tick of a UTC day (`insightsDayPlan`). */
+  insightsPlan: ReadonlyArray<number>;
 }>;
 
 /**
  * Whether one more report at `tier` fits: the owner's plan (reports, tiers,
  * runs a day, counted over all of their projects) and the platform's Tier 2
- * share and daily cap. The report itself is left out of the counts, so an
- * already running report can be re-approved at another tier.
+ * share and daily cap. The share is checked the way the lane spends it: every
+ * tick the report runs in (its own offset, once a period) must hold all of that
+ * tick's planned runs within the tick's share, so an admitted report runs on
+ * time. The report itself is left out of the counts, so an already running
+ * report can be re-approved at another tier.
  */
 export async function checkAdmission(db: DbOrTx, input: AdmissionInput): Promise<Admission> {
   const { caps } = input;
@@ -612,12 +614,12 @@ export async function checkAdmission(db: DbOrTx, input: AdmissionInput): Promise
       `The owner's plan allows ${caps.runsPerDay} custom report runs a day across all projects; ${ownerRuns} are planned.`,
     );
   }
-  const load = all.reduce((sum, report) => sum + tier2LoadPer5Min(report.tier), 0);
-  const share = tier2Share(input.capacity, input.insightsPeak);
-  if (load + tier2LoadPer5Min(input.tier) > share) {
+  const shares = tier2TickShares(input.capacity, input.insightsPlan);
+  const planned = runsPerTick(all);
+  if (runTicksOfDay(input.reportId, input.tier).some((tick) => planned[tick] + 1 > shares[tick])) {
     return refuse(
       'platform_share',
-      `The platform's custom report share (${share} calls per 5 minutes) is full. Try a slower tier.`,
+      "The platform's custom report share is full at this report's run times. Try another tier.",
     );
   }
   const runs = all.reduce((sum, report) => sum + TIER_RUNS_PER_DAY[report.tier], 0);

@@ -451,6 +451,28 @@ export function degradeLadder<C extends PlanCapacity & Pick<InsightsCapacity, 'i
   return { capacity: current, step, peak };
 }
 
+/** 5-minute ticks in a UTC day. */
+export const DAY_TICKS = DAY_MS / TICK_MS;
+
+/** The tick of its UTC day (0..287) a boundary falls in. */
+export function tickOfDay(boundary: number): number {
+  return Math.floor((boundary % DAY_MS) / TICK_MS);
+}
+
+/**
+ * Planned Insights calls of each tick of a UTC day after the degrade ladder (hour 0 adds
+ * the daily pass). The Tier 2 share of each tick is fitted around them.
+ */
+export function insightsDayPlan(
+  capacity: PlanCapacity & Pick<InsightsCapacity, 'insightsSoftCap'>,
+  shardCount: number,
+): Array<number> {
+  const planned = degradeLadder(capacity, shardCount).capacity;
+  return Array.from({ length: DAY_TICKS }, (_, tick) =>
+    plannedCalls(tick * TICK_MS, shardCount, planned),
+  );
+}
+
 /** Calls this scheduler made inside the budget window that ends at `now`. */
 export function recentCalls(record: ReadonlyArray<[number, number]>, now: number): number {
   let total = 0;
