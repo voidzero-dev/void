@@ -28,6 +28,11 @@ export function registerSharedFormTests({
     return page;
   }
 
+  /** The loader's per-response stamp on the errors page, which changes when a response commits. */
+  function renderedOn(page: Page): () => Promise<string | null> {
+    return () => page.getByTestId('rendered-at').textContent();
+  }
+
   async function readJson(locator: Locator): Promise<unknown> {
     const value = await locator.textContent();
     assert(value !== null, 'Expected serialized JSON text.');
@@ -38,6 +43,7 @@ export function registerSharedFormTests({
     expect,
   }) => {
     const page = await newPage();
+    const rendered = renderedOn(page);
     try {
       await page.goto(BASE + '/form-contract/errors');
       await page.waitForSelector('#app[data-hydrated="true"]');
@@ -54,6 +60,16 @@ export function registerSharedFormTests({
       ]);
       await page.waitForSelector('#app[data-hydrated="true"]');
       expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
+
+      // A refresh answers without errors, so it leaves the native errors in place.
+      const native = await rendered();
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+      await expect.poll(rendered).not.toBe(native);
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
+      expect(await readJson(page.getByTestId('other-errors'))).toEqual({
+        title: 'Title is required',
+      });
+
       // A page-level error belongs to its field like any other: editing the field clears it.
       await page.getByLabel('Title', { exact: true }).fill('Draft');
       await expect.poll(() => readJson(page.getByTestId('errors'))).toEqual({});
@@ -61,20 +77,11 @@ export function registerSharedFormTests({
       // A client retry gets its own validation result. The other form keeps the native errors:
       // the retry's response judged only the submitting form, and errors stay until edited.
       await page.getByLabel('Title', { exact: true }).fill('');
-      const retried = page.waitForResponse(
-        (response) =>
-          response.url().startsWith(BASE + '/form-contract/errors') &&
-          response.request().method() === 'POST',
-      );
+      const beforeRetry = await rendered();
       await page.getByRole('button', { name: 'Save', exact: true }).click();
-      await retried;
+      // The retry's response renders the page again with a new loader result.
+      await expect.poll(rendered).not.toBe(beforeRetry);
       await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
-      await page.evaluate(
-        () =>
-          new Promise((resolve) => {
-            requestAnimationFrame(resolve);
-          }),
-      );
       expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
       expect(await readJson(page.getByTestId('other-errors'))).toEqual({
         title: 'Title is required',
@@ -286,7 +293,7 @@ export function registerSharedFormTests({
 const ERRORS_SERVER = `import { object, optional, pipe, string, minLength } from 'valibot';
 import { defineHandler } from 'void';
 
-export const loader = defineHandler(() => ({}));
+export const loader = defineHandler(() => ({ renderedAt: crypto.randomUUID() }));
 export const action = defineHandler.withValidator({
   body: object({
     title: pipe(string(), minLength(1, 'Title is required')),
@@ -300,7 +307,7 @@ const FORM_CONTRACT_PAGES: Record<PagesFramework, Record<string, string>> = {
     'errors.tsx': `import { useEffect } from 'react';
 import { Form, useForm, useRouter } from '@void/react';
 
-export default function FormContractErrors() {
+export default function FormContractErrors(props: { renderedAt?: string }) {
   const router = useRouter();
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
   const other = useForm('/form-contract/errors', { title: '', note: '' });
@@ -312,6 +319,7 @@ export default function FormContractErrors() {
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>
       <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
       <output data-testid="pending">{String(form.pending)}</output>
+      <output data-testid="rendered-at">{props.renderedAt}</output>
       <label>
         Title
         <input value={form.data.title} onChange={(event) => form.setData('title', event.currentTarget.value)} />
@@ -319,6 +327,7 @@ export default function FormContractErrors() {
       <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
       <button type="button" onClick={() => form.reset()}>Reset</button>
+      <button type="button" onClick={() => void router.refresh()}>Refresh</button>
       <button type="button" onClick={() => void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {})}>Post without form</button>
       <button type="submit">Save</button>
     </Form>
@@ -379,6 +388,7 @@ export default function NestedIslandForm() {
     'errors.vue': `<script setup lang="ts">
 import { onMounted, watchEffect } from 'vue';
 import { Form, useForm, useRouter } from '@void/vue';
+defineProps<{ renderedAt?: string }>();
 const router = useRouter();
 function postWithoutForm() {
   void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {});
@@ -399,10 +409,12 @@ onMounted(() => {
     <output data-testid="errors">{{ JSON.stringify(form.errors) }}</output>
     <output data-testid="other-errors">{{ JSON.stringify(other.errors) }}</output>
     <output data-testid="pending">{{ String(form.pending) }}</output>
+    <output data-testid="rendered-at">{{ renderedAt }}</output>
     <label>Title<input v-model="form.data.title" /></label>
     <button type="button" @click="form.setError('title', 'Invalid')">Set title error</button>
     <button type="button" @click="form.setError('note', 'Set while saving')">Set note error</button>
     <button type="button" @click="form.reset()">Reset</button>
+    <button type="button" @click="router.refresh()">Refresh</button>
     <button type="button" @click="postWithoutForm">Post without form</button>
     <button type="submit">Save</button>
   </Form>
@@ -459,6 +471,7 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   svelte: {
     'errors.svelte': `<script lang="ts">
   import { Form, useForm, useRouter } from '@void/svelte';
+  let { renderedAt }: { renderedAt?: string } = $props();
   const router = useRouter();
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
   const other = useForm('/form-contract/errors', { title: '', note: '' });
@@ -472,10 +485,12 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   <output data-testid="errors">{JSON.stringify(form.errors)}</output>
   <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
   <output data-testid="pending">{String(form.pending)}</output>
+  <output data-testid="rendered-at">{renderedAt}</output>
   <label>Title<input bind:value={form.data.title} /></label>
   <button type="button" onclick={() => form.setError('title', 'Invalid')}>Set title error</button>
   <button type="button" onclick={() => form.setError('note', 'Set while saving')}>Set note error</button>
   <button type="button" onclick={() => form.reset()}>Reset</button>
+  <button type="button" onclick={() => void router.refresh()}>Refresh</button>
   <button type="button" onclick={() => void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {})}>Post without form</button>
   <button type="submit">Save</button>
 </Form>
@@ -523,7 +538,7 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
     'errors.tsx': `import { createEffect } from 'solid-js';
 import { Form, useForm, useRouter } from '@void/solid';
 
-export default function FormContractErrors() {
+export default function FormContractErrors(props: { renderedAt?: string }) {
   const router = useRouter();
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
   const other = useForm('/form-contract/errors', { title: '', note: '' });
@@ -536,6 +551,7 @@ export default function FormContractErrors() {
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>
       <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
       <output data-testid="pending">{String(form.pending)}</output>
+      <output data-testid="rendered-at">{props.renderedAt}</output>
       <label>
         Title
         <input value={form.data.title} onInput={(event) => form.setData('title', event.currentTarget.value)} />
@@ -543,6 +559,7 @@ export default function FormContractErrors() {
       <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
       <button type="button" onClick={() => form.reset()}>Reset</button>
+      <button type="button" onClick={() => void router.refresh()}>Refresh</button>
       <button type="button" onClick={() => void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {})}>Post without form</button>
       <button type="submit">Save</button>
     </Form>
