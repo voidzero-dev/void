@@ -572,8 +572,9 @@ function firstDeployMessage(missingKeys: Array<string>): string {
   ].join('\n');
 }
 
-function secretListOperation(configPath: string): SecretListOperation {
-  return { type: 'secret.list', configPath };
+/** Name the pinned Worker, which the config may not record before the first deploy. */
+function secretListOperation(configPath: string, workerName?: string): SecretListOperation {
+  return { type: 'secret.list', configPath, ...(workerName !== undefined && { workerName }) };
 }
 
 function secretListFailureMessage(
@@ -615,12 +616,12 @@ function secretListError(
  */
 async function fetchSelfHostSecretNames(
   run: RunSecretList,
-  configPath: string,
+  operation: SecretListOperation,
   missingKeys: Array<string>,
 ): Promise<Array<string>> {
   let result: SecretListRunResult;
   try {
-    result = await Promise.resolve(run(secretListOperation(configPath)));
+    result = await Promise.resolve(run(operation));
   } catch {
     throw secretListError('request-error');
   }
@@ -670,7 +671,11 @@ export async function listSelfHostSecretNames(
   const run =
     options.runWrangler ??
     createDefaultSecretListRunner(options.root, { accountId: effectiveAccountId });
-  return fetchSelfHostSecretNames(run, options.configPath, missingKeys);
+  return fetchSelfHostSecretNames(
+    run,
+    secretListOperation(options.configPath, options.workerName),
+    missingKeys,
+  );
 }
 
 /**

@@ -125,6 +125,7 @@ import { detectFramework } from '../../src/plugin-inference.ts';
 import { hasOwnKey } from '../../src/shared/has-own-key.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
+import { stubDocker } from '../helpers/docker-stub.ts';
 import { listen } from '../helpers/local-fixtures.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
@@ -3476,6 +3477,9 @@ describe('ensureCloudflareAuthSecret', () => {
       '-c',
       join(root, 'wrangler.jsonc'),
       '--env=',
+      // The list names the pinned Worker, not whichever one the config names.
+      '--name',
+      'authapp',
     ]);
   });
 
@@ -6146,12 +6150,67 @@ describe('runCloudflareDeploy — secrets gate', () => {
     }
     expect(exitCalls).toEqual([1]);
     expect(errors.join('\n')).toContain('STRIPE_KEY');
-    // The build ran BEFORE the gate (ground truth), but the gate failing blocks the REMOTE D1
-    // apply AND the deploy — no account mutation past the build.
-    expect(steps).toEqual(['build']);
+    // The secret is known to be missing before the build, so nothing builds, migrates or deploys.
+    expect(steps).toEqual([]);
     expect(trace).not.toContain('upload');
     expect(wranglerArgs.some((a) => a[0] === 'd1')).toBe(false);
   });
+
+  it.each([
+    { app: 'a D1 app', worker: 'deployed', sandbox: false },
+    { app: 'a D1 app', worker: 'never deployed', sandbox: false },
+    { app: 'a Sandbox app', worker: 'deployed', sandbox: true },
+  ])(
+    'stops $app on a missing secret before it provisions or builds anything ($worker Worker)',
+    async ({ worker, sandbox }) => {
+      // The D1 database is not provisioned yet, so a deploy that got past the gate creates it.
+      const root = sandbox
+        ? await sandboxProject()
+        : await d1Project({ account_id: 'acc123', name: 'myapp' });
+      const docker = await stubDocker();
+      const errors: Array<string> = [];
+      const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
+        errors.push(String(message));
+      });
+      const required = stripeKeyRequired(root);
+      const { deps, trace, exitCalls } = harness(
+        {
+          ...required,
+          runBuild: async () => {
+            trace.push('build');
+            await (sandbox ? emitSandboxBuild(root) : required.runBuild());
+          },
+        },
+        worker === 'deployed'
+          ? {
+              // The Worker exists and holds every secret but the required one.
+              answer: (args) =>
+                args[0] === 'secret' && args[1] === 'list'
+                  ? { ...cleanExit, stdout: '[{"name":"OTHER","type":"secret_text"}]' }
+                  : undefined,
+            }
+          : {},
+      );
+      try {
+        await expect(
+          runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+        ).rejects.toBeInstanceOf(ExitError);
+      } finally {
+        errorSpy.mockRestore();
+      }
+      expect(exitCalls).toEqual([1]);
+      expect(errors.join('\n')).toContain(
+        worker === 'deployed'
+          ? 'Missing required env vars:\n  • STRIPE_KEY'
+          : 'This Worker has not been deployed yet',
+      );
+      // Images are built from the build's output, so no build means no image.
+      expect(trace).not.toContain('provision');
+      expect(trace).not.toContain('build');
+      expect(await docker.calls()).toEqual([]);
+      expect(trace).not.toContain('upload');
+    },
+  );
 
   it('renders the first-deploy structured error and exits', async () => {
     const root = await d1Project(PROVISIONED_D1);
@@ -11905,7 +11964,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
     async ({ value }) => {
       const root = await d1Project(PROVISIONED_D1);
       // The plaintext server-key gate checks presence, so empty and null values fail closed too.
-      const { deps, trace, wranglerArgs, exitCalls } = harness(
+      const { deps, trace, exitCalls } = harness(
         {
           resolveSchemaFacts: () =>
             okSchemaFacts({
@@ -11914,7 +11973,8 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
               serverKeys: ['API_TOKEN'],
             }),
         },
-        { emitted: { vars: { API_TOKEN: value } } },
+        // The Worker holds the secret, so preflight passes and the build's vars are checked.
+        { emitted: { vars: { API_TOKEN: value } }, secrets: ['API_TOKEN'] },
       );
 
       await expect(
@@ -11923,7 +11983,8 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
       expect(exitCalls).toEqual([1]);
       expect(trace).toContain('build');
       expect(trace).not.toContain('upload');
-      expect(wranglerArgs.some((a) => a[0] === 'secret')).toBe(false);
+      // Only preflight listed the secrets; the plaintext key stopped the deploy before another list.
+      expect(trace.lastIndexOf('wrangler:secret')).toBeLessThan(trace.indexOf('build'));
     },
   );
 

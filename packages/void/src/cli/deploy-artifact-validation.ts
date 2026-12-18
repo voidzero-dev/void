@@ -741,15 +741,56 @@ export async function validateCloudflarePostBuildEnv(options: {
   if (!assertUploaderStillPinned()) {
     return false;
   }
-  try {
-    await dischargeSelfHostEnvContext(envContext, {
+  return await reportSelfHostEnvFailure(() =>
+    dischargeSelfHostEnvContext(envContext, {
       root,
       configPath,
       accountId,
       // The probe could have rewritten the config's `name`; pin the expected Worker.
       workerName,
       runWrangler: (operation) => deps.runCloudflare(operation, { accountId, capture: true }),
-    });
+    }),
+  );
+}
+
+/**
+ * Fail unless every required server key is set as a remote secret. Server keys may never ship as
+ * plaintext Worker vars, so the build cannot supply one, and preflight can check them all before
+ * the deploy provisions a resource or builds anything. The post-build gate checks them again
+ * against what the build emitted.
+ */
+export async function confirmCloudflareRequiredSecrets(options: {
+  root: string;
+  configPath: string;
+  accountId: string;
+  workerName: string;
+  schemaFacts: SelfHostSchemaFacts;
+  authEnabled: boolean;
+  deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare'>;
+}): Promise<boolean> {
+  const { root, configPath, accountId, workerName, schemaFacts, authEnabled, deps } = options;
+  // The deploy provisions the auth secret itself later, so the generic gate must not reject it.
+  const absentRequired = schemaFacts.requiredKeys.filter(
+    (key) => !(authEnabled && key === BETTER_AUTH_SECRET_NAME),
+  );
+  return await reportSelfHostEnvFailure(() =>
+    dischargeSelfHostEnvContext(
+      { hasSchema: schemaFacts.hasSchema, absentRequired, invalidKeys: [] },
+      {
+        root,
+        configPath,
+        accountId,
+        workerName,
+        runWrangler: (operation) => deps.runCloudflare(operation, { accountId, capture: true }),
+      },
+    ),
+  );
+}
+
+/** Log a secret-gate failure and return false. Other errors propagate. */
+async function reportSelfHostEnvFailure(check: () => Promise<void>): Promise<boolean> {
+  try {
+    await check();
   } catch (err) {
     if (
       err instanceof SelfHostFirstDeployError ||
@@ -762,6 +803,5 @@ export async function validateCloudflarePostBuildEnv(options: {
     }
     throw err;
   }
-
   return true;
 }
