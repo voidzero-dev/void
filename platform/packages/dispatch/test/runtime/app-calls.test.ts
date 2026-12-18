@@ -721,6 +721,18 @@ describe('a call dispatch refuses before the callee runs', () => {
     expect(await visitsOf('inbox')).toEqual([]);
   });
 
+  it('logs the person a verified grant names when it refuses the call after the grant', async () => {
+    await control('/app-call-logs');
+    const answer = await rawCall('inbox', '/api/whoami', {
+      [VoidHeader.PersonAuth.name]: await mintGrant({}),
+      [VoidHeader.CallerDepth.name]: '4',
+    });
+    expect(answer.status).toBe(403);
+    expect(await (await control('/app-call-logs')).json()).toEqual([
+      expect.objectContaining({ result: 'refused', reason: 'depth', person: ALICE.sub }),
+    ]);
+  });
+
   it('refuses the fifth call in a chain of calls through the SDK', async () => {
     const response = await callFromDashboard('inbox', '/api/chain', ALICE);
     expect(await response.json()).toEqual(['inbox', 'dashboard', 'inbox', 'dashboard', 'refused']);

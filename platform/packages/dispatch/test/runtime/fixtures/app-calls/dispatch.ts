@@ -7,6 +7,7 @@
  * - Analytics Engine and the usage queue keep what they are sent, for `control.test` to read.
  * - `control.test/clock?offset=` moves this isolate's `Date.now()`, so a test can have dispatch
  *   issue a grant that has already expired by the time the caller uses it.
+ * - `control.test/app-call-logs` returns the `[app-call]` lines dispatch logged since the last read.
  * - `control.test/app-calls?application=&base=` gives `AppCallDispatcher` alone another
  *   `PLATFORM_APPLICATION` and `BASE_HOSTNAME`, such as a workers.dev installation's, and
  *   `?routing=fail` makes its `ROUTING` reads throw. Public traffic keeps the harness's own.
@@ -21,6 +22,14 @@ type MiniflareBindings = Record<string, unknown>;
 const dataPoints: Array<AnalyticsEngineDataPoint> = [];
 const usageEvents: Array<unknown> = [];
 let clockOffsetMs = 0;
+const appCallLogs: Array<unknown> = [];
+const consoleLog = console.log.bind(console);
+console.log = (...args: Array<unknown>) => {
+  if (args[0] === '[app-call]') {
+    appCallLogs.push(args[1]);
+  }
+  consoleLog(...args);
+};
 let appCallOverrides: { application?: string; base?: string; routingFails?: boolean } = {};
 const systemNow = Date.now.bind(Date);
 Date.now = () => systemNow() + clockOffsetMs;
@@ -60,6 +69,9 @@ export default {
       }
       if (url.pathname === '/usage-events') {
         return Response.json(usageEvents.splice(0));
+      }
+      if (url.pathname === '/app-call-logs') {
+        return Response.json(appCallLogs.splice(0));
       }
       if (url.pathname === '/app-calls') {
         appCallOverrides = {

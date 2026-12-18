@@ -79,6 +79,7 @@ import type { FailureKind, RequestType } from './metering.ts';
 import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
+import { isProjectSuspended } from './project-suspension.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
 import { resolveStaticPath, resolveAssetContentType, safeDecodePathname } from './static.ts';
@@ -96,11 +97,10 @@ import {
   withDelayedHedge,
 } from './with-timeout.ts';
 
-// Written by the API (suspension.ts projectSuspensionKey) while an administrator
-// has suspended the project's owner.
-async function isProjectSuspended(env: Env, projectId: string): Promise<boolean> {
+// A failed read relays the batch rather than holding it.
+async function pausesQueueRelay(env: Env, projectId: string): Promise<boolean> {
   try {
-    return (await env.ROUTING.get(`project-suspended:${projectId}`, { cacheTtl: 60 })) !== null;
+    return await isProjectSuspended(env, projectId);
   } catch (error) {
     console.error(`[queue-relay] suspension check failed project="${projectId}"; relaying`, error);
     return false;
@@ -2298,7 +2298,7 @@ const dispatcher = {
       return;
     }
     const { workerName, projectId, queueName, proxyToken } = routing;
-    if (projectId && (await isProjectSuspended(env, projectId))) {
+    if (projectId && (await pausesQueueRelay(env, projectId))) {
       console.warn(
         `[queue-relay] project suspended; retrying queue="${batch.queue}" in ${SUSPENDED_PROJECT_QUEUE_RETRY_DELAY_SECONDS}s`,
       );

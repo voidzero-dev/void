@@ -30,6 +30,7 @@ import { getPath } from 'hono/utils/url';
 import type { ProjectAccessIdentity } from './access.ts';
 import type { Env } from './env.ts';
 import { recordRequest, sendUsageEvent } from './metering.ts';
+import { isProjectSuspended } from './project-suspension.ts';
 import { getWorker, isReservedWorkerPath, rebuildRequest } from './user-worker.ts';
 
 /** Clock skew allowed for a grant's `iat`, as for Access tokens. */
@@ -105,11 +106,6 @@ export async function verifyPersonGrant(
   return { email: grant.email, sub: grant.sub, name: grant.name };
 }
 
-/** Dispatch's own answer to a call it refused or couldn't deliver. The callee never ran. */
-async function isOwnerSuspended(env: Env, projectId: string): Promise<boolean> {
-  return (await env.ROUTING.get(`project-suspended:${projectId}`, { cacheTtl: 60 })) !== null;
-}
-
 type AppCallOutcome = Readonly<{
   result: 'delivered' | AppCallErrorCode;
   reason: string;
@@ -149,8 +145,14 @@ export async function deliverAppCall(
   props: AppCallBindingProps,
 ): Promise<Response> {
   const startTime = Date.now();
-  const refuse = (code: AppCallErrorCode, reason: string, route?: string) => {
-    logAppCall(props, null, { result: code, reason, route });
+  // Dispatch's own answer to a call it refused or couldn't deliver. The callee never ran.
+  const refuse = (
+    code: AppCallErrorCode,
+    reason: string,
+    route?: string,
+    person: AppCallPerson | null = null,
+  ) => {
+    logAppCall(props, person, { result: code, reason, route });
     return appCallErrorResponse(code);
   };
   if (
@@ -160,7 +162,7 @@ export async function deliverAppCall(
   ) {
     return refuse('unavailable', 'maintenance');
   }
-  if (await isOwnerSuspended(env, props.caller)) {
+  if (await isProjectSuspended(env, props.caller)) {
     return refuse('refused', 'caller_suspended');
   }
   // Always the production key: a preview never receives app calls.
@@ -222,10 +224,10 @@ export async function deliverAppCall(
   }
   const depth = readAppCallDepth(request.headers) + 1;
   if (depth > APP_CALL_DEPTH_LIMIT) {
-    return refuse('refused', 'depth', route);
+    return refuse('refused', 'depth', route, person);
   }
   if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
-    return refuse('refused', 'upgrade', route);
+    return refuse('refused', 'upgrade', route, person);
   }
   setAppCallHeaders(delivered.headers, { target: routing.projectId, app, depth, person });
 
