@@ -963,7 +963,7 @@ describe('proxy worker', () => {
       expect(await res.json()).toEqual({ error: 'projectId required' });
     });
 
-    it.each([404, 500, 'network-error', 'malformed'] as const)(
+    it.each([404, 500, 'network-error', 'unreadable'] as const)(
       'fails closed with 503 when the authorization route answers %s',
       async (status) => {
         const api = {
@@ -971,8 +971,8 @@ describe('proxy worker', () => {
             if (status === 'network-error') {
               throw new Error('private authority failure');
             }
-            if (status === 'malformed') {
-              return Response.json({ principal: 'someone' });
+            if (status === 'unreadable') {
+              return new Response('<html>not json</html>', { status: 200 });
             }
             return Response.json({ error: 'private owner and project details' }, { status });
           }),
