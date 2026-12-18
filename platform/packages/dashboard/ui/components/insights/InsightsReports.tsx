@@ -80,6 +80,14 @@ function typeName(type: string): string {
   return nameIn(TYPE_NAMES, type, type || 'Other');
 }
 
+/**
+ * A request path cell. The path is empty only for rows that recorded none: rows from
+ * before platform 1.15.0, or written in minimal mode.
+ */
+function requestPath(path: string): string {
+  return path || '(not recorded)';
+}
+
 function capitalize(value: string): string {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : 'Unknown';
 }
@@ -441,7 +449,7 @@ function BotsReport({ body }: { body: BotsReportBody }) {
             rows={(body.files ?? []).map((file) => ({
               key: `${file.host} ${file.label} ${file.path} ${file.statusClass}`,
               cells: [
-                file.path,
+                requestPath(file.path),
                 file.label,
                 file.class,
                 file.statusClass ? `${file.statusClass}xx` : '–',
@@ -462,7 +470,7 @@ function pathRows(entries: NonNullable<ErrorsReportBody['topPaths']>['s5xx']) {
   return entries.map((entry) => ({
     key: `${entry.path} ${entry.type} ${entry.status}`,
     cells: [
-      entry.path,
+      requestPath(entry.path),
       typeName(entry.type),
       entry.status,
       formatFull(entry.requests),
@@ -615,7 +623,7 @@ function PerformanceReport({ body }: { body: PerformanceReportBody }) {
             rows={body.slowPaths.map((entry) => ({
               key: `${entry.path} ${entry.type}`,
               cells: [
-                entry.path,
+                requestPath(entry.path),
                 typeName(entry.type),
                 formatFull(entry.requests),
                 `≈ ${ms(entry.p50)}`,

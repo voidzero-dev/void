@@ -15,6 +15,12 @@ const FLEX_MIN = 12;
 /** Rows a report table shows; `--json` has the full lists. */
 const SHOWN = 10;
 
+/**
+ * A request path cell. The path is empty only for rows that recorded none: rows from
+ * before platform 1.15.0, or written in minimal mode.
+ */
+const requestPath = (path: string): string => path || '(not recorded)';
+
 const TIER_TEXT: Readonly<Record<InsightTier, string>> = {
   '5m': '5 min',
   '15m': '15 min',
@@ -354,7 +360,7 @@ function botsLines(body: Report<'bots'>, columns: number, now: number): Array<st
         [flex('File agents read'), flex('Agent'), { title: 'Status' }, right('Requests')],
         body.files
           .slice(0, SHOWN)
-          .map((row) => [row.path || '/', row.label, row.statusClass, number(row.requests)]),
+          .map((row) => [requestPath(row.path), row.label, row.statusClass, number(row.requests)]),
         columns,
       ),
     );
@@ -380,7 +386,7 @@ function errorsLines(body: Report<'errors'>, columns: number): Array<string> {
   const table = (title: string, rows: NonNullable<Report<'errors'>['topPaths']>['s5xx']) =>
     grid(
       [flex(title), { title: 'Status' }, right('Requests')],
-      rows.slice(0, SHOWN).map((row) => [row.path || '/', row.status, number(row.requests)]),
+      rows.slice(0, SHOWN).map((row) => [requestPath(row.path), row.status, number(row.requests)]),
       columns,
     );
   lines.push(
@@ -420,7 +426,7 @@ function performanceLines(body: Report<'performance'>, columns: number): Array<s
         [flex('Slowest of the busiest paths'), { title: 'Type' }, right('Requests'), right('p95')],
         body.slowPaths
           .slice(0, SHOWN)
-          .map((row) => [row.path || '/', row.type, number(row.requests), `≈${ms(row.p95)}`]),
+          .map((row) => [requestPath(row.path), row.type, number(row.requests), `≈${ms(row.p95)}`]),
         columns,
       ),
     );

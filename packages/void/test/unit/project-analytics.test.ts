@@ -827,6 +827,76 @@ describe('Insights output', () => {
     expect(note(all)).toEqual([]);
   });
 
+  it('shows a request path that was never recorded as (not recorded), not as /', () => {
+    // Rows from before platform 1.15.0 carry no request path, so a 30d or 90d list can
+    // hold one row with path '' for all of them.
+    const errors = plain(
+      reportLines(
+        errorsReport({
+          topPaths: {
+            s5xx: [{ path: '', type: 'ssr', status: '500', requests: 900, lastSeen: null }],
+            s404: [{ path: '', type: 'static', status: '404', requests: 70, lastSeen: null }],
+          },
+        }),
+        { columns: 100, now: NOW },
+      ),
+    );
+    expect(errors.slice(5, 10)).toEqual([
+      'Failing path (5xx)  Status  Requests',
+      '(not recorded)      500          900',
+      '',
+      'Not found (404)  Status  Requests',
+      '(not recorded)   404           70',
+    ]);
+
+    const performance: Extract<InsightsReportBody, { report: 'performance' }> = {
+      ...reportBase('performance'),
+      report: 'performance',
+      byType: [{ type: 'ssr', requests: 500, p50: 42, p95: 380 }],
+      slowPaths: [{ path: '', type: 'ssr', requests: 400, p95: 2400 }],
+    };
+    const slow = plain(reportLines(performance, { columns: 100, now: NOW }));
+    const header = slow.findIndex((line) => line.startsWith('Slowest'));
+    expect(slow[header + 1]).toBe('(not recorded)                ssr        400  ≈2.4 s');
+
+    const bots: BotsReportBody = {
+      ...reportBase('bots'),
+      report: 'bots',
+      hidden: null,
+      crawlers: [
+        {
+          label: 'GPTBot',
+          group: 'ai',
+          requests: 12,
+          views: 12,
+          bytes: 0,
+          lastSeen: null,
+          status: { s2xx: 12, s3xx: 0, s4xx: 0, s5xx: 0 },
+          classes: { old: 12 },
+        },
+      ],
+      groups: [],
+      series: [],
+      files: [
+        {
+          host: '',
+          label: 'GPTBot',
+          path: '',
+          class: 'old',
+          statusClass: '2xx',
+          requests: 12,
+          views: 12,
+          bytes: 0,
+          lastSeen: null,
+        },
+      ],
+      cards: { llms: { requests: 0 }, robots: { requests: 0 } },
+    };
+    const files = plain(reportLines(bots, { columns: 100, now: NOW }));
+    const filesHeader = files.findIndex((line) => line.startsWith('File agents read'));
+    expect(files[filesHeader + 1]).toBe('(not recorded)    GPTBot  2xx           12');
+  });
+
   it('hides path tables in minimal mode', () => {
     const hidden = errorsReport({ pathsHidden: true, topPaths: null });
     const lines = plain(reportLines(hidden, { columns: 100, now: NOW }));

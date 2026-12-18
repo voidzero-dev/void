@@ -488,6 +488,32 @@ describe('insights tabs', () => {
     expect(switchTag(render(withReport(traffic({ enabled: false }))))).not.toContain('checked');
   });
 
+  it('names a request path that was never recorded instead of leaving the cell blank', () => {
+    // Rows from before platform 1.15.0 carry no request path, so a 30d or 90d list can
+    // hold one row with path '' for all of them.
+    const cells = (report: InsightsReportBody) => text(render(withReport(report))).split('<td>');
+    const named = (report: InsightsReportBody) =>
+      cells(report).filter((cell) => cell.startsWith('(not recorded)</td>')).length;
+    const blank = (report: InsightsReportBody) =>
+      cells(report).filter((cell) => cell.startsWith('</td>')).length;
+    const lastSeen = '2026-12-08T11:40:00Z';
+    const reports = [
+      errors({
+        topPaths: {
+          s5xx: [{ path: '', type: 'ssr', status: '500', requests: 900, lastSeen }],
+          s404: [{ path: '', type: 'static', status: '404', requests: 70, lastSeen }],
+        },
+      }),
+      performance({ slowPaths: [{ path: '', type: 'ssr', requests: 400, p50: 90, p95: 2400 }] }),
+      bots({ files: [{ ...bots().files![0], host: '', path: '', class: 'old' }] }),
+    ];
+    expect(reports.map((report) => [report.report, named(report), blank(report)])).toEqual([
+      ['errors', 2, 0],
+      ['performance', 1, 0],
+      ['bots', 1, 0],
+    ]);
+  });
+
   it('says path panels are not recorded in minimal mode', () => {
     const minimal = 'Not recorded on this platform (minimal runtime logs).';
     const hidden = { pathsHidden: true, hidden: 'not_recorded' as const };
