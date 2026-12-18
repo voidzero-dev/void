@@ -6,6 +6,7 @@ const projectOptions = {
   project: {
     type: 'string',
     value: '<name>',
+    once: true,
     description: 'Project name (alias for positional)',
   },
 } as const satisfies Record<string, CliOption>;

@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 import { menuChoiceArgs, subcommandMenu } from '../../src/cli/cli-run.ts';
 import { voidCommand } from '../../src/cli/commands.ts';
-import { parseFlagArgs } from '../../src/cli/flags-args.ts';
 import { runFlagCommand } from '../../src/cli/flags.ts';
+import { parseFlagArgs } from '../helpers/cli-args.ts';
 import {
   isPlatformDiscoveryRequest,
   platformDiscoveryResponse,

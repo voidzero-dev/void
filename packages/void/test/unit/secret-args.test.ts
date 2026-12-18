@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseSecretArgs } from '../../src/cli/secret-args.ts';
+import { parseSecretArgs } from '../helpers/cli-args.ts';
 
 describe('parseSecretArgs', () => {
   it('parses put with project', () => {

@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseAccountArgs } from '../../src/cli/account-args.ts';
 const state = vi.hoisted(() => ({
   open: vi.fn(),
   save: vi.fn(),
@@ -34,6 +33,7 @@ vi.mock('../../src/cli/client.ts', () => ({
 }));
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({ log: { info: vi.fn() } }));
 import { runAuthLink } from '../../src/cli/auth-link.ts';
+import { parseAccountArgs } from '../helpers/cli-args.ts';
 beforeEach(() => vi.clearAllMocks());
 describe('ordinary account linking CLI', () => {
   it('parses explicit or interactive connection selection and rejects extra arguments', () => {

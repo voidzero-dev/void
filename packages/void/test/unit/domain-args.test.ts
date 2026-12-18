@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseDomainArgs } from '../../src/cli/domain-args.ts';
+import { parseDomainArgs } from '../helpers/cli-args.ts';
 
 describe('parseDomainArgs', () => {
   it('parses a hostname positional', () => {

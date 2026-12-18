@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseEmailArgs } from '../../src/cli/email-args.ts';
+import { parseEmailArgs } from '../helpers/cli-args.ts';
 
 /** The nested `void email domain <verb>` group: one subcommand per verb. */
 describe('parseEmailArgs — domain group', () => {

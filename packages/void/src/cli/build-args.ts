@@ -1,6 +1,4 @@
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 export type BuildArgs = {
   subcommand: 'logs';
@@ -23,8 +21,4 @@ export function toBuildArgs(input: CliInput): BuildArgs {
     output: input.values.output as string | undefined,
     projectName: input.values.project as string | undefined,
   };
-}
-
-export function parseBuildArgs(args: Array<string>): BuildArgs {
-  return toBuildArgs(parseCliArgs(voidCommand, ['build', ...args]));
 }

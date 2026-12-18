@@ -106,7 +106,6 @@ import { openDeployLog } from '../../src/cli/log-file.ts';
 import type { CliLogger } from '../../src/cli/log-file.ts';
 import { migrateLegacyVoidConfig } from '../../src/cli/migrate.ts';
 import { FRAMEWORK_PRESETS } from '../../src/cli/preset.ts';
-import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { provisionCloudflareResources } from '../../src/cli/provision.ts';
 import type { ProvisionResult } from '../../src/cli/provision.ts';
 import {
@@ -121,6 +120,7 @@ import {
   persistCloudflareConfig,
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets

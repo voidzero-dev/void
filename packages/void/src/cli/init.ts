@@ -57,9 +57,7 @@ import {
 } from './agents.ts';
 import { ASTRO_CONFIG, patchAstroConfig } from './astro-config-patch.ts';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
 import { connectCloudflare } from './cloudflare-connect.ts';
-import { voidCommand } from './commands.ts';
 import { maybeSetupDeployProject } from './deploy-setup.ts';
 import { maybeScaffoldEnvTs } from './env-scaffold.ts';
 import { migrateFrameworkAdapterPaths } from './framework-config-migrate.ts';
@@ -159,10 +157,6 @@ export function toInitArgs(input: CliInput): InitArgs {
     starter: values.starter,
     deploy: values.deploy,
   };
-}
-
-export function parseInitArgs(args: Array<string>): InitArgs {
-  return toInitArgs(parseCliArgs(voidCommand, ['init', ...args]));
 }
 
 const EMPTY_PROJECT_ALLOWED_ENTRIES = new Set([

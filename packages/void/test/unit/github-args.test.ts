@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseGithubArgs } from '../../src/cli/github-args.ts';
+import { parseGithubArgs } from '../helpers/cli-args.ts';
 
 describe('parseGithubArgs', () => {
   describe.each(['install', 'installations', 'link', 'join'] as const)('%s', (subcommand) => {

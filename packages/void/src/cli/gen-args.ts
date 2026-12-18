@@ -1,6 +1,4 @@
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 import { GENERATED_MODEL_COLUMNS } from './model-columns.ts';
 
 export type GenArgs =
@@ -122,9 +120,4 @@ export function toGenArgs(input: CliInput): GenArgs {
       return { subcommand, name };
     }
   }
-}
-
-/** Parses the arguments after `void gen`, as tests do. */
-export function parseGenArgs(args: ReadonlyArray<string>): GenArgs {
-  return toGenArgs(parseCliArgs(voidCommand, ['gen', ...args]));
 }

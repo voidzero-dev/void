@@ -2,11 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseAuthArgs } from '../../src/cli/auth-args.ts';
 import { runAuthRouter } from '../../src/cli/auth-router.ts';
 import { getToken } from '../../src/cli/auth.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { writeDeploymentPlatform } from '../../src/cli/project.ts';
+import { parseAuthArgs } from '../helpers/cli-args.ts';
 
 const mocks = vi.hoisted(() => ({
   account: vi.fn(),

@@ -114,7 +114,6 @@ const OPERATOR_ROUTES = {
 } satisfies Record<string, string>;
 
 export type OperatorArgs = {
-  subcommand: 'operator';
   group: string;
   action: string;
   connection: string;
@@ -152,7 +151,6 @@ export function toOperatorArgs(input: CliInput): OperatorArgs {
   const values = input.values as Readonly<Record<string, string | undefined>>;
   const flag = (name: string) => input.values[name] === true;
   const parsed: OperatorArgs = {
-    subcommand: 'operator',
     group,
     action,
     connection: values.connection ?? '',

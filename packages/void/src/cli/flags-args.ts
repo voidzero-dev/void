@@ -1,8 +1,6 @@
 import { isFlagKey, isFlagValue } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 export type FlagArgs = { key: string; value: FlagValue; replaceDefinition?: boolean };
 
@@ -29,8 +27,4 @@ export function toFlagArgs(input: CliInput): FlagArgs {
     value,
     ...(input.values['replace-definition'] === true && { replaceDefinition: true }),
   };
-}
-
-export function parseFlagArgs(args: Array<string>): FlagArgs {
-  return toFlagArgs(parseCliArgs(voidCommand, ['flags', ...args]));
 }

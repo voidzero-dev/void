@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { subcommandMenu } from '../../src/cli/cli-run.ts';
 import { projectCommand } from '../../src/cli/commands/project.ts';
-import { parseProjectArgs } from '../../src/cli/project-args.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
 
 const projectMenu = subcommandMenu(projectCommand);
 

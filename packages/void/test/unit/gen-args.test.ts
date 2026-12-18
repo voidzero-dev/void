@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { subcommandMenu } from '../../src/cli/cli-run.ts';
 import { genCommand } from '../../src/cli/commands/gen.ts';
-import { parseGenArgs } from '../../src/cli/gen-args.ts';
+import { parseGenArgs } from '../helpers/cli-args.ts';
 
 describe('parseGenArgs', () => {
   it('asks for model columns and route methods after the menu pick', () => {

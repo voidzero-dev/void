@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 import { checkResultLines } from '../../src/cli/project-security-check.ts';
 import {
@@ -11,6 +10,7 @@ import {
   scanStatusCopy,
 } from '../../src/cli/project-security.ts';
 import type { SecurityFinding } from '../../src/cli/security-api-types.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 import { scanSummary, securityStatus } from '../helpers/security-status.ts';

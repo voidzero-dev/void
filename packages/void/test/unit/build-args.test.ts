@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseBuildArgs } from '../../src/cli/build-args.ts';
+import { parseBuildArgs } from '../helpers/cli-args.ts';
 
 describe('parseBuildArgs', () => {
   it('parses bare logs', () => {

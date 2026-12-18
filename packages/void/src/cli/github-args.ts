@@ -1,6 +1,4 @@
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 type Executor = 'container' | 'github_actions';
 
@@ -93,8 +91,4 @@ export function toGithubArgs(input: CliInput): GithubArgs {
     case 'disconnect':
       return { subcommand, projectName, yes: values.yes === true };
   }
-}
-
-export function parseGithubArgs(args: Array<string>): GithubArgs {
-  return toGithubArgs(parseCliArgs(voidCommand, ['github', ...args]));
 }

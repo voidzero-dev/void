@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseAccountArgs } from '../../src/cli/account-args.ts';
+import { parseAccountArgs } from '../helpers/cli-args.ts';
 
 const apiUrl = 'https://api.example.test';
 const state = vi.hoisted(() => ({

@@ -22,6 +22,7 @@ const OPERATOR_OPTIONS = {
   },
   json: {
     type: 'boolean',
+    once: true,
     description: 'Write structured JSON to stdout (JSON Lines while following logs)',
   },
 } satisfies Record<string, CliOption>;

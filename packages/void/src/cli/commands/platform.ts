@@ -218,6 +218,7 @@ const connection = {
 } as const satisfies CliOption;
 const json = {
   type: 'boolean',
+  once: true,
   description: 'Print structured output',
 } as const satisfies CliOption;
 const configYes = { type: 'boolean', description: 'Apply without prompting' } as const;
@@ -434,6 +435,7 @@ const plansCommand = defineCommand({
         copy: {
           type: 'string',
           value: '<id>',
+          once: true,
           description: 'Copy this plan when adding a new one',
         },
         name: planName,

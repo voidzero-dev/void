@@ -7,7 +7,6 @@ import {
 import type { PlatformInstallationManifest } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { platformAccessNonce } from '../../src/cli/platform-access-provision.ts';
-import { parsePlatformConfigArgs } from '../../src/cli/platform-argv.ts';
 import {
   runPlatformProtectionConfig,
   verifyProtectionWorkerOrigins,
@@ -15,6 +14,7 @@ import {
 import type { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
 import { writePendingInstallationSecrets } from '../../src/cli/platform-registry.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
+import { parsePlatformConfigArgs } from '../helpers/cli-args.ts';
 
 type OperatorRequest = import('../../src/cli/operator-client.ts').OperatorClient['request'];
 type PrepareAccess =

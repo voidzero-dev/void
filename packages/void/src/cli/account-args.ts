@@ -1,6 +1,4 @@
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 export type AccountArgs =
   | { subcommand: 'login' | 'logout' | 'whoami' | 'token'; everywhere?: boolean }
@@ -19,8 +17,4 @@ export function toAccountArgs(input: CliInput): AccountArgs {
     return { subcommand, everywhere: input.values.everywhere === true };
   }
   return { subcommand };
-}
-
-export function parseAccountArgs(args: Array<string>): AccountArgs {
-  return toAccountArgs(parseCliArgs(voidCommand, ['account', ...args]));
 }

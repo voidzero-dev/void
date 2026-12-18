@@ -30,7 +30,6 @@ import {
   getWorkflowYaml,
   isScaffoldableEmptyProject,
   isVoidResolvableFrom,
-  parseInitArgs,
   resolveProjectInstall,
   runInitCommand,
 } from '../../src/cli/init.ts';
@@ -41,6 +40,7 @@ import { extractPnpmWorkspacePackages } from '../../src/cli/workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
 import { readConfig } from '../../src/config.ts';
+import { parseInitArgs } from '../helpers/cli-args.ts';
 
 const VITE_PLUS_HINT = expect.stringMatching(
   /^To use Vite\+, run `(cd \S+ && )?npx -p vite-plus vp migrate`$/,

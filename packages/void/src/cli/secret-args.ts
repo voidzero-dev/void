@@ -1,6 +1,4 @@
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 export type SecretArgs =
   | { action: 'list'; projectName?: string }
@@ -37,8 +35,4 @@ export function toSecretArgs(input: CliInput): SecretArgs {
     };
   }
   return { action, projectName };
-}
-
-export function parseSecretArgs(args: Array<string>): SecretArgs {
-  return toSecretArgs(parseCliArgs(voidCommand, ['secret', ...args]));
 }

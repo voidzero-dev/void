@@ -1,8 +1,6 @@
 import type { VisitRangeId } from '@void/edge/visit-analytics';
 import type { AnalyticsBreakdownColumn, VisitTraffic } from './analytics-api-types.ts';
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 import { toSecurityArgs } from './project-security-args.ts';
 import type { ProjectSecurityArgs } from './project-security-args.ts';
 
@@ -344,8 +342,4 @@ export function toProjectArgs(input: CliInput): ProjectArgs {
     default:
       return { subcommand: 'purge-cache', projectSlug: base.projectSlug };
   }
-}
-
-export function parseProjectArgs(args: Array<string>): ProjectArgs {
-  return toProjectArgs(parseCliArgs(voidCommand, ['project', ...args]));
 }

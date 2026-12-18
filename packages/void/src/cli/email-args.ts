@@ -1,6 +1,4 @@
 import type { CliInput } from './cli-command.ts';
-import { parseCliArgs } from './cli-run.ts';
-import { voidCommand } from './commands.ts';
 
 type EmailSubcommand =
   | 'usage'
@@ -73,8 +71,4 @@ export function toEmailArgs(input: CliInput): EmailArgs {
     platform,
     ...(input.values.yes === true ? { yes: true } : {}),
   };
-}
-
-export function parseEmailArgs(args: Array<string>): EmailArgs {
-  return toEmailArgs(parseCliArgs(voidCommand, ['email', ...args]));
 }

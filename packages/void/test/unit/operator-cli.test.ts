@@ -17,12 +17,12 @@ import {
 } from '../../src/cli/operator-auth.ts';
 import { OperatorClient } from '../../src/cli/operator-client.ts';
 import { followOperatorLogs, humanLines, runOperatorCommand } from '../../src/cli/operator-cmd.ts';
-import { parseOperatorArgs } from '../../src/cli/platform-argv.ts';
 import {
   getActivePlatformConnection,
   savePlatformConnection,
   writeInstallationManifest,
 } from '../../src/cli/platform-registry.ts';
+import { parseOperatorArgs } from '../helpers/cli-args.ts';
 import { platformDiscoveryResponse } from '../helpers/platform-discovery.ts';
 
 const keyring = vi.hoisted(() => ({ read: vi.fn(), write: vi.fn(), remove: vi.fn() }));
@@ -446,7 +446,7 @@ describe('operator argument and help coverage', () => {
             ]
           : [];
       const result = parseOperatorArgs([group, action, ...parameters, ...configureFlags]);
-      expect(result).toMatchObject({ subcommand: 'operator', group, action });
+      expect(result).toMatchObject({ group, action });
       // A change offers --plan and --timeout; the security probe acts without a preview.
       const change = result.method === 'POST' || (group === 'security' && action === 'budget');
       expect(Object.hasOwn(command.options ?? {}, 'timeout'), `${group} ${action}`).toBe(change);
