@@ -1,0 +1,354 @@
+/**
+ * App-to-app calls on a native Cloudflare deploy (record 0105), through the built Worker's
+ * `VoidAppCall` entrypoint. `createTestApp().fetch(path, { caller })` reaches it through a
+ * Worker whose service bindings carry each caller's project in their props, as the calling app's
+ * own native deploy would.
+ */
+import { once } from 'node:events';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { dirname, join } from 'node:path';
+import { VoidHeader } from '@void/edge';
+import { SignJWT, exportJWK, generateKeyPair } from 'jose';
+import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
+import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
+import { createTestApp } from '../../src/testing/index.ts';
+import type { TestApp } from '../../src/testing/index.ts';
+
+const packageRoot = join(import.meta.dirname, '../..');
+const AUDIENCE = 'inbox-aud';
+const KNOWN = 'known@example.test';
+const UNVERIFIED = 'unverified@example.test';
+const STRANGER = 'stranger@example.test';
+
+const teamKey = await generateKeyPair('RS256', { extractable: true });
+const publicJwk = { ...(await exportJWK(teamKey.publicKey)), kid: 'team-key', use: 'sig' };
+const certs = createServer((request, response) => {
+  if (request.url === '/cdn-cgi/access/certs') {
+    response.writeHead(200, { 'content-type': 'application/json' });
+    response.end(JSON.stringify({ keys: [publicJwk] }));
+    return;
+  }
+  response.writeHead(404).end();
+});
+certs.listen(0, '127.0.0.1');
+await once(certs, 'listening');
+const team = `http://127.0.0.1:${(certs.address() as AddressInfo).port}`;
+
+function accessToken(email: string): Promise<string> {
+  const now = Math.floor(Date.now() / 1000);
+  return new SignJWT({ iss: team, aud: [AUDIENCE], email, type: 'app', iat: now - 60 })
+    .setExpirationTime(now + 3600)
+    .setProtectedHeader({ alg: 'RS256', kid: 'team-key' })
+    .sign(teamKey.privateKey);
+}
+
+/** What the inbox's routes report about the request they ran for. */
+type Report = {
+  caller: { app: string } | null;
+  person: { email: string; name: string | null; sub: string | null } | null;
+  user: string | null;
+};
+
+const report = `import { defineHandler, getAccessIdentity, getCaller } from 'void';
+import { getUser } from 'void/auth';
+const report = defineHandler((c) =>
+  c.json({ caller: getCaller(), person: getAccessIdentity(c.req.raw), user: getUser()?.email ?? null }),
+);
+export const GET = report;
+export const POST = report;
+`;
+
+let root: string;
+
+beforeAll(async () => {
+  root = await createPackageFixtureDir(packageRoot, 'app-calls-native-');
+  const files: Record<string, string> = {
+    'package.json': '{"name":"inbox","type":"module"}',
+    'vite.config.ts':
+      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+    'void.config.ts': `export default {
+      cloudflare: { compatibility_date: '2026-03-24' },
+      callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer' },
+    };`,
+    // `APP_CALL_USERS` picks `appCallUsers` per test app, so one build covers all three settings.
+    'auth.ts': `import { defineAuth } from 'void/auth';
+import { cloudflareAccess } from 'void/auth/cloudflare-access';
+export default defineAuth(({ defaults, env }) => ({
+  ...defaults,
+  plugins: [
+    cloudflareAccess({
+      teamDomain: String(env.ACCESS_TEAM_DOMAIN),
+      audience: ${JSON.stringify(AUDIENCE)},
+      appCallUsers: env.APP_CALL_USERS === 'omitted' ? undefined : env.APP_CALL_USERS,
+    }),
+  ],
+}));
+`,
+    'routes/api/notifications.ts': `export const allowApps = ['dashboard'];\n${report}`,
+    'routes/api/private.ts': report,
+    'routes/api/feeds-only.ts': `export const allowApps = ['feeds'];\n${report}`,
+    // 'retired' was removed from callers; this file still names it.
+    'routes/api/retired.ts': `export const allowApps = ['retired'];\n${report}`,
+  };
+  await Promise.all(
+    Object.entries(files).map(async ([name, source]) => {
+      await mkdir(dirname(join(root, name)), { recursive: true });
+      await writeFile(join(root, name), source);
+    }),
+  );
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+}, 120_000);
+
+afterAll(async () => {
+  certs.close();
+  await rm(root, { recursive: true, force: true });
+});
+
+async function start(appCallUsers: 'existing' | 'create' | 'omitted'): Promise<TestApp> {
+  return await createTestApp({
+    root,
+    vars: { ACCESS_TEAM_DOMAIN: team, APP_CALL_USERS: appCallUsers },
+  });
+}
+
+const dashboard = (email?: string) =>
+  ({ app: 'dashboard', ...(email ? { person: { email } } : {}) }) as const;
+
+async function reportFrom(response: Response, app: TestApp): Promise<Report> {
+  const text = await response.text();
+  expect(response.status, `${text}\n${JSON.stringify(app.logs)}`).toBe(200);
+  return JSON.parse(text) as Report;
+}
+
+async function expectRefused(response: Response): Promise<void> {
+  expect(response.status).toBe(403);
+  expect(response.headers.get(VoidHeader.AppError.name)).toBe('refused');
+  await response.body?.cancel();
+}
+
+/** The user table's columns, whatever casing the auth schema uses. */
+async function userColumns(database: D1Database) {
+  const { results } = await database.prepare('pragma table_info("user")').all<{ name: string }>();
+  const names = results.map(({ name }) => name);
+  const pick = (...candidates: Array<string>) => {
+    const found = candidates.find((name) => names.includes(name));
+    if (!found) {
+      throw new Error(`user table has none of ${candidates.join(', ')}: ${names.join(', ')}`);
+    }
+    return found;
+  };
+  return {
+    verified: pick('emailVerified', 'email_verified'),
+    created: pick('createdAt', 'created_at'),
+    updated: pick('updatedAt', 'updated_at'),
+  };
+}
+
+async function insertUser(app: TestApp, email: string, verified: boolean): Promise<void> {
+  const database = app.env.DB as D1Database;
+  const columns = await userColumns(database);
+  const now = Date.now();
+  await database
+    .prepare(
+      `insert into "user" (id, name, email, "${columns.verified}", "${columns.created}", "${columns.updated}") values (?, ?, ?, ?, ?, ?)`,
+    )
+    .bind(crypto.randomUUID(), email.split('@')[0], email, verified ? 1 : 0, now, now)
+    .run();
+}
+
+async function usersWithEmail(app: TestApp, email: string) {
+  const database = app.env.DB as D1Database;
+  const columns = await userColumns(database);
+  const { results } = await database
+    .prepare(`select "${columns.verified}" as verified from "user" where email = ?`)
+    .bind(email)
+    .all<{ verified: number }>();
+  return results.map(({ verified }) => ({ verified: Boolean(verified) }));
+}
+
+describe('the VoidAppCall entrypoint of a built Worker', () => {
+  let app: TestApp;
+
+  beforeAll(async () => {
+    app = await start('omitted');
+  }, 60_000);
+
+  afterAll(async () => {
+    await app?.dispose();
+  });
+
+  it('runs an allowed route for a listed caller with the person it carries', async () => {
+    const response = await app.fetch('/api/notifications', {
+      caller: {
+        app: 'dashboard',
+        person: { email: KNOWN, name: 'Known Person', sub: 'sub-known' },
+      },
+    });
+    expect(await reportFrom(response, app)).toEqual({
+      caller: { app: 'dashboard' },
+      person: { email: KNOWN, name: 'Known Person', sub: 'sub-known' },
+      user: null,
+    });
+  });
+
+  it('gives a call with no person a null identity', async () => {
+    const response = await app.fetch('/api/notifications', { caller: dashboard() });
+    expect(await reportFrom(response, app)).toEqual({
+      caller: { app: 'dashboard' },
+      person: null,
+      user: null,
+    });
+  });
+
+  it('runs every method the route file exports', async () => {
+    const response = await app.fetch('/api/notifications', {
+      method: 'POST',
+      body: '{}',
+      caller: dashboard(KNOWN),
+    });
+    expect((await reportFrom(response, app)).caller).toEqual({ app: 'dashboard' });
+  });
+
+  it('gives a browser request no caller', async () => {
+    expect(await reportFrom(await app.fetch('/api/notifications'), app)).toEqual({
+      caller: null,
+      person: null,
+      user: null,
+    });
+  });
+
+  it('ignores caller headers a browser request sends itself', async () => {
+    const response = await app.fetch('/api/notifications', {
+      headers: {
+        [VoidHeader.CallerTarget.name]: '',
+        [VoidHeader.CallerApp.name]: 'dashboard',
+        [VoidHeader.CallerEmail.name]: KNOWN,
+        [VoidHeader.CallerProject.name]: 'dashboard-prod',
+      },
+    });
+    expect(await reportFrom(response, app)).toEqual({ caller: null, person: null, user: null });
+  });
+
+  it('refuses a caller that callers does not list', async () => {
+    await expectRefused(
+      await app.fetch('/api/notifications', {
+        caller: { app: 'stranger', person: { email: KNOWN } },
+      }),
+    );
+  });
+
+  it('refuses a route file without allowApps', async () => {
+    await expectRefused(await app.fetch('/api/private', { caller: dashboard(KNOWN) }));
+  });
+
+  it("refuses a route whose allowApps doesn't name the caller", async () => {
+    await expectRefused(await app.fetch('/api/feeds-only', { caller: dashboard(KNOWN) }));
+    const feeds = await app.fetch('/api/feeds-only', { caller: { app: 'feeds' } });
+    expect((await reportFrom(feeds, app)).caller).toEqual({ app: 'feeds' });
+  });
+
+  it('refuses a route that names a caller removed from callers', async () => {
+    await expectRefused(await app.fetch('/api/retired', { caller: { app: 'retired' } }));
+    await expectRefused(await app.fetch('/api/retired', { caller: dashboard() }));
+  });
+
+  it('refuses a WebSocket upgrade', async () => {
+    await expectRefused(
+      await app.fetch('/api/notifications', {
+        headers: { upgrade: 'websocket', connection: 'Upgrade' },
+        caller: dashboard(KNOWN),
+      }),
+    );
+  });
+
+  it('refuses a call past the depth limit and takes one at it', async () => {
+    await expectRefused(
+      await app.fetch('/api/notifications', {
+        headers: { [VoidHeader.CallerDepth.name]: '4' },
+        caller: dashboard(KNOWN),
+      }),
+    );
+    const atLimit = await app.fetch('/api/notifications', {
+      headers: { [VoidHeader.CallerDepth.name]: '3' },
+      caller: dashboard(KNOWN),
+    });
+    expect((await reportFrom(atLimit, app)).caller).toEqual({ app: 'dashboard' });
+  });
+});
+
+describe('appCallUsers on a built Worker', () => {
+  it('gives app calls no local user when omitted, even when one exists', async () => {
+    await using app = await start('omitted');
+    await insertUser(app, KNOWN, true);
+    const response = await app.fetch('/api/notifications', { caller: dashboard(KNOWN) });
+    expect(await reportFrom(response, app)).toEqual({
+      caller: { app: 'dashboard' },
+      person: { email: KNOWN, name: null, sub: null },
+      user: null,
+    });
+  });
+
+  it("'existing' matches a verified user and creates nobody", async () => {
+    await using app = await start('existing');
+    await insertUser(app, KNOWN, true);
+    const known = await app.fetch('/api/notifications', { caller: dashboard(KNOWN) });
+    expect(known.headers.getSetCookie()).toEqual([]);
+    expect((await reportFrom(known, app)).user).toBe(KNOWN);
+
+    const stranger = await app.fetch('/api/notifications', { caller: dashboard(STRANGER) });
+    expect(await reportFrom(stranger, app)).toEqual({
+      caller: { app: 'dashboard' },
+      person: { email: STRANGER, name: null, sub: null },
+      user: null,
+    });
+    expect(await usersWithEmail(app, STRANGER)).toEqual([]);
+  });
+
+  it("'create' creates a user for a new person and sets no cookie", async () => {
+    await using app = await start('create');
+    const response = await app.fetch('/api/notifications', { caller: dashboard(STRANGER) });
+    expect(response.headers.getSetCookie()).toEqual([]);
+    expect((await reportFrom(response, app)).user).toBe(STRANGER);
+    expect(await usersWithEmail(app, STRANGER)).toEqual([{ verified: true }]);
+    // The same person again gets the same account.
+    const again = await app.fetch('/api/notifications', { caller: dashboard(STRANGER) });
+    expect((await reportFrom(again, app)).user).toBe(STRANGER);
+    expect(await usersWithEmail(app, STRANGER)).toHaveLength(1);
+  });
+
+  it("'create' gives a call with no person no user", async () => {
+    await using app = await start('create');
+    const response = await app.fetch('/api/notifications', { caller: dashboard() });
+    expect(await reportFrom(response, app)).toEqual({
+      caller: { app: 'dashboard' },
+      person: null,
+      user: null,
+    });
+  });
+
+  it.each(['existing', 'create'] as const)(
+    "%s never matches an unverified account until the person's own visit verifies it",
+    async (appCallUsers) => {
+      await using app = await start(appCallUsers);
+      await insertUser(app, UNVERIFIED, false);
+      const call = await app.fetch('/api/notifications', { caller: dashboard(UNVERIFIED) });
+      expect((await reportFrom(call, app)).user).toBeNull();
+      expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: false }]);
+
+      // A direct visit through Access signs them in and marks the email verified.
+      const visit = await app.fetch('/api/private', {
+        headers: { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) },
+      });
+      expect(await reportFrom(visit, app)).toMatchObject({ caller: null, user: UNVERIFIED });
+      expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: true }]);
+
+      const after = await app.fetch('/api/notifications', { caller: dashboard(UNVERIFIED) });
+      expect((await reportFrom(after, app)).user).toBe(UNVERIFIED);
+    },
+  );
+});
