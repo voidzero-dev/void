@@ -281,6 +281,7 @@ describe('ensurePreviouslyDeployedLiveBindingConfig', () => {
 });
 
 describe('resolveDeployLiveBindingConfig', () => {
+  const noLiveResources = { allWebsockets: [], durableObjects: [], workflows: [] };
   it('does not restore or activate live bindings when current source no longer needs live', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-test-'));
     tempDirs.push(root);
@@ -306,8 +307,7 @@ describe('resolveDeployLiveBindingConfig', () => {
     await expect(
       resolveDeployLiveBindingConfig(root, client, 'proj_1', {
         isFrameworkMode: false,
-        needsLive: false,
-        webSockets: [],
+        analysis: { ...noLiveResources, bindings: { needsLive: false } },
       }),
     ).resolves.toBeUndefined();
 
@@ -350,8 +350,7 @@ describe('resolveDeployLiveBindingConfig', () => {
     await expect(
       resolveDeployLiveBindingConfig(root, client, 'proj_1', {
         isFrameworkMode: false,
-        needsLive: true,
-        webSockets: [],
+        analysis: { ...noLiveResources, bindings: { needsLive: true } },
       }),
     ).resolves.toEqual({
       bindingName: 'VOID_LIVE_a1b2c3d4',
