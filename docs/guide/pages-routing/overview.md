@@ -633,7 +633,9 @@ Add `prefetch` to a `Link` to load its page before the user clicks. This markup 
 
 The page loads on hover, press, keyboard focus, or touch. The next visit can use the cached data. Use `cacheFor` to choose how long to reuse it. If the page keeps its data in a client-side store, export a [client `prefetch`](./loaders.md#prefetching-client-data) to start those requests too.
 
-For an app-wide default, set `prefetch.defaultStrategy` in your [adapter plugin](../../reference/api/pages.md#prefetching). A link's own `prefetch` value overrides it. Prefer `'hover'` or `'click'`; `'mount'` and `'visible'` can load many pages in a long list.
+For an app-wide default, set `prefetch.defaultStrategy` in your adapter plugin. A link's own `prefetch` value overrides it.
+
+On a long list, Pages prefetches links using `'visible'` or `'mount'` one at a time. Combine `'visible'` with `'hover'` to give a link priority when someone hovers over it, focuses it, or presses it. Following a link starts navigation without waiting for other prefetches to finish.
 
 `Link` skips prefetching when the browser reports data saver or a 2G connection. Only Chromium-based browsers report these settings. See [Prefetching](../../reference/api/pages.md#prefetching) for all strategies and cache options.
 
