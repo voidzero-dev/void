@@ -665,9 +665,9 @@ describe('parseProjectArgs analytics', () => {
     expect(() => parseProjectArgs(['analytics', '--since=1d'])).toThrow(
       "project: Unknown option '--since'.",
     );
-    // An unknown option's value reads as a command name.
+    // An unknown option is reported before its value can read as a command name.
     expect(() => parseProjectArgs(['analytics', '--since', '1d'])).toThrow(
-      'project: Usage: void project analytics <on|off>.',
+      "project: Unknown option '--since'.",
     );
   });
 
