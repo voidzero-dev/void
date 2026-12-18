@@ -1,5 +1,5 @@
 /**
- * DIMS: the D1-D5 list families (design doc 0101, plan "reports"). Each is one
+ * DIMS: the D1-D5 list families (design doc 0107, plan "reports"). Each is one
  * cross-project Analytics Engine query per shard, with no per-project LIMIT:
  * the JS list builder (`lists.ts`) gets the full spread and trims each project
  * to its top K.

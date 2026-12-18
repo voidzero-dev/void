@@ -1,5 +1,5 @@
 // The Insights read path: GET /projects/:id/analytics without `path` (the overview)
-// and with `report=<name>` read Postgres rollups only (design doc 0101 D13, D21, D22).
+// and with `report=<name>` read Postgres rollups only (design doc 0107 D13, D21, D22).
 import {
   afterAll,
   afterEach,

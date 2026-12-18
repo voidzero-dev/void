@@ -1,5 +1,5 @@
 /**
- * Read-only Analytics Engine checks still open in design doc 0101 (Phase 0 checks 2 and 4),
+ * Read-only Analytics Engine checks still open in design doc 0107 (Phase 0 checks 2 and 4),
  * run with the shipped CORE and DIMS query builders. Every call is one AE SQL read on the
  * REST endpoint; nothing is written anywhere.
  *

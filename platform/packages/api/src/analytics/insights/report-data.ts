@@ -1,5 +1,5 @@
 /**
- * Postgres reads behind the Insights read path (design doc 0101 "How each range is
+ * Postgres reads behind the Insights read path (design doc 0107 "How each range is
  * read"). Plain SELECTs on the rollup tables: no Cloudflare call, no read budget.
  *
  *   core rows ─▶ effectiveCoreRows: a 1d row wins its day, a 1h row its hour,

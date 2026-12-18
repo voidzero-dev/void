@@ -16,7 +16,7 @@ import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import { projects, users } from '../schema.ts';
 
 // ---------------------------------------------------------------------------
-// Void Insights rollups (design doc 0101). Analytics Engine stays the only raw
+// Void Insights rollups (design doc 0107). Analytics Engine stays the only raw
 // store; these tables hold only aggregates the `InsightsScheduler` writes.
 // Every table cascades with its project. Tables are only ever added, so a
 // Worker from before them runs against this schema unchanged.
@@ -168,7 +168,7 @@ export const insightLists = pgTable(
 );
 
 // ---------------------------------------------------------------------------
-// Tier 2 custom reports (design doc 0101 "Phase 8 as built"). A report is a
+// Tier 2 custom reports (design doc 0107 "Phase 8 as built"). A report is a
 // saved Void SQL query; each revision is one version of its SQL, and runs are
 // capped result snapshots. The compiler is the security boundary; approval
 // is only a cost gate. Every table cascades with its project.

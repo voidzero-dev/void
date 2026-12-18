@@ -568,7 +568,7 @@ const app = new Hono<ApiEnv>()
         ? await Promise.all([
             getDomainsByProjectIds(context.get('db'), projectIds),
             getLatestDeploymentsByProjectIds(context.get('db'), projectIds),
-            // From the newest Insights 5m rows in Postgres; no Cloudflare call (design doc 0101).
+            // From the newest Insights 5m rows in Postgres; no Cloudflare call (design doc 0107).
             readInsightsFreshness(context.env, null, Date.now()).then((freshness) =>
               readProjectTrafficOverview(
                 context.get('db'),

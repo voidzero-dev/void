@@ -1,5 +1,5 @@
 /**
- * Deploy boost (design doc 0101 "scheduler"): when a production deploy goes
+ * Deploy boost (design doc 0107 "scheduler"): when a production deploy goes
  * live, the Errors and Performance path lists of that project refresh every
  * 15 minutes for 2 hours. Every plan gets it unless an administrator turns it
  * off for that plan (`boost`) or for the platform (`deployBoost`); the scheduler

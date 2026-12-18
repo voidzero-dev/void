@@ -1,5 +1,5 @@
 /**
- * The Tier 2 lane of the Insights scheduler (design doc 0101 "Phase 8 as
+ * The Tier 2 lane of the Insights scheduler (design doc 0107 "Phase 8 as
  * built"). It runs after the deploy boost and before catch-up:
  *
  *   poked or a run is due ─▶ one Postgres read of the due work

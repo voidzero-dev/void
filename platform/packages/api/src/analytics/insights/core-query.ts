@@ -1,6 +1,6 @@
 /**
  * CORE and SETTLE: one cross-project Analytics Engine query per shard (design
- * doc 0101, plan "reports"). CORE reads 5-minute buckets, SETTLE reads closed
+ * doc 0107, plan "reports"). CORE reads 5-minute buckets, SETTLE reads closed
  * hours. Both use the same columns:
  *
  *   counts weighted by _sample_interval · bytes · views · visits · bot share

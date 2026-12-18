@@ -1,5 +1,5 @@
 /**
- * The Insights job plan (design doc 0101 "scheduler", D18): tick timing,
+ * The Insights job plan (design doc 0107 "scheduler", D18): tick timing,
  * shards and their bundle slots, missed ranges, and the planned peak of a
  * 310 s budget window. Pure functions over plain data kept in the scheduler's
  * Durable Object storage.

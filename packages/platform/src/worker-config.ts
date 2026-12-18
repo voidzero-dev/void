@@ -233,7 +233,7 @@ export function createPlatformWorkerConfigs(input: {
       ...(input.securityScanScheduler
         ? [{ tag: 'security-audits-v1', new_sqlite_classes: ['SecurityScanScheduler'] }]
         : []),
-      // Named tag shared with the hosted Worker (design doc 0101).
+      // Named tag shared with the hosted Worker (design doc 0107).
       ...(input.insightsScheduler
         ? [{ tag: 'insights-v1', new_sqlite_classes: ['InsightsScheduler'] }]
         : []),

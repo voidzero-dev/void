@@ -1,5 +1,5 @@
 /**
- * Read-time lists (design doc 0101 D12): 24h and 7d lists are merged from
+ * Read-time lists (design doc 0107 D12): 24h and 7d lists are merged from
  * `insight_dims` when they are read; 30d and 90d take their closed days from
  * `insight_lists`, or the same merge over 1d rows when no list was built for
  * today. Results are kept for 60 s per isolate. No Cloudflare call, no read budget.

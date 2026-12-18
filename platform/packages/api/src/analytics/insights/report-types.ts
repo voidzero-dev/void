@@ -1,6 +1,6 @@
 /**
  * Response shapes of `GET /projects/:id/analytics` served from the Insights rollups
- * (design doc 0101 "apiAndCli"). Mirrored by hand in
+ * (design doc 0107 "apiAndCli"). Mirrored by hand in
  * `packages/void/src/cli/analytics-api-types.ts`; SDK packages cannot import `platform/`.
  */
 import type { VisitRangeId } from '@void/edge/visit-analytics';

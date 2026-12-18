@@ -63,7 +63,7 @@ it('binds the security scan scheduler and AI, in its own SQLite migration', () =
   });
 });
 
-// Insights (design doc 0101): the scheduler DO in every environment, after the security tag.
+// Insights (design doc 0107): the scheduler DO in every environment, after the security tag.
 it('binds the Insights scheduler in its own named SQLite migration', () => {
   type Worker = { durable_objects?: { bindings?: Array<unknown> } };
   for (const worker of [config, config.env.production, config.env.staging] as Array<Worker>) {

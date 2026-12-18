@@ -1,5 +1,5 @@
 /**
- * Tier 2 caps (design doc 0101 "Phase 8 as built", plan decision D16).
+ * Tier 2 caps (design doc 0107 "Phase 8 as built", plan decision D16).
  *
  * Void has no built-in per-owner limits: a platform administrator sets them
  * per plan. Per OWNER, across all of their projects, because hosted plans

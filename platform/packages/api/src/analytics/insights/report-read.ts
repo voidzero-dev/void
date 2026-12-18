@@ -1,6 +1,6 @@
 /**
  * The Insights read path: `GET /projects/:id/analytics` without `path` (the overview)
- * and with `report=<name>`, built from Postgres only (design doc 0101 D13, D21, D22).
+ * and with `report=<name>`, built from Postgres only (design doc 0107 D13, D21, D22).
  *
  *   route ─▶ readInsightsBody ─┬─ freshness (scheduler DO, cached) or capacity fallback
  *                              ├─ core rows  (5m / 1h / 1d, one row per bucket counts once)
@@ -851,7 +851,7 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
 /** In the order a sources body lists them. */
 const REFERRER_GROUPS: ReadonlyArray<ReferrerGroup> = ['direct', 'search', 'social', 'ai', 'other'];
 
-// Referrer groups from a small static host table (design doc 0101 "reports").
+// Referrer groups from a small static host table (design doc 0107 "reports").
 const AI_REFERRERS = (
   'chatgpt.com chat.openai.com perplexity.ai claude.ai gemini.google.com copilot.microsoft.com ' +
   'chat.deepseek.com grok.com meta.ai you.com phind.com poe.com'

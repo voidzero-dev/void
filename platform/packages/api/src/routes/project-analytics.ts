@@ -91,7 +91,7 @@ function isControlCharacter(code: number): boolean {
 /**
  * A path filter: starts with `/`, at most 1024 bytes of UTF-8, no control characters, and no
  * `'` or `\`. The path goes into Analytics Engine SQL as a string literal, and that SQL has no
- * escape: it refuses any literal holding either character with a 422 (design doc 0101, Phase 0
+ * escape: it refuses any literal holding either character with a 422 (design doc 0107, Phase 0
  * check 7). Refusing them here answers 400 instead of failing the query.
  * Recorded paths never hold `\` (URL parsing turns it into `/`).
  */
@@ -505,7 +505,7 @@ const projectAnalytics = new Hono<ApiEnv>()
     const { hosts, host: hostParam, setting } = scope;
 
     // Without a path the overview and every report come from the Insights rollups in
-    // Postgres: no Cloudflare call and no read budget (design doc 0101 D13).
+    // Postgres: no Cloudflare call and no read budget (design doc 0107 D13).
     if (path === null) {
       const body = await readInsightsBody({
         db: context.get('db'),

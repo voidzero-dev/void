@@ -131,7 +131,7 @@ export type ApiEnv = Env & {
     SECURITY_SCAN_SCHEDULER: DurableObjectNamespace<SecurityScanScheduler>;
     /**
      * Singleton DO (`idFromName('global')`) that keeps the Insights rollups
-     * (design doc 0101). Missing only on a Worker version from before it, or on the
+     * (design doc 0107). Missing only on a Worker version from before it, or on the
      * maintenance version an upgrade uploads before the class exists.
      */
     INSIGHTS_SCHEDULER?: DurableObjectNamespace<InsightsScheduler>;

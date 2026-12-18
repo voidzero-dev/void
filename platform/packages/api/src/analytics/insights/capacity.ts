@@ -1,6 +1,6 @@
 /**
  * Insights capacity settings (`platform_settings['insights:capacity']`, design
- * doc 0101 "capacity") and the per-tick call cap.
+ * doc 0107 "capacity") and the per-tick call cap.
  *
  * The stored value is a partial object: every field that is missing or out of
  * range falls back to its default, so an older or hand-edited row never stops

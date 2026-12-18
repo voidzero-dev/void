@@ -142,7 +142,7 @@
       "new_sqlite_classes": ["SecurityScanScheduler"],
     },
     {
-      // Named tag shared with self-hosted installs (design doc 0101).
+      // Named tag shared with self-hosted installs (design doc 0107).
       "tag": "insights-v1",
       "new_sqlite_classes": ["InsightsScheduler"],
     },

@@ -1,5 +1,5 @@
 /**
- * Insights top lists (design doc 0101 "reports", "storage").
+ * Insights top lists (design doc 0107 "reports", "storage").
  *
  * One DIMS answer holds the full spread of a window for every project of a
  * shard. `buildDims` turns it into one `insight_dims` record per project:

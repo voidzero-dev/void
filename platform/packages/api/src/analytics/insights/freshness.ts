@@ -1,5 +1,5 @@
 /**
- * How fresh the Insights rollups are, for the read path (design doc 0101 D22).
+ * How fresh the Insights rollups are, for the read path (design doc 0107 D22).
  *
  *   InsightsScheduler (DO) ── GET /freshness?project= ──▶ watermarks, tiers, next runs, held back
  *   API read path ── 30 s cache per isolate, 2 s timeout ──▶ meta fields on every body

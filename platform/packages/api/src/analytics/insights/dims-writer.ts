@@ -1,5 +1,5 @@
 /**
- * Postgres side of DIMS and the daily job (design doc 0101 "storage").
+ * Postgres side of DIMS and the daily job (design doc 0107 "storage").
  *
  * - `writeDimsRecords`: upsert per (project, grain, bucket, dim), JOIN projects
  *   (only active projects), `IS DISTINCT FROM` guard, and a provisional row

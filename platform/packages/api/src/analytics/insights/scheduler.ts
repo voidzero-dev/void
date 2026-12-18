@@ -1,7 +1,7 @@
 /**
  * `InsightsScheduler`: the single SQLite Durable Object that reads the newest
  * window from Analytics Engine for all projects at once and keeps the
- * Insights rollups (design doc 0101 "scheduler").
+ * Insights rollups (design doc 0107 "scheduler").
  *
  *   hourly cron ── poke (capacity) ──▶ alarm at :02 :07 … (boundary + 2 min)
  *   deploy live ── boost (project) ──┘

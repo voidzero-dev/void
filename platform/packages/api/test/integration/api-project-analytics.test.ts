@@ -99,7 +99,7 @@ async function getAnalytics(
 const LIVE_PATH = '/blog/hello';
 
 /**
- * The live read: the overview with a `path` (design doc 0101 D13). Without one the overview
+ * The live read: the overview with a `path` (design doc 0107 D13). Without one the overview
  * comes from the Insights rollups. Adds `path=/blog/hello` unless the query names a path.
  */
 async function getLiveAnalytics(

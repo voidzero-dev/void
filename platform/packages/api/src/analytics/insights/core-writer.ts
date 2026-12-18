@@ -1,5 +1,5 @@
 /**
- * Writes CORE/SETTLE rows to `insight_core` (design doc 0101 D12), and adds
+ * Writes CORE/SETTLE rows to `insight_core` (design doc 0107 D12), and adds
  * hourly rows into 1d rows.
  *
  * - JOIN projects: rows for unknown, deleted or deleting projects are dropped.
