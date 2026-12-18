@@ -694,3 +694,10 @@ automated test covers them. Run them on staging before release:
 - Peak use of the deploy/background share during deploy bursts (check 6, second part).
 - One DO is a single point of failure; the hourly poke, the catch-up lane and gap markers
   make a stall visible and recoverable.
+- Rollback floor, accepted as for the security scheduler (0095 R2). The class and its
+  `insights-v1` tag ship with the feature, not one release earlier. Cloudflare does not roll
+  a Worker back across a class change, so a platform that ran this release cannot put an older
+  API Worker back: `void platform rollback` refuses a runtime without `insights: 1`, and on Void
+  Cloud `worker rollback api` to an older version is refused. Roll forward. The review upload
+  of an API Worker changed in the dashboard sends no migrations, since Cloudflare refuses a
+  version upload that creates a class; the deploy after it creates the class.

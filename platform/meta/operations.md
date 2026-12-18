@@ -132,6 +132,10 @@ Never roll the hosted API back to 1.8.x. Its AI logging route returns 503 withou
 
 Releases before the `selected` security mode cannot read it. Before rolling the hosted API back to such a release, switch the mode to `disabled`, `public` or `all` with `void platform security policy <mode> --yes`. Otherwise the older API reads the policy as Off, and the scan before going public returns 503 until the policy is saved again.
 
+### Insights release
+
+The release with Insights adds the `InsightsScheduler` Durable Object class (migration tag `insights-v1`) to the API Worker. Cloudflare does not roll a Worker back across a class change, so once a release with the class runs, `void platform worker rollback api` to an older version, or a `rollback-all` that selects one, is refused. Roll forward instead. Self-hosted `void platform rollback` refuses a runtime without Insights for the same reason. The security scheduler release set the same floor ([design doc 0095](./design-docs/0095-security-audits.md), R2).
+
 ## Hosted Worker Maintenance
 
 Void Cloud operators can inspect the platform's six Workers and their versions:
