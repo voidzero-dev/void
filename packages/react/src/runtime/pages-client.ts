@@ -376,7 +376,9 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     },
     onRouteChange(url) {
       hydratedRoute = committingHydration ? { page: initialPage, url } : null;
-      updateView((view) => (view.url === url ? view : { ...view, url }));
+      // React can replay this update over a suspended transition to another page.
+      const { page } = viewOnScreen;
+      updateView((view) => (view.page !== page || view.url === url ? view : { ...view, url }));
     },
     onNavigationChange(navigation) {
       if (navigation.state !== 'idle') {

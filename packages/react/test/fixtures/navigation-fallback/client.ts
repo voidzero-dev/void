@@ -11,7 +11,7 @@ declare global {
     >;
     __navigateInAction(destination: string, method: string): void;
     __finishAction?: () => void;
-    __visit(destination: string): void;
+    __visit(destination: string, options?: { shallow: boolean }): void;
     // The signal each page's prefetch received, and the one each page read from its router.
     __prefetchSignals: Record<string, AbortSignal>;
     __renderSignals: Record<string, AbortSignal | undefined>;
@@ -161,7 +161,13 @@ function SlowPage() {
   React.useState(() => {
     window.__renderSignals['/slow'] = pageRouter.prefetchSignal;
   });
-  return React.createElement('main', null, React.createElement('h1', null, 'Slow page'));
+  const [initialPath] = React.useState(() => pageRouter.path);
+  return React.createElement(
+    'main',
+    null,
+    React.createElement('h1', null, 'Slow page'),
+    React.createElement('output', null, initialPath),
+  );
 }
 
 function NavigationFallback() {
@@ -205,7 +211,8 @@ void startReactPages({
   navigationFallback: location.search.includes('fallback=off') ? undefined : NavigationFallback,
 }).then((client) => {
   router = client.router;
-  window.__visit = (destination) => void router.visit(destination).catch(() => {});
+  window.__visit = (destination, options) =>
+    void router.visit(destination, options).catch(() => {});
   window.__navigateInAction = (destination, method) => {
     React.startTransition(async () => {
       // This fixture exercises the data-ready reveal. Hold its frame until the shell arrives,

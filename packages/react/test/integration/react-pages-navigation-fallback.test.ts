@@ -383,9 +383,13 @@ it("gives each page its own prefetch signal, and keeps the leaving page's during
     await page.getByRole('heading', { name: 'Signal page' }).waitFor();
     await page.evaluate(() => window.__visit('/slow'));
     await page.waitForFunction(() => window.__slowPageRendering === true);
+    // A shallow change to the leaving page must not be replayed onto the suspended page.
+    await page.evaluate(() => window.__visit('/signal?panel=1', { shallow: true }));
+    await page.waitForURL('**/signal?panel=1');
     await page.getByRole('button', { name: 'Read signal' }).click();
     await page.evaluate(() => window.__resolveSlowPage?.());
     await page.getByRole('heading', { name: 'Slow page' }).waitFor();
+    expect(await page.locator('output').textContent()).toBe('/slow');
     expect(await signals()).toEqual({
       signalRender: true,
       leaving: true,
