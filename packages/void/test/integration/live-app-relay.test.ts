@@ -160,6 +160,25 @@ import { live } from '../src/live';
 export const GET = defineHandler((c) => live.connect(c));
 export const POST = defineHandler((c) => live.control(c));
 `,
+  // Runs a live object's prune alarm now, as the runtime would when it's due: only if one is
+  // scheduled, and clearing it first, so the test sees whether the alarm scheduled another. The
+  // class is the one the Worker exports, and an alarm handler can't be called over RPC.
+  'routes/api/alarm.ts': `import { defineHandler } from 'void';
+import { VoidLiveStreamDurableObject } from 'virtual:void-routes';
+const prototype = VoidLiveStreamDurableObject.prototype;
+const fetch = prototype.fetch;
+prototype.fetch = async function (request) {
+  if (new URL(request.url).pathname !== '/__run-alarm') return fetch.call(this, request);
+  if ((await this.state.storage.getAlarm()) === null) return new Response('no alarm');
+  await this.state.storage.deleteAlarm();
+  await this.alarm();
+  return new Response('alarm ran');
+};
+export const POST = defineHandler((c) => {
+  const binding = c.env.VOID_LIVE;
+  return binding.get(binding.idFromName(c.req.query('name'))).fetch('https://void.live/__run-alarm');
+});
+`,
 };
 
 const roots: Array<string> = [];
@@ -423,6 +442,12 @@ describe('live subscriptions between two built apps', () => {
       method: 'PUT',
       body: JSON.stringify(data),
     }).then((r) => r.text());
+  /** Runs the inbox live object `name`'s prune alarm, if it has one scheduled. */
+  const runAlarm = (name: string) =>
+    server
+      .getWorker(inboxName)
+      .fetch(`http://inbox.test/api/alarm?name=${encodeURIComponent(name)}`, { method: 'POST' })
+      .then((r) => r.text());
   const route = (to: string) =>
     server
       .getWorker(ROUTER)
@@ -652,14 +677,15 @@ describe('live subscriptions between two built apps', () => {
     await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
     await delay(500);
     const refused = (await stats()).attempts;
-    // The topic object loses its memory, as an eviction or a deploy would. Its prune alarm fires
-    // a minute after the subscribe, while the tab is still subscribed.
-    await server.getWorker(inboxName).evictDurableObject('VoidLiveStreamDurableObject', {
-      name: topicInstanceName('app', await topicDigest('app', topic)),
-    });
-    await delay(62_000);
+    // The topic object loses its memory, as an eviction or a deploy would, and then its prune alarm
+    // fires while the tab is still subscribed.
+    const name = topicInstanceName('app', await topicDigest('app', topic));
+    await server.getWorker(inboxName).evictDurableObject('VoidLiveStreamDurableObject', { name });
+    expect(await runAlarm(name)).toBe('alarm ran');
+    // A relay the alarm started again would call the dashboard within milliseconds.
+    await delay(1500);
     expect((await stats()).attempts).toBe(refused);
-  }, 90_000);
+  }, 60_000);
 
   it("stops a relay past the dashboard's connections for the inbox, until the next subscribe", async () => {
     await control({ limits: { maxConnectionsPerCaller: 1 } });
@@ -687,18 +713,18 @@ describe('live subscriptions between two built apps', () => {
         crowd.client.subscribe({ id: `crowd-${index}`, topic: 'dashboard:presence', onEvent() {} }),
       ),
     );
-    // The root's prune alarm fires a minute after its last subscribe.
-    const rootAlarmAt = Date.now() + 60_000;
     const last = await openTab(inboxUrl.href).subscribe('dashboard:presence');
     await waitFor(stats, (s) => s.open === 1, 'the relay');
     // The root's subscribers leave first, so its alarm finds only the part's.
     await Promise.all(crowded.map((unsubscribe) => unsubscribe()));
-    await delay(rootAlarmAt + 2000 - Date.now());
+    const root = topicInstanceName('app', await topicDigest('app', 'dashboard:presence'));
+    expect(await runAlarm(root)).toBe('alarm ran');
     expect((await stats()).open).toBe(1);
     // The part's last unsubscribe doesn't reach the root, so the root's next alarm notices.
     await last.unsubscribe();
-    await waitFor(stats, (s) => s.open === 0, 'the relay to close', 75_000);
-  }, 180_000);
+    expect(await runAlarm(root)).toBe('alarm ran');
+    await waitFor(stats, (s) => s.open === 0, 'the relay to close');
+  }, 60_000);
 
   it('relays a testLiveApp() publish to the tabs', async () => {
     expect(await route('stand-in')).toBe('stand-in');
