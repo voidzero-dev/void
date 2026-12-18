@@ -1,14 +1,4 @@
-import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -20,6 +10,8 @@ import {
 import { createBuilder, createServer, normalizePath, preview, resolveConfig } from 'vite';
 import type { InlineConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
 import { verifyGeneratedDeployConfig } from '../../src/cli/deploy-artifact-validation.ts';
 import { prepareCfBuildOutput } from '../../src/deploy.ts';
@@ -31,41 +23,46 @@ import {
 import { cloudflare } from '../../src/plugin-cloudflare.ts';
 
 const roots: Array<string> = [];
-function project(): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-cf-v2-')));
+async function project(): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cf-v2-')));
   roots.push(root);
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', name: 'void-cf-v2' }));
+  await writeFile(
+    join(root, 'package.json'),
+    JSON.stringify({ type: 'module', name: 'void-cf-v2' }),
+  );
   vi.spyOn(process, 'cwd').mockReturnValue(root);
   return root;
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { force: true, recursive: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { force: true, recursive: true });
+    }),
+  );
 });
 
 describe('Cloudflare v2 compatibility', () => {
   it('uses local D1 IDs in dev and preview for entry and auxiliary Workers', async () => {
-    const root = project();
+    const root = await project();
     const configPath = join(root, 'worker-config.json');
     const migrations = join(root, 'migrations');
-    mkdirSync(migrations);
+    await mkdir(migrations);
     const persistRoot = join(root, '.void');
     const query =
       "return Response.json(await env.DB.prepare('SELECT name FROM users').first('name'));";
-    writeFileSync(
+    await writeFile(
       join(root, 'entry.js'),
       `export default { async fetch(req, env) { if (new URL(req.url).pathname.startsWith('/lookup/')) return env.HELPER.fetch(req); ${query} } };`,
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'helper.js'),
       `export default { async fetch(req, env) { if (new URL(req.url).pathname === '/lookup/shared') return Response.json(await env.SHARED.prepare('SELECT name FROM users').first('name')); ${query} } };`,
     );
     for (const name of ['entry', 'helper']) {
-      writeFileSync(
+      await writeFile(
         join(migrations, '0001_users.sql'),
         `CREATE TABLE users (name TEXT);
 INSERT INTO users VALUES ('${name}');`,
@@ -79,8 +76,8 @@ INSERT INTO users VALUES ('${name}');`,
       database_id: name + '-deploy',
       ...(usePreviewIds ? { preview_database_id: name + '-preview' } : {}),
     });
-    const config = (): InlineConfig => {
-      writeFileSync(
+    const config = async (): Promise<InlineConfig> => {
+      await writeFile(
         configPath,
         JSON.stringify({
           name: 'entry',
@@ -127,15 +124,15 @@ INSERT INTO users VALUES ('${name}');`,
         expect(await response.json()).toBe(name);
       }
     }
-    const dev = await createServer({ ...config(), server: { port: 0 } });
+    const dev = await createServer({ ...(await config()), server: { port: 0 } });
     try {
       await dev.listen();
       await checkResponses(dev.resolvedUrls!.local[0]);
     } finally {
       await dev.close();
     }
-    await (await createBuilder(config())).buildApp();
-    const server = await preview({ ...config(), preview: { port: 0 } });
+    await (await createBuilder(await config())).buildApp();
+    const server = await preview({ ...(await config()), preview: { port: 0 } });
     try {
       await checkResponses(server.resolvedUrls!.local[0]);
     } finally {
@@ -149,23 +146,27 @@ INSERT INTO users VALUES ('${name}');`,
       expect(workers.helper.config.env?.SHARED).toMatchObject({ id: 'entry-deploy' });
       expect(workers.helper.config.env?.DB).toMatchObject({ id: 'helper-deploy' });
       expect(
-        existsSync(join(dirname(getRootConfigPath(upload!.directory)), 'void-d1-preview.json')),
+        await pathExists(
+          join(dirname(getRootConfigPath(upload!.directory)), 'void-d1-preview.json'),
+        ),
       ).toBe(false);
     } finally {
       await upload?.dispose();
     }
     usePreviewIds = false;
-    await (await createBuilder(config())).buildApp();
-    expect(existsSync(join(dirname(getRootConfigPath(root)), 'void-d1-preview.json'))).toBe(false);
+    await (await createBuilder(await config())).buildApp();
+    expect(await pathExists(join(dirname(getRootConfigPath(root)), 'void-d1-preview.json'))).toBe(
+      false,
+    );
   });
 
   it('includes split Worker modules in a Wrangler deployment', async () => {
-    const root = project();
-    writeFileSync(
+    const root = await project();
+    await writeFile(
       join(root, 'worker.js'),
       "export default { async fetch() { return new Response((await import('./chunk.js')).default); } };",
     );
-    writeFileSync(join(root, 'chunk.js'), "export default 'chunk-loaded';");
+    await writeFile(join(root, 'chunk.js'), "export default 'chunk-loaded';");
     const builder = await createBuilder({
       root,
       configFile: false,
@@ -191,7 +192,7 @@ INSERT INTO users VALUES ('${name}');`,
     ).resolve('wrangler/package.json');
     const wrangler = join(dirname(wranglerPackage), 'bin/wrangler.js');
     const uploadDir = join(root, 'upload');
-    execFileSync(
+    await execFileAsync(
       process.execPath,
       [
         wrangler,
@@ -205,7 +206,7 @@ INSERT INTO users VALUES ('${name}');`,
       ],
       { cwd: root, env: { ...process.env, WRANGLER_SEND_METRICS: 'false' }, timeout: 20_000 },
     );
-    const uploaded = readdirSync(uploadDir, { recursive: true }).map((file) =>
+    const uploaded = (await readdir(uploadDir, { recursive: true })).map((file) =>
       normalizePath(String(file)),
     );
     for (const chunk of chunks) {
@@ -242,12 +243,12 @@ INSERT INTO users VALUES ('${name}');`,
     },
   ])('emits Worker source maps $name, never for the client', async (row) => {
     const { app, worker, observability } = row;
-    const root = project();
-    writeFileSync(
+    const root = await project();
+    await writeFile(
       join(root, 'worker.js'),
       'export default { fetch() { return new Response(); } };',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'auxiliary.js'),
       'export default { fetch() { return new Response(); } };',
     );
@@ -294,12 +295,12 @@ INSERT INTO users VALUES ('${name}');`,
     },
     { name: 'a plugin listed after Void, at the top level,', off: { build: { sourcemap: false } } },
   ])('lets $name turn Worker source maps off', async ({ enforce, off }) => {
-    const root = project();
-    writeFileSync(
+    const root = await project();
+    await writeFile(
       join(root, 'worker.js'),
       'export default { fetch() { return new Response(); } };',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'auxiliary.js'),
       'export default { fetch() { return new Response(); } };',
     );
@@ -338,8 +339,8 @@ INSERT INTO users VALUES ('${name}');`,
   ])(
     'lets a later top-level build.sourcemap $later replace the app value $first',
     async ({ first, later }) => {
-      const root = project();
-      writeFileSync(
+      const root = await project();
+      await writeFile(
         join(root, 'worker.js'),
         'export default { fetch() { return new Response(); } };',
       );
@@ -399,16 +400,16 @@ INSERT INTO users VALUES ('${name}');`,
   ])(
     'moves Worker map text to the original sources file $name',
     async ({ exclude, viaPlugin, mapsOff, mapsKeepText, captured }) => {
-      const root = project();
-      writeFileSync(
+      const root = await project();
+      await writeFile(
         join(root, 'worker.js'),
         "import greeting from 'virtual:greeting';\n" +
           "export default { async fetch() { return new Response(greeting + (await import('./chunk.js')).default); } };",
       );
-      writeFileSync(join(root, 'chunk.js'), "export default 'chunk';");
+      await writeFile(join(root, 'chunk.js'), "export default 'chunk';");
       // Stale text from an earlier build must not survive.
-      mkdirSync(join(root, 'dist'), { recursive: true });
-      writeFileSync(
+      await mkdir(join(root, 'dist'), { recursive: true });
+      await writeFile(
         join(root, 'dist/ssr.original-sources.json'),
         '{"version":1,"maps":{"old.js.map":{}}}',
       );
@@ -444,37 +445,41 @@ INSERT INTO users VALUES ('${name}');`,
       });
       await builder.buildApp();
       const ssr = join(root, 'dist/ssr');
-      const maps = readdirSync(ssr, { recursive: true })
+      const maps = (await readdir(ssr, { recursive: true }))
         .map((file) => normalizePath(String(file)))
         .filter((file) => file.endsWith('.map'));
       expect(maps.length > 1).toBe(!mapsOff);
       // A build with no original sources writes no file, so it deploys to a platform that
       // cannot keep one, and removes a file an earlier build left.
-      expect(existsSync(join(root, 'dist/ssr.original-sources.json'))).toBe(captured);
+      expect(await pathExists(join(root, 'dist/ssr.original-sources.json'))).toBe(captured);
       if (!captured) {
-        for (const name of maps) {
-          const map = JSON.parse(readFileSync(join(ssr, name), 'utf8')) as object;
-          expect('sourcesContent' in map).toBe(mapsKeepText);
-        }
-        expect(existsSync(join(root, '.void/original-sources'))).toBe(false);
+        await Promise.all(
+          maps.map(async (name) => {
+            const map = JSON.parse(await readFile(join(ssr, name), 'utf8')) as object;
+            expect('sourcesContent' in map).toBe(mapsKeepText);
+          }),
+        );
+        expect(await pathExists(join(root, '.void/original-sources'))).toBe(false);
         return;
       }
       const scan = JSON.parse(
-        readFileSync(join(root, 'dist/ssr.original-sources.json'), 'utf8'),
+        await readFile(join(root, 'dist/ssr.original-sources.json'), 'utf8'),
       ) as {
         version: number;
         maps: Record<string, { sources: Array<string>; sourcesContent: Array<string | null> }>;
       };
       expect(scan.version).toBe(1);
       expect(Object.keys(scan.maps).sort()).toEqual([...maps].sort());
-      for (const name of maps) {
-        const map = JSON.parse(readFileSync(join(ssr, name), 'utf8')) as {
-          sources: Array<string>;
-          sourcesContent?: Array<string>;
-        };
-        expect(map.sourcesContent !== undefined).toBe(mapsKeepText);
-        expect(scan.maps[name]?.sources).toEqual(map.sources);
-      }
+      await Promise.all(
+        maps.map(async (name) => {
+          const map = JSON.parse(await readFile(join(ssr, name), 'utf8')) as {
+            sources: Array<string>;
+            sourcesContent?: Array<string>;
+          };
+          expect(map.sourcesContent !== undefined).toBe(mapsKeepText);
+          expect(scan.maps[name]?.sources).toEqual(map.sources);
+        }),
+      );
       const text = Object.values(scan.maps).flatMap((map) =>
         map.sources.map((source, index) => [source, map.sourcesContent[index]]),
       );
@@ -483,13 +488,13 @@ INSERT INTO users VALUES ('${name}');`,
         "export default 'hello ';",
       ]);
       expect(text).toContainEqual([expect.stringContaining('chunk.js'), "export default 'chunk';"]);
-      expect(existsSync(join(root, '.void/original-sources'))).toBe(false);
+      expect(await pathExists(join(root, '.void/original-sources'))).toBe(false);
     },
   );
 
   it('leaves a .map asset that is not JSON as a plugin emitted it', async () => {
-    const root = project();
-    writeFileSync(
+    const root = await project();
+    await writeFile(
       join(root, 'worker.js'),
       'export default { fetch() { return new Response(); } };',
     );
@@ -512,16 +517,16 @@ INSERT INTO users VALUES ('${name}');`,
       ],
     });
     await builder.buildApp();
-    expect(readFileSync(join(root, 'dist/ssr/tiles.map'), 'utf8')).toBe('not json');
+    expect(await readFile(join(root, 'dist/ssr/tiles.map'), 'utf8')).toBe('not json');
   });
 
   it('emits no client source maps when the client resolves the workerd condition', async () => {
-    const root = project();
-    writeFileSync(
+    const root = await project();
+    await writeFile(
       join(root, 'worker.js'),
       'export default { fetch() { return new Response(); } };',
     );
-    writeFileSync(join(root, 'client.js'), "document.body.append('client');");
+    await writeFile(join(root, 'client.js'), "document.body.append('client');");
     const app = (): InlineConfig => ({
       root,
       configFile: false,
@@ -542,31 +547,36 @@ INSERT INTO users VALUES ('${name}');`,
     expect(resolved.environments.ssr?.build.sourcemap).toBe(true);
 
     await (await createBuilder(app())).buildApp();
-    const files = (directory: string) =>
-      readdirSync(directory, { recursive: true }).map((file) => normalizePath(String(file)));
-    const assets = files(getWorkerAssetsDir(root));
+    const files = async (directory: string) =>
+      (await readdir(directory, { recursive: true })).map((file) => normalizePath(String(file)));
+    const assets = await files(getWorkerAssetsDir(root));
     expect(assets.some((file) => file.endsWith('.js'))).toBe(true);
     expect(assets.filter((file) => file.endsWith('.map'))).toEqual([]);
-    expect(files(join(root, 'dist/client')).filter((file) => file.endsWith('.map'))).toEqual([]);
-    expect(files(join(root, 'dist/ssr')).some((file) => file.endsWith('.map'))).toBe(true);
+    expect(
+      (await files(join(root, 'dist/client'))).filter((file) => file.endsWith('.map')),
+    ).toEqual([]);
+    expect((await files(join(root, 'dist/ssr'))).some((file) => file.endsWith('.map'))).toBe(true);
   });
 
-  it.each(['CACHE', 'TOKEN'])('rejects a Worker var that would replace the %s binding', (name) => {
-    const root = project();
-    expect(() =>
-      toNativeCloudflareConfig(
-        {
-          vars: { [name]: 'enabled' },
-          kv_namespaces: [{ binding: 'CACHE', id: 'existing-cache' }],
-          secrets: { required: ['TOKEN'] },
-        },
-        root,
-      ),
-    ).toThrow(`Worker var ${name} conflicts with a Cloudflare binding of the same name.`);
-  });
+  it.each(['CACHE', 'TOKEN'])(
+    'rejects a Worker var that would replace the %s binding',
+    async (name) => {
+      const root = await project();
+      expect(() =>
+        toNativeCloudflareConfig(
+          {
+            vars: { [name]: 'enabled' },
+            kv_namespaces: [{ binding: 'CACHE', id: 'existing-cache' }],
+            secrets: { required: ['TOKEN'] },
+          },
+          root,
+        ),
+      ).toThrow(`Worker var ${name} conflicts with a Cloudflare binding of the same name.`);
+    },
+  );
 
   it('lets local vars supply required secrets only in development', async () => {
-    const root = project();
+    const root = await project();
     const raw = {
       name: 'app',
       main: 'virtual:entry',
@@ -598,8 +608,8 @@ INSERT INTO users VALUES ('${name}');`,
     ).rejects.toThrow('Worker var TOKEN conflicts with a Cloudflare binding of the same name.');
   });
 
-  it('selects named environments explicitly without letting production mode select one', () => {
-    const root = project();
+  it('selects named environments explicitly without letting production mode select one', async () => {
+    const root = await project();
     expect(toNativeCloudflareConfig({}, root).worker?.name).toBe('void-cf-v2');
     const raw = {
       name: 'base',
@@ -621,12 +631,12 @@ INSERT INTO users VALUES ('${name}');`,
   });
 
   it('keeps Container builds deferred and prepares their native declarations without Docker', async () => {
-    const root = project();
-    writeFileSync(
+    const root = await project();
+    await writeFile(
       join(root, 'worker.js'),
       "export class Box {}\nexport default { fetch: () => new Response('ok') };\n",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'helper.js'),
       "export default { fetch: () => new Response('helper') };",
     );
@@ -657,7 +667,7 @@ INSERT INTO users VALUES ('${name}');`,
     const helper = Object.values((await readBuildOutput(root)).workers).find(
       (worker) => worker.config.name === 'helper',
     )!;
-    writeFileSync(join(helper.bundleDir!, 'undeclared.txt'), 'must not be uploaded');
+    await writeFile(join(helper.bundleDir!, 'undeclared.txt'), 'must not be uploaded');
     const artifact = await prepareCfBuildOutput(root);
     expect(artifact).not.toBeNull();
     try {
@@ -668,7 +678,7 @@ INSERT INTO users VALUES ('${name}');`,
       const preparedHelper = Object.values(prepared.workers).find(
         (worker) => worker.config.name === 'helper',
       )!;
-      expect(existsSync(join(preparedHelper.bundleDir!, 'undeclared.txt'))).toBe(false);
+      expect(await pathExists(join(preparedHelper.bundleDir!, 'undeclared.txt'))).toBe(false);
       expect(prepared.containers).toHaveLength(1);
       expect(prepared.containers[0]?.config).toMatchObject({
         name: 'box',
@@ -692,18 +702,18 @@ INSERT INTO users VALUES ('${name}');`,
       await deploy.output.dispose();
     }
     const metadataPath = join(dirname(getRootConfigPath(root)), 'void-containers.json');
-    writeFileSync(metadataPath, JSON.stringify({ workerDirectory: '../outside' }));
+    await writeFile(metadataPath, JSON.stringify({ workerDirectory: '../outside' }));
     await expect(prepareCfBuildOutput(root)).rejects.toThrow('Invalid Void Container');
   });
 
   it('preserves app-relative Container image paths when writing the built Worker config', async () => {
-    const root = project();
-    writeFileSync(
+    const root = await project();
+    await writeFile(
       join(root, 'worker.js'),
       "export class Box {}\nexport default { fetch: () => new Response('ok') };\n",
     );
-    mkdirSync(join(root, 'sandbox'));
-    writeFileSync(join(root, 'sandbox', 'Dockerfile'), 'FROM scratch\n');
+    await mkdir(join(root, 'sandbox'));
+    await writeFile(join(root, 'sandbox', 'Dockerfile'), 'FROM scratch\n');
     const images = {
       default: { dockerfile: './sandbox/Dockerfile', build_context: './sandbox' },
       absolute: { dockerfile: join(root, 'sandbox', 'Dockerfile') },
@@ -737,7 +747,7 @@ INSERT INTO users VALUES ('${name}');`,
       }),
     ).toEqual({ ok: true });
     const output = join(root, 'dist', 'ssr');
-    const built = JSON.parse(readFileSync(join(output, 'wrangler.json'), 'utf8')) as {
+    const built = JSON.parse(await readFile(join(output, 'wrangler.json'), 'utf8')) as {
       containers: Array<{ images: typeof images }>;
     };
     const emitted = built.containers[0].images;
@@ -755,8 +765,8 @@ INSERT INTO users VALUES ('${name}');`,
   it.skipIf(process.platform === 'win32')(
     'binds Container Durable Objects in the dev server and keeps their upload form in builds',
     async () => {
-      const root = project();
-      writeFileSync(
+      const root = await project();
+      await writeFile(
         join(root, 'worker.js'),
         `export class Box {}
 export class Sandbox {}
@@ -775,13 +785,13 @@ export default {
 };
 `,
       );
-      writeFileSync(join(root, 'Dockerfile'), 'FROM scratch\n');
+      await writeFile(join(root, 'Dockerfile'), 'FROM scratch\n');
       // The dev server prepares images at startup but starts no Container until one is
       // used, so a stub lets this test run the real plugin and Miniflare without Docker.
       // `docker build -f -` receives the Dockerfile on stdin. The stub reads it, because
       // a stub that exits first makes that write fail with an uncaught EPIPE.
       const docker = join(root, 'docker-stub');
-      writeFileSync(docker, '#!/bin/sh\nif [ "$1" = build ]; then cat >/dev/null; fi\nexit 0\n', {
+      await writeFile(docker, '#!/bin/sh\nif [ "$1" = build ]; then cat >/dev/null; fi\nexit 0\n', {
         mode: 0o755,
       });
       vi.stubEnv('WRANGLER_DOCKER_BIN', docker);
@@ -869,8 +879,8 @@ export default {
     },
   );
 
-  it('preserves resource identities, required secrets and compatibility settings', () => {
-    const root = project();
+  it('preserves resource identities, required secrets and compatibility settings', async () => {
+    const root = await project();
     const config = toNativeCloudflareConfig(
       {
         name: 'existing-app',
@@ -897,10 +907,10 @@ export default {
     });
   });
 
-  it('adapts file and callback auxiliary worker options without executing the entry', () => {
-    const root = project();
-    mkdirSync(join(root, 'aux'));
-    writeFileSync(
+  it('adapts file and callback auxiliary worker options without executing the entry', async () => {
+    const root = await project();
+    await mkdir(join(root, 'aux'));
+    await writeFile(
       join(root, 'aux/wrangler.toml'),
       'name = "helper"\nmain = "./worker.ts"\ncompatibility_date = "2026-02-24"\n',
     );
@@ -931,7 +941,7 @@ export default {
   });
 
   it('passes local values and account settings in memory without creating a root config', async () => {
-    const root = project();
+    const root = await project();
     const plugins = cloudflare({
       config: () => ({
         name: 'app',
@@ -942,12 +952,12 @@ export default {
       viteEnvironment: { name: 'ssr' },
     });
     await resolveConfig({ root, configFile: false, plugins }, 'serve');
-    expect(existsSync(join(root, 'cloudflare.config.ts'))).toBe(false);
-    expect(existsSync(join(root, '.gitignore'))).toBe(false);
+    expect(await pathExists(join(root, 'cloudflare.config.ts'))).toBe(false);
+    expect(await pathExists(join(root, '.gitignore'))).toBe(false);
   });
 
   it('keeps inferred local producers out of auxiliary Worker config callbacks', async () => {
-    const root = project();
+    const root = await project();
     vi.stubEnv('CLOUDFLARE_VITE_BUILD', undefined);
     const helperProducers = vi.fn();
     const plugins = cloudflare({
@@ -976,7 +986,7 @@ export default {
   });
 
   it("starts no Worker in Vitest's server, in any mode, but keeps it in servers that tests start", async () => {
-    const root = project();
+    const root = await project();
     const plugins = () =>
       cloudflare({
         config: () => ({
@@ -1003,12 +1013,12 @@ export default {
   });
 
   it('uses local bindings in a prerender and restores remote bindings for a subsequent preview', async () => {
-    const root = project();
+    const root = await project();
     vi.stubEnv('CLOUDFLARE_API_BASE_URL', 'http://127.0.0.1:1');
     vi.stubEnv('CLOUDFLARE_API_TOKEN', 'test-token');
     vi.stubEnv('CLOUDFLARE_VITE_BUILD', undefined);
-    writeFileSync(join(root, 'index.html'), '<p>asset</p>');
-    writeFileSync(
+    await writeFile(join(root, 'index.html'), '<p>asset</p>');
+    await writeFile(
       join(root, 'worker.js'),
       `export default {
       async fetch(request, env) { return new Response(await env.CONTENT.get('message') ?? 'local KV'); }
@@ -1056,13 +1066,13 @@ export default {
   });
 
   it('builds native output and the existing dist layout, then previews the native artifact', async () => {
-    const root = project();
+    const root = await project();
     // Upgrading a checkout must replace v0 instead of leaving two versions that
     // the RC CLI refuses to publish.
     const oldOutput = join(root, '.cloudflare/output/v0');
-    mkdirSync(oldOutput, { recursive: true });
-    writeFileSync(join(oldOutput, 'config.json'), '{}');
-    writeFileSync(
+    await mkdir(oldOutput, { recursive: true });
+    await writeFile(join(oldOutput, 'config.json'), '{}');
+    await writeFile(
       join(root, 'worker.js'),
       `export default { async fetch(_request, env) {
         await env.QUEUE_INBOX?.send({ test: true });
@@ -1075,7 +1085,7 @@ export default {
         });
       } };`,
     );
-    writeFileSync(join(root, 'index.html'), '<p>asset</p>');
+    await writeFile(join(root, 'index.html'), '<p>asset</p>');
     const plugins = () =>
       cloudflare({
         config: () => ({
@@ -1106,18 +1116,18 @@ export default {
     });
     await builder.buildApp();
     const output = await readBuildOutput(root);
-    expect(existsSync(oldOutput)).toBe(false);
+    expect(await pathExists(oldOutput)).toBe(false);
     expect(output.rootConfig.settings?.accountId).toBe('account-id');
-    expect(existsSync(join(root, 'cloudflare.config.ts'))).toBe(false);
+    expect(await pathExists(join(root, 'cloudflare.config.ts'))).toBe(false);
     expect(output.workers.default.config.manifest?.mainModule).toBe('index.js');
-    expect(existsSync(join(root, 'dist/ssr/index.js'))).toBe(true);
-    expect(existsSync(join(root, 'dist/client/index.html'))).toBe(true);
-    expect(existsSync(join(getWorkerAssetsDir(root), 'index.html'))).toBe(true);
+    expect(await pathExists(join(root, 'dist/ssr/index.js'))).toBe(true);
+    expect(await pathExists(join(root, 'dist/client/index.html'))).toBe(true);
+    expect(await pathExists(join(getWorkerAssetsDir(root), 'index.html'))).toBe(true);
     const files = [output.workers.default.configPath, join(root, 'dist/ssr/wrangler.json')];
-    const buildConfigs = files.map((file) => readFileSync(file, 'utf8'));
+    const buildConfigs = await Promise.all(files.map((file) => readFile(file, 'utf8')));
     expect(buildConfigs[1]).toContain('"main": "index.js"');
     expect(buildConfigs.every((text) => !text.includes('QUEUE_INBOX'))).toBe(true);
-    writeFileSync(join(root, '.env'), 'PREVIEW_VALUE=local-preview-only\nQUEUE_DOTENV=kept');
+    await writeFile(join(root, '.env'), 'PREVIEW_VALUE=local-preview-only\nQUEUE_DOTENV=kept');
     // Framework prerendering opens preview while the build flag is set.
     // Clear the flag for the second check to simulate a separate CLI invocation.
     for (const building of [true, false]) {
@@ -1141,7 +1151,7 @@ export default {
       } finally {
         await server.close();
       }
-      expect(files.map((file) => readFileSync(file, 'utf8'))).toEqual(buildConfigs);
+      expect(await Promise.all(files.map((file) => readFile(file, 'utf8')))).toEqual(buildConfigs);
     }
   });
 });

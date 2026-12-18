@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vite-plus/test';
 import {
@@ -10,9 +10,9 @@ const workerDirectory = (name: string) =>
   fileURLToPath(new URL(`../../../${name}`, import.meta.url));
 
 describe('hosted platform version', () => {
-  it('reads the release version of packages/platform', () => {
+  it('reads the release version of packages/platform', async () => {
     const { version } = JSON.parse(
-      readFileSync(
+      await readFile(
         new URL('../../../../../packages/platform/package.json', import.meta.url),
         'utf8',
       ),

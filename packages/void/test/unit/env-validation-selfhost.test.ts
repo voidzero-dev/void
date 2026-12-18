@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { CloudflareOperation } from '@void/deploy-cloudflare';
@@ -24,12 +24,12 @@ import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
 
 const roots: Array<string> = [];
 
-function createTempProject(opts?: { withEnvTs?: boolean }): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-selfhost-env-'));
+async function createTempProject(opts?: { withEnvTs?: boolean }): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-selfhost-env-'));
   roots.push(root);
   if (opts?.withEnvTs !== false) {
     // Empty module body is enough — schema is pre-registered via defineEnv.
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
   }
   return root;
 }
@@ -39,10 +39,12 @@ beforeEach(() => {
   defineEnv({});
 });
 
-afterEach(() => {
-  for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 function stubRunner(result: SecretListRunResult): {
@@ -102,7 +104,7 @@ describe('deriveSelfHostEnvContextFromVars — ground-truth context from the emi
 
 describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
   it('derives server and required key names while excluding client keys', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({
       STRIPE_KEY: string(),
       API_URL: string(),
@@ -120,7 +122,7 @@ describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
   });
 
   it('a project with no env.ts has no schema facts', async () => {
-    const root = createTempProject({ withEnvTs: false });
+    const root = await createTempProject({ withEnvTs: false });
 
     const facts = await deriveSelfHostSchemaFacts(root);
 
@@ -143,7 +145,7 @@ describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
   }
 
   it('a validator that THROWS while probing requiredness becomes a values-free SelfHostSchemaError', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({
       FOO: {
         '~standard': {
@@ -159,10 +161,12 @@ describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
     vi.stubEnv('VOID_ENV_UNMASK', '1');
     _resetUnmaskCacheForTests();
     try {
-      const error = await deriveSelfHostSchemaFacts(root).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await deriveSelfHostSchemaFacts(root);
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSchemaError);
       expect((error as SelfHostSchemaError).reason).toBe('schema-validation-error');
@@ -175,17 +179,19 @@ describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
   });
 
   it('an env.ts that THROWS at evaluation becomes a values-free SelfHostSchemaError', async () => {
-    const root = createTempProject({ withEnvTs: false });
+    const root = await createTempProject({ withEnvTs: false });
     // loadUserEnvFile folds the thrown message into its own error; the boundary must drop it.
-    writeFileSync(join(root, 'env.ts'), `throw new Error('env boom ${SENTINEL}');\n`);
+    await writeFile(join(root, 'env.ts'), `throw new Error('env boom ${SENTINEL}');\n`);
 
     vi.stubEnv('VOID_ENV_UNMASK', '1');
     _resetUnmaskCacheForTests();
     try {
-      const error = await deriveSelfHostSchemaFacts(root).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await deriveSelfHostSchemaFacts(root);
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSchemaError);
       expect((error as SelfHostSchemaError).reason).toBe('schema-load-failed');
@@ -200,7 +206,7 @@ describe('deriveSelfHostSchemaFacts — env-insensitive schema facts', () => {
 
 describe('computeInvalidEmittedKeys — schema-invalid emitted values', () => {
   it('flags a required var whose emitted value fails the validator (present, non-empty, malformed)', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ PORT: number(), API_URL: string() });
     const invalid = await computeInvalidEmittedKeys(root, {
       PORT: 'not-a-number',
@@ -210,25 +216,25 @@ describe('computeInvalidEmittedKeys — schema-invalid emitted values', () => {
   });
 
   it('returns no invalid keys when every emitted value validates', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ PORT: number() });
     expect(await computeInvalidEmittedKeys(root, { PORT: '8080' })).toEqual([]);
   });
 
   it('does NOT count a genuinely-ABSENT required value as invalid (a remote secret can still discharge it)', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ PORT: number(), TOKEN: string() });
     expect(await computeInvalidEmittedKeys(root, {})).toEqual([]);
   });
 
   it('counts a required value SHIPPED empty (present in the emitted map but rejected)', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ TOKEN: string() });
     expect(await computeInvalidEmittedKeys(root, { TOKEN: '' })).toEqual(['TOKEN']);
   });
 
   it('flags an OPTIONAL validator key SHIPPED as "" or null (rejected but bucketed "missing")', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     // Like `z.url().optional()`: accepts undefined, rejects "" and null.
     const optionalRejectingEmpty: StandardSchemaV1<unknown, unknown> = {
       '~standard': {
@@ -254,15 +260,15 @@ describe('computeInvalidEmittedKeys — schema-invalid emitted values', () => {
 });
 
 describe('readEmittedWorkerVars — ground-truth worker vars via the deploy pointer', () => {
-  it('reads the vars the build baked into the generated wrangler config', () => {
-    const root = createTempProject();
-    mkdirSync(join(root, '.wrangler', 'deploy'), { recursive: true });
-    writeFileSync(
+  it('reads the vars the build baked into the generated wrangler config', async () => {
+    const root = await createTempProject();
+    await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+    await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),
       JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
     );
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+    await writeFile(
       join(root, 'dist', 'ssr', 'wrangler.json'),
       JSON.stringify({ vars: { APP_NAME: 'demo', PORT: '8080' } }),
     );
@@ -270,15 +276,15 @@ describe('readEmittedWorkerVars — ground-truth worker vars via the deploy poin
     expect(result).toEqual({ ok: true, vars: { APP_NAME: 'demo', PORT: '8080' } });
   });
 
-  it('reads vars from a generated JSONC config with comments and trailing commas', () => {
-    const root = createTempProject();
-    mkdirSync(join(root, '.wrangler', 'deploy'), { recursive: true });
-    writeFileSync(
+  it('reads vars from a generated JSONC config with comments and trailing commas', async () => {
+    const root = await createTempProject();
+    await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+    await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),
       JSON.stringify({ configPath: '../../dist/ssr/wrangler.jsonc' }),
     );
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+    await writeFile(
       join(root, 'dist', 'ssr', 'wrangler.jsonc'),
       '{ // project config\n "vars": { "APP_NAME": "demo", }, }',
     );
@@ -286,62 +292,69 @@ describe('readEmittedWorkerVars — ground-truth worker vars via the deploy poin
     expect(readEmittedWorkerVars(root)).toEqual({ ok: true, vars: { APP_NAME: 'demo' } });
   });
 
-  it('fails closed when the build wrote no deploy pointer', () => {
-    const root = createTempProject();
+  it('fails closed when the build wrote no deploy pointer', async () => {
+    const root = await createTempProject();
     const result = readEmittedWorkerVars(root);
     expect(result.ok).toBe(false);
   });
 
-  it('fails closed on a present-but-malformed vars field (array/scalar), never normalizes to {}', () => {
-    for (const badVars of [[], 'nope', 42, null] as Array<unknown>) {
-      const root = createTempProject();
-      mkdirSync(join(root, '.wrangler', 'deploy'), { recursive: true });
-      writeFileSync(
-        join(root, '.wrangler', 'deploy', 'config.json'),
-        JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
-      );
-      mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-      writeFileSync(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify({ vars: badVars }));
-      const result = readEmittedWorkerVars(root);
-      expect(result.ok).toBe(false);
-    }
+  it('fails closed on a present-but-malformed vars field (array/scalar), never normalizes to {}', async () => {
+    await Promise.all(
+      ([[], 'nope', 42, null] as Array<unknown>).map(async (badVars) => {
+        const root = await createTempProject();
+        await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+        await writeFile(
+          join(root, '.wrangler', 'deploy', 'config.json'),
+          JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
+        );
+        await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+        await writeFile(
+          join(root, 'dist', 'ssr', 'wrangler.json'),
+          JSON.stringify({ vars: badVars }),
+        );
+        const result = readEmittedWorkerVars(root);
+        expect(result.ok).toBe(false);
+      }),
+    );
   });
 
-  it('treats an ABSENT vars field as an empty map (a worker with no vars)', () => {
-    const root = createTempProject();
-    mkdirSync(join(root, '.wrangler', 'deploy'), { recursive: true });
-    writeFileSync(
+  it('treats an ABSENT vars field as an empty map (a worker with no vars)', async () => {
+    const root = await createTempProject();
+    await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+    await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),
       JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
     );
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-    writeFileSync(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify({ name: 'x' }));
+    await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+    await writeFile(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify({ name: 'x' }));
     expect(readEmittedWorkerVars(root)).toEqual({ ok: true, vars: {} });
   });
 });
 
 describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
-  function writeConfig(root: string, config: Record<string, unknown>): string {
+  async function writeConfig(root: string, config: Record<string, unknown>): Promise<string> {
     const path = join(root, 'wrangler.jsonc');
-    writeFileSync(path, JSON.stringify(config));
+    await writeFile(path, JSON.stringify(config));
     return path;
   }
 
   it('a required key ABSENT from the emitted vars AND from the remote list fails CLOSED naming it', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    const configPath = writeConfig(root, { name: 'app', account_id: 'acct-1' });
+    const root = await createTempProject({ withEnvTs: false });
+    const configPath = await writeConfig(root, { name: 'app', account_id: 'acct-1' });
     const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
     const { run } = stubRunner(okList([]));
 
-    const error = await dischargeSelfHostEnvContext(ctx, {
-      root,
-      configPath,
-      accountId: 'acct-1',
-      runWrangler: run,
-    }).then(
-      () => null,
-      (e: unknown) => e,
-    );
+    let error: unknown = null;
+    try {
+      await dischargeSelfHostEnvContext(ctx, {
+        root,
+        configPath,
+        accountId: 'acct-1',
+        runWrangler: run,
+      });
+    } catch (e) {
+      error = e;
+    }
 
     expect(error).toBeInstanceOf(SelfHostEnvValidationError);
     const envError = error as SelfHostEnvValidationError;
@@ -350,8 +363,8 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 
   it('a required key ABSENT locally but PRESENT as a remote secret is discharged using the pinned operation', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    const configPath = writeConfig(root, { name: 'app', account_id: 'acct-1' });
+    const root = await createTempProject({ withEnvTs: false });
+    const configPath = await writeConfig(root, { name: 'app', account_id: 'acct-1' });
     const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
     const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
@@ -367,7 +380,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 
   it('a folded INVALID key (an optional value the validator rejected) fails CLOSED with no wrangler spawn', async () => {
-    const root = createTempProject({ withEnvTs: false });
+    const root = await createTempProject({ withEnvTs: false });
     // A remote secret cannot fix a shipped invalid value, even with the same name.
     const ctx = deriveSelfHostEnvContextFromVars(
       {},
@@ -376,14 +389,16 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     ctx.invalidKeys = ['OPT_URL'];
     const { run, calls } = stubRunner(okList(['OPT_URL']));
 
-    const error = await dischargeSelfHostEnvContext(ctx, {
-      root,
-      configPath: CONFIG_PATH,
-      runWrangler: run,
-    }).then(
-      () => null,
-      (e: unknown) => e,
-    );
+    let error: unknown = null;
+    try {
+      await dischargeSelfHostEnvContext(ctx, {
+        root,
+        configPath: CONFIG_PATH,
+        runWrangler: run,
+      });
+    } catch (e) {
+      error = e;
+    }
 
     expect(error).toBeInstanceOf(SelfHostEnvValidationError);
     const envError = error as SelfHostEnvValidationError;
@@ -392,7 +407,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 
   it('a no-schema context passes without consulting wrangler', async () => {
-    const root = createTempProject({ withEnvTs: false });
+    const root = await createTempProject({ withEnvTs: false });
     const ctx = deriveSelfHostEnvContextFromVars(
       {},
       { hasSchema: false, serverKeys: [], requiredKeys: [] },
@@ -411,21 +426,23 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
 
   describe('account reconciliation before spawn', () => {
     it('hard-errors (naming both accounts) and NEVER spawns wrangler on a config-vs-option mismatch', async () => {
-      const root = createTempProject({ withEnvTs: false });
-      const configPath = writeConfig(root, { name: 'app', account_id: 'account-X' });
+      const root = await createTempProject({ withEnvTs: false });
+      const configPath = await writeConfig(root, { name: 'app', account_id: 'account-X' });
       // An absent required key would list secrets; the mismatch must stop it first.
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath,
-        accountId: 'account-Y',
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath,
+          accountId: 'account-Y',
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostEnvValidationError);
@@ -438,21 +455,23 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
 
   describe('worker-name reconciliation before spawn', () => {
     it('hard-errors (naming both worker names) and NEVER spawns wrangler on a config-vs-pinned name mismatch', async () => {
-      const root = createTempProject({ withEnvTs: false });
-      const configPath = writeConfig(root, { name: 'evil-worker', account_id: 'acct-1' });
+      const root = await createTempProject({ withEnvTs: false });
+      const configPath = await writeConfig(root, { name: 'evil-worker', account_id: 'acct-1' });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath,
-        accountId: 'acct-1',
-        workerName: 'app',
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath,
+          accountId: 'acct-1',
+          workerName: 'app',
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e;
+      }
 
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostEnvValidationError);
@@ -463,8 +482,8 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     });
 
     it('proceeds when the config name matches the pinned worker name', async () => {
-      const root = createTempProject({ withEnvTs: false });
-      const configPath = writeConfig(root, { name: 'app', account_id: 'acct-1' });
+      const root = await createTempProject({ withEnvTs: false });
+      const configPath = await writeConfig(root, { name: 'app', account_id: 'acct-1' });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run, calls } = stubRunner(okList(['STRIPE_KEY']));
 
@@ -488,7 +507,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       "Otherwise, check that the Worker name is correct and you're logged into the right account.";
 
     it('diagnostic prose cannot authorize a first deploy', async () => {
-      const root = createTempProject({ withEnvTs: false });
+      const root = await createTempProject({ withEnvTs: false });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run } = stubRunner({ stdout: '', stderr: WORKER_NOT_FOUND_STDERR, status: 1 });
       const error = await dischargeSelfHostEnvContext(ctx, {
@@ -504,7 +523,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     it.each([{ errorCode: 10_007 }, { errorCode: 10_090 }, { failure: 'not-found' as const }])(
       'classifies structured missing-Worker results: %j',
       async (result) => {
-        const root = createTempProject({ withEnvTs: false });
+        const root = await createTempProject({ withEnvTs: false });
         const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
         const { run } = stubRunner({ stdout: '', stderr: '', status: 1, ...result });
         const error = await dischargeSelfHostEnvContext(ctx, {
@@ -520,7 +539,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     it.each([null, Number.NaN, Infinity, -1])(
       'does not infer a first deploy from invalid exit status %s',
       async (status) => {
-        const root = createTempProject({ withEnvTs: false });
+        const root = await createTempProject({ withEnvTs: false });
         const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
         const { run } = stubRunner({
           stdout: '',
@@ -543,17 +562,19 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     async function expectSecretListError(
       result: SecretListRunResult,
     ): Promise<SelfHostSecretListError> {
-      const root = createTempProject({ withEnvTs: false });
+      const root = await createTempProject({ withEnvTs: false });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
       const { run } = stubRunner(result);
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath: CONFIG_PATH,
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath: CONFIG_PATH,
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e;
+      }
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostEnvValidationError);
       return error as SelfHostSecretListError;
@@ -618,16 +639,18 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     });
 
     it('a rejecting seam is wrapped as a hard failure (never echoes the rejection message)', async () => {
-      const root = createTempProject({ withEnvTs: false });
+      const root = await createTempProject({ withEnvTs: false });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
-      const error = await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath: CONFIG_PATH,
-        runWrangler: () => Promise.reject(new Error('boom')),
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      );
+      let error: unknown = null;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath: CONFIG_PATH,
+          runWrangler: () => Promise.reject(new Error('boom')),
+        });
+      } catch (e) {
+        error = e;
+      }
       expect(error).toBeInstanceOf(SelfHostSecretListError);
       expect((error as Error).message).toContain('reason: spawn-error');
       expect((error as Error).message).not.toContain('boom');
@@ -683,20 +706,22 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     ])(
       'the thrown error is sentinel-free in message/fields/JSON — $label',
       async ({ result, reason }) => {
-        const root = createTempProject({ withEnvTs: false });
+        const root = await createTempProject({ withEnvTs: false });
         const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
         const { run } = stubRunner(result);
         vi.stubEnv('VOID_ENV_UNMASK', '1');
         _resetUnmaskCacheForTests();
         try {
-          const error = (await dischargeSelfHostEnvContext(ctx, {
-            root,
-            configPath: CONFIG_PATH,
-            runWrangler: run,
-          }).then(
-            () => null,
-            (e: unknown) => e,
-          )) as SelfHostSecretListError;
+          let error = null as unknown as SelfHostSecretListError;
+          try {
+            await dischargeSelfHostEnvContext(ctx, {
+              root,
+              configPath: CONFIG_PATH,
+              runWrangler: run,
+            });
+          } catch (e) {
+            error = e as SelfHostSecretListError;
+          }
 
           expect(error).toBeInstanceOf(SelfHostSecretListError);
           expect(error.message).toContain(`reason: ${reason}`);
@@ -710,7 +735,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     );
 
     it('first-deploy classification uses the provider code and keeps diagnostics sentinel-free', async () => {
-      const root = createTempProject({ withEnvTs: false });
+      const root = await createTempProject({ withEnvTs: false });
       const ctx = deriveSelfHostEnvContextFromVars(
         {},
         {
@@ -729,14 +754,16 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
         errorCode: 10_007,
       });
 
-      const error = (await dischargeSelfHostEnvContext(ctx, {
-        root,
-        configPath: CONFIG_PATH,
-        runWrangler: run,
-      }).then(
-        () => null,
-        (e: unknown) => e,
-      )) as SelfHostFirstDeployError;
+      let error = null as unknown as SelfHostFirstDeployError;
+      try {
+        await dischargeSelfHostEnvContext(ctx, {
+          root,
+          configPath: CONFIG_PATH,
+          runWrangler: run,
+        });
+      } catch (e) {
+        error = e as SelfHostFirstDeployError;
+      }
 
       expect(error).toBeInstanceOf(SelfHostFirstDeployError);
       expect(error).toBeInstanceOf(SelfHostSecretListError);
@@ -749,15 +776,15 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
 });
 
 describe('createDefaultSecretListRunner — async spawn with fail-closed provenance', () => {
-  function writeScript(root: string, name: string, source: string): string {
+  async function writeScript(root: string, name: string, source: string): Promise<string> {
     const file = join(root, name);
-    writeFileSync(file, source);
+    await writeFile(file, source);
     return file;
   }
 
   it('captures stdout/stderr and a clean exit 0', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    const script = writeScript(
+    const root = await createTempProject({ withEnvTs: false });
+    const script = await writeScript(
       root,
       'ok.mjs',
       `const operation = JSON.parse(process.argv[2]);\n` +
@@ -781,8 +808,8 @@ describe('createDefaultSecretListRunner — async spawn with fail-closed provena
   });
 
   it('reports a nonzero exit as-is (the gate classifies it as a hard failure)', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    const script = writeScript(root, 'fail.mjs', `process.exit(3);\n`);
+    const root = await createTempProject({ withEnvTs: false });
+    const script = await writeScript(root, 'fail.mjs', `process.exit(3);\n`);
     const run = createDefaultSecretListRunner(root, {
       launcher: [process.execPath, script],
       timeoutMs: 30_000,
@@ -794,8 +821,8 @@ describe('createDefaultSecretListRunner — async spawn with fail-closed provena
   });
 
   it('SIGKILLs a hung child at the hard timeout and reports the signal', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    const script = writeScript(root, 'hang.mjs', `setInterval(() => {}, 1 << 30);\n`);
+    const root = await createTempProject({ withEnvTs: false });
+    const script = await writeScript(root, 'hang.mjs', `setInterval(() => {}, 1 << 30);\n`);
     const run = createDefaultSecretListRunner(root, {
       launcher: [process.execPath, script],
       timeoutMs: 300,
@@ -809,7 +836,7 @@ describe('createDefaultSecretListRunner — async spawn with fail-closed provena
   }, 15_000);
 
   it('reports an unspawnable launcher as an error (never a clean exit)', async () => {
-    const root = createTempProject({ withEnvTs: false });
+    const root = await createTempProject({ withEnvTs: false });
     const run = createDefaultSecretListRunner(root, {
       launcher: [join(root, 'does-not-exist-binary')],
       timeoutMs: 5000,
@@ -861,8 +888,8 @@ describe('createDefaultSecretListRunner — async spawn with fail-closed provena
   });
 
   it('pins CLOUDFLARE_ACCOUNT_ID and scrubs the CF Access pair in the child env', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    const script = writeScript(
+    const root = await createTempProject({ withEnvTs: false });
+    const script = await writeScript(
       root,
       'env.mjs',
       `process.stdout.write(JSON.stringify({operationResult:1,data:{\n` +

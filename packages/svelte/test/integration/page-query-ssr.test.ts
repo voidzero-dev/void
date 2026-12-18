@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { createServer } from 'vite';
@@ -40,10 +40,13 @@ const PAGE = `<script>
 `;
 
 it('renders usePageQuery() on the server with the page query', async () => {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '.tmp-page-query-ssr-');
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    '.tmp-page-query-ssr-',
+  );
   const pagesDir = join(root, 'pages');
-  mkdirSync(pagesDir, { recursive: true });
-  writeFileSync(join(pagesDir, 'index.svelte'), PAGE);
+  await mkdir(pagesDir, { recursive: true });
+  await writeFile(join(pagesDir, 'index.svelte'), PAGE);
 
   // The renderer the build ships, so the test sees the props it really passes.
   const pages = pagesPlugin(pagesDir) as PagesPluginHooks;
@@ -78,6 +81,6 @@ it('renders usePageQuery() on the server with the page query', async () => {
     );
   } finally {
     await server.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

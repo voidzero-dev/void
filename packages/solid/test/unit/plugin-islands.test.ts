@@ -4,6 +4,6 @@ import { islandsPlugin } from '../../src/plugin-islands.ts';
 
 defineIslandsPluginTests(
   islandsPlugin,
-  packageFixturePath(import.meta.dirname, '__tmp_islands_plugin__'),
+  await packageFixturePath(import.meta.dirname, '__tmp_islands_plugin__'),
   '/@void-island-wrap/',
 );

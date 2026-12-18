@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { readConfig } from '../../src/config.ts';
 import {
   assertNoRootSourceConventionConflicts,
@@ -15,20 +16,20 @@ import {
 describe('project path resolution', () => {
   let root: string;
 
-  beforeEach(() => {
+  beforeEach(async () => {
     root = join(
       tmpdir(),
       `void-project-paths-${Date.now()}-${Math.random().toString(36).slice(2)}`,
     );
-    mkdirSync(root, { recursive: true });
+    await mkdir(root, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
   });
 
-  function writeConfig(config: Record<string, unknown>) {
-    writeFileSync(join(root, 'void.json'), JSON.stringify(config, null, 2));
+  async function writeConfig(config: Record<string, unknown>) {
+    await writeFile(join(root, 'void.json'), JSON.stringify(config, null, 2));
   }
 
   it('keeps existing root conventions when sourceDir is omitted', () => {
@@ -71,8 +72,8 @@ describe('project path resolution', () => {
     expect(paths.sourceRelative('routes/api')).toBe('app/server/routes/api');
   });
 
-  it('reads sourceDir from root void.json', () => {
-    writeConfig({ sourceDir: 'src' });
+  it('reads sourceDir from root void.json', async () => {
+    await writeConfig({ sourceDir: 'src' });
     expect(readProjectPaths(root).pagesDir).toBe(toSlash(join(root, 'src', 'pages')));
     expect(resolvePagesDir(root)).toBe(toSlash(join(root, 'src', 'pages')));
   });
@@ -120,35 +121,35 @@ describe('project path resolution', () => {
     }
   });
 
-  it('validates sourceDir through readConfig', () => {
-    writeConfig({ sourceDir: 'src' });
+  it('validates sourceDir through readConfig', async () => {
+    await writeConfig({ sourceDir: 'src' });
     expect(readConfig(root).sourceDir).toBe('src');
 
-    writeConfig({ sourceDir: '../src' });
+    await writeConfig({ sourceDir: '../src' });
     expect(() => readConfig(root)).toThrow(/sourceDir/);
   });
 
-  it('validates sourceDir through readProjectPaths', () => {
-    writeConfig({ sourceDir: 'src/..' });
+  it('validates sourceDir through readProjectPaths', async () => {
+    await writeConfig({ sourceDir: 'src/..' });
     expect(() => readProjectPaths(root)).toThrow(/sourceDir/);
 
-    writeConfig({ sourceDir: './' });
+    await writeConfig({ sourceDir: './' });
     expect(() => readProjectPaths(root)).toThrow(/sourceDir/);
   });
 
-  it('does not report conflicts when sourceDir is omitted', () => {
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'src', 'routes'), { recursive: true });
+  it('does not report conflicts when sourceDir is omitted', async () => {
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'src', 'routes'), { recursive: true });
     expect(() =>
       assertNoRootSourceConventionConflicts(resolveProjectPaths(root, {})),
     ).not.toThrow();
   });
 
-  it('fails when root and source conventions both exist with sourceDir', () => {
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'src', 'routes'), { recursive: true });
-    mkdirSync(join(root, 'db'), { recursive: true });
-    mkdirSync(join(root, 'src', 'db'), { recursive: true });
+  it('fails when root and source conventions both exist with sourceDir', async () => {
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'src', 'routes'), { recursive: true });
+    await mkdir(join(root, 'db'), { recursive: true });
+    await mkdir(join(root, 'src', 'db'), { recursive: true });
 
     expect(() =>
       assertNoRootSourceConventionConflicts(resolveProjectPaths(root, { sourceDir: 'src' })),
@@ -156,9 +157,9 @@ describe('project path resolution', () => {
   });
 
   describe.each(['void.config.ts', 'void.json'] as const)('errors from %s', (file) => {
-    function writeConfigFile(config: Record<string, unknown>) {
+    async function writeConfigFile(config: Record<string, unknown>) {
       const contents = JSON.stringify(config);
-      writeFileSync(
+      await writeFile(
         join(root, file),
         file === 'void.json' ? contents : `export default ${contents};\n`,
       );
@@ -168,16 +169,16 @@ describe('project path resolution', () => {
       [' src', `config: "sourceDir" in ${file} must be a non-empty relative directory.`],
       ['../src', `config: "sourceDir" path '../src' in ${file} must be a relative directory.`],
       ['./', `config: "sourceDir" path './' in ${file} must be a relative directory.`],
-    ])('names the file when sourceDir is %j', (sourceDir, message) => {
-      writeConfigFile({ sourceDir });
+    ])('names the file when sourceDir is %j', async (sourceDir, message) => {
+      await writeConfigFile({ sourceDir });
       expect(() => readProjectPaths(root)).toThrow(message);
       expect(() => readConfig(root)).toThrow(message);
     });
 
-    it('names the file when source conventions conflict', () => {
-      writeConfigFile({ sourceDir: 'src' });
-      mkdirSync(join(root, 'routes'), { recursive: true });
-      mkdirSync(join(root, 'src', 'routes'), { recursive: true });
+    it('names the file when source conventions conflict', async () => {
+      await writeConfigFile({ sourceDir: 'src' });
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await mkdir(join(root, 'src', 'routes'), { recursive: true });
 
       expect(() => assertNoRootSourceConventionConflicts(readProjectPaths(root))).toThrow(
         `sourceDir: ${file} sets "sourceDir": "src"`,
@@ -185,9 +186,9 @@ describe('project path resolution', () => {
     });
   });
 
-  it('names void.config.ts when no config file exists', () => {
-    mkdirSync(join(root, 'routes'), { recursive: true });
-    mkdirSync(join(root, 'src', 'routes'), { recursive: true });
+  it('names void.config.ts when no config file exists', async () => {
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await mkdir(join(root, 'src', 'routes'), { recursive: true });
 
     expect(() => resolveProjectPaths(root, { sourceDir: '../src' })).toThrow(
       `config: "sourceDir" path '../src' in void.config.ts must be a relative directory.`,
@@ -197,14 +198,14 @@ describe('project path resolution', () => {
     ).toThrow('sourceDir: void.config.ts sets "sourceDir": "src"');
   });
 
-  it('does not treat project-root config and public files as source conflicts', () => {
-    writeConfig({ sourceDir: 'src' });
-    mkdirSync(join(root, 'public'), { recursive: true });
-    mkdirSync(join(root, 'src'), { recursive: true });
-    writeFileSync(join(root, 'vite.config.ts'), 'export default {};');
-    writeFileSync(join(root, 'package.json'), '{}');
+  it('does not treat project-root config and public files as source conflicts', async () => {
+    await writeConfig({ sourceDir: 'src' });
+    await mkdir(join(root, 'public'), { recursive: true });
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(join(root, 'vite.config.ts'), 'export default {};');
+    await writeFile(join(root, 'package.json'), '{}');
 
     expect(() => assertNoRootSourceConventionConflicts(readProjectPaths(root))).not.toThrow();
-    expect(existsSync(join(root, 'void.json'))).toBe(true);
+    expect(await pathExists(join(root, 'void.json'))).toBe(true);
   });
 });

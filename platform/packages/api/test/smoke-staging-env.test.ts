@@ -1,6 +1,6 @@
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { initializeStagingEnv } from '../../../scripts/kitchen-sink-staging-env-setup.ts';
 
 function apiError(status: number, body: unknown) {
@@ -192,7 +192,7 @@ describe('staging kitchen-sink fixture env', () => {
 
   it.each([200, 500, 502])(
     'validates the real schema and keeps API response %i values private',
-    (status) => {
+    async (status) => {
       const script = fileURLToPath(
         new URL('../../../scripts/kitchen-sink-staging-env.ts', import.meta.url),
       );
@@ -214,7 +214,7 @@ describe('staging kitchen-sink fixture env', () => {
         { status: ${status} }
       );
     };`;
-      const result = spawnSync(
+      const result = await spawnAsync(
         process.execPath,
         ['--import', `data:text/javascript,${encodeURIComponent(preload)}`, script],
         {

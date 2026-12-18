@@ -1,14 +1,15 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from './child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
   spawnFixtureServer,
   startServer,
 } from './integration-helpers.ts';
+import type { IsolatedPlayground } from './integration-helpers.ts';
 
 // Adapter packages typecheck their tests without Void's Worker types, so load the test app at
 // runtime instead of importing its types.
@@ -157,24 +158,20 @@ async function expectRequestContext(
 export function definePagesAsyncContextContract(fixture: PagesAsyncContextFixture): void {
   describe('request context during a page render', () => {
     let root: string;
-    let cleanup: () => void;
+    let cleanup: IsolatedPlayground['cleanup'] | undefined;
 
-    beforeAll(() => {
-      ({ root, cleanup } = createIsolatedPlayground(
+    beforeAll(async () => {
+      ({ root, cleanup } = await createIsolatedPlayground(
         fileURLToPath(new URL('..', import.meta.url)),
         fixture.playground,
       ));
-      for (const path of [
-        'db',
-        'middleware',
-        'pages',
-        'public',
-        'routes',
-        'src',
-        'void.config.ts',
-      ]) {
-        rmSync(join(root, path), { recursive: true, force: true });
-      }
+      await Promise.all(
+        ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts'].map(
+          async (path) => {
+            await rm(join(root, path), { recursive: true, force: true });
+          },
+        ),
+      );
       const files = {
         'vite.config.ts': `import { ${fixture.plugin.name} } from '${fixture.plugin.module}';
 import { voidPlugin } from 'void';
@@ -183,15 +180,17 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         ...shared,
         ...fixture.pages,
       };
-      for (const [path, contents] of Object.entries(files)) {
-        mkdirSync(dirname(join(root, path)), { recursive: true });
-        writeFileSync(join(root, path), contents);
-      }
-      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      await Promise.all(
+        Object.entries(files).map(async ([path, contents]) => {
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          await writeFile(join(root, path), contents);
+        }),
+      );
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     }, 120_000);
 
-    afterAll(() => {
-      cleanup?.();
+    afterAll(async () => {
+      await cleanup?.();
     });
 
     it('keeps each request context through the render in a production build', async () => {

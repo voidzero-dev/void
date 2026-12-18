@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -374,10 +374,10 @@ describe('Better Auth Drizzle codegen', () => {
         userConfig,
       });
 
-      const tempRoot = mkdtempSync(join(tmpdir(), 'void-auth-drizzle-modelname-'));
+      const tempRoot = await mkdtemp(join(tmpdir(), 'void-auth-drizzle-modelname-'));
       try {
         const schemaPath = join(tempRoot, 'schema.mjs');
-        writeFileSync(
+        await writeFile(
           schemaPath,
           stripTypeScriptTypes(
             code.replace(
@@ -403,7 +403,7 @@ describe('Better Auth Drizzle codegen', () => {
           schemaImportPath: schemaUrl,
           drizzleAdapterPath: import.meta.resolve('better-auth/adapters/drizzle'),
         });
-        writeFileSync(
+        await writeFile(
           dbModulePath,
           stripTypeScriptTypes(
             dbModule.replace('"void/db"', '"data:text/javascript,export const db = {}"'),
@@ -421,7 +421,7 @@ describe('Better Auth Drizzle codegen', () => {
         });
         await expect(auth.api.getSession({ headers: new Headers() })).resolves.toBeNull();
       } finally {
-        rmSync(tempRoot, { recursive: true, force: true });
+        await rm(tempRoot, { recursive: true, force: true });
       }
     },
   );

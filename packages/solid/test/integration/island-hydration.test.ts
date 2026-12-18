@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser } from 'playwright';
@@ -82,14 +82,16 @@ export default function Plain() {
 };
 
 async function visitFixture(): Promise<{ visit: IslandPageVisit; close(): Promise<void> }> {
-  const root = createPackageFixtureDir(
+  const root = await createPackageFixtureDir(
     join(import.meta.dirname, '../..'),
     '__tmp_island_hydration_',
   );
-  for (const [file, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([file, content]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), content);
+    }),
+  );
   try {
     const visit = await openIslandPage(root, {
       alias: { '@void/solid': join(import.meta.dirname, '../../src/runtime/index.ts') },
@@ -99,11 +101,11 @@ async function visitFixture(): Promise<{ visit: IslandPageVisit; close(): Promis
       visit,
       async close() {
         await visit.close();
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       },
     };
   } catch (error) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
     throw error;
   }
 }
@@ -166,13 +168,13 @@ async function expectReused(
 }
 
 describe.each(['dev', 'production'])('%s island hydration', (mode) => {
-  let productionBuild: ReturnType<typeof buildIslandApp> | undefined;
+  let productionBuild: Awaited<ReturnType<typeof buildIslandApp>> | undefined;
   let productionServer: PreviewServer | undefined;
   let productionBrowser: Browser | undefined;
 
   beforeAll(async () => {
     if (mode === 'production') {
-      productionBuild = buildIslandApp({
+      productionBuild = await buildIslandApp({
         packageDir: join(import.meta.dirname, '../..'),
         pluginName: 'voidSolid',
         files,
@@ -191,7 +193,7 @@ describe.each(['dev', 'production'])('%s island hydration', (mode) => {
   afterAll(async () => {
     await productionBrowser?.close();
     await productionServer?.close();
-    productionBuild?.cleanup();
+    await productionBuild?.cleanup();
   });
 
   function newFixture(path = '') {

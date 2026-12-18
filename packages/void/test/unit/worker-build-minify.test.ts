@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -11,17 +11,17 @@ import { collectPrerenderWorkerModules } from '../../src/prerender.ts';
 
 const defaultComments = { legal: true, jsdoc: true };
 
-function createWorkerFixture() {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-worker-minify-')));
-  onTestFinished(() => {
+async function createWorkerFixture() {
+  const root = await realpath(await mkdtemp(join(tmpdir(), 'void-worker-minify-')));
+  onTestFinished(async () => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
-  writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-  mkdirSync(join(root, 'routes', 'api'), { recursive: true });
-  writeFileSync(
+  await writeFile(join(root, 'package.json'), '{"type":"module"}');
+  await mkdir(join(root, 'routes', 'api'), { recursive: true });
+  await writeFile(
     join(root, 'routes', 'api', 'minify.ts'),
     `/* @license Worker minify fixture */
 const workerFunction = function readableWorkerFunction() { return 'ok'; };
@@ -49,9 +49,9 @@ async function createWorker(
     voidConfigSource,
   }: { environment?: string; voidConfigSource?: string } = {},
 ) {
-  const { root, output } = createWorkerFixture();
+  const { root, output } = await createWorkerFixture();
   if (voidConfigSource) {
-    writeFileSync(join(root, 'void.config.ts'), voidConfigSource);
+    await writeFile(join(root, 'void.config.ts'), voidConfigSource);
   }
   const outputs: Array<{ minify: unknown; comments: unknown }> = [];
   const probe: Plugin = {
@@ -150,7 +150,7 @@ function deferred() {
 }
 
 it('keeps the class name during concurrent builder config resolution', async ({ signal }) => {
-  const { root, output } = createWorkerFixture();
+  const { root, output } = await createWorkerFixture();
   const shared = voidPlugin();
   const firstDecision = deferred();
   const secondDecision = deferred();
@@ -217,10 +217,10 @@ it('keeps the class name during concurrent builder config resolution', async ({ 
 });
 
 it('keeps the class name after reloading the Worker config with shared plugins', async () => {
-  const { root, output } = createWorkerFixture();
+  const { root, output } = await createWorkerFixture();
   const configFile = join(root, 'vite.config.mjs');
   const configKey = 'void-test-worker-build-minify-config';
-  writeFileSync(configFile, `export default () => globalThis[Symbol.for('${configKey}')]();`);
+  await writeFile(configFile, `export default () => globalThis[Symbol.for('${configKey}')]();`);
   let loads = 0;
   vi.stubGlobal(Symbol.for(configKey), () => ({
     builder: { sharedPlugins: true, sharedConfigBuild: false },

@@ -1,10 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { expect, it } from 'vite-plus/test';
 
 const root = resolve(import.meta.dirname, '../../drizzle');
-const journal = JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+const journal = JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
   entries: Array<{ idx: number; tag: string }>;
 };
 const migration = journal.entries.find((entry) => entry.tag.endsWith('_project_audit_events_seq'))!;
@@ -16,7 +16,7 @@ it('numbers an existing installationâ€™s audit events and the previous runtimeâ€
       if (entry.idx >= migration.idx) {
         break;
       }
-      await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
+      await db.exec(await readFile(resolve(root, `${entry.tag}.sql`), 'utf8'));
     }
     const insert = (id: string) =>
       db.exec(`
@@ -25,7 +25,7 @@ it('numbers an existing installationâ€™s audit events and the previous runtimeâ€
     await insert('pau_z');
     await insert('pau_a');
 
-    await db.exec(readFileSync(resolve(root, `${migration.tag}.sql`), 'utf8'));
+    await db.exec(await readFile(resolve(root, `${migration.tag}.sql`), 'utf8'));
     await insert('pau_m');
 
     const { rows } = await db.query('SELECT id FROM project_audit_events ORDER BY created_at, seq');

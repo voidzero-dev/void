@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -38,10 +38,10 @@ it('extracts only the complete verification URL supplied by cf', () => {
 });
 
 it('hides cf login chatter and prints the code before the child exits', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-login-output-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-login-output-'));
   try {
     const preload = join(directory, 'mock-login.mjs');
-    writeFileSync(
+    await writeFile(
       preload,
       `import child from 'node:child_process';
 import { EventEmitter } from 'node:events';
@@ -105,6 +105,6 @@ syncBuiltinESMExports();
     expect(output.stdout + output.stderr).not.toContain('Config file:');
     expect(output.stdout + output.stderr).not.toContain('Successfully logged in.');
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });

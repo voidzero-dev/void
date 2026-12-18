@@ -1,5 +1,5 @@
 import childProcess from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtemp, readFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -140,7 +140,7 @@ it.each([
 it(
   'preserves real cf provider codes so a missing Worker can reach its first upload',
   async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-cf-missing-worker-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-cf-missing-worker-'));
     roots.push(root);
     const requests: Array<string> = [];
     const apiBaseUrl = await listen(
@@ -445,7 +445,7 @@ it.each([
         },
       ],
     });
-    const originalConfig = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
+    const originalConfig = await readFile(getWorkerConfigPath(prepared.directory), 'utf8');
     let traffic = [{ version_id: current, percentage: 100 }];
     let uploaded = false;
     const events: Array<string> = [];
@@ -614,7 +614,7 @@ it.each([
       expect(
         events.slice(0, events.indexOf('upload')).filter((event) => event === 'owner'),
       ).toHaveLength(2);
-      expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(originalConfig);
+      expect(await readFile(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(originalConfig);
     } finally {
       await prepared.dispose();
     }
@@ -625,7 +625,7 @@ it.each([
 it(
   'captures a version list larger than Node’s default child-process buffer',
   async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-cf-large-version-list-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-cf-large-version-list-'));
     roots.push(root);
     const version = {
       id: '00000000-0000-0000-0000-000000000001',

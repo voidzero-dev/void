@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -32,7 +32,7 @@ afterAll(async () => {
 
 describe('applyPgMigrations', () => {
   it('adopts an existing Drizzle database using the documented procedure without replaying SQL', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-drizzle-adoption-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-drizzle-adoption-'));
     const old = [
       {
         name: '0000_create_users.sql',
@@ -41,11 +41,13 @@ describe('applyPgMigrations', () => {
       { name: '0001_add_email.sql', sql: 'ALTER TABLE users ADD COLUMN email TEXT;' },
     ];
     try {
-      mkdirSync(join(root, 'meta'));
-      for (const migration of old) {
-        writeFileSync(join(root, migration.name), migration.sql);
-      }
-      writeFileSync(
+      await mkdir(join(root, 'meta'));
+      await Promise.all(
+        old.map(async (migration) => {
+          await writeFile(join(root, migration.name), migration.sql);
+        }),
+      );
+      await writeFile(
         join(root, 'meta/_journal.json'),
         JSON.stringify({
           version: '7',
@@ -61,7 +63,7 @@ describe('applyPgMigrations', () => {
       );
       await migrate(drizzle(pglite), { migrationsFolder: root });
       expect(await readPgAppliedMigrations(client)).toEqual([]);
-      const guide = readFileSync(
+      const guide = await readFile(
         join(import.meta.dirname, '../../../../docs/guide/database.md'),
         'utf8',
       );
@@ -82,7 +84,7 @@ describe('applyPgMigrations', () => {
         2,
       );
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from 'node:fs';
+import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { build } from 'vite';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -303,10 +303,16 @@ describe('envClientGuardPlugin', () => {
   // this build checks that a client module that reads `void/env` still reaches the handler.
   it('rejects a server-only key in a client build', async () => {
     defineEnv({ SECRET: string() });
-    const root = createPackageFixtureDir(join(import.meta.dirname, '..', '..'), 'void-env-guard-');
+    const root = await createPackageFixtureDir(
+      join(import.meta.dirname, '..', '..'),
+      'void-env-guard-',
+    );
     try {
       const entry = join(root, 'entry.js');
-      writeFileSync(entry, "import { env } from 'void/env';\nexport const secret = env.SECRET;\n");
+      await writeFile(
+        entry,
+        "import { env } from 'void/env';\nexport const secret = env.SECRET;\n",
+      );
       await expect(
         build({
           root,
@@ -317,7 +323,7 @@ describe('envClientGuardPlugin', () => {
         }),
       ).rejects.toThrow('Server-only env "SECRET" referenced from client code');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });

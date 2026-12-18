@@ -1,13 +1,5 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, realpath } from 'node:fs/promises';
 import module, { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,6 +8,7 @@ import { getWorkerBundleDir } from '@cloudflare/build-output-utils';
 import type { Plugin, PluginOption } from 'vite';
 import { createBuilder, createServer, normalizePath, resolveConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { pagesPlugin as reactPagesPlugin } from '../../../react/src/plugin-pages.ts';
 import { writeFileIfChanged } from '../../src/codegen/write-if-changed.ts';
 import { voidPlugin } from '../../src/index.ts';
@@ -26,49 +19,51 @@ vi.mock('../../src/codegen/write-if-changed.ts', { spy: true });
 
 const roots: Array<string> = [];
 
-function createProjectRoot(prefix = 'void-vite-env-'): string {
-  const root = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+async function createProjectRoot(prefix = 'void-vite-env-'): Promise<string> {
+  const root = await realpath(await mkdtemp(join(tmpdir(), prefix)));
   roots.push(root);
-  writeFileSync(
+  await writeFile(
     join(root, 'package.json'),
     JSON.stringify({
       type: 'module',
       dependencies: {},
     }),
   );
-  writeFileSync(
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ worker: { compatibility_date: '2026-02-24' } }),
   );
   return root;
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('voidPlugin Vite environments', () => {
   it('generates Flagship types during plugin setup and writes them once during dev startup', async () => {
-    const root = createProjectRoot();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ dependencies: { astro: '*' } }));
-    writeFileSync(
+    const root = await createProjectRoot();
+    await writeFile(join(root, 'package.json'), JSON.stringify({ dependencies: { astro: '*' } }));
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ cloudflare: { ratelimits: [{ name: 'CUSTOM_LIMITER' }] } }),
     );
-    mkdirSync(join(root, 'src'));
-    writeFileSync(join(root, 'src/flags.ts'), "import 'void/flags';");
+    await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src/flags.ts'), "import 'void/flags';");
     vi.spyOn(process, 'cwd').mockReturnValue(root);
     const write = vi.mocked(writeFileIfChanged);
     write.mockClear();
 
     const bindings = join(root, '.void/bindings.d.ts');
     const plugins = voidPlugin();
-    expect.soft(readFileSync(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
-    expect(JSON.parse(readFileSync(join(root, '.void/tsconfig.json'), 'utf8')).files).toContain(
+    expect.soft(await readFile(bindings, 'utf8')).toContain('"FLAGS"?: Flagship;');
+    expect(JSON.parse(await readFile(join(root, '.void/tsconfig.json'), 'utf8')).files).toContain(
       'bindings.d.ts',
     );
 
@@ -82,8 +77,8 @@ describe('voidPlugin Vite environments', () => {
   });
 
   it('does not create void.json during Vite config resolution', async () => {
-    const root = createProjectRoot();
-    rmSync(join(root, 'void.json'), { force: true });
+    const root = await createProjectRoot();
+    await rm(join(root, 'void.json'), { force: true });
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     await resolveConfig(
@@ -95,11 +90,11 @@ describe('voidPlugin Vite environments', () => {
       'development',
     );
 
-    expect(existsSync(join(root, 'void.json'))).toBe(false);
+    expect(await pathExists(join(root, 'void.json'))).toBe(false);
   });
 
   it('does not claim Vite SSR environments configured by test runners', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     await expect(
@@ -122,7 +117,7 @@ describe('voidPlugin Vite environments', () => {
       environments: {
         void_worker: {
           build: {
-            outDir: getWorkerBundleDir(realpathSync.native(root)),
+            outDir: getWorkerBundleDir(await realpath(root)),
           },
         },
       },
@@ -130,7 +125,7 @@ describe('voidPlugin Vite environments', () => {
   });
 
   it('clears resolve.external from the worker environment configured by test runners', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     const config = await resolveConfig(
@@ -157,14 +152,14 @@ describe('voidPlugin Vite environments', () => {
     expect(config.environments.void_worker.resolve.conditions).toContain('workerd');
     expect(config.environments.void_worker.build).toMatchObject({
       emptyOutDir: false,
-      outDir: getWorkerBundleDir(realpathSync.native(root)),
+      outDir: getWorkerBundleDir(await realpath(root)),
     });
   });
 
   it('clears resolve.external from class A framework worker environments', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(root);
-    writeFileSync(
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
         type: 'module',
@@ -197,31 +192,35 @@ describe('voidPlugin Vite environments', () => {
 
   it('scans native route and Durable Object dependencies before starting the Worker', async () => {
     vi.stubEnv('VOID_INSPECTOR_PORT', 'false');
-    const root = createProjectRoot('void-vite env (test)-');
+    const root = await createProjectRoot('void-vite env (test)-');
     vi.spyOn(process, 'cwd').mockReturnValue(root);
-    rmSync(join(root, 'void.json'));
-    writeFileSync(join(root, 'void.config.ts'), "export default { sourceDir: 'src' };");
-    mkdirSync(join(root, 'src/routes'), { recursive: true });
-    mkdirSync(join(root, 'durable-objects'));
-    for (const dependency of ['route-dependency', 'durable-dependency', 'production-dependency']) {
-      const pkg = join(root, 'node_modules', dependency);
-      mkdirSync(pkg, { recursive: true });
-      writeFileSync(
-        join(pkg, 'package.json'),
-        JSON.stringify({ name: dependency, main: 'index.js' }),
-      );
-      writeFileSync(join(pkg, 'index.js'), 'module.exports = 42;');
-    }
-    writeFileSync(
+    await rm(join(root, 'void.json'));
+    await writeFile(join(root, 'void.config.ts'), "export default { sourceDir: 'src' };");
+    await mkdir(join(root, 'src/routes'), { recursive: true });
+    await mkdir(join(root, 'durable-objects'));
+    await Promise.all(
+      ['route-dependency', 'durable-dependency', 'production-dependency'].map(
+        async (dependency) => {
+          const pkg = join(root, 'node_modules', dependency);
+          await mkdir(pkg, { recursive: true });
+          await writeFile(
+            join(pkg, 'package.json'),
+            JSON.stringify({ name: dependency, main: 'index.js' }),
+          );
+          await writeFile(join(pkg, 'index.js'), 'module.exports = 42;');
+        },
+      ),
+    );
+    await writeFile(
       join(root, 'src/routes/[id].ts'),
       "import value from 'route-dependency'; export const GET = () => Response.json(value);",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'src/routes/only.prod.ts'),
       "import value from 'production-dependency'; export const GET = () => Response.json(value);",
     );
     const durableRuntime = join(import.meta.dirname, '../../src/runtime/durable/index.ts');
-    writeFileSync(
+    await writeFile(
       join(root, 'durable-objects/counter.ts'),
       `import { defineDurableState } from ${JSON.stringify(normalizePath(durableRuntime))};
 import count from 'durable-dependency';
@@ -253,32 +252,38 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('adds native routes, auth and dev page loaders to the React Worker optimizer', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(root);
-    mkdirSync(join(root, 'routes'));
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(join(root, 'routes/api.ts'), 'export const GET = () => new Response();');
-    writeFileSync(
+    await mkdir(join(root, 'routes'));
+    await mkdir(join(root, 'pages'));
+    await writeFile(join(root, 'routes/api.ts'), 'export const GET = () => new Response();');
+    await writeFile(
       join(root, 'auth.ts'),
       "import { defineAuth } from 'void/auth'; export default defineAuth({});",
     );
-    writeFileSync(join(root, 'pages/index.tsx'), 'export default function Page() { return null; }');
-    writeFileSync(join(root, 'pages/index.server.ts'), 'export const loader = () => ({});');
-    writeFileSync(
+    await writeFile(
+      join(root, 'pages/index.tsx'),
+      'export default function Page() { return null; }',
+    );
+    await writeFile(join(root, 'pages/index.server.ts'), 'export const loader = () => ({});');
+    await writeFile(
       join(root, 'pages/only.prod.tsx'),
       'export default function Page() { return null; }',
     );
-    writeFileSync(join(root, 'pages/only.prod.server.ts'), 'export const loader = () => ({});');
-    writeFileSync(
+    await writeFile(join(root, 'pages/only.prod.server.ts'), 'export const loader = () => ({});');
+    await writeFile(
       join(root, 'pages/_error.tsx'),
       'export default function Error() { return null; }',
     );
-    writeFileSync(join(root, 'pages/_error.server.ts'), 'export const head = () => ({});');
-    writeFileSync(
+    await writeFile(join(root, 'pages/_error.server.ts'), 'export const head = () => ({});');
+    await writeFile(
       join(root, 'pages/_not-found.prod.tsx'),
       'export default function NotFound() { return null; }',
     );
-    writeFileSync(join(root, 'pages/_not-found.prod.server.ts'), 'export const head = () => ({});');
+    await writeFile(
+      join(root, 'pages/_not-found.prod.server.ts'),
+      'export const head = () => ({});',
+    );
     const config = await resolveConfig(
       { root, configFile: false, plugins: [reactPagesPlugin(join(root, 'pages')), voidPlugin()] },
       'serve',
@@ -303,10 +308,10 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('preserves an explicitly configured scalar Worker optimizer entry', async () => {
-    const root = createProjectRoot();
+    const root = await createProjectRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(root);
-    mkdirSync(join(root, 'routes'));
-    writeFileSync(join(root, 'routes/api.ts'), 'export const GET = () => new Response();');
+    await mkdir(join(root, 'routes'));
+    await writeFile(join(root, 'routes/api.ts'), 'export const GET = () => new Response();');
     const config = await resolveConfig(
       {
         root,
@@ -325,8 +330,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('prebundles void CommonJS dependencies only in the worker environment', async () => {
-    const root = createProjectRoot();
-    writeFileSync(
+    const root = await createProjectRoot();
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ database: 'pg', worker: { compatibility_date: '2026-02-24' } }),
     );
@@ -345,7 +350,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('prebundles the runtime modules an app loads in the worker environment', async () => {
-    const plain = createProjectRoot();
+    const plain = await createProjectRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(plain);
     const plainConfig = await resolveConfig(
       { root: plain, configFile: false, plugins: [voidPlugin()] },
@@ -357,9 +362,9 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     expect(plainIncludes).not.toContain('void > hono/http-exception');
     expect(plainIncludes).not.toContain('void > drizzle-orm/sqlite-core');
 
-    const withAuth = createProjectRoot();
+    const withAuth = await createProjectRoot();
     vi.spyOn(process, 'cwd').mockReturnValue(withAuth);
-    writeFileSync(
+    await writeFile(
       join(withAuth, 'auth.ts'),
       "import { defineAuth } from 'void/auth'; export default defineAuth({});",
     );
@@ -376,17 +381,17 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   it.each(['before', 'after'])(
     'prebundles them in an adapter-owned workerd environment with Void listed %s it',
     async (order) => {
-      const root = createProjectRoot();
-      writeFileSync(
+      const root = await createProjectRoot();
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ type: 'module', dependencies: { astro: '^7.0.0' } }),
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database: 'mysql', worker: { compatibility_date: '2026-02-24' } }),
       );
-      writeFileSync(join(root, 'worker.ts'), 'export default {};\n');
-      writeFileSync(
+      await writeFile(join(root, 'worker.ts'), 'export default {};\n');
+      await writeFile(
         join(root, '.void-wrangler.jsonc'),
         JSON.stringify({
           name: 'adapter-app',
@@ -405,7 +410,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         '@cloudflare/vite-plugin',
         pathToFileURL(astroRequire.resolve('@astrojs/cloudflare')),
       )!;
-      const { exports: pluginExports } = JSON.parse(readFileSync(pluginManifest, 'utf8'));
+      const { exports: pluginExports } = JSON.parse(await readFile(pluginManifest, 'utf8'));
       const { cloudflare: astroCloudflare } = (await import(
         new URL(pluginExports['.'].import, pathToFileURL(pluginManifest)).href
       )) as {
@@ -437,8 +442,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   ] as const)(
     'keeps void in the Node SSR graph for %s (%s, %s): %s',
     async (_name, dependency, command, inlined) => {
-      const root = createProjectRoot();
-      writeFileSync(
+      const root = await createProjectRoot();
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ type: 'module', dependencies: { [dependency]: '*' } }),
       );
@@ -457,17 +462,17 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     ['a class A framework', { '@tanstack/react-start': '*' }],
     ['a class B framework', { '@sveltejs/kit': '*' }],
   ])('passes database.casing to the void/db client of %s', async (_, dependencies) => {
-    const root = createProjectRoot();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
-    writeFileSync(
+    const root = await createProjectRoot();
+    await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'module', dependencies }));
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({
         database: { dialect: 'pg', casing: 'snake_case' },
         worker: { compatibility_date: '2026-02-24' },
       }),
     );
-    mkdirSync(join(root, 'db'));
-    writeFileSync(join(root, 'db/schema.ts'), 'export {};\n');
+    await mkdir(join(root, 'db'));
+    await writeFile(join(root, 'db/schema.ts'), 'export {};\n');
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     const config = await resolveConfig({ root, plugins: [voidPlugin()] }, 'serve', 'development');
@@ -480,24 +485,24 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
 
   it('serves the void/db virtual module to SvelteKit server code from an installed void', async () => {
     // Windows runners report a short-name temp path, which Vite refuses to serve.
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
+    const root = await realpath(await createProjectRoot());
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', devDependencies: { '@sveltejs/kit': '*', void: '*' } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ database: 'pg', worker: { compatibility_date: '2026-02-24' } }),
     );
-    mkdirSync(join(root, 'db'));
-    writeFileSync(
+    await mkdir(join(root, 'db'));
+    await writeFile(
       join(root, 'db/schema.ts'),
       "import { pgTable, serial } from 'void/schema-pg';\nexport const users = pgTable('users', { id: serial('id') });\n",
     );
     // A packed install: Vite externalizes bare SSR imports that resolve into node_modules.
     const installed = join(root, 'node_modules/void');
-    mkdirSync(installed, { recursive: true });
-    writeFileSync(
+    await mkdir(installed, { recursive: true });
+    await writeFile(
       join(installed, 'package.json'),
       JSON.stringify({
         name: 'void',
@@ -505,11 +510,13 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         exports: { './db': './db.mjs', './_env': './env.mjs', './schema-pg': './schema-pg.mjs' },
       }),
     );
-    for (const file of ['db.mjs', 'env.mjs', 'schema-pg.mjs']) {
-      writeFileSync(join(installed, file), 'export {};\n');
-    }
-    mkdirSync(join(root, 'src'));
-    writeFileSync(
+    await Promise.all(
+      ['db.mjs', 'env.mjs', 'schema-pg.mjs'].map(async (file) => {
+        await writeFile(join(installed, file), 'export {};\n');
+      }),
+    );
+    await mkdir(join(root, 'src'));
+    await writeFile(
       join(root, 'src/server.ts'),
       "import { db } from 'void/db';\nimport { withRuntimeEnv } from 'void/_env';\nexport { db, withRuntimeEnv };\n",
     );
@@ -534,21 +541,21 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('rejects Cloudflare-only imports from an installed void on the Node target dev server', async () => {
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
+    const root = await realpath(await createProjectRoot());
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', devDependencies: { void: '*' } }),
     );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
     const installed = join(root, 'node_modules/void');
-    mkdirSync(installed, { recursive: true });
-    writeFileSync(
+    await mkdir(installed, { recursive: true });
+    await writeFile(
       join(installed, 'package.json'),
       JSON.stringify({ name: 'void', type: 'module', exports: { './kv': './kv.mjs' } }),
     );
-    writeFileSync(join(installed, 'kv.mjs'), 'export const kv = {};\n');
-    mkdirSync(join(root, 'routes/api'), { recursive: true });
-    writeFileSync(
+    await writeFile(join(installed, 'kv.mjs'), 'export const kv = {};\n');
+    await mkdir(join(root, 'routes/api'), { recursive: true });
+    await writeFile(
       join(root, 'routes/api/cache.ts'),
       "import { kv } from 'void/kv';\nexport const GET = () => Response.json({ kv: typeof kv });\n",
     );
@@ -572,24 +579,24 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   /** An installed package with the given manifest and `index.js`. */
-  function installPackage(
+  async function installPackage(
     root: string,
     name: string,
     manifest: Record<string, unknown>,
     index: string,
-  ): void {
+  ): Promise<void> {
     const dir = join(root, 'node_modules', name);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(
+    await mkdir(dir, { recursive: true });
+    await writeFile(
       join(dir, 'package.json'),
       JSON.stringify({ name, main: 'index.js', ...manifest }),
     );
-    writeFileSync(join(dir, 'index.js'), index);
+    await writeFile(join(dir, 'index.js'), index);
   }
 
   it('serves the app void/db to installed ES module packages that depend on void in SvelteKit dev', async () => {
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
+    const root = await realpath(await createProjectRoot());
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
         type: 'module',
@@ -602,25 +609,27 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         devDependencies: { '@sveltejs/kit': '*', void: '*' },
       }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ database: 'pg', worker: { compatibility_date: '2026-02-24' } }),
     );
-    mkdirSync(join(root, 'db'));
-    writeFileSync(
+    await mkdir(join(root, 'db'));
+    await writeFile(
       join(root, 'db/schema.ts'),
       "import { pgTable, serial } from 'void/schema-pg';\nexport const users = pgTable('users', { id: serial('id') });\n",
     );
-    installPackage(
+    await installPackage(
       root,
       'void',
       { type: 'module', exports: { './db': './db.mjs', './schema-pg': './schema-pg.mjs' } },
       '',
     );
-    for (const file of ['db.mjs', 'schema-pg.mjs']) {
-      writeFileSync(join(root, 'node_modules/void', file), 'export {};\n');
-    }
-    installPackage(
+    await Promise.all(
+      ['db.mjs', 'schema-pg.mjs'].map(async (file) => {
+        await writeFile(join(root, 'node_modules/void', file), 'export {};\n');
+      }),
+    );
+    await installPackage(
       root,
       'db-lib',
       { type: 'module', peerDependencies: { void: '*' } },
@@ -628,13 +637,13 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     );
     // Vite's module runner cannot evaluate CommonJS, so these stay with Node: one CommonJS
     // package, and one with an ES module wrapper that imports its CommonJS build.
-    installPackage(
+    await installPackage(
       root,
       'cjs-db-lib',
       { peerDependencies: { void: '*' } },
       "exports.db = require('void/db').db;\n",
     );
-    installPackage(
+    await installPackage(
       root,
       'wrapped-db-lib',
       {
@@ -643,12 +652,12 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       },
       "exports.db = require('void/db').db;\n",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules/wrapped-db-lib/wrapper.mjs'),
       "import lib from './index.js';\nexport const db = lib.db;\n",
     );
     // The same wrapper in an ES module package, as in Node's dual-package guide.
-    installPackage(
+    await installPackage(
       root,
       'esm-wrapped-db-lib',
       {
@@ -658,16 +667,16 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       },
       '',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules/esm-wrapped-db-lib/index.cjs'),
       "exports.db = require('void/db').db;\n",
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'node_modules/esm-wrapped-db-lib/wrapper.mjs'),
       "import lib from './index.cjs';\nexport const db = lib.db;\n",
     );
-    mkdirSync(join(root, 'src'));
-    writeFileSync(
+    await mkdir(join(root, 'src'));
+    await writeFile(
       join(root, 'src/server.ts'),
       "import { db } from 'db-lib';\nimport { db as cjsDb } from 'cjs-db-lib';\nimport { db as wrappedDb } from 'wrapped-db-lib';\nimport { db as esmWrappedDb } from 'esm-wrapped-db-lib';\nexport { db, cjsDb, wrappedDb, esmWrappedDb };\n",
     );
@@ -696,8 +705,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('leaves installed packages that depend on void to Node in SvelteKit D1 dev', async () => {
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
+    const root = await realpath(await createProjectRoot());
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
         type: 'module',
@@ -705,16 +714,16 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         devDependencies: { '@sveltejs/kit': '*', void: '*' },
       }),
     );
-    installPackage(root, 'void', { type: 'module', exports: { './db': './db.mjs' } }, '');
-    writeFileSync(join(root, 'node_modules/void/db.mjs'), 'export {};\n');
-    installPackage(
+    await installPackage(root, 'void', { type: 'module', exports: { './db': './db.mjs' } }, '');
+    await writeFile(join(root, 'node_modules/void/db.mjs'), 'export {};\n');
+    await installPackage(
       root,
       'db-lib',
       { type: 'module', peerDependencies: { void: '*' } },
       "export { db } from 'void/db';\n",
     );
-    mkdirSync(join(root, 'src'));
-    writeFileSync(join(root, 'src/server.ts'), "export { db } from 'db-lib';\n");
+    await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src/server.ts'), "export { db } from 'db-lib';\n");
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     const server = await createServer({
@@ -735,8 +744,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   });
 
   it('serves the app void/db to installed packages that depend on void in SvelteKit D1 dev with casing', async () => {
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
+    const root = await realpath(await createProjectRoot());
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
         type: 'module',
@@ -744,17 +753,20 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         devDependencies: { '@sveltejs/kit': '*', void: '*' },
       }),
     );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { casing: 'snake_case' } }));
-    installPackage(root, 'void', { type: 'module', exports: { './db': './db.mjs' } }, '');
-    writeFileSync(join(root, 'node_modules/void/db.mjs'), 'export {};\n');
-    installPackage(
+    await writeFile(
+      join(root, 'void.json'),
+      JSON.stringify({ database: { casing: 'snake_case' } }),
+    );
+    await installPackage(root, 'void', { type: 'module', exports: { './db': './db.mjs' } }, '');
+    await writeFile(join(root, 'node_modules/void/db.mjs'), 'export {};\n');
+    await installPackage(
       root,
       'db-lib',
       { type: 'module', peerDependencies: { void: '*' } },
       "export { db } from 'void/db';\n",
     );
-    mkdirSync(join(root, 'src'));
-    writeFileSync(join(root, 'src/server.ts'), "export { db } from 'db-lib';\n");
+    await mkdir(join(root, 'src'));
+    await writeFile(join(root, 'src/server.ts'), "export { db } from 'db-lib';\n");
     vi.spyOn(process, 'cwd').mockReturnValue(root);
 
     const server = await createServer({
@@ -782,8 +794,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   ])(
     '%s installed packages that depend on void in a SvelteKit D1 build with database %j',
     async (_, database) => {
-      const root = createProjectRoot();
-      writeFileSync(
+      const root = await createProjectRoot();
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({
           type: 'module',
@@ -791,8 +803,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
           devDependencies: { '@sveltejs/kit': '*' },
         }),
       );
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ database }));
-      installPackage(root, 'db-lib', { type: 'module', peerDependencies: { void: '*' } }, '');
+      await writeFile(join(root, 'void.json'), JSON.stringify({ database }));
+      await installPackage(root, 'db-lib', { type: 'module', peerDependencies: { void: '*' } }, '');
       vi.spyOn(process, 'cwd').mockReturnValue(root);
 
       // Kit's plugin adds the ssr environment that builds the server.
@@ -817,9 +829,9 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   );
 
   // The rule vite-plugin-svelte applies to Svelte libraries.
-  it("finds installed ES module packages that depend on void among the app's dependencies and theirs", () => {
-    const root = createProjectRoot();
-    writeFileSync(
+  it("finds installed ES module packages that depend on void among the app's dependencies and theirs", async () => {
+    const root = await createProjectRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
         type: 'module',
@@ -833,28 +845,30 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       }),
     );
     const usesVoid = { peerDependencies: { void: '*' } };
-    installPackage(
+    await installPackage(
       root,
       'db-lib',
       { type: 'module', dependencies: { 'inner-db-lib': '*' }, ...usesVoid },
       '',
     );
-    installPackage(root, 'inner-db-lib', { type: 'module', ...usesVoid }, '');
-    installPackage(root, 'dev-db-lib', { type: 'module', ...usesVoid }, '');
+    await installPackage(root, 'inner-db-lib', { type: 'module', ...usesVoid }, '');
+    await installPackage(root, 'dev-db-lib', { type: 'module', ...usesVoid }, '');
     // Packages that a package without void depends on stay with it.
-    installPackage(
+    await installPackage(
       root,
       'plain-lib',
       { type: 'module', dependencies: { 'hidden-db-lib': '*' } },
       '',
     );
-    installPackage(root, 'hidden-db-lib', { type: 'module', ...usesVoid }, '');
+    await installPackage(root, 'hidden-db-lib', { type: 'module', ...usesVoid }, '');
     // ES module entries outside a `type: "module"` package.
-    installPackage(root, 'module-db-lib', { module: './index.mjs', ...usesVoid }, '');
-    installPackage(root, 'mjs-db-lib', { exports: './index.mjs', ...usesVoid }, '');
-    for (const name of ['module-db-lib', 'mjs-db-lib']) {
-      writeFileSync(join(root, 'node_modules', name, 'index.mjs'), '');
-    }
+    await installPackage(root, 'module-db-lib', { module: './index.mjs', ...usesVoid }, '');
+    await installPackage(root, 'mjs-db-lib', { exports: './index.mjs', ...usesVoid }, '');
+    await Promise.all(
+      ['module-db-lib', 'mjs-db-lib'].map(async (name) => {
+        await writeFile(join(root, 'node_modules', name, 'index.mjs'), '');
+      }),
+    );
 
     expect(findVoidDependentPackages(root)).toEqual([
       'db-lib',
@@ -865,9 +879,9 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     ]);
   });
 
-  it('finds packages that depend on void through the Yarn PnP runtime', () => {
-    const root = createProjectRoot();
-    writeFileSync(
+  it('finds packages that depend on void through the Yarn PnP runtime', async () => {
+    const root = await createProjectRoot();
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', dependencies: { 'db-lib': '*' } }),
     );
@@ -875,14 +889,18 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     // package.json, so the runtime's unqualified resolution finds the package.
     const store = join(root, '.yarn/cache');
     const usesVoid = { type: 'module', exports: './index.js', peerDependencies: { void: '*' } };
-    for (const [name, manifest] of [
-      ['db-lib', { ...usesVoid, dependencies: { 'inner-db-lib': '*' } }],
-      ['inner-db-lib', usesVoid],
-    ] as const) {
-      mkdirSync(join(store, name), { recursive: true });
-      writeFileSync(join(store, name, 'package.json'), JSON.stringify({ name, ...manifest }));
-      writeFileSync(join(store, name, 'index.js'), "export { db } from 'void/db';\n");
-    }
+    await Promise.all(
+      (
+        [
+          ['db-lib', { ...usesVoid, dependencies: { 'inner-db-lib': '*' } }],
+          ['inner-db-lib', usesVoid],
+        ] as const
+      ).map(async ([name, manifest]) => {
+        await mkdir(join(store, name), { recursive: true });
+        await writeFile(join(store, name, 'package.json'), JSON.stringify({ name, ...manifest }));
+        await writeFile(join(store, name, 'index.js'), "export { db } from 'void/db';\n");
+      }),
+    );
     // Yarn's API reads a Windows path with either separator, and the crawler passes
     // forward slashes.
     const inRoot = (path: string) => normalizePath(path).startsWith(normalizePath(root));
@@ -1049,28 +1067,33 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       files: { 'dev.cjs': 'exports.db = 1;\n', 'index.mjs': 'export const db = 1;\n' },
       found: false,
     },
-  ])('finds an installed package with $shape: $found', ({ manifest, files, found, nodeEnv }) => {
-    if (nodeEnv) {
-      vi.stubEnv('NODE_ENV', nodeEnv);
-    }
-    const root = createProjectRoot();
-    writeFileSync(
-      join(root, 'package.json'),
-      JSON.stringify({ type: 'module', dependencies: { 'db-lib': '*' } }),
-    );
-    installPackage(
-      root,
-      'db-lib',
-      { ...manifest, peerDependencies: { void: '*' } },
-      'exports.db = 1;\n',
-    );
-    for (const [path, content] of Object.entries(files)) {
-      mkdirSync(join(root, 'node_modules/db-lib', path, '..'), { recursive: true });
-      writeFileSync(join(root, 'node_modules/db-lib', path), content);
-    }
+  ])(
+    'finds an installed package with $shape: $found',
+    async ({ manifest, files, found, nodeEnv }) => {
+      if (nodeEnv) {
+        vi.stubEnv('NODE_ENV', nodeEnv);
+      }
+      const root = await createProjectRoot();
+      await writeFile(
+        join(root, 'package.json'),
+        JSON.stringify({ type: 'module', dependencies: { 'db-lib': '*' } }),
+      );
+      await installPackage(
+        root,
+        'db-lib',
+        { ...manifest, peerDependencies: { void: '*' } },
+        'exports.db = 1;\n',
+      );
+      await Promise.all(
+        Object.entries(files).map(async ([path, content]) => {
+          await mkdir(join(root, 'node_modules/db-lib', path, '..'), { recursive: true });
+          await writeFile(join(root, 'node_modules/db-lib', path), content);
+        }),
+      );
 
-    expect(findVoidDependentPackages(root)).toEqual(found ? ['db-lib'] : []);
-  });
+      expect(findVoidDependentPackages(root)).toEqual(found ? ['db-lib'] : []);
+    },
+  );
 
   // Nitro bundles a Nuxt or Analog server build's output, and serves it the app's void/db.
   it.each([
@@ -1080,17 +1103,17 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   ] as const)(
     'leaves a PostgreSQL void/db to Nitro in a %s build (dependency %s): %s',
     async (_name, dependency, external) => {
-      const root = createProjectRoot();
-      writeFileSync(
+      const root = await createProjectRoot();
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ type: 'module', dependencies: { [dependency]: '*' } }),
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ database: 'pg', worker: { compatibility_date: '2026-02-24' } }),
       );
-      mkdirSync(join(root, 'db'));
-      writeFileSync(join(root, 'db/schema.ts'), 'export {};\n');
+      await mkdir(join(root, 'db'));
+      await writeFile(join(root, 'db/schema.ts'), 'export {};\n');
       vi.spyOn(process, 'cwd').mockReturnValue(root);
 
       const config = await resolveConfig(
@@ -1118,8 +1141,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   );
 
   it('rejects Cloudflare-only imports from installed packages on the Node target dev server', async () => {
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
+    const root = await realpath(await createProjectRoot());
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
         type: 'module',
@@ -1127,17 +1150,17 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
         devDependencies: { void: '*' },
       }),
     );
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
-    installPackage(root, 'void', { type: 'module', exports: { './kv': './kv.mjs' } }, '');
-    writeFileSync(join(root, 'node_modules/void/kv.mjs'), 'export const kv = {};\n');
-    installPackage(
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
+    await installPackage(root, 'void', { type: 'module', exports: { './kv': './kv.mjs' } }, '');
+    await writeFile(join(root, 'node_modules/void/kv.mjs'), 'export const kv = {};\n');
+    await installPackage(
       root,
       'kv-lib',
       { type: 'module', peerDependencies: { void: '*' } },
       "export { kv } from 'void/kv';\n",
     );
-    mkdirSync(join(root, 'routes/api'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'routes/api'), { recursive: true });
+    await writeFile(
       join(root, 'routes/api/cache.ts'),
       "import { kv } from 'kv-lib';\nexport const GET = () => Response.json({ kv: typeof kv });\n",
     );
@@ -1163,20 +1186,20 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   it('loads a table file outside db/ that imports sql from void/db after a route loads void/db', async () => {
     // #472: db/schema.ts re-exports a table file outside db/, which imports void/db while
     // void/db is still loading db/schema.ts.
-    const root = realpathSync.native(createProjectRoot());
-    mkdirSync(join(root, 'db'));
-    writeFileSync(
+    const root = await realpath(await createProjectRoot());
+    await mkdir(join(root, 'db'));
+    await writeFile(
       join(root, 'db/schema.ts'),
       'export * from "../src/resources/projects/projects.schema";\n',
     );
-    mkdirSync(join(root, 'src/resources/projects'), { recursive: true });
+    await mkdir(join(root, 'src/resources/projects'), { recursive: true });
     // A top-level sql`` call, as in a column default, is enough to need the helper.
-    writeFileSync(
+    await writeFile(
       join(root, 'src/resources/projects/projects.schema.ts'),
       "import { sql } from 'void/db';\nexport const projects = sql`(datetime('now'))`;\n",
     );
-    mkdirSync(join(root, 'routes/api'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, 'routes/api'), { recursive: true });
+    await writeFile(
       join(root, 'routes/api/projects.ts'),
       [
         "import { db } from 'void/db';",
@@ -1209,9 +1232,9 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
 
   describe('Node target builds with an installed void', () => {
     /** An API-only Node-target app whose route imports void and an adapter from node_modules. */
-    function createNodeApp(route: string): string {
-      const root = realpathSync.native(createProjectRoot());
-      writeFileSync(
+    async function createNodeApp(route: string): Promise<string> {
+      const root = await realpath(await createProjectRoot());
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({
           type: 'module',
@@ -1219,36 +1242,36 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
           devDependencies: { void: '*', '@void/adapter': '*' },
         }),
       );
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
-      installPackage(
+      await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'node' }));
+      await installPackage(
         root,
         'void',
         { type: 'module', exports: { './handler': './handler.mjs', './_env': './env.mjs' } },
         '',
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'node_modules/void/handler.mjs'),
         'export class ValidationError extends Error {}\n',
       );
       // Void's runtime imports cloudflare:workers only when it runs in workerd.
-      writeFileSync(
+      await writeFile(
         join(root, 'node_modules/void/env.mjs'),
         "export const workers = () => typeof navigator !== 'undefined' && navigator.userAgent === 'Cloudflare-Workers' ? import('cloudflare:workers') : null;\n",
       );
-      installPackage(
+      await installPackage(
         root,
         '@void/adapter',
         { type: 'module' },
         "export { ValidationError } from 'void/handler';\n",
       );
-      installPackage(
+      await installPackage(
         root,
         'kv-lib',
         { type: 'module', peerDependencies: { void: '*' } },
         "export { kv } from 'void/kv';\n",
       );
-      mkdirSync(join(root, 'routes/api'), { recursive: true });
-      writeFileSync(join(root, 'routes/api/ping.ts'), route);
+      await mkdir(join(root, 'routes/api'), { recursive: true });
+      await writeFile(join(root, 'routes/api/ping.ts'), route);
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       return root;
     }
@@ -1261,15 +1284,18 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
       );
       await builder.buildApp();
       const output = join(root, 'dist/ssr');
-      return readdirSync(output, { recursive: true })
-        .map(String)
-        .filter((file) => file.endsWith('.js'))
-        .map((file) => readFileSync(join(output, file), 'utf8'))
-        .join('\n');
+      return (
+        await Promise.all(
+          (await readdir(output, { recursive: true }))
+            .map(String)
+            .filter((file) => file.endsWith('.js'))
+            .map((file) => readFile(join(output, file), 'utf8')),
+        )
+      ).join('\n');
     }
 
     it('bundles void and its adapters, as the dev server inlines them', async () => {
-      const root = createNodeApp(
+      const root = await createNodeApp(
         "import { ValidationError } from 'void/handler';\nimport { ValidationError as AdapterError } from '@void/adapter';\nimport { workers } from 'void/_env';\nexport const GET = () => Response.json({ same: ValidationError === AdapterError, workers: typeof workers });\n",
       );
 
@@ -1282,8 +1308,8 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
 
     // A Pages app's build has a client environment too.
     it('inlines void, its adapters and the packages that depend on it in a Pages app build', async () => {
-      const root = createNodeApp('export const GET = () => Response.json({});\n');
-      mkdirSync(join(root, 'pages'));
+      const root = await createNodeApp('export const GET = () => Response.json({});\n');
+      await mkdir(join(root, 'pages'));
 
       const config = await resolveConfig(
         { root, configFile: false, logLevel: 'silent', plugins: [voidPlugin()] },
@@ -1297,7 +1323,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     });
 
     it('rejects Cloudflare-only imports from installed packages', async () => {
-      const root = createNodeApp(
+      const root = await createNodeApp(
         "import { kv } from 'kv-lib';\nexport const GET = () => Response.json({ kv: typeof kv });\n",
       );
 
@@ -1307,7 +1333,7 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
     });
 
     it('rejects a static cloudflare: import, which Node cannot load', async () => {
-      const root = createNodeApp(
+      const root = await createNodeApp(
         "import { env } from 'cloudflare:workers';\nexport const GET = () => Response.json({ env: typeof env });\n",
       );
 
@@ -1326,18 +1352,18 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
   ] as const)(
     'sends bare void from %s %s code in the %s environment to the handler entry: %s',
     async (_name, dependency, environment, redirected) => {
-      const root = realpathSync.native(createProjectRoot());
-      writeFileSync(
+      const root = await realpath(await createProjectRoot());
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ type: 'module', devDependencies: { [dependency]: '*', void: '*' } }),
       );
       const installed = join(root, 'node_modules/void');
-      mkdirSync(installed, { recursive: true });
-      writeFileSync(
+      await mkdir(installed, { recursive: true });
+      await writeFile(
         join(installed, 'package.json'),
         JSON.stringify({ name: 'void', type: 'module', exports: { '.': './index.mjs' } }),
       );
-      writeFileSync(join(installed, 'index.mjs'), 'export {};\n');
+      await writeFile(join(installed, 'index.mjs'), 'export {};\n');
       vi.spyOn(process, 'cwd').mockReturnValue(root);
 
       const server = await createServer({
@@ -1371,23 +1397,23 @@ export default defineDurableState({ initialState: { count }, methods: { get(c) {
 describe('deploy-build preview', () => {
   it.each(['vite', 'astro'])(
     'preserves the fresh deploy pointer when %s previews inside a deploy build',
-    (command) => {
-      const root = createProjectRoot();
-      rmSync(join(root, 'void.json'));
-      writeFileSync(join(root, 'void.config.ts'), 'export default {};\n');
+    async (command) => {
+      const root = await createProjectRoot();
+      await rm(join(root, 'void.json'));
+      await writeFile(join(root, 'void.config.ts'), 'export default {};\n');
       if (command === 'astro') {
-        writeFileSync(
+        await writeFile(
           join(root, 'package.json'),
           JSON.stringify({ type: 'module', dependencies: { astro: '*' } }),
         );
       }
       const stash = '{"configPath":"../../old-build/wrangler.json"}';
       const fresh = '{"configPath":"../../dist/server/wrangler.json"}';
-      mkdirSync(join(root, '.void'), { recursive: true });
-      writeFileSync(join(root, '.void/preview-deploy-config.json'), stash);
+      await mkdir(join(root, '.void'), { recursive: true });
+      await writeFile(join(root, '.void/preview-deploy-config.json'), stash);
       const pointer = join(root, '.wrangler/deploy/config.json');
-      mkdirSync(join(root, '.wrangler/deploy'), { recursive: true });
-      writeFileSync(pointer, fresh);
+      await mkdir(join(root, '.wrangler/deploy'), { recursive: true });
+      await writeFile(pointer, fresh);
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       vi.stubEnv('VOID_CLOUDFLARE_DEPLOY_BUILD', '1');
       const once = vi.spyOn(process, 'once').mockReturnValue(process);
@@ -1407,9 +1433,9 @@ describe('deploy-build preview', () => {
             (listener as () => void)();
           }
         }
-        expect(existsSync(pointer)).toBe(true);
-        expect(readFileSync(pointer, 'utf8')).toBe(fresh);
-        expect(readFileSync(join(root, '.void/preview-deploy-config.json'), 'utf8')).toBe(stash);
+        expect(await pathExists(pointer)).toBe(true);
+        expect(await readFile(pointer, 'utf8')).toBe(fresh);
+        expect(await readFile(join(root, '.void/preview-deploy-config.json'), 'utf8')).toBe(stash);
       } finally {
         process.argv = argv;
       }
@@ -1424,17 +1450,17 @@ describe('Astro preview', () => {
     ['dev', false],
   ] as const)(
     "puts back the build's Wrangler deploy config for `astro %s`: %s",
-    (command, restored) => {
-      const root = createProjectRoot();
-      writeFileSync(
+    async (command, restored) => {
+      const root = await createProjectRoot();
+      await writeFile(
         join(root, 'package.json'),
         JSON.stringify({ type: 'module', dependencies: { astro: '*' } }),
       );
-      rmSync(join(root, 'void.json'));
-      writeFileSync(join(root, 'void.config.ts'), 'export default {};\n');
+      await rm(join(root, 'void.json'));
+      await writeFile(join(root, 'void.config.ts'), 'export default {};\n');
       const pointer = '{"configPath":"../../dist/server/wrangler.json"}';
-      mkdirSync(join(root, '.void'));
-      writeFileSync(join(root, '.void/preview-deploy-config.json'), pointer);
+      await mkdir(join(root, '.void'));
+      await writeFile(join(root, '.void/preview-deploy-config.json'), pointer);
       vi.spyOn(process, 'cwd').mockReturnValue(root);
       // Run the process exit cleanup below, before the temp root is removed.
       const once = vi.spyOn(process, 'once').mockReturnValue(process);
@@ -1447,16 +1473,16 @@ describe('Astro preview', () => {
       }
 
       const deployConfig = join(root, '.wrangler/deploy/config.json');
-      expect(existsSync(deployConfig) ? readFileSync(deployConfig, 'utf8') : undefined).toBe(
-        restored ? pointer : undefined,
-      );
+      expect(
+        (await pathExists(deployConfig)) ? await readFile(deployConfig, 'utf8') : undefined,
+      ).toBe(restored ? pointer : undefined);
       // As after a Vite preview, a deploy then finds no implicit Wrangler config.
       for (const [event, listener] of once.mock.calls) {
         if (event === 'exit') {
           (listener as () => void)();
         }
       }
-      expect(existsSync(deployConfig)).toBe(false);
+      expect(await pathExists(deployConfig)).toBe(false);
     },
   );
 });
@@ -1502,13 +1528,13 @@ describe('Astro server entry', () => {
     return wrapped.flatMap((module) => databases.map((database) => ({ ...module, database })));
   }
 
-  function createAstroRoot(database: 'pg' | 'mysql' | undefined): string {
-    const root = realpathSync.native(createProjectRoot());
-    writeFileSync(
+  async function createAstroRoot(database: 'pg' | 'mysql' | undefined): Promise<string> {
+    const root = await realpath(await createProjectRoot());
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({ type: 'module', dependencies: { astro: '*' } }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ database, worker: { compatibility_date: '2026-02-24' } }),
     );
@@ -1537,9 +1563,9 @@ describe('Astro server entry', () => {
     adapter: string,
     dispatch: string,
   ): Promise<WrapperModule> {
-    writeFileSync(join(root, 'adapter-module.mjs'), adapter);
-    writeFileSync(join(root, 'dispatch.mjs'), dispatch);
-    writeFileSync(
+    await writeFile(join(root, 'adapter-module.mjs'), adapter);
+    await writeFile(join(root, 'dispatch.mjs'), dispatch);
+    await writeFile(
       join(root, 'wrapper.mjs'),
       code
         .replaceAll(JSON.stringify(entry), '"./adapter-module.mjs"')
@@ -1561,9 +1587,9 @@ describe('Astro server entry', () => {
 
   const APP_MIDDLEWARE = 'export const onRequest = (_context, next) => next();\n';
 
-  function writeAppMiddleware(root: string): void {
-    mkdirSync(join(root, 'src'), { recursive: true });
-    writeFileSync(join(root, 'src/middleware.ts'), APP_MIDDLEWARE);
+  async function writeAppMiddleware(root: string): Promise<void> {
+    await mkdir(join(root, 'src'), { recursive: true });
+    await writeFile(join(root, 'src/middleware.ts'), APP_MIDDLEWARE);
   }
 
   // Void adds its own middleware for the dev triggers when the app has none, as it also runs for a
@@ -1577,13 +1603,13 @@ describe('Astro server entry', () => {
   ] as const)(
     'wraps the Cloudflare adapter entry and its handle() in dev (database: %s, app middleware: %s)',
     async (database, appMiddleware) => {
-      const root = createAstroRoot(database);
+      const root = await createAstroRoot(database);
       if (appMiddleware) {
-        writeAppMiddleware(root);
+        await writeAppMiddleware(root);
       }
       const server = await startDevServer(root);
       try {
-        const middleware = readFileSync(join(root, 'src/middleware.ts'), 'utf8');
+        const middleware = await readFile(join(root, 'src/middleware.ts'), 'utf8');
         expect(middleware.includes('Auto-generated by Void in dev')).toBe(!appMiddleware);
         const container = server.environments.ssr.pluginContainer;
         for (const { source, scoped } of wrapped) {
@@ -1604,7 +1630,7 @@ describe('Astro server entry', () => {
   it.each(casesFor(['pg', 'mysql', undefined] as const))(
     'runs $name in a Void request scope (database: $database)',
     async ({ scoped, respondWith, database }) => {
-      const root = createAstroRoot(database);
+      const root = await createAstroRoot(database);
       const server = await startDevServer(root);
       try {
         const container = server.environments.ssr.pluginContainer;
@@ -1652,8 +1678,8 @@ export default { marker: "kept", fetch: handle };
   it.each(casesFor(['pg', undefined] as const))(
     'sends dev triggers to the generated dispatch before $name, only in dev (database: $database)',
     async ({ source, scoped, respondWith, database }) => {
-      const root = createAstroRoot(database);
-      writeAppMiddleware(root);
+      const root = await createAstroRoot(database);
+      await writeAppMiddleware(root);
       const server = await startDevServer(root);
       let code: string;
       try {
@@ -1722,7 +1748,7 @@ export default { marker: "kept", fetch: handle };
   ] as const)(
     "names handle()'s module for the dependency optimizer of a Worker environment that discovers dependencies (command: %s, discovery off: %s)",
     async (command, noDiscovery, named) => {
-      const root = createAstroRoot(undefined);
+      const root = await createAstroRoot(undefined);
       const adapter: Plugin = {
         name: 'adapter-stand-in',
         config: () => ({

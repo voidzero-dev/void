@@ -1,5 +1,5 @@
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { chromium } from 'playwright';
@@ -84,7 +84,7 @@ describe('playground/websockets', () => {
   let child: ChildProcess;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/websockets');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/websockets');
     const build = spawn.sync('vp', ['run', 'build'], {
       cwd: fixture.root,
       encoding: 'utf8',
@@ -103,9 +103,9 @@ describe('playground/websockets', () => {
     base = server.base;
   });
 
-  it('builds WebSocket routes as SQLite-backed Durable Objects', () => {
+  it('builds WebSocket routes as SQLite-backed Durable Objects', async () => {
     const config = JSON.parse(
-      readFileSync(join(fixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
+      await readFile(join(fixture.root, 'dist/ssr/wrangler.json'), 'utf8'),
     ) as {
       migrations: Array<Record<string, unknown>>;
       durable_objects: { bindings: Array<{ name: string; class_name: string }> };
@@ -130,7 +130,7 @@ describe('playground/websockets', () => {
       await killChild(child);
     }
     await browser?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('chat reconnects to a fresh room and sends a typed message', async () => {

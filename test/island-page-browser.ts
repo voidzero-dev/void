@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import type { Page } from 'playwright';
 import { createServer } from 'vite';
@@ -30,7 +30,7 @@ export async function openIslandPage(
   // Plugins come from each package's own Vite types, so take them loosely here.
   options: { plugins: ReadonlyArray<object>; alias?: Record<string, string> },
 ): Promise<IslandPageVisit> {
-  writeFileSync(`${root}/entry.js`, 'import "virtual:void-islands-client";\n');
+  await writeFile(`${root}/entry.js`, 'import "virtual:void-islands-client";\n');
   const browser = await chromium.launch();
   const server = await createServer({
     root,

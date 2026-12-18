@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -380,7 +380,7 @@ describe('void project analytics', () => {
   };
 
   it('prints the raw API body with --json and sends every filter', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const body = fixture();
     const fetchMock = vi.fn(async (_input: unknown) => Response.json(body));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
@@ -400,7 +400,7 @@ describe('void project analytics', () => {
   });
 
   it('reads --by from the breakdown route with every filter and the limit', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const body = breakdown();
     const fetchMock = vi.fn(async (_input: unknown) => Response.json(body));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
@@ -422,7 +422,7 @@ describe('void project analytics', () => {
   });
 
   it('prints the --by table', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(vi.fn(async () => Response.json(breakdown({ by: ['userAgent'] })))),
@@ -436,7 +436,7 @@ describe('void project analytics', () => {
   });
 
   it('prints the path and user agent table, labelling an empty user agent', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json(breakdown()))));
     const captured = captureOutput();
     await runProjectCommand(root, { ...show, by: ['path', 'userAgent'], json: false });
@@ -448,7 +448,7 @@ describe('void project analytics', () => {
   });
 
   it('prints no table when the platform keeps no paths or user agents', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(
@@ -466,7 +466,7 @@ describe('void project analytics', () => {
   });
 
   it('asks for a platform upgrade when the platform has analytics but no breakdown', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(vi.fn(async () => new Response('404 Not Found', { status: 404 }))),
@@ -477,7 +477,7 @@ describe('void project analytics', () => {
   });
 
   it('uses the platform message for a refused --by request', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(
@@ -501,7 +501,7 @@ describe('void project analytics', () => {
     ['off', false, 'Analytics is off for shop. Old data stays about 90 days.'],
     ['on', true, 'Analytics is on for shop. New page views show up within a couple of minutes.'],
   ] as const)('turns analytics %s', async (action, enabled, message) => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const fetchMock = vi.fn(async (_input: unknown, _init?: RequestInit) =>
       Response.json({ projectId: 'project_1', enabled }),
     );
@@ -523,7 +523,7 @@ describe('void project analytics', () => {
   });
 
   it('asks for a platform upgrade when the platform has no analytics route', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(vi.fn(async () => new Response('404 Not Found', { status: 404 }))),
@@ -534,7 +534,7 @@ describe('void project analytics', () => {
   });
 
   it('says when analytics is unavailable', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(
@@ -547,7 +547,7 @@ describe('void project analytics', () => {
   });
 
   it('keeps the stale field with --json', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const body = fixture({
       stale: { cachedAt: '2026-12-07T11:57:30Z', reason: 'rate_limited', retryAfterSeconds: 240 },
     });
@@ -562,7 +562,7 @@ describe('void project analytics', () => {
     [180, 'project: Analytics is busy right now. Try again in about 3 minutes.'],
     [45, 'project: Analytics is busy right now. Try again in about a minute.'],
   ])('says when the platform is busy (%is)', async (retryAfterSeconds, message) => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(
@@ -582,7 +582,7 @@ describe('void project analytics', () => {
   });
 
   it('uses the platform message for a refused filter', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     vi.stubGlobal(
       'fetch',
       withPlatformDiscovery(
@@ -603,8 +603,11 @@ describe('void project analytics', () => {
   });
 
   it('does not call a Void platform for a direct Cloudflare project', async () => {
-    const root = linkedProject({ slug: 'shop' });
-    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+    const root = await linkedProject({ slug: 'shop' });
+    await writeFile(
+      join(root, '.void', 'project.json'),
+      JSON.stringify({ platform: 'cloudflare' }),
+    );
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     await expect(runProjectCommand(root, { ...show, range: '90d' })).rejects.toThrow(

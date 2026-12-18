@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -7,10 +7,10 @@ import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 
 const roots: Array<string> = [];
-function project() {
-  const root = mkdtempSync(join(tmpdir(), 'void-isr-choice-'));
+async function project() {
+  const root = await mkdtemp(join(tmpdir(), 'void-isr-choice-'));
   roots.push(root);
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     renderVoidConfig({
       head: { title: 'Blog' },
@@ -19,15 +19,17 @@ function project() {
   );
   return root;
 }
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('Cloudflare migration ISR choice', () => {
   it.each([true, false])('persists %s without changing other app settings', async (enabled) => {
-    const root = project();
+    const root = await project();
     const config = readConfig(root);
     const confirm = vi.fn().mockResolvedValue(enabled);
     expect(await chooseCloudflareIsr(root, config, { interactive: true, confirm })).toBe(enabled);
@@ -42,14 +44,14 @@ describe('Cloudflare migration ISR choice', () => {
     expect(confirm).toHaveBeenCalledOnce();
   });
   it('does not save a choice or prompt in CI', async () => {
-    const root = project();
-    const before = readFileSync(join(root, 'void.config.ts'), 'utf8');
+    const root = await project();
+    const before = await readFile(join(root, 'void.config.ts'), 'utf8');
     const confirm = vi.fn();
     await expect(
       chooseCloudflareIsr(root, readConfig(root), { interactive: false, confirm }),
     ).rejects.toThrow('Set routing.isr to true');
     expect(confirm).not.toHaveBeenCalled();
-    expect(readFileSync(join(root, 'void.config.ts'), 'utf8')).toBe(before);
+    expect(await readFile(join(root, 'void.config.ts'), 'utf8')).toBe(before);
   });
   it('authorizes only a valid configured cache and never an application KV alias', () => {
     const id = '0123456789abcdef0123456789abcdef';

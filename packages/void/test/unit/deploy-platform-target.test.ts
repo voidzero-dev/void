@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { getApiUrl } from '../../src/cli/auth.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
@@ -73,18 +74,18 @@ const targetLines = () =>
     .split('\n')
     .filter((line) => line.includes(' → '));
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
     written.push(String(chunk));
     return true;
   });
-  root = mkdtempSync(join(tmpdir(), 'void-deploy-target-'));
+  root = await mkdtemp(join(tmpdir(), 'void-deploy-target-'));
   projectFile = join(root, '.void/project.json');
   assets = join(root, 'public');
-  mkdirSync(join(root, '.void'));
-  mkdirSync(assets);
-  writeFileSync(join(assets, 'index.html'), '<h1>My app</h1>');
-  writeFileSync(join(root, 'package.json'), JSON.stringify({ name: 'my-app' }));
+  await mkdir(join(root, '.void'));
+  await mkdir(assets);
+  await writeFile(join(assets, 'index.html'), '<h1>My app</h1>');
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: 'my-app' }));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, 'registry'));
   vi.stubEnv('VOID_PROJECT', undefined);
   vi.stubEnv('VOID_TOKEN', 'alternate-token');
@@ -176,15 +177,15 @@ beforeEach(() => {
     ),
   );
 });
-afterEach(() => {
+afterEach(async () => {
   Object.defineProperty(process.stdin, 'isTTY', { value: originalTTY, configurable: true });
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.mocked(process.stdout.write).mockRestore();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
-function saveOriginal(selection: Record<string, unknown> = {}) {
+async function saveOriginal(selection: Record<string, unknown> = {}) {
   const value =
     JSON.stringify(
       {
@@ -197,16 +198,16 @@ function saveOriginal(selection: Record<string, unknown> = {}) {
       null,
       2,
     ) + '\n';
-  writeFileSync(projectFile, value);
+  await writeFile(projectFile, value);
   return value;
 }
 const deploy = () =>
   runDeploy(root, { platform: 'void', projectSlug: 'my-app', dir: assets, skipBuild: true });
 
 it('deploys to another connected platform without sending the original project ID or changing its link', async () => {
-  const saved = saveOriginal();
+  const saved = await saveOriginal();
   await deploy();
-  expect(readFileSync(projectFile, 'utf8')).toBe(saved);
+  expect(await readFile(projectFile, 'utf8')).toBe(saved);
   expect(targetLines()).toEqual(['my-app → Orange Cloud']);
   expect(
     requests.every(
@@ -230,11 +231,11 @@ it('deploys to another connected platform without sending the original project I
 it.each([false, true])(
   'preserves the link when creating the alternate project (interactive: %s)',
   async (interactive) => {
-    const saved = saveOriginal();
+    const saved = await saveOriginal();
     missing = true;
     Object.defineProperty(process.stdin, 'isTTY', { value: interactive, configurable: true });
     await deploy();
-    expect(readFileSync(projectFile, 'utf8')).toBe(saved);
+    expect(await readFile(projectFile, 'utf8')).toBe(saved);
     expect(requests).toContainEqual(
       expect.objectContaining({ origin: alternateOrigin, method: 'POST', path: '/projects' }),
     );
@@ -243,11 +244,11 @@ it.each([false, true])(
 );
 
 it('preserves the link even when deployment fails after creating the alternate project', async () => {
-  const saved = saveOriginal({ slug: 'original-app' });
+  const saved = await saveOriginal({ slug: 'original-app' });
   missing = true;
   failDeploy = true;
   await expect(deploy()).rejects.toThrow('deployment refused');
-  expect(readFileSync(projectFile, 'utf8')).toBe(saved);
+  expect(await readFile(projectFile, 'utf8')).toBe(saved);
 });
 
 it.each(['cloudflare', 'none', 'other-platform', 'same-platform'])(
@@ -255,24 +256,24 @@ it.each(['cloudflare', 'none', 'other-platform', 'same-platform'])(
   async (selection) => {
     const saved =
       selection === 'same-platform'
-        ? saveOriginal({ platformUrl: alternateOrigin, slug: 'original-app' })
+        ? await saveOriginal({ platformUrl: alternateOrigin, slug: 'original-app' })
         : JSON.stringify(
             selection === 'other-platform'
               ? { platform: 'void', platformUrl: originalOrigin }
               : { platform: selection },
           ) + '\n';
-    writeFileSync(projectFile, saved);
+    await writeFile(projectFile, saved);
     missing = true;
     await deploy();
-    expect(readFileSync(projectFile, 'utf8')).toBe(saved);
+    expect(await readFile(projectFile, 'utf8')).toBe(saved);
   },
 );
 
 it('still saves the first project link when no default is configured', async () => {
-  expect(existsSync(projectFile)).toBe(false);
+  expect(await pathExists(projectFile)).toBe(false);
   missing = true;
   await deploy();
-  expect(JSON.parse(readFileSync(projectFile, 'utf8'))).toMatchObject({
+  expect(JSON.parse(await readFile(projectFile, 'utf8'))).toMatchObject({
     platform: 'void',
     platformUrl: alternateOrigin,
     projectId: 'project-alternate',
@@ -291,7 +292,7 @@ it('reuses a newly established first link when authentication expires during dep
   expect(
     requests.filter(({ path, method }) => path === '/projects' && method === 'POST'),
   ).toHaveLength(1);
-  expect(JSON.parse(readFileSync(projectFile, 'utf8'))).toMatchObject({
+  expect(JSON.parse(await readFile(projectFile, 'utf8'))).toMatchObject({
     platformUrl: alternateOrigin,
     projectId: 'project-alternate',
   });
@@ -299,11 +300,11 @@ it('reuses a newly established first link when authentication expires during dep
 });
 
 it('requires an explicit project before borrowing a different platform’s linked slug for OIDC', async () => {
-  const saved = saveOriginal();
+  const saved = await saveOriginal();
   vi.stubEnv('VOID_TOKEN', undefined);
   oidcAvailable.mockReturnValue(true);
   await expect(runDeploy(root, { platform: 'void', dir: assets })).rejects.toThrow('--project');
   expect(exchangeOidc).not.toHaveBeenCalled();
   expect(requests).toEqual([]);
-  expect(readFileSync(projectFile, 'utf8')).toBe(saved);
+  expect(await readFile(projectFile, 'utf8')).toBe(saved);
 });
