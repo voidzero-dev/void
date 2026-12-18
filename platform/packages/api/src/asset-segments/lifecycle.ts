@@ -194,7 +194,8 @@ export async function admitDeploymentAssets(
   const sizes = declaredAssetSizes(manifest);
   const pending = await findPendingSegments(db, projectId, sizes.keys(), approval?.id);
   const verified: Array<string> = [];
-  const legacyPrefix = legacyAssetKey(projectId, '');
+  // Per-asset objects, from an older CLI or an approval's `upload-urls`.
+  const legacyPrefix = legacyAssetKey(projectId, '', approval?.id);
   const legacy = new Map<string, Readonly<{ id: string; size: number }>>();
   const segments: Array<[string, Readonly<{ id: string; size: number }>]> = [];
   for (const entry of pending) {
@@ -204,7 +205,11 @@ export async function admitDeploymentAssets(
       segments.push(entry);
     }
   }
-  const legacyFound = await findR2Assets(env.STATIC_ASSETS_R2, projectId, new Set(legacy.keys()));
+  const legacyFound = await findR2Assets(
+    env.STATIC_ASSETS_R2,
+    legacyPrefix,
+    new Set(legacy.keys()),
+  );
   for (const [hash, segment] of legacy) {
     if (legacyFound.get(hash)?.size === segment.size) {
       verified.push(segment.id);

@@ -998,6 +998,49 @@ describe('registered OAuth applications', () => {
     );
   });
 
+  it("finds an approval's per-asset uploads with a listing, not a HEAD each", async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'approval-listing');
+    const assets = Array.from({ length: 8 }, (_, index) =>
+      packAsset('/page-' + index + '.html', 'page ' + index),
+    );
+    const prepared = createDeployArtifact({ ...artifact, assetManifest: manifestOf(assets) });
+    const { headers, flowId } = await approvedHeaders(token.access_token, project.slug, prepared);
+    const signed = await request('/projects/' + project.id + '/deploy/upload-urls', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        assets: assets.map((asset) => ({
+          blake3: asset.hash,
+          md5: createHash('md5').update(asset.bytes).digest('hex'),
+          size: asset.bytes.length,
+          contentType: 'text/html',
+        })),
+      }),
+    });
+    expect(signed.status).toBe(200);
+    const { urls } = await signed.json<{ urls: Record<string, PresignedUpload> }>();
+    const prefix = presignedKey(urls[assets[0].hash].url).replace(/assets\/[0-9a-f]+$/, 'assets/');
+    for (const asset of assets) {
+      expect((await putPresigned(env.STATIC_ASSETS_R2, urls[asset.hash], asset.bytes)).status).toBe(
+        200,
+      );
+    }
+    const head = vi.spyOn(env.STATIC_ASSETS_R2, 'head');
+    const list = vi.spyOn(env.STATIC_ASSETS_R2, 'list');
+    mockCfApi();
+
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: { ...headers, 'x-void-deploy-idempotency-key': flowId },
+      body: JSON.stringify(prepared),
+    });
+
+    expect(await readAllEvents(result)).toContainEqual(expect.objectContaining({ event: 'done' }));
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({ prefix }));
+    expect(head.mock.calls.filter(([key]) => key.startsWith(prefix))).toEqual([]);
+  });
+
   it('signs immutable asset uploads and rejects bytes that do not match the approved BLAKE3', async () => {
     const { token } = await connect();
     const project = await createTestProject(env.db, user.id, 'asset-app');

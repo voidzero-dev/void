@@ -2,20 +2,19 @@ import { mapPool } from '@void/deploy-core/async';
 import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 
 /**
- * Find per-asset objects an older CLI uploaded: a HEAD each for one wave,
- * else a listing of the prefix, so a large upload stays within the
- * subrequest budget.
+ * Find per-asset objects named `{prefix}{hash}`, as older CLIs and publish
+ * approvals upload them: a HEAD each for one wave, else a listing of the
+ * prefix, so a large upload stays within the subrequest budget.
  */
 export async function findR2Assets(
   r2: R2Bucket,
-  projectId: string,
+  prefix: string,
   requiredHashes: ReadonlySet<string>,
 ): Promise<Map<string, R2Object>> {
   const found = new Map<string, R2Object>();
   if (requiredHashes.size === 0) {
     return found;
   }
-  const prefix = `assets/${projectId}/`;
   // A small delta should not scan the project's entire retained history. Keep
   // direct probes within one bounded wave; large manifests still use LIST so
   // thousands of files cannot exhaust the per-request subrequest budget.

@@ -24,9 +24,9 @@ describe('asset inventory', () => {
   it('does no I/O for an empty manifest', async () => {
     const head = vi.fn();
     const list = vi.fn();
-    expect(await findR2Assets({ head, list } as unknown as R2Bucket, 'project', new Set())).toEqual(
-      new Map(),
-    );
+    expect(
+      await findR2Assets({ head, list } as unknown as R2Bucket, 'assets/project/', new Set()),
+    ).toEqual(new Map());
     expect(head).not.toHaveBeenCalled();
     expect(list).not.toHaveBeenCalled();
   });
@@ -37,7 +37,7 @@ describe('asset inventory', () => {
     const list = vi.fn();
     const found = await findR2Assets(
       { head, list } as unknown as R2Bucket,
-      'project',
+      'assets/project/',
       new Set(['present', 'missing']),
     );
     expect(found).toEqual(new Map([['present', object]]));
@@ -59,7 +59,7 @@ describe('asset inventory', () => {
     });
     const found = await findR2Assets(
       { head, list } as unknown as R2Bucket,
-      'project',
+      'assets/project/',
       new Set(hashes),
     );
     expect(found.size).toBe(5000);
@@ -70,7 +70,7 @@ describe('asset inventory', () => {
   it('does not treat an object-store error as a missing upload', async () => {
     const head = vi.fn().mockRejectedValue(new Error('unavailable'));
     await expect(
-      findR2Assets({ head } as unknown as R2Bucket, 'project', new Set(['asset'])),
+      findR2Assets({ head } as unknown as R2Bucket, 'assets/project/', new Set(['asset'])),
     ).rejects.toThrow('unavailable');
   });
 });
