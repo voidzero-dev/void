@@ -143,6 +143,26 @@ describe('useForm setError', () => {
     await renderToString(app);
   });
 
+  it('lets a synchronous watcher consume the same error twice', () => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { email: '' }));
+    const messages: Array<string> = [];
+    const stop = watch(
+      () => form.errors.email,
+      (message) => {
+        if (message) {
+          messages.push(message);
+          form.clearErrors('email');
+        }
+      },
+      { flush: 'sync' },
+    );
+    form.setError('email', 'Invalid');
+    form.setError('email', 'Invalid');
+    stop();
+    expect(messages).toEqual(['Invalid', 'Invalid']);
+    expect(form.errors).toEqual({});
+  });
+
   it('sets a field error and clears it when data changes', async () => {
     const router = {
       visit: async () => ({}),
@@ -398,6 +418,45 @@ describe('useIslandForm overlapping submits', () => {
 });
 
 describe('useForm edits made during a submit', () => {
+  it('keeps a second submission pending when a watcher submits on reset', async () => {
+    const { form, visits } = await mountOverlappingForm({ resetOnSuccess: true });
+    form.data.title = 'First';
+    let second: Promise<void> | undefined;
+    const stop = watch(
+      () => form.data.title,
+      () => {
+        second = form.post();
+      },
+      { flush: 'sync' },
+    );
+    const first = form.post();
+    visits[0].resolve({});
+    await first;
+    stop();
+    expect(visits).toHaveLength(2);
+    expect(form.pending).toBe(true);
+    visits[1].resolve({ errors: { title: 'Required' } });
+    await second;
+    expect(form.errors.title).toBe('Required');
+    expect(form.pending).toBe(false);
+  });
+
+  it('enables inputs before a post-render watcher focuses the first invalid field', async () => {
+    const { form, visits } = await mountOverlappingForm();
+    const pending: Array<boolean> = [];
+    const stop = watch(
+      () => form.errors.title,
+      () => pending.push(form.pending),
+      { flush: 'post' },
+    );
+    const submit = form.post();
+    visits[0].resolve({ errors: { title: 'Invalid' } });
+    await submit;
+    await nextTick();
+    stop();
+    expect(pending).toEqual([false]);
+  });
+
   it('sends the form data when data is set to undefined', async () => {
     const { form, visits, sent } = await mountOverlappingForm();
     form.data.title = 'Sent';

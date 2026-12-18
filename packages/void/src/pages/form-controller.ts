@@ -39,6 +39,8 @@ export type FormDataAccess = {
 export type FormSubmission = {
   /** The data to send, when the adapter took it earlier than the submission starts. */
   data?: FormValues | undefined;
+  /** React replaces this object on every edit, even when a user re-enters the same text. */
+  dataAtDispatch?: FormValues | undefined;
   resetOnSuccess?: boolean | undefined;
   /**
    * Runs once the latest submission's reply is applied, while it still counts as pending.
@@ -95,6 +97,7 @@ export function createFormController(init: {
   const batch = init.batch ?? ((write: () => void) => write());
   const initialDefaults = cloneFormValue(init.defaults);
   let pageErrors = init.pageErrors ?? NO_ERRORS;
+  let showingPageErrors = Object.keys(pageErrors).length > 0;
   let snapshot: FormSnapshot = {
     errors: pageErrors,
     error: null,
@@ -152,6 +155,7 @@ export function createFormController(init: {
     send: (data: FormValues) => Promise<FormReply>,
     {
       data = cloneFormValue(init.data.read()),
+      dataAtDispatch,
       resetOnSuccess,
       settled,
       showsSuccessOnCommit,
@@ -160,7 +164,7 @@ export function createFormController(init: {
     const request = ++latestRequest;
     // A submit takes ownership of this form. Dropping the native POST errors when
     // its page commits must not clear a newer validation result or onError edit.
-    pageErrors = NO_ERRORS;
+    showingPageErrors = false;
     clearTimeout(successTimer);
     update({
       errors: NO_ERRORS,
@@ -204,15 +208,20 @@ export function createFormController(init: {
     }
 
     try {
-      await settled?.(reply);
+      // Without a callback, finish before watchers run for the new validation errors.
+      if (settled) {
+        await settled(reply);
+      }
     } finally {
       if (request === latestRequest) {
-        finish(reply, data, resetOnSuccess, showsSuccessOnCommit);
+        const reset = resetOnSuccess && (!dataAtDispatch || dataAtDispatch === init.data.read());
+        finish(request, reply, data, reset, showsSuccessOnCommit);
       }
     }
   }
 
   function finish(
+    request: number,
     reply: FormReply,
     data: FormValues,
     resetOnSuccess: boolean | undefined,
@@ -225,9 +234,13 @@ export function createFormController(init: {
     // An edit made during the submission stays; otherwise a create form starts over.
     if (resetOnSuccess && isEqualFormValue(init.data.read(), data)) {
       writeData(cloneFormValue(initialDefaults), true);
+      // Resetting reactive data can synchronously submit the next item.
+      if (request !== latestRequest) {
+        return;
+      }
     }
     update({ pending: false, recentlySuccessful: true });
-    if (!showsSuccessOnCommit) {
+    if (request === latestRequest && !showsSuccessOnCommit) {
       successShown();
     }
   }
@@ -247,13 +260,15 @@ export function createFormController(init: {
     syncPageErrors(errors) {
       // A new response can repeat a message that an edit cleared. Adapters may also
       // supply a fresh empty object on every render, which must preserve client errors.
-      if (
-        errors === pageErrors ||
-        (Object.keys(errors).length === 0 && Object.keys(pageErrors).length === 0)
-      ) {
+      if (errors === pageErrors) {
         return;
       }
       pageErrors = errors;
+      const hasErrors = Object.keys(errors).length > 0;
+      if (!hasErrors && !showingPageErrors) {
+        return;
+      }
+      showingPageErrors = hasErrors;
       update({ errors });
     },
     submit,

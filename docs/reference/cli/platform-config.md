@@ -113,7 +113,7 @@ Sessions that already exist keep their expiry. `list` shows the current lifetime
 
 `protection enable` creates or connects Cloudflare Access applications independently
 of login methods. Its `--file` accepts the `cloudflareAccess` object described in
-[installation setup](../../guide/platform/installation/setup.md#choose-login-methods).
+[installation setup](../../guide/platform/installation/cli.md#choose-login-methods).
 Protection changes require installation ownership, the saved recovery credentials,
 and a signed-in administrator. They sign out all users. Before
 removing protection, change any signup rule that depends on that gate. Cloudflare

@@ -161,12 +161,7 @@ The validator in `index.server.ts` supplies the types for `name` and `email`. Wi
 
 For a nested field, call `form.setError('profile.name', 'Please enter a name')`. Editing that name clears its error and keeps errors on other fields. Call `form.clearErrors('profile')` to clear errors on the whole profile.
 
-Resetting a field counts as an edit too: `reset` clears the errors of the fields whose values it changes and keeps the rest. Use `setError` and `clearErrors` to manage errors on their own. For example, React's `onError: () => form.reset('password')` empties the password field and also clears its error. To keep the message, set it after the reset:
-
-```ts
-form.reset('password');
-form.setError('password', 'Incorrect password');
-```
+Resetting a field clears its validation error only if the value changes. For example, if `form.reset('password')` empties the password field, it also clears the “Incorrect password” message. To keep the message, call `form.setError` after the reset.
 
 A submission clears `errors` when it starts. Its validation errors then replace every error, including one set with `setError` while the request was in flight.
 
