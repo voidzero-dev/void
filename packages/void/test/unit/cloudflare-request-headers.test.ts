@@ -1,6 +1,6 @@
 import { cloudflareBearerAuth } from '@void/deploy-cloudflare/api';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { cloudflareApiForCredentials } from '../../src/cli/cloudflare-session.ts';
+import { cloudflareApiForCredentials } from '../../src/cli/cloudflare-api-client.ts';
 import { fetchWithSessionBearer } from '../../src/cli/email-cloudflare.ts';
 import { setD1ReadReplicationViaApi } from '../../src/cli/provision.ts';
 

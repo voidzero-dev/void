@@ -9,7 +9,7 @@ import { CLOUDFLARE_API_BASE_URL, CloudflareApiError } from '@void/deploy-cloudf
 import { isRecord } from '@void/deploy-core';
 import type { EmailHandlersScan } from '../router/email.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
-import { cloudflareApiForToken } from './cloudflare-session.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import { findBindingNameOwner } from './wrangler.ts';
 
 /** The `send_email` binding name Void provisions and the runtime reads. */

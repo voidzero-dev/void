@@ -20,18 +20,14 @@ import { workflowSettingsFit } from '../workflows/limits.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { isD1Bookmark } from './cf-command-values.ts';
 import { importD1SqlFile } from './cf-d1-import.ts';
+import { cloudflareApiForCredentials, cloudflareApiForToken } from './cloudflare-api-client.ts';
 import { applyD1Migrations, listPendingD1Migrations } from './cloudflare-d1-migrations.ts';
 import {
   cloudflareOperationTimeoutMessage,
   cloudflareOperationTimeoutMs,
 } from './cloudflare-operation-timeout.ts';
 import { cloudflareCliIdentityHeaders } from './cloudflare-request-headers.ts';
-import {
-  cloudflareApiForCredentials,
-  cloudflareApiForToken,
-  readCloudflareCredentials,
-  runCloudflareAuthOperation,
-} from './cloudflare-session.ts';
+import { readCloudflareCredentials, runCloudflareAuthOperation } from './cloudflare-session.ts';
 import {
   cloudflareApiFailure,
   runCloudflareWorkerOperation,

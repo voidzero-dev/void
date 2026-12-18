@@ -9,8 +9,8 @@ import { isRecord } from '@void/deploy-core';
 import { parseUserAgent, VISIT_RANGES } from '@void/edge/visit-analytics';
 import type { VisitBotGroup, VisitRangeId } from '@void/edge/visit-analytics';
 import type { AnalyticsBreakdownColumn, VisitTraffic } from './analytics-api-types.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import type { CloudflareOperationRunner } from './cloudflare-operations.ts';
-import { cloudflareApiForToken } from './cloudflare-session.ts';
 import { runWranglerAuthToken } from './deploy-cloudflare-auth.ts';
 import {
   classifyZone,

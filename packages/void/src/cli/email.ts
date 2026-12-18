@@ -12,7 +12,7 @@ import { getToken, openBrowser } from './auth.ts';
 import { PlatformApiError, PlatformClient } from './client.ts';
 import type { EmailDomainResponse, EmailOperationResponse, EmailSharedInbound } from './client.ts';
 import { writeClipboard } from './clipboard.ts';
-import { cloudflareApiForToken } from './cloudflare-session.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import {
   createDeployWranglerRunner,
   deriveWorkerName,

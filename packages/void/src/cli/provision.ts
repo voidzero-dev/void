@@ -10,7 +10,7 @@ import lockfile from 'proper-lockfile';
 import { voidLog, voidWarn } from '../log.ts';
 import type { CloudflareQueueNames } from '../queues/cloudflare-names.ts';
 import { scanWranglerDotenvKeys } from '../shared/dotenv.ts';
-import { cloudflareApiForToken } from './cloudflare-session.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import {
   assertNoDuplicateMembers,
   persistMaterializedWranglerConfig,
