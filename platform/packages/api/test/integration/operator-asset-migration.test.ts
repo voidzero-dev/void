@@ -291,14 +291,10 @@ async function assertMigrated(id: string, projectId: string, entries: Array<Asse
 }
 
 describe('operator deployment asset migration', () => {
-  test('keeps serving an object it reused from an abandoned upload after GC', async () => {
-    const entry = asset('/index.html', 'Existing KV app', 'kv');
-    const { project, deployment } = await fixture([entry]);
-    await env.STATIC_ASSETS.put(`assets/${project.id}/${entry.hash}`, entry.bytes);
-    await ensureAssetLocationsBackfilled(env, env.db, project.id);
-    // An older CLI uploads the same file and never finishes its deploy.
+  /** Old CLI: presign `entry` through `upload-urls`, upload it, and never deploy. */
+  async function abandonUpload(projectId: string, entry: Asset) {
     const urls = await app.fetch(
-      new Request(`http://localhost/projects/${project.id}/deploy/upload-urls`, {
+      new Request(`http://localhost/projects/${projectId}/deploy/upload-urls`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${owner.jwt}`,
@@ -319,9 +315,51 @@ describe('operator deployment asset migration', () => {
       env,
     );
     expect(urls.status, await urls.clone().text()).toBe(200);
-    await env.STATIC_ASSETS_R2.put(`assets/${project.id}/${entry.hash}`, entry.bytes, {
+    await env.STATIC_ASSETS_R2.put(`assets/${projectId}/${entry.hash}`, entry.bytes, {
       httpMetadata: { contentType: 'text/html; charset=utf-8' },
     });
+  }
+
+  test('keeps serving an abandoned upload GC collected while the page was copied', async () => {
+    const entry = asset('/index.html', 'Existing KV app', 'kv');
+    const { project, deployment } = await fixture([entry]);
+    await env.STATIC_ASSETS.put(`assets/${project.id}/${entry.hash}`, entry.bytes);
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    await abandonUpload(project.id, entry);
+    await env.db.execute(
+      sql`UPDATE asset_segments SET expires_at = now() - interval '1 hour' WHERE project_id = ${project.id}`,
+    );
+    const plan = await preview(deployment.id);
+    // GC runs right after the page reads the abandoned object back.
+    const get = vi.mocked(env.STATIC_ASSETS_R2.get) as unknown as {
+      getMockImplementation(): (key: string, options?: unknown) => Promise<unknown>;
+      mockImplementation(fn: (key: string, options?: unknown) => Promise<unknown>): void;
+    };
+    const read = get.getMockImplementation();
+    let collected = false;
+    get.mockImplementation(async (key, options) => {
+      const object = await read(key, options);
+      if (!collected && key === `assets/${project.id}/${entry.hash}`) {
+        collected = true;
+        await collectAssetSegments(env, env.db, project.id);
+      }
+      return object;
+    });
+
+    const response = await request(deployment.id, { dryRun: false, expected: plan.expected });
+
+    expect(collected).toBe(true);
+    expect(response.status, await response.clone().text()).toBe(200);
+    await serveAsset(project, entry);
+  });
+
+  test('keeps serving an object it reused from an abandoned upload after GC', async () => {
+    const entry = asset('/index.html', 'Existing KV app', 'kv');
+    const { project, deployment } = await fixture([entry]);
+    await env.STATIC_ASSETS.put(`assets/${project.id}/${entry.hash}`, entry.bytes);
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    // An older CLI uploads the same file and never finishes its deploy.
+    await abandonUpload(project.id, entry);
 
     const response = await apply(deployment.id);
     expect(response.status, await response.clone().text()).toBe(200);
@@ -790,14 +828,23 @@ describe('operator deployment asset migration', () => {
     const entry = asset('/index.html', 'Verified app survives failed database commit', 'kv');
     const { project, deployment } = await fixture([entry]);
     await env.STATIC_ASSETS.put(`assets/${entry.hash}`, entry.bytes);
-    // The project's one-time backfill commits first; only the publication rolls back.
-    await ensureAssetLocationsBackfilled(env, env.db, project.id);
     const plan = await preview(deployment.id);
+    // Only the transaction that publishes to KV fails to commit; the backfill
+    // and page registration before it commit.
+    const put = env.ROUTING.put.bind(env.ROUTING);
+    let published = false;
+    vi.spyOn(env.ROUTING, 'put').mockImplementation(async (...args) => {
+      published = true;
+      return put(...args);
+    });
     const transaction = env.db.transaction.bind(env.db);
     const failedCommit = vi.spyOn(env.db, 'transaction').mockImplementation(async (callback) =>
       transaction(async (tx) => {
-        await callback(tx);
-        throw new Error('Database transaction cannot commit');
+        const result = await callback(tx);
+        if (published) {
+          throw new Error('Database transaction cannot commit');
+        }
+        return result;
       }),
     );
     const response = await request(deployment.id, { dryRun: false, expected: plan.expected });

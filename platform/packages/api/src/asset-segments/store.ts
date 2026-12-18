@@ -326,23 +326,45 @@ export async function registerPendingSegments(
 }
 
 /**
- * Mark verified pending segments stored, unless GC revoked them meanwhile.
- * Revoking always removes a segment's locations, so a pending row that still
- * has them was not revoked, even if its protection ran out since it was
- * verified.
+ * The id and size of each registered segment, by key. Callers read them under
+ * the project lock right after registering, so the rows they name are the ones
+ * whose objects they go on to verify.
  */
-async function markSegmentsStored(
+export async function registeredSegments(
   tx: DbOrTx,
   projectId: string,
   keys: ReadonlyArray<string>,
-): Promise<void> {
+): Promise<Map<string, Readonly<{ id: string; size: number }>>> {
+  const found = new Map<string, Readonly<{ id: string; size: number }>>();
   if (keys.length === 0) {
+    return found;
+  }
+  const result = await tx.execute<{ id: string; key: string; size: number | string }>(sql`
+    SELECT id, key, size FROM asset_segments
+    WHERE project_id = ${projectId} AND key = ANY(string_to_array(${keys.join(',')}, ','))
+  `);
+  for (const row of result.rows) {
+    found.set(row.key, { id: row.id, size: Number(row.size) });
+  }
+  return found;
+}
+
+/**
+ * Mark verified pending segments stored, unless GC revoked them meanwhile.
+ * Matching by row id is what makes a check outside the lock enough: GC
+ * deletes an object in the transaction that deletes its row, so a row that
+ * survives still has its object, while a key may since name a new row whose
+ * object was never uploaded. Revoking always removes a segment's locations,
+ * so a pending row that still has them was not revoked, even if its
+ * protection ran out since it was verified.
+ */
+async function markSegmentsStored(tx: DbOrTx, segmentIds: ReadonlyArray<string>): Promise<void> {
+  if (segmentIds.length === 0) {
     return;
   }
   await tx.execute(sql`
     UPDATE asset_segments SET state = 'stored', stored_at = now(), expires_at = NULL
-    WHERE project_id = ${projectId}
-      AND key = ANY(string_to_array(${keys.join(',')}, ','))
+    WHERE id = ANY(string_to_array(${segmentIds.join(',')}, ','))
       AND state = 'pending'
       AND EXISTS (SELECT 1 FROM asset_locations l WHERE l.segment_id = asset_segments.id)
   `);
@@ -358,7 +380,7 @@ export type SegmentAdmission =
  * locations goes through this step: deploy admission, the per-project
  * backfill of older per-asset objects and the operator asset migration.
  *
- * Under the project lock GC takes, it marks stored the uploads the caller
+ * Under the project lock GC takes, it marks stored the upload rows the caller
  * verified (each path verifies its own way: a HEAD, a read-back, or a
  * protected deployment already listing the object), finds the newest stored
  * location of every hash, and binds the deployment to exactly those segments.
@@ -374,7 +396,7 @@ export async function admitSegments(
   projectId: string,
   deploymentId: string,
   admission: Readonly<{
-    /** Keys of pending uploads the caller checked hold their declared bytes. */
+    /** Ids of pending upload rows whose objects the caller checked hold their declared bytes. */
     verified: ReadonlyArray<string>;
     /** Each hash the deployment serves and its size, or null when its paths disagree. */
     sizes: ReadonlyMap<string, number | null>;
@@ -383,7 +405,7 @@ export async function admitSegments(
   }>,
 ): Promise<SegmentAdmission> {
   await lockProject(tx, projectId);
-  await markSegmentsStored(tx, projectId, admission.verified);
+  await markSegmentsStored(tx, admission.verified);
   const locations = await findAssetLocations(
     tx,
     projectId,

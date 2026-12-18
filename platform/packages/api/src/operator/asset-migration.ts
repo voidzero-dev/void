@@ -3,7 +3,13 @@ import { and, count, eq, isNull, or, sql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import { persistedR2AssetSizes } from '../asset-inventory.ts';
 import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
-import { admitSegments, legacyAssetKey, registerPendingSegments } from '../asset-segments/store.ts';
+import {
+  admitSegments,
+  legacyAssetKey,
+  lockProject,
+  registerPendingSegments,
+  registeredSegments,
+} from '../asset-segments/store.ts';
 import {
   computeAssetHash,
   computeAssetStreamHashes,
@@ -324,16 +330,35 @@ export async function migrateOperatorDeploymentAssets(
       'preview_changed',
     );
   }
+  const projectId = initial.project.id;
+  // Earlier pages and older uploads are registered before this page.
+  await ensureAssetLocationsBackfilled(context.env, context.get('db'), projectId);
+  // Register this page's objects before reading them, so GC keeps every one
+  // until it is admitted below. Admission takes these row ids, not keys: an
+  // object GC deleted anyway leaves no row with that id, and is reported
+  // missing instead of being trusted by its key.
+  const objects = page.batch.map((asset) => ({
+    key: legacyAssetKey(projectId, asset.hash),
+    size: asset.size,
+    assets: [{ hash: asset.hash, size: asset.size }],
+  }));
+  const rows = await context.get('db').transaction(async (tx) => {
+    await lockProject(tx, projectId);
+    await registerPendingSegments(tx, projectId, objects);
+    return await registeredSegments(
+      tx,
+      projectId,
+      objects.map((object) => object.key),
+    );
+  });
   let copied = 0;
   // Serial processing bounds memory and requests. An oversized R2 object gets
   // its own streaming page, without holding a database connection during copy.
   for (const asset of page.batch) {
-    if (await copyAsset(context, initial.project.id, asset)) {
+    if (await copyAsset(context, projectId, asset)) {
       copied++;
     }
   }
-  // Earlier pages and older uploads are registered before this page is admitted.
-  await ensureAssetLocationsBackfilled(context.env, context.get('db'), initial.project.id);
   await context.get('db').transaction(async (tx) => {
     await tx.execute(sql`SELECT id FROM projects WHERE id = ${initial.project.id} FOR UPDATE`);
     const fresh = await snapshot(context, deploymentId, tx);
@@ -351,21 +376,15 @@ export async function migrateOperatorDeploymentAssets(
       }
     }
     const assetHashes = JSON.stringify(fresh.entries);
-    const objects = page.batch.map((asset) => ({
-      key: legacyAssetKey(initial.project.id, asset.hash),
-      size: asset.size,
-      assets: [{ hash: asset.hash, size: asset.size }],
-    }));
-    await registerPendingSegments(tx, initial.project.id, objects);
     // Every object this page read back holds its bytes, whoever uploaded it.
-    const admission = await admitSegments(tx, initial.project.id, deploymentId, {
-      verified: objects.map((object) => object.key),
+    const admission = await admitSegments(tx, projectId, deploymentId, {
+      verified: [...rows.values()].map((row) => row.id),
       sizes: persistedR2AssetSizes(assetHashes),
       perAsset: true,
     });
     if (admission.missing) {
       invalid(
-        `Assets ${admission.missing.join(', ')} are served from project storage but not stored there. Investigate this deployment before migrating assets.`,
+        `Assets ${admission.missing.join(', ')} are not stored in project storage. Preview this deployment again and apply it; investigate it if this repeats.`,
       );
     }
     await tx

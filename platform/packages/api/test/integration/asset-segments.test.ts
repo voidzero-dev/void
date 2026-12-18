@@ -847,6 +847,30 @@ describe('asset admission', () => {
     ).rows;
     expect(row).toEqual({ state: 'pending' });
   });
+
+  it('does not store a later upload of a key GC deleted while admission checked it', async () => {
+    const user = await createTestUser(env.db, 'reborn-owner');
+    const project = await createTestProject(env.db, user.id, 'reborn-admission');
+    const client = deployClient(project, user.jwt);
+    const list = makeAssets(2, 'reborn');
+    const key = await client.uploadSegment(list);
+
+    const admission = await admitWhile(project, list, async () => {
+      await expirePendingUploads();
+      await collectAssetSegments(env, env.db, project.id);
+      // Another deploy presigns the same bytes and has not uploaded them yet.
+      expect(await client.uploadSegment(list, false)).toBe(key);
+    });
+
+    expect(hasObject(key)).toBe(false);
+    expect(admission.missing).toEqual(expect.arrayContaining(list.map((asset) => asset.hash)));
+    const [row] = (
+      await env.db.execute<{ state: string }>(
+        sql`SELECT state FROM asset_segments WHERE key = ${key}`,
+      )
+    ).rows;
+    expect(row).toEqual({ state: 'pending' });
+  });
 });
 
 describe('per-asset uploads from older CLIs', () => {

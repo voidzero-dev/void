@@ -20,6 +20,7 @@ import {
   legacyAssetKey,
   lockProject,
   registerPendingSegments,
+  registeredSegments,
   revokeUnreferencedSegments,
   takeRevokedSegments,
   revokeSegments,
@@ -94,13 +95,21 @@ export async function ensureAssetLocationsBackfilled(
       objects.push({ key: legacyAssetKey(projectId, hash), size, assets: [{ hash, size }] });
     }
     await registerPendingSegments(tx, projectId, objects);
-    const verified = objects.map((object) => object.key);
+    const rows = await registeredSegments(
+      tx,
+      projectId,
+      objects.map((object) => object.key),
+    );
+    const verified = [...rows.values()].map((row) => row.id);
+    const prefix = legacyAssetKey(projectId, '');
     for (const [deploymentId, hashes] of hashesByDeployment) {
-      // Each object is registered once, at the size the last listing gave.
+      // Each hash at the size of the row registered for it above, which an
+      // older CLI's earlier row keeps. Every row is stored with its location
+      // in this transaction, so admission finds each hash and binds them all.
       const deploymentSizes = new Map<string, number>();
-      for (const [hash, size] of sizes) {
-        if (hashes.has(hash)) {
-          deploymentSizes.set(hash, size);
+      for (const [key, row] of rows) {
+        if (hashes.has(key.slice(prefix.length))) {
+          deploymentSizes.set(key.slice(prefix.length), row.size);
         }
       }
       await admitSegments(tx, projectId, deploymentId, {
@@ -159,7 +168,7 @@ export async function admitDeploymentAssets(
   await ensureAssetLocationsBackfilled(env, db, projectId);
   const sizes = declaredAssetSizes(manifest);
   const pending = await findPendingSegments(db, projectId, sizes.keys(), approval?.id);
-  const verified = new Map<string, string>();
+  const verified: Array<string> = [];
   // Per-asset objects, from an older CLI or an approval's `upload-urls`.
   const legacyPrefix = legacyAssetKey(projectId, '', approval?.id);
   const legacy = new Map<string, Readonly<{ id: string; size: number }>>();
@@ -178,7 +187,7 @@ export async function admitDeploymentAssets(
   );
   for (const [hash, segment] of legacy) {
     if (legacyFound.get(hash)?.size === segment.size) {
-      verified.set(legacyPrefix + hash, segment.id);
+      verified.push(segment.id);
     }
   }
   await mapPool(
@@ -186,20 +195,20 @@ export async function admitDeploymentAssets(
     async ([key, segment]) => {
       const object = await env.STATIC_ASSETS_R2.head(key);
       if (object?.size === segment.size) {
-        verified.set(key, segment.id);
+        verified.push(segment.id);
       }
     },
     { concurrency: R2_CALLS_AWAITING_HEADERS },
   );
-  if (approval && verified.size > 0) {
-    const differs = await approval.check(await segmentAssetLocations(db, [...verified.values()]));
+  if (approval && verified.length > 0) {
+    const differs = await approval.check(await segmentAssetLocations(db, verified));
     if (differs.size > 0) {
       await discardSegments(env, db, projectId, [...differs]);
       return { differs: [...differs] };
     }
   }
   return await db.transaction((tx) =>
-    admitSegments(tx, projectId, deploymentId, { verified: [...verified.keys()], sizes }),
+    admitSegments(tx, projectId, deploymentId, { verified, sizes }),
   );
 }
 
