@@ -69,19 +69,19 @@ export type PrefetchConfig = {
 
 /** Options of a framework adapter's pages plugin. */
 export type PagesPluginOptions = {
-  root?: string;
-  viewTransitions?: boolean;
-  prefetch?: PrefetchConfig;
+  root?: string | undefined;
+  viewTransitions?: boolean | undefined;
+  prefetch?: PrefetchConfig | undefined;
   /**
    * Restore the saved scroll position on back/forward and reload. Defaults to `true`.
    * Turn it off to open those visits at the hash target or the top, like a new visit.
    */
-  scrollRestoration?: boolean;
+  scrollRestoration?: boolean | undefined;
   /**
    * Reload the destination when a tab navigates against a newer deployment.
    * Defaults to `true`. Turn it off to keep error boundaries in charge.
    */
-  deployRecovery?: boolean;
+  deployRecovery?: boolean | undefined;
 };
 
 /**

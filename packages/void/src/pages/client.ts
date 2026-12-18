@@ -216,7 +216,7 @@ export type VoidRouterAdapter<Component = unknown> = PageNavigationAdapter & {
    * next frame. `ready` settles when it arrives or the visit ends without it. React suspends
    * on it to show the app's navigation fallback.
    */
-  showPending?(this: void, ready: Promise<void>): void;
+  showPending?: ((this: void, ready: Promise<void>) => void) | undefined;
 };
 
 export type VoidRouterConfig<Component = unknown> = Omit<
