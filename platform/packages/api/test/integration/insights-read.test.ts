@@ -222,9 +222,10 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
         { path: '/docs', views: 30 },
         { path: '/blog', views: 5 },
       ],
+      // Direct counts arrivals: its 8 visits, not the 20 views that include later pages.
       referrers: [
-        { host: '', views: 20, visits: 8 },
         { host: 'news.ycombinator.com', views: 10, visits: 2 },
+        { host: '', views: 8, visits: 8 },
         { host: 'chatgpt.com', views: 5, visits: 2 },
       ],
       countries: [
@@ -411,8 +412,8 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
 
     const sources = await report('sources');
     expect(sources.referrers).toEqual([
-      { referrer: '', group: 'direct', views: 20, visits: 8 },
       { referrer: 'news.ycombinator.com', group: 'social', views: 10, visits: 2 },
+      { referrer: '', group: 'direct', views: 8, visits: 8 },
       { referrer: 'chatgpt.com', group: 'ai', views: 5, visits: 2 },
     ]);
     expect(sources.directShare).toBeCloseTo(8 / 12);

@@ -512,7 +512,11 @@ function ownHostFilter(hosts: ReadonlyArray<string>): (referrer: string) => bool
   return (referrer) => referrer === '' || !own.has(withoutWww(referrer));
 }
 
-/** [views, visits] per referrer host, the project's own hosts left out. */
+/**
+ * [views, visits] per referrer host, the project's own hosts left out. Dispatch stores no
+ * referrer for a move inside the site, so the `''` row holds every later page of a visit
+ * next to the arrivals with no referrer. It counts arrivals only: its visits, one view each.
+ */
 function referrerTotals(
   rows: ReadonlyArray<ReadonlyArray<ListCell>>,
   hosts: ReadonlyArray<string>,
@@ -521,7 +525,7 @@ function referrerTotals(
   return sumBy(
     rows,
     (row) => (keep(text(row[1])) ? text(row[1]) : null),
-    (row) => [num(row[2]), num(row[3])],
+    (row) => [text(row[1]) === '' ? num(row[3]) : num(row[2]), num(row[3])],
   );
 }
 

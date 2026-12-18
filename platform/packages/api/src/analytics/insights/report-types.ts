@@ -198,7 +198,10 @@ export type ReferrerGroup = 'direct' | 'search' | 'social' | 'ai' | 'other';
 export type SourcesReportBody = InsightsReportBase & {
   report: 'sources';
   hidden: InsightsHidden;
-  /** `referrer: ''` is a direct visit or an unknown referrer. Human views (top 50). */
+  /**
+   * Human views (top 50). `referrer: ''` is a direct visit or an unknown referrer; it counts
+   * arrivals, one view per visit, not the later pages of a visit.
+   */
   referrers: Array<{
     referrer: string;
     group: ReferrerGroup;

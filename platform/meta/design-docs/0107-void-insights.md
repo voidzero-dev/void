@@ -451,6 +451,9 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
 - Visits are human visits everywhere, as in Cloudflare Web Analytics: dispatch sets the visit
   flag (double9) on bot views too, so CORE counts it only where blob15 is empty, like the
   D1/D2 lists a host filter reads.
+- Direct or unknown counts arrivals: dispatch stores no referrer (blob10 `''`) for a move
+  inside the site, so the D2 `''` row holds every later page of a visit. The read path counts
+  that row's visits (one view each) as its views, in Sources and in the overview referrers.
 - Effective core rows: 1d wins its UTC day (only for day buckets), 1h wins its hour, 5m
   fills hours without a 1h row. 1d dims rows are spread over smaller buckets in proportion
   to the core weights; those series are estimates.

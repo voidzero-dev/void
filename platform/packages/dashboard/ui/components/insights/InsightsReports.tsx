@@ -326,7 +326,7 @@ function SourcesReport({ body }: { body: SourcesReportBody }) {
         />
       </Cards>
       <Note text={dailyListNote(body.range, body.lists)} />
-      <Note text="Referrers count human page views. The project's own hosts are left out." />
+      <Note text="Referrers count human page views. Direct counts one view per visit with no referrer, not the pages opened after it. The project's own hosts are left out." />
     </>
   );
 }

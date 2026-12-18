@@ -16,8 +16,10 @@ import { clearInsightListCache } from '../../src/analytics/insights/read.ts';
 import type {
   ErrorsReportBody,
   PagesReportBody,
+  SourcesReportBody,
   TrafficReportBody,
 } from '../../src/analytics/insights/report-types.ts';
+import type { ProjectAnalyticsBody } from '../../src/analytics/visit-queries.ts';
 import app from '../../src/index.ts';
 import {
   clearTables,
@@ -165,5 +167,30 @@ describe('top lists', () => {
     expect(humans.topPaths?.s404).toMatchObject([{ path: '/old-link', requests: 1 }]);
     expect(everyone.topPaths?.s5xx).toMatchObject([{ path: '/checkout', requests: 2 }]);
     expect(everyone.topPaths?.s404).toHaveLength(20);
+  });
+});
+
+describe('sources', () => {
+  it('counts direct arrivals, not every page a visitor opens after arriving', async () => {
+    const { id, jwt } = await project();
+    // 1,000 visits of 5 pages each, 300 of them from Google. Dispatch keeps no referrer
+    // for the 4 later pages of each visit, so they share the direct row.
+    await seedDims(env.db, id, 'd2', [
+      { key: ['shop.void.app', '', '/'], measures: [700 + 4000, 700] },
+      { key: ['shop.void.app', 'www.google.com', '/'], measures: [300, 300] },
+    ]);
+
+    const sources = await get<SourcesReportBody>(id, jwt, '?range=24h&report=sources');
+    const overview = await get<ProjectAnalyticsBody>(id, jwt, '?range=24h');
+
+    expect(sources.groups).toMatchObject({
+      direct: { views: 700, visits: 700 },
+      search: { views: 300, visits: 300 },
+    });
+    expect(sources.directShare).toBeCloseTo(0.7);
+    expect(sources.referrers?.find((entry) => entry.referrer === '')).toMatchObject({
+      views: 700,
+    });
+    expect(overview.referrers?.find((entry) => entry.host === '')).toMatchObject({ views: 700 });
   });
 });
