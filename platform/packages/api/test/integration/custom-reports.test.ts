@@ -33,7 +33,7 @@ import {
   newShard,
   plannedPeak,
 } from '../../src/analytics/insights/plan.ts';
-import { emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
+import { QUERY_TIMEOUT_MS, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsScheduler, InsightsState } from '../../src/analytics/insights/scheduler.ts';
 import { BUDGET_STATE_KEY } from '../../src/cloudflare-read-budget-store.ts';
 import { app } from '../../src/index.ts';
@@ -1045,7 +1045,7 @@ describe('Tier 2 lane in the scheduler', () => {
     expect(await reportRow(report.id)).toMatchObject({ paused_reason: 'admin' });
   });
 
-  it('Analytics Engine 5xx, timeouts and queue answers never pause a report', async () => {
+  it('Analytics Engine 5xx, queue and broken answers never pause a report', async () => {
     const answers = [
       () => new Response('internal error', { status: 500 }),
       () => new Response('bad gateway', { status: 502 }),
@@ -1054,11 +1054,7 @@ describe('Tier 2 lane in the scheduler', () => {
           'Resource limit: Too many queries queued for this account. Please try again later.',
           { status: 429 },
         ),
-      () =>
-        new Response(
-          'Resource limit: Your query timed out. Try simplifying the query or narrowing the time range.',
-          { status: 429 },
-        ),
+      () => new Response('gateway timeout', { status: 504 }),
       () => new Response('{"data":', { status: 200 }),
       () => new Response('unavailable', { status: 503 }),
     ];
@@ -1078,6 +1074,45 @@ describe('Tier 2 lane in the scheduler', () => {
       consecutive_failures: 0,
     });
     expect((await runsOf(report.id)).map((run) => run.status)).toEqual(Array(6).fill('failed'));
+  });
+
+  it('pauses a report after 5 runs in a row that run out of time', async () => {
+    // The Analytics Engine call deadline (25 s) fires after 20 ms.
+    const real = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      run: () => void,
+      ms?: number,
+      ...args: Array<unknown>
+    ) => real(run, ms === QUERY_TIMEOUT_MS ? 20 : ms, ...args)) as typeof setTimeout);
+    // AE's own "timed out" answer, and an answer whose body never ends, in turn.
+    const answers = [
+      () =>
+        new Response(
+          'Resource limit: Your query timed out. Try simplifying the query or narrowing the time range.',
+          { status: 429 },
+        ),
+      () => new Response(new ReadableStream({ pull: () => new Promise<void>(() => {}) })),
+    ];
+    const fake = fakeAnalytics(() => answers[(fake.tier2.length - 1) % 2]());
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = harness();
+    const { project } = await owner('pro');
+    const report = await seedReport(env.db, project.id, { tier: '5m', nextRunAt: HOUR });
+    await h.poke();
+    for (let index = 0; index < 6; index++) {
+      await h.tick(HOUR + (2 + 5 * index) * MINUTE_MS);
+    }
+    // A query that heavy fails the same way every run: it pauses instead of taking a call
+    // and up to 25 s of the lane each period.
+    expect(fake.tier2).toHaveLength(5);
+    expect(await reportRow(report.id)).toMatchObject({
+      paused_reason: 'failing',
+      state: 'paused',
+      consecutive_failures: 5,
+    });
+    expect((await runsOf(report.id)).map((run) => run.error)).toContain(
+      'The query did not finish within 25 seconds. Narrow the WHERE or shorten the window.',
+    );
   });
 
   it('a run whose answer breaks off is a failed run; the next owner still runs', async () => {

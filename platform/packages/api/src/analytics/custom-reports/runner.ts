@@ -14,9 +14,10 @@
  *   ─▶ one Postgres write per job; then the next due time
  *
  * Only a failure of the report's own query counts toward its 5-failure pause:
- * Analytics Engine refusing the SQL (400, 422) or its answer being too large or
- * too heavy. A 5xx, a timeout or a full queue is platform trouble: the run is
- * recorded as failed and the schedule moves on, but the count stays. An
+ * Analytics Engine refusing the SQL (400, 422), its answer being too large or too
+ * heavy, or the query running out of time (AE's "timed out" 429, or no whole answer
+ * within 25 s). A 5xx, a full queue or a transport error is platform trouble: the
+ * run is recorded as failed and the schedule moves on, but the count stays. An
  * estimate that meets such trouble stays `estimating` and is tried again on the
  * next tick, up to 6 times.
  *
@@ -353,7 +354,7 @@ function failureMessage(answer: Exclude<Tier2Answer, { kind: 'ok' }>): string {
     case 'queue':
       return 'Analytics Engine was busy. The next run tries again.';
     case 'slow':
-      return 'Analytics Engine did not answer in time. The next run tries again.';
+      return 'The query did not finish within 25 seconds. Narrow the WHERE or shorten the window.';
     default:
       return `Analytics Engine could not run the query (${answer.reason}).`;
   }
@@ -361,13 +362,16 @@ function failureMessage(answer: Exclude<Tier2Answer, { kind: 'ok' }>): string {
 
 /**
  * Whether a failed answer is the report's own doing: Analytics Engine refused the SQL
- * (400, 422), or the answer was too large or used too much memory. Its own "timed out"
- * 429, a 5xx, a timeout, a full queue or a transport error is platform trouble.
+ * (400, 422), the answer was too large or used too much memory or time (its "timed out"
+ * 429), or no whole answer came within the call's 25 s. A query that heavy fails the same
+ * way on every run, so it must pause instead of taking a call and up to 25 s of the lane
+ * each period. A 5xx, a full queue or a transport error is platform trouble.
  */
 function ownFailure(answer: Exclude<Tier2Answer, { kind: 'ok' }>): boolean {
   switch (answer.kind) {
     case 'split':
-      return !answer.reason.includes('timed out');
+    case 'slow':
+      return true;
     case 'failed':
       return answer.status === 400 || answer.status === 422;
     default:

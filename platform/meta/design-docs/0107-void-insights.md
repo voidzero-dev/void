@@ -540,8 +540,11 @@ active ─5 own failures─▶ paused(failing) · plan downgrade ─▶ newest p
 - Failures (PR #1270 review): every run that reached AE writes a run row and moves
   `next_run_at` and the cursor, so one heavy report never holds the lane. Only the report's
   own failures count toward the 5-failure pause: a compile error, AE refusing the SQL (400,
-  422), or a too-large or too-much-memory answer. A 5xx, a timeout, AE's own "timed out" 429, a
-  full queue or a transport error is recorded as failed and keeps the count. An estimate that
+  422), a too-large or too-much-memory answer, or a query out of time (AE's own "timed out"
+  429, or no whole answer within 25 s). A query that heavy fails the same way every run, so it
+  pauses instead of taking a call and up to 25 s of the serial lane each period (second review
+  round: 24 such reports in one tick filled the 10-minute tick limit). A 5xx, a full queue or a
+  transport error is recorded as failed and keeps the count. An estimate that
   meets such trouble stays `estimating` and is tried again on the next tick, up to 6 calls,
   before it goes to review.
 - Schedule: `next_run_at = k × period + hash(report id) mod (period / 5 min) × 5 min`.
