@@ -103,6 +103,9 @@ export default defineAuth(({ defaults }) => ({
     'routes/api/private.ts': report,
     // 'retired' was removed from callers; this file still names it.
     'routes/api/retired.ts': `export const allowApps = ['retired'];\n${report}`,
+    // A granted catch-all, beside one without allowApps that the router also runs for /open/docs.
+    'routes/open/[...path].ts': `export const allowApps = ['dashboard'];\n${report}`,
+    'routes/open/docs/[...].ts': report,
   });
   const dashboardRoot = await fixture('dashboard', {
     'void.config.ts': `export default {
@@ -115,10 +118,11 @@ import { callApp } from 'void/apps';
 export const GET = defineHandler(async (c) => {
   try {
     const response = await callApp(c.req.query('app') ?? 'inbox', c.req.query('path') ?? '/');
+    const text = await response.text();
     return c.json({
       status: response.status,
       cookies: response.headers.getSetCookie(),
-      body: await response.json(),
+      body: response.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text,
     });
   } catch (error) {
     return c.json({ error: error.code ?? String(error) });
@@ -139,7 +143,9 @@ afterAll(async () => {
   await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
 });
 
-type CallResult = { status: number; cookies: Array<string>; body: Report } | { error: string };
+type CallResult =
+  | { status: number; cookies: Array<string>; body: Report | string }
+  | { error: string };
 
 async function call(path: string, app = 'inbox'): Promise<CallResult> {
   const response = await fetch(
@@ -169,9 +175,17 @@ describe('app calls between two void dev servers', () => {
     });
   });
 
+  // The callee's route gate answers with its own plain 403, which callApp() returns as is.
+  const refusedByRoute = { status: 403, cookies: [], body: 'Forbidden' };
+
   it('refuses a route without allowApps, and one naming a caller removed from callers', async () => {
-    expect(await call('/api/private')).toEqual({ error: 'refused' });
-    expect(await call('/api/retired')).toEqual({ error: 'refused' });
+    expect(await call('/api/private')).toEqual(refusedByRoute);
+    expect(await call('/api/retired')).toEqual(refusedByRoute);
+  });
+
+  it('refuses the route the router runs, not the granted catch-all a model would pick', async () => {
+    expect(await call('/open/elsewhere')).toMatchObject({ status: 200 });
+    expect(await call('/open/docs')).toEqual(refusedByRoute);
   });
 
   it('throws not_configured for an app without a dev URL', async () => {

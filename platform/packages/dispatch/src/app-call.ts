@@ -29,7 +29,7 @@ import type { ProjectAccessIdentity } from './access.ts';
 import { SITE_DOMAIN } from './constants.ts';
 import type { Env } from './env.ts';
 import { recordRequest, sendUsageEvent } from './metering.ts';
-import { getWorker, rebuildRequest } from './user-worker.ts';
+import { getWorker, isReservedWorkerPath, rebuildRequest } from './user-worker.ts';
 
 /** Clock skew allowed for a grant's `iat`, as for Access tokens. */
 const GRANT_IAT_SKEW_SECONDS = 30;
@@ -175,10 +175,31 @@ export async function deliverAppCall(
   if (!app) {
     return refuse('refused', 'caller_not_listed');
   }
-  const pathname = getPath(request);
+  // Only the origin changes, so the callee's router reads the path dispatch checks below.
+  // `new URL(pathname, base)` would read `//host/...` as a host and deliver another path.
+  const target = new URL(request.url);
+  target.protocol = 'https:';
+  target.host = `${props.target.slug}.${env.BASE_HOSTNAME ?? SITE_DOMAIN}`;
+  const delivered = rebuildRequest(request, target.href, (headers) => {
+    // Nothing the caller sends can look like a browser session, an Access login, or a header
+    // a Void hop asserts.
+    stripAtVoidEdge(headers, 'request');
+    headers.delete('Cookie');
+    // Collected first: deleting while iterating Headers skips entries.
+    const access = [...headers.keys()].filter((name) => name.startsWith('cf-access-'));
+    for (const name of access) {
+      headers.delete(name);
+    }
+  });
+  // The early filter, so a refused call never runs the callee or counts as its request. The
+  // callee's route gate checks the handler its router actually matched, and decides.
+  const pathname = getPath(delivered);
+  if (isReservedWorkerPath(pathname)) {
+    return refuse('refused', 'reserved_path');
+  }
   const route = matchAppCallRoute(
     routing.appCallRoutes ?? [],
-    { method: request.method, pathname },
+    { method: delivered.method, pathname },
     app,
   );
   if (!route) {
@@ -196,24 +217,7 @@ export async function deliverAppCall(
   if (request.headers.get('upgrade')?.toLowerCase() === 'websocket') {
     return refuse('refused', 'upgrade', route);
   }
-
-  const url = new URL(request.url);
-  const target = new URL(
-    `${url.pathname}${url.search}`,
-    `https://${props.target.slug}.${env.BASE_HOSTNAME ?? SITE_DOMAIN}`,
-  );
-  const delivered = rebuildRequest(request, target.href, (headers) => {
-    // Nothing the caller sends can look like a browser session, an Access login, or a header
-    // a Void hop asserts.
-    stripAtVoidEdge(headers, 'request');
-    headers.delete('Cookie');
-    // Collected first: deleting while iterating Headers skips entries.
-    const access = [...headers.keys()].filter((name) => name.startsWith('cf-access-'));
-    for (const name of access) {
-      headers.delete(name);
-    }
-    setAppCallHeaders(headers, { target: routing.projectId, app, depth, person });
-  });
+  setAppCallHeaders(delivered.headers, { target: routing.projectId, app, depth, person });
 
   let response: Response;
   let failed = false;

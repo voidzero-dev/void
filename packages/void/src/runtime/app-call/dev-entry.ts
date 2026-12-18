@@ -9,11 +9,14 @@ import { admitAppCall } from './admit.ts';
 import type { AppCallScope } from './state.ts';
 
 /** The call another dev server sent with `request`, or its refusal. */
-export function enterDevAppCall(request: Request, gate: AppCallGate): AppCallScope | Response {
+export function enterDevAppCall(
+  request: Request,
+  callers: AppCallGate['callers'],
+): AppCallScope | Response {
   const caller = request.headers.get(VoidHeader.CallerProject.name);
   if (caller === null) {
     return { incoming: null, outgoing: null };
   }
-  const admitted = admitAppCall(gate, caller, request, '');
+  const admitted = admitAppCall(callers, caller, request, '');
   return admitted instanceof Response ? admitted : { incoming: admitted, outgoing: null };
 }

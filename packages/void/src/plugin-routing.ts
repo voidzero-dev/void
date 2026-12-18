@@ -43,7 +43,7 @@ import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
 import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
-import { appCallGate } from './router/app-callers.ts';
+import { appCallers } from './router/app-callers.ts';
 import {
   compileRouteTable,
   compileBrowserClient,
@@ -1195,11 +1195,7 @@ export function routingPlugin(
           await regenerateInOrder(() => rescan());
         }
         compileOptions.cspScriptHashes = markdownCspHashes();
-        compileOptions.appCallGate = acceptsAppCalls()
-          ? appCallGate(options.appCalls ?? {}, completedScan().routes, {
-              auth: compileOptions.auth !== null,
-            })
-          : undefined;
+        compileOptions.appCallers = appCallers(options.appCalls ?? {});
         return compileRouteTable(
           { ...completedScan(), directoryMiddleware },
           routesDir,

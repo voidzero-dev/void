@@ -79,12 +79,10 @@ import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
-import { getWorker, rebuildRequest } from './user-worker.ts';
-
-export { rebuildRequest };
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
 import { resolveStaticPath, resolveAssetContentType, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
+import { getWorker, isReservedWorkerPath, rebuildRequest } from './user-worker.ts';
 import {
   buildVariantOriginalUrl,
   exactQueryAllowlist,
@@ -845,21 +843,9 @@ const dispatcher = {
     const timeoutMs = resolveTimeoutMs(env.DISPATCH_TIMEOUT_MS);
     const workerTimeoutMs = resolveTimeoutMs(env.DISPATCH_TIMEOUT_MS, 0);
 
-    // Block Void-internal routes from external HTTP access.
-    // Only /__void/* is reserved by the platform — other __ prefixes
-    // (e.g. /__nuxt_content, /__og-image__) are user/framework assets.
-    // The project Worker matches routes on Hono's decoded path, where
-    // `/%5F%5Fvoid/queue` is `/__void/queue`, so check that path, not the raw one.
-    const routePath = getPath(request);
-    if (
-      routePath === '/__void' ||
-      routePath.startsWith('/__void/') ||
-      // Legacy: old SDK versions register these top-level paths. Block them
-      // at the edge so we don't rely solely on worker-side token checks.
-      // TODO: remove once all deployed workers use /__void/* paths. See #88
-      routePath === '/__scheduled' ||
-      routePath === '/__queue'
-    ) {
+    // Block Void-internal routes from external HTTP access, at the edge so we don't rely solely
+    // on worker-side token checks.
+    if (isReservedWorkerPath(getPath(request))) {
       return createErrorResponse(request, 404, 'Not Found');
     }
 
