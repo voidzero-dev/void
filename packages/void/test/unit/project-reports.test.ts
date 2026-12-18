@@ -151,7 +151,7 @@ describe('void project reports arguments', () => {
 
 describe('void project reports', () => {
   it('lists reports with their state, last result and the plan limits', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     platform((url) =>
       url.pathname === '/projects/project_1/reports'
         ? Response.json(
@@ -185,7 +185,7 @@ describe('void project reports', () => {
   });
 
   it('points an empty list to creating one and to the built-in reports', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     platform((url) =>
       url.pathname === '/projects/project_1/reports' ? Response.json(list([])) : undefined,
     );
@@ -200,7 +200,7 @@ describe('void project reports', () => {
   });
 
   it('shows no limit when the platform administrator set none', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     platform((url) =>
       url.pathname === '/projects/project_1/reports'
         ? Response.json({
@@ -225,7 +225,7 @@ describe('void project reports', () => {
   });
 
   it('creates a report from a .sql file and prints every compile error with its position', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     writeFileSync(join(root, 'q.sql'), 'SELECT path,\n  count( AS hits FROM requests');
     const sent: Array<unknown> = [];
     platform((url, init) => {
@@ -262,7 +262,7 @@ describe('void project reports', () => {
   });
 
   it('previews by name and cleans every cell', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const fetchMock = platform((url, init) => {
       if (url.pathname === '/projects/project_1/reports') {
         return Response.json(list());
@@ -283,7 +283,7 @@ describe('void project reports', () => {
   });
 
   it('says when the platform served a recent preview again', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     platform((url) =>
       url.pathname === '/projects/project_1/reports'
         ? Response.json(list())
@@ -303,7 +303,7 @@ describe('void project reports', () => {
   });
 
   it('names a missing report and an older platform', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     platform((url) =>
       url.pathname === '/projects/project_1/reports' ? Response.json(list([])) : undefined,
     );
@@ -316,7 +316,7 @@ describe('void project reports', () => {
   });
 
   it('shows the platform message for a refused submit', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     platform((url) => {
       if (url.pathname === '/projects/project_1/reports') {
         return Response.json(list());
@@ -335,7 +335,7 @@ describe('void project reports', () => {
   });
 
   it('refuses delete without --yes and sends nothing', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const fetchMock = platform((url) =>
       url.pathname === '/projects/project_1/reports' ? Response.json(list()) : undefined,
     );
@@ -344,7 +344,7 @@ describe('void project reports', () => {
   });
 
   it('exports the latest result to a file as the platform sent it', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const csv = "path,hits\r\n'=cmd,3\r\n";
     const fetchMock = platform((url) => {
       if (url.pathname === '/projects/project_1/reports') {
@@ -365,7 +365,7 @@ describe('void project reports', () => {
   });
 
   it('refuses a direct Cloudflare project before any request', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     writeFileSync(
       join(root, '.void', 'project.json'),
       JSON.stringify({ platform: 'cloudflare', projectId: 'project_1', slug: 'shop' }),

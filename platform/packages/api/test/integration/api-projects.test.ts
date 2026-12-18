@@ -1,8 +1,8 @@
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq } from 'drizzle-orm';
 import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-plus/test';
-import { authenticateBearer } from '../../src/auth/bearer.ts';
 import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshness.ts';
+import { authenticateBearer } from '../../src/auth/bearer.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
 import { hmacSignState } from '../../src/auth/hmac.ts';
 import { revokeConnectionSessions } from '../../src/auth/sessions.ts';

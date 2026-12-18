@@ -811,7 +811,7 @@ describe('void project analytics --report', () => {
   };
 
   it('reads one report with the range, host and traffic filters', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const fetchMock = vi.fn(async (_input: unknown) => Response.json(errorsReport()));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
     const captured = captureOutput();
@@ -830,7 +830,7 @@ describe('void project analytics --report', () => {
   });
 
   it('prints the raw report with --json', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const body = errorsReport();
     vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json(body))));
     const captured = captureOutput();
@@ -840,7 +840,7 @@ describe('void project analytics --report', () => {
   });
 
   it('sends no traffic without --traffic, so the platform uses the report’s own', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     const fetchMock = vi.fn(async (_input: unknown) => Response.json(errorsReport()));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
     const captured = captureOutput();
@@ -885,7 +885,7 @@ describe('void project analytics --report', () => {
   ] as const)(
     'shows the refusal of --report %s %o and prints no report',
     async (report, filter, name, message) => {
-      const root = linkedProject({ slug: 'shop' });
+      const root = await linkedProject({ slug: 'shop' });
       const fetchMock = vi.fn(async (_input: unknown) =>
         Response.json({ error: `invalid ${name} parameter`, message }, { status: 400 }),
       );
@@ -902,7 +902,7 @@ describe('void project analytics --report', () => {
   );
 
   it('asks for a platform upgrade when the platform answers the overview instead', async () => {
-    const root = linkedProject({ slug: 'shop' });
+    const root = await linkedProject({ slug: 'shop' });
     // A platform from before Insights ignores ?report= and answers the overview.
     vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => Response.json(fixture()))));
     await expect(runProjectCommand(root, args)).rejects.toThrow(
@@ -911,8 +911,11 @@ describe('void project analytics --report', () => {
   });
 
   it('points a direct Cloudflare deploy to the Cloudflare dashboard without a request', async () => {
-    const root = linkedProject({ slug: 'shop' });
-    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+    const root = await linkedProject({ slug: 'shop' });
+    await writeFile(
+      join(root, '.void', 'project.json'),
+      JSON.stringify({ platform: 'cloudflare' }),
+    );
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     await expect(runProjectCommand(root, args)).rejects.toThrow(

@@ -3,7 +3,10 @@ import type { Entity, SourceDefinition, SourceInput, SourceRegistry } from '@nkz
 import type { Context } from 'hono';
 import type { ApiEnv } from '../../env.ts';
 import { OperatorError } from '../../operator/common.ts';
-import { loadInsightsAdminPage as loadInsightsPage, loadProjectInsights } from '../insights-data.ts';
+import {
+  loadInsightsAdminPage as loadInsightsPage,
+  loadProjectInsights,
+} from '../insights-data.ts';
 import {
   loadProjectGate,
   loadProjectSecurity,
