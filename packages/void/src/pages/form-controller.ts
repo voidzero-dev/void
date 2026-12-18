@@ -148,6 +148,9 @@ export function createFormController(init: {
     }: FormSubmission = {},
   ) {
     const request = ++latestRequest;
+    // A submit takes ownership of this form. Dropping the native POST errors when
+    // its page commits must not clear a newer validation result or onError edit.
+    pageErrors = NO_ERRORS;
     clearTimeout(successTimer);
     update({
       errors: NO_ERRORS,

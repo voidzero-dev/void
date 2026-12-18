@@ -57,6 +57,13 @@ export function registerSharedFormTests({
       // A page-level error belongs to its field like any other: editing the field clears it.
       await page.getByLabel('Title', { exact: true }).fill('Draft');
       await expect.poll(() => readJson(page.getByTestId('errors'))).toEqual({});
+
+      // A client retry gets its own validation result as the page drops the native errors.
+      await page.getByLabel('Title', { exact: true }).fill('');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect.poll(() => readJson(page.getByTestId('other-errors'))).toEqual({});
+      await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
     } finally {
       await page.context().close();
     }
