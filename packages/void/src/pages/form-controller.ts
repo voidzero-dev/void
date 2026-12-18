@@ -39,6 +39,8 @@ export type FormDataAccess = {
 export type FormSubmission = {
   /** The data to send, when the adapter took it earlier than the submission starts. */
   data?: FormValues | undefined;
+  /** React replaces this object on every edit, even when a user re-enters the same text. */
+  dataAtDispatch?: FormValues | undefined;
   resetOnSuccess?: boolean | undefined;
   /**
    * Runs once the latest submission's reply is applied, while it still counts as pending.
@@ -144,6 +146,7 @@ export function createFormController(init: {
     send: (data: FormValues) => Promise<FormReply>,
     {
       data = cloneFormValue(init.data.read()),
+      dataAtDispatch,
       resetOnSuccess,
       settled,
       showsSuccessOnCommit,
@@ -202,7 +205,8 @@ export function createFormController(init: {
       }
     } finally {
       if (request === latestRequest) {
-        finish(request, reply, data, resetOnSuccess, showsSuccessOnCommit);
+        const reset = resetOnSuccess && (!dataAtDispatch || dataAtDispatch === init.data.read());
+        finish(request, reply, data, reset, showsSuccessOnCommit);
       }
     }
   }

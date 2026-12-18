@@ -632,6 +632,23 @@ describe('useForm state derivation and error management', () => {
     }
   });
 
+  it('keeps a re-entered value when a queued submission fails validation', async () => {
+    const first = deferred<Record<string, unknown>>();
+    const visit = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ errors: { title: 'Duplicate' } });
+    const { formRef } = await mountForm(visit, { resetOnSuccess: true });
+    act(() => formRef.current!.setData('title', 'Draft'));
+    await submitPost(formRef.current!);
+    act(() => formRef.current!.setData('title', ''));
+    act(() => formRef.current!.setData('title', 'Draft'));
+    await submitPost(formRef.current!);
+    await act(async () => first.resolve({}));
+    expect(formRef.current!.errors).toEqual({ title: 'Duplicate' });
+    expect(formRef.current!.data.title).toBe('Draft');
+  });
+
   it('snapshots synchronous setData() before submit, in-flight edits, and queued actions', async () => {
     const firstFlight = deferred<Record<string, unknown>>();
     const secondFlight = deferred<Record<string, unknown>>();
