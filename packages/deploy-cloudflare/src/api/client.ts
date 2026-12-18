@@ -289,7 +289,7 @@ export function createCloudflareApi(init: CloudflareApiInit): CloudflareApi {
       // Cloudflare's API never redirects, and fetch re-sends X-Auth-Key on a cross-origin
       // redirect, so a redirect surfaces as a failed response instead of being followed.
       // Raced against the deadline too, even when a fetch implementation ignores the signal.
-      const response = await within(signal, () =>
+      const response = await within(signal, async () =>
         fetcher(target.href, {
           method,
           headers,
