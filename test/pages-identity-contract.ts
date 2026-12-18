@@ -15,6 +15,7 @@ const IDENTITY_LINKS = [
   ['same-url', '/identity/1', undefined],
   ['keep-params', '/identity/2', true],
   ['remount-same', '/identity/1', false],
+  ['remount-hash', '/identity/1#top', false],
 ] as const;
 
 function linkMarkup(framework: PagesFramework): string {
@@ -255,6 +256,17 @@ export function registerPageIdentityTests({
         await follow(page, 'keep-params');
         expect(await readText(page, '#identity-params')).toBe('2');
         expect(await keptInstance(page)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('remounts for a hash link with preserveState: false', async () => {
+      const page = await open();
+      try {
+        await follow(page, 'remount-hash');
+        await page.waitForURL('**/identity/1#top');
+        expect(await keptInstance(page)).toBe(false);
       } finally {
         await page.context().close();
       }

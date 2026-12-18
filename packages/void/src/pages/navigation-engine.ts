@@ -2224,6 +2224,7 @@ export async function createPageNavigationEngine<Component>(
       }
 
       const isSamePageHashNavigation =
+        options.preserveState !== false &&
         !options._refresh &&
         samePageBaseUrl &&
         method === 'GET' &&
