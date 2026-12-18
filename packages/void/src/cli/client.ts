@@ -1813,17 +1813,17 @@ export class PlatformClient {
   }
 
   /**
-   * Requests presigned conditional PUTs for asset segments, keyed by SHA-256. Only platforms that
-   * advertise `assetSegments` accept this. Segments the platform already stores get no entry. The
-   * platform names at most `ASSET_SEGMENT_URLS_BATCH_LIMIT` segments per request, so more are sent
-   * as several requests.
+   * Requests presigned conditional PUTs for asset segments, in `segments` order. Only platforms
+   * that advertise `assetSegments` accept this. Segments the platform already stores get `null`.
+   * The platform names at most `ASSET_SEGMENT_URLS_BATCH_LIMIT` segments per request, so more are
+   * sent as several requests.
    */
   async requestAssetSegmentUrls(
     projectId: string,
     segments: ReadonlyArray<DeployAssetSegment>,
   ): Promise<DeployAssetSegmentUrlsResponse['uploads']> {
     const url = `${this.baseUrl}/projects/${projectId}/deploy/asset-segment-urls`;
-    const uploads: DeployAssetSegmentUrlsResponse['uploads'] = {};
+    const uploads: DeployAssetSegmentUrlsResponse['uploads'] = [];
     for (let start = 0; start < segments.length; start += ASSET_SEGMENT_URLS_BATCH_LIMIT) {
       const batch = segments.slice(start, start + ASSET_SEGMENT_URLS_BATCH_LIMIT);
       this.cliLog?.info('asset_segment_urls_post', { url, segmentCount: batch.length });
@@ -1839,14 +1839,13 @@ export class PlatformClient {
       if (!res.ok) {
         await throwPlatformApiError('Failed to request asset upload URLs', res, 'deploy');
       }
-      // Each URL is signed for one segment, so an entry for a segment the CLI did not ask for,
-      // or one without a URL, must not start.
+      // Each URL is signed for one segment, so an answer that does not match the request one
+      // for one must not start.
       const { uploads: answered } = await res.json<DeployAssetSegmentUrlsResponse>();
-      const requested = new Set(batch.map((segment) => segment.sha256));
-      if (!Object.keys(answered).every((sha256) => requested.has(sha256))) {
+      if (!Array.isArray(answered) || answered.length !== batch.length) {
         throw new Error('Invalid asset upload URLs from platform.');
       }
-      Object.assign(uploads, answered);
+      uploads.push(...answered);
     }
     return uploads;
   }

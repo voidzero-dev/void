@@ -258,9 +258,8 @@ async function signSegment(
     body: JSON.stringify({ segments: [segment] }),
   });
   expect(response.status).toBe(200);
-  return (await response.json<{ uploads: Record<string, PresignedUpload> }>()).uploads[
-    segment.sha256
-  ];
+  const [upload] = (await response.json<{ uploads: Array<PresignedUpload> }>()).uploads;
+  return upload;
 }
 beforeAll(async () => {
   env = await setupEnv();
@@ -857,9 +856,7 @@ describe('registered OAuth applications', () => {
 
     const signed = await segmentUrls(hash);
     expect(signed.status).toBe(200);
-    expect(await signed.json()).toMatchObject({
-      uploads: { ['b'.repeat(64)]: expect.any(Object) },
-    });
+    expect(await signed.json()).toMatchObject({ uploads: [expect.any(Object)] });
     expect((await segmentUrls('f'.repeat(32))).status).toBe(403);
   });
 
@@ -896,9 +893,9 @@ describe('registered OAuth applications', () => {
       }),
     });
     expect(signed.status).toBe(200);
-    const { uploads } = await signed.json<{ uploads: Record<string, PresignedUpload> }>();
+    const [upload] = (await signed.json<{ uploads: Array<PresignedUpload> }>()).uploads;
     // The bytes hash to their key, so R2 stores them; only BLAKE3 can tell.
-    expect((await putPresigned(env.STATIC_ASSETS_R2, uploads[sha256], other)).status).toBe(200);
+    expect((await putPresigned(env.STATIC_ASSETS_R2, upload, other)).status).toBe(200);
     mockCfApi();
 
     const result = await request('/projects/' + project.id + '/deploy', {

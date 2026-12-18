@@ -104,11 +104,12 @@ export type DeployAssetSegment = {
 export type DeployAssetSegmentUrlsRequest = { segments: Array<DeployAssetSegment> };
 
 /**
- * Answer to an asset segment request, keyed by SHA-256: one conditional PUT
- * (`If-None-Match: *`) for each segment the platform does not hold yet. Stored segments have no
- * entry, and R2 answers 412 when another deploy stored one since.
+ * Answer to an asset segment request, in request order: one conditional PUT
+ * (`If-None-Match: *`) for each segment the platform does not hold yet, and `null` for one it
+ * stores. R2 answers 412 when another deploy stored one since. Two segments may hold the same
+ * bytes as different assets, so the answer follows the request rather than naming segments.
  */
-export type DeployAssetSegmentUrlsResponse = { uploads: Record<string, DeployWorkerUploadUrl> };
+export type DeployAssetSegmentUrlsResponse = { uploads: Array<DeployWorkerUploadUrl | null> };
 
 /**
  * Request body of `POST /projects/:id/deploy/worker-upload-urls`. With

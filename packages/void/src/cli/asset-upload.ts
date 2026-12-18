@@ -193,9 +193,9 @@ async function uploadAssetSegments(
       read.map(({ segment }) => segment),
     );
     const items: Array<DirectR2PutItem> = [];
-    for (const { plan, segment, bytes } of read) {
+    for (const [index, { plan, segment, bytes }] of read.entries()) {
       // Stored segments get no URL. A conditional PUT answered 412 was stored since.
-      const upload = uploads[segment.sha256];
+      const upload = uploads[index];
       if (!upload) {
         continue;
       }

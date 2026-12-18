@@ -22,8 +22,15 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
-import { collectAssetSegments } from '../../src/asset-segments/lifecycle.ts';
-import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
+import {
+  admitDeploymentAssets,
+  collectAssetSegments,
+  ensureAssetLocationsBackfilled,
+} from '../../src/asset-segments/lifecycle.ts';
+import {
+  DEPLOYMENT_SEGMENT_LIMIT,
+  revokeUnreferencedSegments,
+} from '../../src/asset-segments/store.ts';
 import { computeAssetHash, R2_DELETE_BATCH } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
 import app from '../../src/index.ts';
@@ -31,6 +38,7 @@ import { PER_ASSET_UPLOAD_LIMIT } from '../../src/middleware/cli-version.ts';
 import {
   cfSuccess,
   clearTables,
+  createTestDeployment,
   createTestProject,
   createTestUser,
   mockCfApi,
@@ -196,13 +204,13 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
       const { segment, bytes } = segmentOf(list);
       const response = await client.segmentUrls([segment]);
       expect(response.status).toBe(200);
-      const { uploads } = await response.json<{ uploads: Record<string, PresignedUpload> }>();
-      const key = presignedKey(uploads[segment.sha256].url);
+      const [upload] = (await response.json<{ uploads: Array<PresignedUpload> }>()).uploads;
+      const key = presignedKey(upload.url);
       expect(key).toMatch(
         new RegExp(`^asset-segments/${project.id}/${segment.sha256}\\.[0-9a-f]{64}$`),
       );
       if (put) {
-        expect(await putPresigned(env.STATIC_ASSETS_R2, uploads[segment.sha256], bytes)).toEqual({
+        expect(await putPresigned(env.STATIC_ASSETS_R2, upload, bytes)).toEqual({
           status: 200,
           key,
         });
@@ -560,9 +568,7 @@ describe('asset segment uploads', () => {
       { ...segment, md5: createHash('md5').update(other).digest('hex') },
     ]);
     expect(response.status).toBe(200);
-    const upload = (await response.json<{ uploads: Record<string, PresignedUpload> }>()).uploads[
-      segment.sha256
-    ];
+    const [upload] = (await response.json<{ uploads: Array<PresignedUpload> }>()).uploads;
 
     expect(new URL(upload.url).searchParams.get('X-Amz-SignedHeaders')).toContain(
       'x-amz-checksum-sha256',
@@ -605,6 +611,36 @@ describe('asset segment uploads', () => {
     expect((await getDeployment(env.db, await client.deploy([page, empty])))?.status).toBe('live');
   });
 
+  it('signs both segments of the same bytes declared as different assets in one request', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'twins-owner');
+    const project = await createTestProject(env.db, user.id, 'segment-twins');
+    const client = deployClient(project, user.jwt);
+    // Byte-identical files with different extensions are different assets.
+    const model = new TextEncoder().encode('the same model bytes');
+    const twins: Array<TestAsset> = ['/model.bin', '/model.onnx'].map((path) => ({
+      path,
+      bytes: model,
+      hash: computeAssetHash(model.slice().buffer, path),
+      md5: createHash('md5').update(model).digest('hex'),
+    }));
+    const packed = twins.map((asset) => segmentOf([asset]));
+    expect(packed[0].segment.sha256).toBe(packed[1].segment.sha256);
+
+    const response = await client.segmentUrls(packed.map(({ segment }) => segment));
+
+    expect(response.status).toBe(200);
+    const { uploads } = await response.json<{ uploads: Array<PresignedUpload> }>();
+    expect(uploads).toHaveLength(2);
+    const puts = [];
+    for (const [index, upload] of uploads.entries()) {
+      puts.push(await putPresigned(env.STATIC_ASSETS_R2, upload, packed[index].bytes));
+    }
+    expect(puts.map((put) => put.status)).toEqual([200, 200]);
+    expect(puts[0].key).not.toBe(puts[1].key);
+    expect((await getDeployment(env.db, await client.deploy(twins)))?.status).toBe('live');
+  });
+
   /** A request for `count` segments of `assets` one-byte assets each, with distinct hashes. */
   function segmentUrlsRequest(
     project: Readonly<{ id: string }>,
@@ -644,8 +680,9 @@ describe('asset segment uploads', () => {
     );
 
     expect(response.status).toBe(200);
-    const { uploads } = await response.json<{ uploads: Record<string, unknown> }>();
-    expect(Object.keys(uploads)).toHaveLength(ASSET_SEGMENT_URLS_BATCH_LIMIT);
+    const { uploads } = await response.json<{ uploads: Array<PresignedUpload | null> }>();
+    expect(uploads).toHaveLength(ASSET_SEGMENT_URLS_BATCH_LIMIT);
+    expect(uploads.every((upload) => upload !== null)).toBe(true);
   });
 
   it('rejects a segment holding more assets than the limit', async () => {
@@ -655,6 +692,75 @@ describe('asset segment uploads', () => {
     const response = await segmentUrlsRequest(project, user.jwt, 1, ASSET_SEGMENT_MAX_ASSETS + 1);
 
     expect(response.status).toBe(400);
+  });
+});
+
+describe('asset admission', () => {
+  /**
+   * Admit `list` for a new deployment, running `meanwhile` after admission
+   * has found and checked the uploads and before it takes the project lock.
+   */
+  async function admitWhile(
+    project: Readonly<{ id: string }>,
+    list: ReadonlyArray<TestAsset>,
+    meanwhile: () => Promise<void>,
+  ) {
+    await ensureAssetLocationsBackfilled(env, env.db, project.id);
+    const deployment = await createTestDeployment(env.db, project.id, 'pending');
+    let ran = false;
+    const db = withTestTransaction(env.db, async (work, config) => {
+      if (!ran) {
+        ran = true;
+        await meanwhile();
+      }
+      return await env.db.transaction(work, config);
+    });
+    const admission = await admitDeploymentAssets(
+      env,
+      db,
+      project.id,
+      deployment.id,
+      Object.fromEntries(
+        list.map((asset) => [asset.path, { hash: asset.hash, size: asset.bytes.length }]),
+      ),
+    );
+    expect(ran).toBe(true);
+    return admission;
+  }
+
+  it('stores an upload whose protection ran out while admission checked it', async () => {
+    const user = await createTestUser(env.db, 'late-owner');
+    const project = await createTestProject(env.db, user.id, 'late-admission');
+    const list = makeAssets(2, 'late');
+    const key = await deployClient(project, user.jwt).uploadSegment(list);
+
+    const admission = await admitWhile(project, list, expirePendingUploads);
+
+    expect(admission.missing).toBeUndefined();
+    expect(admission.locations?.get(list[0].hash)?.key).toBe(key);
+  });
+
+  it('does not store an upload GC revoked while admission checked it', async () => {
+    const user = await createTestUser(env.db, 'revoked-owner');
+    const project = await createTestProject(env.db, user.id, 'revoked-admission');
+    const list = makeAssets(2, 'revoked');
+    const key = await deployClient(project, user.jwt).uploadSegment(list);
+
+    const admission = await admitWhile(project, list, async () => {
+      await expirePendingUploads();
+      // GC's first phase: the expired upload is revoked, its object not yet deleted.
+      await env.db.transaction(async (tx) => {
+        await revokeUnreferencedSegments(tx, project.id);
+      });
+    });
+
+    expect(admission.missing).toEqual(expect.arrayContaining(list.map((asset) => asset.hash)));
+    const [row] = (
+      await env.db.execute<{ state: string }>(
+        sql`SELECT state FROM asset_segments WHERE key = ${key}`,
+      )
+    ).rows;
+    expect(row).toEqual({ state: 'pending' });
   });
 });
 

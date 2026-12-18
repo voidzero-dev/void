@@ -145,16 +145,11 @@ describe('PlatformClient.requestAssetSegmentUrls', () => {
       segment(index),
     );
     // The first batch is stored already; the second needs its one segment.
-    fetchMock.mockResolvedValueOnce(jsonResponse({ uploads: {} }));
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({
-        uploads: {
-          [segments[ASSET_SEGMENT_URLS_BATCH_LIMIT].sha256]: {
-            url: 'https://r2/s',
-            headers: { 'If-None-Match': '*' },
-          },
-        },
-      }),
+      jsonResponse({ uploads: Array.from({ length: ASSET_SEGMENT_URLS_BATCH_LIMIT }, () => null) }),
+    );
+    fetchMock.mockResolvedValueOnce(
+      jsonResponse({ uploads: [{ url: 'https://r2/s', headers: { 'If-None-Match': '*' } }] }),
     );
 
     const uploads = await makeClient().requestAssetSegmentUrls(projectId, segments);
@@ -165,17 +160,16 @@ describe('PlatformClient.requestAssetSegmentUrls', () => {
     expect(JSON.parse(init.body as string)).toEqual({
       segments: [segments[ASSET_SEGMENT_URLS_BATCH_LIMIT]],
     });
-    expect(uploads).toEqual({
-      [segments[ASSET_SEGMENT_URLS_BATCH_LIMIT].sha256]: {
-        url: 'https://r2/s',
-        headers: { 'If-None-Match': '*' },
-      },
-    });
+    // In segment order across both requests.
+    expect(uploads).toEqual([
+      ...Array.from({ length: ASSET_SEGMENT_URLS_BATCH_LIMIT }, () => null),
+      { url: 'https://r2/s', headers: { 'If-None-Match': '*' } },
+    ]);
   });
 
-  it('refuses a URL for a segment it did not ask for', async () => {
+  it('refuses an answer that does not match the request one for one', async () => {
     fetchMock.mockResolvedValueOnce(
-      jsonResponse({ uploads: { [segment(9).sha256]: { url: 'https://r2/s', headers: {} } } }),
+      jsonResponse({ uploads: [{ url: 'https://r2/s', headers: {} }, null] }),
     );
 
     await expect(makeClient().requestAssetSegmentUrls(projectId, [segment(1)])).rejects.toThrow(

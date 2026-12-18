@@ -784,7 +784,7 @@ export const deployments = pgTable(
 
 /**
  * One R2 object of asset bytes (design doc 0107): a segment the CLI uploaded
- * under `asset-segments/{projectId}/{sha256}`, or a per-asset object from an
+ * under `asset-segments/{projectId}/{sha256}.{layout}`, or a per-asset object from an
  * older CLI under `assets/{projectId}/{hash}`. Presigning creates the row as
  * `pending` until `expires_at`; admission marks it `stored` once R2 has it.
  */

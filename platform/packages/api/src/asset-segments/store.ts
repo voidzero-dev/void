@@ -323,7 +323,12 @@ export async function registerPendingSegments(
   return stored;
 }
 
-/** Mark verified pending segments stored, unless GC revoked them meanwhile. */
+/**
+ * Mark verified pending segments stored, unless GC revoked them meanwhile.
+ * Revoking always removes a segment's locations, so a pending row that still
+ * has them was not revoked, even if its protection ran out since admission
+ * found it.
+ */
 export async function markSegmentsStored(
   tx: DbOrTx,
   segmentIds: ReadonlyArray<string>,
@@ -334,7 +339,8 @@ export async function markSegmentsStored(
   await tx.execute(sql`
     UPDATE asset_segments SET state = 'stored', stored_at = now(), expires_at = NULL
     WHERE id = ANY(string_to_array(${segmentIds.join(',')}, ','))
-      AND state = 'pending' AND expires_at > now()
+      AND state = 'pending'
+      AND EXISTS (SELECT 1 FROM asset_locations l WHERE l.segment_id = asset_segments.id)
   `);
 }
 

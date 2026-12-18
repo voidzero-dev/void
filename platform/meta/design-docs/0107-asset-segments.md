@@ -41,7 +41,8 @@ declared as other assets (a zero-byte file packed with them, say) are another se
 presigned PUT signs the bytes' SHA-256 as `x-amz-checksum-sha256`, so R2 refuses bytes that don't
 hash to it (400 BadDigest), and carries `If-None-Match: *` and the segment's MD5, so a stored
 segment never changes. The key is a content address, not a claim. A 412 answer means the segment is
-already stored.
+already stored. `asset-segment-urls` answers in request order, a URL or `null` for a stored segment per entry,
+since two segments in one request may hold the same bytes as different assets.
 
 `asset_segments` has one row per R2 object: its key, size, state and, while pending, when the
 presign expires. Presigning a segment creates the row as `pending` with an expiry of twice the

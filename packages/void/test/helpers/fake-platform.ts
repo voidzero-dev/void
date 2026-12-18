@@ -30,6 +30,17 @@ type FakeTimelineEntry = {
   executorSilent?: boolean;
 };
 
+/** The platform's segment layout digest: SHA-256 of `[hash, offset, size]` by offset, then hash. */
+function segmentLayoutDigest(assets: ReadonlyArray<{ hash: string; size: number }>): string {
+  const layout: Array<[string, number, number]> = [];
+  let offset = 0;
+  for (const asset of assets) {
+    layout.push([asset.hash, offset, asset.size]);
+    offset += asset.size;
+  }
+  layout.sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  return createHash('sha256').update(JSON.stringify(layout)).digest('hex');
+}
 export type FakePlatformScenario = {
   /** Events after `start`, in order. End with a `done` or `error` event. */
   timeline: Array<FakeTimelineEntry>;
@@ -118,8 +129,11 @@ export type FakePlatform = {
   deployRequests: Array<unknown>;
   /** JSON bodies of preflight requests, in arrival order. */
   preflightRequests: Array<unknown>;
-  /** Asset segment PUTs of an `assetSegments` scenario: the SHA-256 key, status and body size. */
-  segmentPuts: Array<{ key: string; status: number; size: number }>;
+  /**
+   * Asset segment PUTs of an `assetSegments` scenario: the key (`{sha256}.{layout}`, as the
+   * platform names it), the SHA-256 of the body it was checked against, status and body size.
+   */
+  segmentPuts: Array<{ key: string; sha256: string; status: number; size: number }>;
   close: () => Promise<void>;
 };
 
@@ -331,7 +345,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
   const deployRequests: Array<unknown> = [];
   const preflightRequests: Array<unknown> = [];
   const segmentPuts: FakePlatform['segmentPuts'] = [];
-  /** Sizes of the segments the platform presigned, and the keys it stores, by SHA-256. */
+  /** Sizes of the segments the platform presigned, and the keys it stores, by key. */
   const presignedSegments = new Map<string, number>();
   const storedSegments = new Set<string>();
   const moduleStore = scenario.workerModuleStore;
@@ -620,20 +634,30 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       if (invalid) {
         return sendJson(res, 400, { error: 'fake platform: invalid asset segments' });
       }
-      const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
-      for (const segment of segments as Array<{ sha256: string; md5: string; size: number }>) {
-        if (storedSegments.has(segment.sha256)) {
+      // Like the platform: in request order, a URL per segment it does not store, keyed by the
+      // segment's bytes and its declared assets, so the same bytes declared twice are two keys.
+      const uploads: Array<{ url: string; headers: Record<string, string> } | null> = [];
+      for (const segment of segments as Array<{
+        sha256: string;
+        md5: string;
+        size: number;
+        assets: Array<{ hash: string; size: number }>;
+      }>) {
+        const key = `${segment.sha256}.${segmentLayoutDigest(segment.assets)}`;
+        if (storedSegments.has(key)) {
+          uploads.push(null);
           continue;
         }
-        presignedSegments.set(segment.sha256, segment.size);
-        uploads[segment.sha256] = {
-          url: `${origin}/__r2/asset-segments/${projectId}/${segment.sha256}`,
+        presignedSegments.set(key, segment.size);
+        uploads.push({
+          url: `${origin}/__r2/asset-segments/${projectId}/${key}`,
           headers: {
             'Content-MD5': Buffer.from(segment.md5, 'hex').toString('base64'),
+            'x-amz-checksum-sha256': Buffer.from(segment.sha256, 'hex').toString('base64'),
             'Content-Length': String(segment.size),
             'If-None-Match': '*',
           },
-        };
+        });
       }
       return sendJson(res, 200, { uploads });
     }
@@ -641,12 +665,14 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       const key = path.slice(`/__r2/asset-segments/${projectId}/`.length);
       const body = await readBody(req);
       await sleep(scaled(scenario.uploadDelayMs ?? 0));
-      // R2 checks the signed length and MD5, then refuses to replace an existing object.
+      // R2 checks the signed length, MD5 and SHA-256, then refuses to replace an existing object.
+      const sha256 = createHash('sha256').update(body);
       const status =
         req.headers['content-md5'] !== createHash('md5').update(body).digest('base64') ||
+        req.headers['x-amz-checksum-sha256'] !== sha256.copy().digest('base64') ||
         req.headers['if-none-match'] !== '*' ||
         presignedSegments.get(key) !== body.length ||
-        createHash('sha256').update(body).digest('hex') !== key
+        sha256.digest('hex') !== key.slice(0, key.indexOf('.'))
           ? 400
           : storedSegments.has(key)
             ? 412
@@ -654,7 +680,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       if (status === 200) {
         storedSegments.add(key);
       }
-      segmentPuts.push({ key, status, size: body.length });
+      segmentPuts.push({ key, sha256: key.slice(0, key.indexOf('.')), status, size: body.length });
       res.writeHead(status);
       res.end();
       return;

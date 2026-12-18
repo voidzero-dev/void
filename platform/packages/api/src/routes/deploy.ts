@@ -5,6 +5,7 @@ import {
   DEPLOY_ASSET_LIMIT,
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
 } from '@void/deploy-core';
+import type { DeployAssetSegmentUrlsResponse } from '@void/deploy-core';
 import { deadline, mapPool, readText } from '@void/deploy-core/async';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -370,7 +371,7 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
   const { segments } = parsed.output;
   logger.info('asset_segment_urls', 'request', { segmentCount: segments.length });
 
-  const uploads: Record<string, { url: string; headers: Record<string, string> }> = {};
+  let uploads: DeployAssetSegmentUrlsResponse['uploads'] = [];
   const failed = await presignUnderProjectLock(
     context,
     projectId,
@@ -424,13 +425,13 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
         oauthApproval && expiresAt !== undefined
           ? Math.max(1, Math.min(900, expiresAt - Math.floor(Date.now() / 1000)))
           : UPLOAD_URL_TTL_SECONDS;
-      await mapPool(
+      uploads = await mapPool(
         declared,
         async (segment) => {
           if (stored.has(segment.key)) {
-            return;
+            return null;
           }
-          uploads[segment.sha256] = await presignAssetPut(
+          return await presignAssetPut(
             {
               accountId: context.env.CF_ACCOUNT_ID,
               accessKeyId: context.env.R2_ACCESS_KEY_ID,
@@ -455,10 +456,10 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
     return failed;
   }
   logger.info('asset_segment_urls', 'response', {
-    urlsIssued: Object.keys(uploads).length,
+    urlsIssued: uploads.filter((upload) => upload !== null).length,
     durationMs: Date.now() - startedAt,
   });
-  return context.json({ uploads });
+  return context.json({ uploads } satisfies DeployAssetSegmentUrlsResponse);
 });
 
 /**

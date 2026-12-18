@@ -8155,9 +8155,9 @@ describe('asset segment reads and damaged segments (design doc 0107)', () => {
     );
     expect(response.status).toBe(200);
     const { uploads } = await response.json<{
-      uploads: Record<string, { url: string; headers: Record<string, string> }>;
+      uploads: Array<{ url: string; headers: Record<string, string> }>;
     }>();
-    const { status, key } = await putPresigned(env.STATIC_ASSETS_R2, uploads[sha256], bytes);
+    const { status, key } = await putPresigned(env.STATIC_ASSETS_R2, uploads[0], bytes);
     expect(status).toBe(200);
     return { key, bytes };
   }

@@ -109,8 +109,8 @@ it('deploys a static site to the fake platform', async () => {
   expect(fake.segmentPuts).toEqual([]);
 });
 
-/** The key of the segment holding `names` in `site`: the SHA-256 of their bytes in this order. */
-async function segmentKey(site: string, names: Array<string>): Promise<string> {
+/** The SHA-256 of the segment holding `names` in `site`: their bytes in this order. */
+async function segmentSha256(site: string, names: Array<string>): Promise<string> {
   const hash = createHash('sha256');
   for (const name of names) {
     hash.update(await readFile(join(site, name)));
@@ -144,14 +144,37 @@ it('uploads assets in bundles to a platform that stores segments', async () => {
   expect(fake.segmentPuts).toHaveLength(2);
   expect(fake.segmentPuts).toEqual(
     expect.arrayContaining([
-      { key: await segmentKey(site, pages), status: 200, size: expect.any(Number) },
       {
-        key: await segmentKey(site, ['video.mp4']),
+        key: expect.any(String),
+        sha256: await segmentSha256(site, pages),
+        status: 200,
+        size: expect.any(Number),
+      },
+      {
+        key: expect.any(String),
+        sha256: await segmentSha256(site, ['video.mp4']),
         status: 200,
         size: ASSET_SEGMENT_TARGET_BYTES + 1,
       },
     ]),
   );
+});
+
+it('uploads two segments of the same bytes declared as different assets', async () => {
+  const { fake, site } = await linkFakePlatform(segmentScenario());
+  // Byte-identical files with different extensions are different assets, and each is larger
+  // than a segment, so they are two segments of the same bytes in one request.
+  const model = Buffer.alloc(ASSET_SEGMENT_TARGET_BYTES + 1, 9);
+  await writeFile(join(site, 'model.bin'), model);
+  await writeFile(join(site, 'model.onnx'), model);
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  const sha256 = createHash('sha256').update(model).digest('hex');
+  const twins = fake.segmentPuts.filter((put) => put.sha256 === sha256);
+  expect(twins).toHaveLength(2);
+  expect(twins.map((put) => put.status)).toEqual([200, 200]);
+  expect(new Set(twins.map((put) => put.key)).size).toBe(2);
 });
 
 it('packs the same assets into the same segments, so a second deploy uploads none', async () => {

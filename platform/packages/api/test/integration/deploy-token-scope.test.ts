@@ -122,7 +122,7 @@ describe('deploy token scope enforcement', () => {
       env,
     );
     expect(res.status).toBe(200);
-    expect(await res.json()).toMatchObject({ uploads: { ['b'.repeat(64)]: expect.any(Object) } });
+    expect(await res.json()).toMatchObject({ uploads: [expect.any(Object)] });
   });
 
   it('lets a deploy token request Worker module upload URLs', async () => {
