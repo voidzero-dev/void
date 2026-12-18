@@ -1,4 +1,3 @@
-import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { MockInstance } from 'vite-plus/test';
 import { PlatformApiError } from '../../src/cli/client.ts';
@@ -53,7 +52,7 @@ describe('runGithubLink', () => {
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
-  it('exits(1) on a 409 github_identity_conflict', async () => {
+  it('fails on a 409 github_identity_conflict', async () => {
     const completeGithubLink = vi.fn(async () => {
       throw new PlatformApiError(
         'Failed to complete GitHub link',
@@ -71,13 +70,10 @@ describe('runGithubLink', () => {
           return hit;
         },
       }),
-    ).rejects.toThrow('process.exit(1)');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
+    ).rejects.toThrow('This GitHub account is already linked to another Void account.');
   });
 
-  it('exits(1) with a distinct message on a 409 github_already_linked', async () => {
-    const errorSpy = vi.spyOn(log, 'error').mockImplementation(() => {});
+  it('fails with a distinct message on a 409 github_already_linked', async () => {
     const completeGithubLink = vi.fn(async () => {
       throw new PlatformApiError(
         'Failed to complete GitHub link',
@@ -86,6 +82,8 @@ describe('runGithubLink', () => {
       );
     });
 
+    // The new code maps to the "your account, different GitHub" message —
+    // distinct from the other-user github_identity_conflict wording.
     await expect(
       drive({
         completeGithubLink,
@@ -95,15 +93,7 @@ describe('runGithubLink', () => {
           return hit;
         },
       }),
-    ).rejects.toThrow('process.exit(1)');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    // The new code maps to the "your account, different GitHub" message —
-    // distinct from the other-user github_identity_conflict wording.
-    expect(errorSpy).toHaveBeenCalledWith(
-      'Your Void account is already linked to a different GitHub account.',
-    );
-    errorSpy.mockRestore();
+    ).rejects.toThrow('Your Void account is already linked to a different GitHub account.');
   });
 
   it('throws when the callback returns no link code', async () => {

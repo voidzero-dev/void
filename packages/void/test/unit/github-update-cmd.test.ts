@@ -165,7 +165,7 @@ describe('runGithubUpdate (non-TTY)', () => {
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
-  it('exits(1) with a connect-first message when the project is not connected', async () => {
+  it('fails with a connect-first message when the project is not connected', async () => {
     const notConnected = new PlatformApiError(
       'Failed to get GitHub connection',
       404,
@@ -183,16 +183,14 @@ describe('runGithubUpdate (non-TTY)', () => {
         projectName: slug,
         executor: 'github_actions',
       }),
-    ).rejects.toThrow('process.exit(1)');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errorSpy).toHaveBeenCalledWith(
+    ).rejects.toThrow(
       'update: This project is not connected to a GitHub repository. Run `void github connect` first.',
     );
+
     expect(updateGithubConnection).not.toHaveBeenCalled();
   });
 
-  it('exits(1) when no flags are passed (nothing to update) before any API read', async () => {
+  it('fails when no flags are passed (nothing to update) before any API read', async () => {
     const { client, listProjects, getGithubConnection, updateGithubConnection } = makeClient();
 
     await expect(
@@ -200,12 +198,10 @@ describe('runGithubUpdate (non-TTY)', () => {
         subcommand: 'update',
         projectName: slug,
       }),
-    ).rejects.toThrow('process.exit(1)');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errorSpy).toHaveBeenCalledWith(
+    ).rejects.toThrow(
       'update: Nothing to update. Pass --branch <name>, --executor <container|github_actions>, and/or --workflow <.github/workflows/...>.',
     );
+
     // The missing-flags guard must run BEFORE project resolution / connection
     // reads, so this usage error never depends on API state.
     expect(listProjects).not.toHaveBeenCalled();
@@ -233,7 +229,7 @@ describe('runGithubUpdate (non-TTY)', () => {
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
-  it('exits(1) when the project slug cannot be resolved', async () => {
+  it('fails when the project slug cannot be resolved', async () => {
     const { client, getGithubConnection } = makeClient({
       listProjects: vi.fn(async () => []),
     });
@@ -244,9 +240,8 @@ describe('runGithubUpdate (non-TTY)', () => {
         projectName: 'nope',
         executor: 'github_actions',
       }),
-    ).rejects.toThrow('process.exit(1)');
+    ).rejects.toThrow("update: No project found with slug 'nope'.");
 
-    expect(exitSpy).toHaveBeenCalledWith(1);
     expect(getGithubConnection).not.toHaveBeenCalled();
   });
 });

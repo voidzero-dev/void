@@ -291,8 +291,7 @@ async function runManagedDeploy(
       }
       token ??= getToken(root);
       if (!token) {
-        log.error('No auth token found. Run `void account login` first.');
-        process.exit(1);
+        throw new Error('No auth token found. Run `void account login` first.');
       }
 
       // Access credentials stay in `process.env` for the expired-token re-auth
@@ -353,10 +352,9 @@ async function runManagedDeploy(
       }
 
       if (!config && !process.stdin.isTTY) {
-        log.error(
+        throw new Error(
           'No project specified. Set `VOID_PROJECT`, pass `--project <slug>`, or commit `.void/project.json`.',
         );
-        process.exit(1);
       }
 
       if (!config) {
@@ -412,8 +410,7 @@ async function runManagedDeploy(
           : undefined;
         if (detected.class === 'b' || detected.class === 'c') {
           if (!fwPreset) {
-            log.error(`No deploy preset found for framework "${detected.name}".`);
-            process.exit(1);
+            throw new Error(`No deploy preset found for framework "${detected.name}".`);
           }
           await runFrameworkDeploy(
             root,

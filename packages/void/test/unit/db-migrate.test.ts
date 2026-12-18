@@ -305,10 +305,6 @@ describe('void db migrate', () => {
     const urls = stubBusyPlatform(250);
 
     await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
-      'process.exit:1',
-    );
-
-    expect(mockLog.error).toHaveBeenCalledWith(
       'db: The platform is busy right now. Try again in about 5 minutes.',
     );
     // Only the status read was sent; nothing was applied.
@@ -337,12 +333,9 @@ describe('void db migrate', () => {
       '001_drop_users.sql': 'DROP TABLE users;',
     });
 
-    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledWith(
-      expect.stringContaining('Destructive migrations detected without pragma'),
-    );
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('001_drop_users.sql'));
+    const failure = runDbCommand(root, { action: 'migrate' });
+    await expect(failure).rejects.toThrow('Destructive migrations detected without pragma');
+    await expect(failure).rejects.toThrow('001_drop_users.sql');
     expect(mockRunMigrations).not.toHaveBeenCalled();
   });
 
@@ -399,10 +392,6 @@ describe('void db migrate', () => {
     });
 
     await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
-      'process.exit:1',
-    );
-
-    expect(mockLog.error).toHaveBeenCalledWith(
       'db: `void db migrate --remote` is only supported for D1 projects. PostgreSQL remote migrations run during `void deploy` through the project Hyperdrive binding.',
     );
     expect(mockGetAppliedMigrations).not.toHaveBeenCalled();
@@ -434,10 +423,8 @@ describe('void db migrate', () => {
     mockReadCloudflareD1Migrations.mockResolvedValue([]);
 
     await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
-      'process.exit:1',
+      '"migrations_dir"',
     );
-
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('"migrations_dir"'));
     expect(mockApplyCloudflareD1Migrations).not.toHaveBeenCalled();
   });
 
@@ -547,10 +534,8 @@ describe('void db migrate', () => {
       }),
     );
 
-    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledWith(
-      expect.stringContaining('  - src/db/migrations/0001_orphan.sql'),
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      '  - src/db/migrations/0001_orphan.sql',
     );
     expect(mockRunMigrations).not.toHaveBeenCalled();
   });
@@ -656,13 +641,12 @@ describe('void db restore', () => {
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
     try {
       await expect(runDbCommand(root, { action: 'restore', target: { bookmark } })).rejects.toThrow(
-        'process.exit:1',
+        'Re-run with --yes',
       );
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: stdinTty });
     }
 
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('Re-run with --yes'));
     expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
   });
 
@@ -672,13 +656,9 @@ describe('void db restore', () => {
       new Error('Cloudflare command failed (d1.time-travel.restore, exit 1): bookmark expired'),
     );
 
-    await expect(
-      runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true }),
-    ).rejects.toThrow('process.exit:1');
-
-    const message = String(mockLog.error.mock.calls[0]?.[0]);
-    expect(message).toContain('bookmark expired');
-    expect(message).toContain('Restore points expire after 7 days on Workers Free');
+    const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
+    await expect(failure).rejects.toThrow('bookmark expired');
+    await expect(failure).rejects.toThrow('Restore points expire after 7 days on Workers Free');
     expect(mockReadCloudflareD1Migrations).not.toHaveBeenCalled();
     expect(output.printSuccess).not.toHaveBeenCalled();
   });
@@ -787,9 +767,7 @@ describe('void db restore', () => {
 
     await expect(
       runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true }),
-    ).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining(message));
+    ).rejects.toThrow(message);
     expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
   });
 });

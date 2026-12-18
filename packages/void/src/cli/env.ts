@@ -37,13 +37,11 @@ async function runCheck(root: string, useRemoteSecrets: boolean): Promise<void> 
     } else {
       const token = getToken(root);
       if (!token) {
-        log.error('--remote requires authentication. Run `void account login` first.');
-        process.exit(1);
+        throw new Error('--remote requires authentication. Run `void account login` first.');
       }
       const config = readProjectConfig(root);
       if (!config) {
-        log.error('--remote requires a linked project. Run `void project link` first.');
-        process.exit(1);
+        throw new Error('--remote requires a linked project. Run `void project link` first.');
       }
       const client = new PlatformClient(token, { root });
       remoteSecrets = await fetchRemoteSecretNames(client, config.projectId);

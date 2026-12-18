@@ -340,10 +340,7 @@ describe('void db drizzle-kit subprocesses', () => {
       writeFileSync(join(migrations, 'meta', '_journal.json'), '{}');
     });
 
-    await expect(runDbCommand(root, { action: 'generate' })).rejects.toThrow('process.exit:1');
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('0000.sql'), {
-      output: process.stderr,
-    });
+    await expect(runDbCommand(root, { action: 'generate' })).rejects.toThrow('0000.sql');
     expect(await pathExists(migrations)).toBe(false);
   });
 
@@ -614,18 +611,18 @@ describe('void db reset', () => {
     const stdinTty = process.stdin.isTTY;
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
-      await expect(runDbCommand(root, { action: 'reset' })).rejects.toThrow('process.exit:1');
-      const message = String(mockLog.error.mock.calls[0][0]);
-      expect(message).toContain('"prod" on db.example.com:5432');
-      expect(message).toContain('--yes');
-      expect(message).not.toContain('secret');
+      const failure = runDbCommand(root, { action: 'reset' });
+      await expect(failure).rejects.toThrow('"prod" on db.example.com:5432');
+      await expect(failure).rejects.toThrow('--yes');
+      await expect(failure).rejects.not.toThrow('secret');
 
       await writeFile(
         join(root, '.env'),
         'DATABASE_URL="postgresql://user:secret@localhost/prod?host=db.example.com"\n',
       );
-      await expect(runDbCommand(root, { action: 'reset' })).rejects.toThrow('process.exit:1');
-      expect(String(mockLog.error.mock.lastCall?.[0])).toContain('"prod" on db.example.com:5432');
+      await expect(runDbCommand(root, { action: 'reset' })).rejects.toThrow(
+        '"prod" on db.example.com:5432',
+      );
 
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
       mockConfirm.mockResolvedValue(false);
@@ -1265,7 +1262,7 @@ describe('void db status', () => {
     );
   });
 
-  it('SQLite: corrupted _journal.json exits cleanly via log.error (not uncaught throw)', async () => {
+  it('SQLite: corrupted _journal.json fails with a readable error', async () => {
     const root = await mkdtemp(join(tmpdir(), 'void-status-corrupt-journal-'));
     rootsToClean.push(root);
 
@@ -1275,11 +1272,7 @@ describe('void db status', () => {
     await writeFile(join(migrationsDir, 'meta', '_journal.json'), '{invalid');
     await writeFile(join(root, 'void.json'), JSON.stringify({}));
 
-    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledTimes(1);
-    const errorMessage = mockLog.error.mock.calls[0][0] as string;
-    expect(errorMessage).toContain('_journal.json');
+    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('_journal.json');
   });
 
   it('PostgreSQL: reports an unreachable local database instead of pending migrations', async () => {
@@ -1290,11 +1283,8 @@ describe('void db status', () => {
       Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
     );
 
-    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('process.exit:1');
+    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('ECONNREFUSED');
 
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('ECONNREFUSED'), {
-      output: process.stderr,
-    });
     expect(mockLog.info).not.toHaveBeenCalled();
   });
 
@@ -1302,12 +1292,10 @@ describe('void db status', () => {
     const root = await createRenameProjectRoot({ files: { '0000_init.sql': 'SELECT 1;' } });
     await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }));
 
-    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledWith(
-      expect.stringContaining('DATABASE_URL not found in .env'),
-      { output: process.stderr },
+    await expect(runDbCommand(root, { action: 'status' })).rejects.toThrow(
+      'DATABASE_URL not found in .env',
     );
+
     expect(mockLog.info).not.toHaveBeenCalled();
   });
 
@@ -1503,7 +1491,7 @@ describe('void db rename-migrations', () => {
     });
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
+      'db: Failed to update SQLite tracking table. File renames have been reverted.',
     );
 
     const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
@@ -1570,17 +1558,13 @@ describe('void db rename-migrations', () => {
     const journalPathOnDisk = join(migrationsDir, 'meta', '_journal.json');
     const originalJournalBytes = await readFile(journalPathOnDisk);
 
-    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
-    );
+    const failure = runDbCommand(root, { action: 'rename-migrations' });
+    await expect(failure).rejects.toThrow('Migration drift detected');
+    await expect(failure).rejects.toThrow('db/migrations/0002_second.sql');
 
     const filesAfter = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(filesAfter).toEqual(['0001_first.sql']);
     expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
-
-    const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(errorMessages).toContain('Migration drift detected');
-    expect(errorMessages).toContain('db/migrations/0002_second.sql');
   });
 
   it('refuses to rename when db/migrations/migrations.js is present (bundled mode)', async () => {
@@ -1603,9 +1587,9 @@ describe('void db rename-migrations', () => {
     );
     const originalBundleBytes = await readFile(bundledPath);
 
-    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
-    );
+    const failure = runDbCommand(root, { action: 'rename-migrations' });
+    await expect(failure).rejects.toThrow(/bundled migration format/);
+    await expect(failure).rejects.toThrow('db/migrations/migrations.js');
 
     const sqlFiles = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
     expect(sqlFiles).toEqual(['0001_a.sql', '0002_b.sql']);
@@ -1613,10 +1597,6 @@ describe('void db rename-migrations', () => {
     expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
     expect(await pathExists(bundledPath)).toBe(true);
     expect((await readFile(bundledPath)).equals(originalBundleBytes)).toBe(true);
-
-    const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(errorMessages).toMatch(/bundled migration format/);
-    expect(errorMessages).toContain('db/migrations/migrations.js');
   });
 
   it('rollback restores .sql names, snapshots and journal bytes when the journal rewrite fails', async () => {
@@ -1641,7 +1621,7 @@ describe('void db rename-migrations', () => {
     });
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
+      'db: Failed to update db/migrations/meta/_journal.json. File renames have been reverted.',
     );
 
     const sqlFiles = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql')).sort();
@@ -1678,9 +1658,9 @@ describe('void db rename-migrations', () => {
     const journalPathOnDisk = join(metaDir, '_journal.json');
     const originalJournalBytes = await readFile(journalPathOnDisk);
 
-    await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
-    );
+    const failure = runDbCommand(root, { action: 'rename-migrations' });
+    await expect(failure).rejects.toThrow('snapshot files are missing');
+    await expect(failure).rejects.toThrow('db/migrations/meta/0001_snapshot.json');
 
     expect(mockRenameMigrations).not.toHaveBeenCalled();
 
@@ -1688,10 +1668,6 @@ describe('void db rename-migrations', () => {
     expect(filesAfter).toEqual(['0000_foo.sql', '0001_bar.sql']);
     expect((await readFile(journalPathOnDisk)).equals(originalJournalBytes)).toBe(true);
     expect(await pathExists(join(metaDir, '0000_snapshot.json'))).toBe(true);
-
-    const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(errorMessages).toContain('snapshot files are missing');
-    expect(errorMessages).toContain('db/migrations/meta/0001_snapshot.json');
   });
 
   it('refuses direct Cloudflare deploys before renaming anything', async () => {
@@ -1706,14 +1682,12 @@ describe('void db rename-migrations', () => {
     const migrationsDir = join(root, 'db', 'migrations');
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
+      'direct Cloudflare',
     );
 
     const files = (await readdir(migrationsDir)).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
     expect(mockRenameMigrations).not.toHaveBeenCalled();
-    const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(errorMessages).toContain('direct Cloudflare');
   });
 
   // `.void/project.json` is not checked in, so a fresh checkout of a deployed app has no saved platform.
@@ -1759,13 +1733,11 @@ describe('void db rename-migrations', () => {
     await write(root);
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
+      'direct Cloudflare',
     );
 
     const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
-    const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(errorMessages).toContain('direct Cloudflare');
   });
 
   // Deploy creates the Hyperdrive and replaces any id that is not a real one.
@@ -1802,13 +1774,11 @@ describe('void db rename-migrations', () => {
     });
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
+      '`void project link`',
     );
 
     const files = (await readdir(join(root, 'db', 'migrations'))).filter((f) => f.endsWith('.sql'));
     expect(files.sort()).toEqual(['0001_a.sql', '0002_b.sql']);
-    const errorMessages = mockLog.error.mock.calls.map((call) => String(call[0])).join('\n');
-    expect(errorMessages).toContain('`void project link`');
   });
 
   async function createMySqlRenameRoot(): Promise<string> {
@@ -1847,7 +1817,7 @@ describe('void db rename-migrations', () => {
     });
 
     await expect(runDbCommand(root, { action: 'rename-migrations' })).rejects.toThrow(
-      'process.exit:1',
+      'db: Failed to update MySQL tracking table. File renames have been reverted.',
     );
 
     const begin = mysqlQueries.indexOf('START TRANSACTION');

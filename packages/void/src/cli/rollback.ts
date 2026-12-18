@@ -23,14 +23,12 @@ export async function runRollbackCommand(
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const linked = readProjectConfig(root);
   if (!linked) {
-    log.error('No linked project. Run `void project link` first.');
-    process.exit(1);
+    throw new Error('No linked project. Run `void project link` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -51,10 +49,9 @@ export async function runRollbackCommand(
   if (deployId) {
     const target = candidates.find((d) => d.id === deployId);
     if (!target) {
-      log.error(
+      throw new Error(
         `Deployment ${deployId} is not available for rollback (not retained or not found).`,
       );
-      process.exit(1);
     }
     targetId = deployId;
   } else {
@@ -78,8 +75,7 @@ export async function runRollbackCommand(
   const active = deployments.find((d) => d.id === activeDeploymentId);
   const target = candidates.find((d) => d.id === targetId);
   if (!target) {
-    log.error(`Deployment ${targetId} is not available for rollback.`);
-    process.exit(1);
+    throw new Error(`Deployment ${targetId} is not available for rollback.`);
   }
   const currentMigrations: Array<string> = active?.applied_migrations
     ? (JSON.parse(active.applied_migrations) as Array<string>)
@@ -93,26 +89,24 @@ export async function runRollbackCommand(
   const s = createSpinner();
   s.start('Rolling back...');
 
+  let result: Awaited<ReturnType<PlatformClient['rollback']>>;
   try {
     // Echo the confirmed diff so the server can reject if `currentActive`
     // drifted between our preflight and its in-lock re-read.
-    const result = await client.rollback(linked.projectId, targetId, {
+    result = await client.rollback(linked.projectId, targetId, {
       allowDestructive: migrationDiff.length > 0 ? migrationDiff : undefined,
     });
     s.stop('Rollback complete.');
-
-    if (result.ok) {
-      log.info('Traffic is now serving the rolled-back deployment.');
-      printSuccess(`Rolled back to ${targetId}.`);
-    } else {
-      log.error(result.error ?? 'Rollback failed.');
-      process.exit(1);
-    }
   } catch (err) {
     s.stop('Rollback failed.');
-    log.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
+    throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
   }
+
+  if (!result.ok) {
+    throw new Error(result.error ?? 'Rollback failed.');
+  }
+  log.info('Traffic is now serving the rolled-back deployment.');
+  printSuccess(`Rolled back to ${targetId}.`);
 }
 
 async function runCloudflareRollback(
@@ -144,13 +138,11 @@ async function runCloudflareRollback(
     ? candidates.filter((version) => version.id === deployId || version.id.startsWith(deployId))
     : [];
   if (requestedMatches.length > 1) {
-    log.error(`Version prefix ${deployId} is ambiguous; pass the complete version id.`);
-    process.exit(1);
+    throw new Error(`Version prefix ${deployId} is ambiguous; pass the complete version id.`);
   }
   let target = requestedMatches[0];
   if (deployId && !target) {
-    log.error(`Version ${deployId} is not available for rollback.`);
-    process.exit(1);
+    throw new Error(`Version ${deployId} is not available for rollback.`);
   }
   if (!target) {
     const result = await select({
@@ -171,8 +163,7 @@ async function runCloudflareRollback(
     }
     const selected = candidates.find((version) => version.id === result);
     if (!selected) {
-      log.error(`Version ${result} is not available for rollback.`);
-      process.exit(1);
+      throw new Error(`Version ${result} is not available for rollback.`);
     }
     target = selected;
   }
@@ -217,8 +208,7 @@ async function runCloudflareRollback(
     spinner.stop('Rollback complete.');
   } catch (error) {
     spinner.stop('Rollback failed.');
-    log.error(error instanceof Error ? error.message : String(error));
-    process.exit(1);
+    throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
   }
   log.info('Traffic is now serving the selected Cloudflare Worker Version.');
   printSuccess(`Rolled back to ${target.id}.`);

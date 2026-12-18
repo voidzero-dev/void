@@ -17,8 +17,7 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
       if (args.everywhere) {
         const token = getToken(root);
         if (!token) {
-          log.error('Not logged in. Run `void account login` first.');
-          process.exit(1);
+          throw new Error('Not logged in. Run `void account login` first.');
         }
         await new PlatformClient(token, { root }).signOutEverywhere();
       }
@@ -32,8 +31,7 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
     case 'whoami': {
       const token = getToken(root);
       if (!token) {
-        log.error('Not logged in. Run `void account login` first.');
-        process.exit(1);
+        throw new Error('Not logged in. Run `void account login` first.');
       }
       const client = new PlatformClient(token, { root });
       const user = await client.whoami();
@@ -46,8 +44,7 @@ export async function runAccountCommand(root: string, args: AccountArgs): Promis
       }
       const token = getToken(root);
       if (!token) {
-        log.error('Login failed. Run `void account login` to try again.');
-        process.exit(1);
+        throw new Error('Login failed. Run `void account login` to try again.');
       }
       if (writeClipboard(token)) {
         printSuccess('Token copied to clipboard.');

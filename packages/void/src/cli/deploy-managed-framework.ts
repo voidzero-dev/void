@@ -116,8 +116,9 @@ export async function runFrameworkDeploy(
   warnIgnoredNotFoundForFramework(voidConfig.routing?.notFound, detected.name);
 
   if (!existsSync(workerDir)) {
-    log.error(`deploy: Worker output '${fwPreset.workerDir}' not found. Run '${buildCmd}' first.`);
-    process.exit(1);
+    throw new Error(
+      `deploy: Worker output '${fwPreset.workerDir}' not found. Run '${buildCmd}' first.`,
+    );
   }
 
   // Resolve the same application requirements consumed by build and native planning.
@@ -125,14 +126,12 @@ export async function runFrameworkDeploy(
   const { paths, bindings, authEnabled, dialect } = analysis;
 
   if (authEnabled) {
-    log.error(
+    throw new Error(
       "deploy: Void-managed Better Auth is only supported in Void apps. Use Better Auth's official integration for this framework instead.",
     );
-    process.exit(1);
   }
   if (bindings.needsLive) {
-    log.error('deploy: void/live is currently supported in Void apps only.');
-    process.exit(1);
+    throw new Error('deploy: void/live is currently supported in Void apps only.');
   }
 
   assertDeploySchemaDriftFree(root, dialect);

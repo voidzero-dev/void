@@ -17,8 +17,7 @@ export async function runDomainCommand(root: string, args: DomainArgs): Promise<
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -84,8 +83,7 @@ async function runCloudflareDomainCommand(root: string, args: DomainArgs): Promi
 
   const domain = domains.find((entry) => entry.pattern === args.hostname);
   if (!domain) {
-    log.error(`domain: Domain '${args.hostname}' is not configured for this Worker.`);
-    process.exit(1);
+    throw new Error(`domain: Domain '${args.hostname}' is not configured for this Worker.`);
   }
   const lines = [
     `Hostname: ${domain.pattern}`,
@@ -277,8 +275,7 @@ async function findProjectDomain(client: PlatformClient, projectId: string, host
   const domains = await client.listDomains(projectId);
   const domain = domains.find((d) => d.hostname === hostname);
   if (!domain) {
-    log.error(`domain: Domain '${hostname}' not found on this project.`);
-    process.exit(1);
+    throw new Error(`domain: Domain '${hostname}' not found on this project.`);
   }
   return domain;
 }

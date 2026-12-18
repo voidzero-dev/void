@@ -457,8 +457,7 @@ export function validateDeployMigrations(
   try {
     assertJournalCoherence(migrationsDir, rawMigrations, sourceRelative);
   } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
+    throw new Error(getErrorMessage(err), { cause: err });
   }
   if (rawMigrations.length === 0) {
     return undefined;
@@ -466,8 +465,7 @@ export function validateDeployMigrations(
   try {
     return validateMigrations(rawMigrations, dialect);
   } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
+    throw new Error(getErrorMessage(err), { cause: err });
   }
 }
 

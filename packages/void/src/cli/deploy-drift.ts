@@ -24,7 +24,6 @@ import { openMigrationValidationDatabase } from '../migrations/sqlite-validation
 import { listDrizzleArtifacts } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import { log } from './deploy-helpers.ts';
 import { getErrorMessage } from './output.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
@@ -50,12 +49,10 @@ export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDiale
       return;
     }
   } catch (error: unknown) {
-    log.error(getErrorMessage(error));
-    process.exit(1);
+    throw new Error(getErrorMessage(error), { cause: error });
   }
 
-  log.error(getDeploySchemaDriftMessage(root));
-  process.exit(1);
+  throw new Error(getDeploySchemaDriftMessage(root));
 }
 
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {

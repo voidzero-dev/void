@@ -257,7 +257,7 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
     );
   });
 
-  it('exits(1) with the auth-failed message (NOT "no project access") when the retry is rejected with 403', async () => {
+  it('fails with the auth-failed message (NOT "no project access") when the retry is rejected with 403', async () => {
     (process.stdin as { isTTY?: boolean }).isTTY = true;
     const connectGithub = vi
       .fn()
@@ -282,7 +282,9 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
 
     // Must NOT surface the generic 403 mapping.
     await expect(promise).rejects.toThrow(
-      new Error('connect: GitHub authorization failed or expired. Run `void github connect` again.'),
+      new Error(
+        'connect: GitHub authorization failed or expired. Run `void github connect` again.',
+      ),
     );
 
     expect(getGithubConnectAuthorizeUrl).toHaveBeenCalledTimes(1);
@@ -314,7 +316,7 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
     expect(successSpy).not.toHaveBeenCalled();
   });
 
-  it('maps a non-connect_authorization_required error via describeConnectError and exits (owner-path handling unchanged)', async () => {
+  it('maps a non-connect_authorization_required error via describeConnectError and fails (owner-path handling unchanged)', async () => {
     const connectGithub = vi
       .fn()
       .mockRejectedValueOnce(
