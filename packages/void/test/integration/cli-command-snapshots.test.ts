@@ -32,6 +32,8 @@ function runCli(argv: Array<string>): Promise<CliRun> {
           PATH: process.env.PATH,
           HOME: home,
           USERPROFILE: home,
+          // Request Unicode prompt symbols on Windows as well as Unix.
+          TERM: 'xterm-256color',
           NO_COLOR: '1',
           CI: '1',
           VOID_PLATFORM_REGISTRY_DIR: join(home, 'registry'),

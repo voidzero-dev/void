@@ -107,6 +107,18 @@ describe('parseCliArgs', () => {
     expect(parse('copy', 'a', '--note', '').values.note).toBe('');
   });
 
+  it.each([
+    ['project', 'token', 'revoke', ''],
+    ['platform', 'config', 'auth', 'disable', ''],
+    ['secret', 'sync', '', '--yes'],
+  ])('rejects an empty required argument in void %s', (...argv) => {
+    expect(() => parseCliArgs(voidCommand, argv)).toThrow('Usage: void');
+  });
+
+  it('keeps an empty string as a valid flag value', () => {
+    expect(parseCliArgs(voidCommand, ['flags', 'set', 'label', '']).args.value).toBe('');
+  });
+
   it('collects the rest of the positionals and finds options before subcommand names', () => {
     expect(parse('group', '--connection', 'prod', 'add', 'a', 'b', 'c')).toMatchObject({
       path: ['group', 'add'],

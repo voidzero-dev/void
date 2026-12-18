@@ -22,6 +22,14 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -52,6 +60,8 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = await createIsolatedPlayground(ROOT, 'playground/vue-pages');
   await writeHeadOverrideFixture(fixture.root, 'vue');
+  await writePageIdentityFixture(fixture.root, 'vue');
+  await writeFormContractFixtures(fixture.root, 'vue');
   await writeLiveStatusFixture(fixture.root, 'vue');
   await writeFile(
     join(fixture.root, 'pages/query-keys.vue'),
@@ -349,6 +359,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -710,6 +721,8 @@ describe('vue-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineSharedIslandTests(
     () => PREVIEW_BASE,
     () => browser,

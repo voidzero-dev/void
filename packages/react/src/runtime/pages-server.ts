@@ -6,9 +6,8 @@ import {
   createStaticNavigationStore,
   idleNavigationState,
 } from 'void/pages-client';
-import { renderBodyAttrs, renderHeadToString, renderHtmlAttrs } from 'void/pages-head';
 import type { PageObject } from 'void/pages-protocol';
-import { logPageError, serializePageData } from 'void/pages-server';
+import { logPageError, renderPageDocumentShell } from 'void/pages-server';
 import {
   ErrorsContext,
   NavigationContext,
@@ -182,24 +181,13 @@ export async function renderReactPage({
   // Void streams deferred values separately. Let React finish its fallback
   // boundaries with an identifiable digest instead of truncating its stream.
   deferredAbort?.abort(DEFERRED_SHELL_CANCEL_REASON);
-  const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : '';
-  const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : '';
-  const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : '';
-
-  return concatStreams([
-    textStream(`<!doctype html>
-<html${htmlAttrs}>
-<head>${headHtml}${preambleScript}${assetTags.css}${renderedCss}${assetTags.preloads}</head>
-<body${bodyAttrs}>
-  ${pageObj.documentOnly ? '' : `<script id="__VOID_PAGE_DATA__" type="application/json">${pageData}</script>`}
-  <div id="app">`),
-    appStream,
-    textStream(`</div>
-  ${assetTags.body}
-</body>
-</html>`),
-  ]);
+  const shell = renderPageDocumentShell({
+    page: pageObj,
+    assetTags,
+    renderedCss,
+    head: preambleScript,
+  });
+  return concatStreams([textStream(shell.start), appStream, textStream(shell.end)]);
 }
 
 // In dev, React shows this as the boundary's reason for switching to client rendering.

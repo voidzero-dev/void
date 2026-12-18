@@ -93,7 +93,7 @@ export function Link({
   method = 'GET',
   data,
   preserveScroll = false,
-  preserveState = false,
+  preserveState,
   replace = false,
   reloadDocument = false,
   viewTransition,

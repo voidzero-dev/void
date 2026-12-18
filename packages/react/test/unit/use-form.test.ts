@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import {
+  Activity,
   Component,
   StrictMode,
   Suspense,
@@ -17,7 +18,7 @@ import type { Root, RootOptions } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { VoidActionError } from 'void/pages-client';
 import type { VoidRouter } from 'void/pages-client';
-import { RouterContext } from '../../src/runtime/context.ts';
+import { ErrorsContext, RouterContext } from '../../src/runtime/context.ts';
 import { useForm } from '../../src/runtime/use-form.ts';
 import { useIslandForm } from '../../src/runtime/use-island-form.ts';
 import type { IslandFormReturn } from '../../src/runtime/use-island-form.ts';
@@ -230,6 +231,39 @@ describe('useForm callbacks', () => {
     await submitPost(formRef.current!);
 
     expect(formRef.current!.errors).toEqual({ title: 'Check the saved value' });
+  });
+
+  it('keeps the latest validation when a hidden form becomes visible again', async () => {
+    let form!: TestForm;
+    let setHidden!: (hidden: boolean) => void;
+    function Editor() {
+      form = useForm(actionUrl, { title: '' });
+      return createElement('div', null, form.errors.title);
+    }
+    function App() {
+      const [hidden, set] = useState(false);
+      setHidden = set;
+      const props = {
+        mode: hidden ? 'hidden' : 'visible',
+        children: createElement(Editor),
+      } as const;
+      return createElement(Activity, props);
+    }
+    const router = routerWithVisit(async () => ({ errors: { title: 'Too short' } }));
+    const container = await mountApp(
+      createElement(
+        RouterContext.Provider,
+        { value: router },
+        createElement(ErrorsContext.Provider, { value: { title: 'Required' } }, createElement(App)),
+      ),
+    );
+    expect(container.textContent).toBe('Required');
+    act(() => form.setData('title', 'a'));
+    await submitPost(form);
+    expect(container.textContent).toBe('Too short');
+    await act(async () => setHidden(true));
+    await act(async () => setHidden(false));
+    expect(container.textContent).toBe('Too short');
   });
 
   it('calls onError with validation errors before the updated UI commits', async () => {
@@ -541,6 +575,80 @@ describe('useForm callbacks', () => {
 });
 
 describe('useForm state derivation and error management', () => {
+  it('keeps recentlySuccessful for its full time after a success whose render suspends', async () => {
+    const pageReady = deferred<void>();
+    let formRef!: TestForm;
+    let setPage!: (page: 'form' | 'saved') => void;
+    function Saved() {
+      use(pageReady.promise);
+      return createElement('p', null, 'Saved');
+    }
+    function App() {
+      const [page, set] = useState<'form' | 'saved'>('form');
+      setPage = set;
+      const form = useForm(actionUrl, { title: '' });
+      // The form as committed, not as a render that suspended left it.
+      useLayoutEffect(() => {
+        formRef = form;
+      });
+      return page === 'saved' ? createElement(Saved) : null;
+    }
+    // Like the router: the success renders the next page in a transition, which suspends.
+    const visit = vi.fn(async () => {
+      startTransition(() => setPage('saved'));
+      return {};
+    });
+    await mountApp(
+      createElement(
+        RouterContext.Provider,
+        { value: routerWithVisit(visit) },
+        createElement(Suspense, { fallback: 'Loading' }, createElement(App)),
+      ),
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await submitPost(formRef);
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(formRef.pending).toBe(true);
+
+      await act(async () => {
+        pageReady.resolve();
+      });
+      expect(formRef.pending).toBe(false);
+      expect(formRef.recentlySuccessful).toBe(true);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(formRef.recentlySuccessful).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(formRef.recentlySuccessful).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a re-entered value when a queued submission fails validation', async () => {
+    const first = deferred<Record<string, unknown>>();
+    const visit = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValue({ errors: { title: 'Duplicate' } });
+    const { formRef } = await mountForm(visit, { resetOnSuccess: true });
+    act(() => formRef.current!.setData('title', 'Draft'));
+    await submitPost(formRef.current!);
+    act(() => formRef.current!.setData('title', ''));
+    act(() => formRef.current!.setData('title', 'Draft'));
+    await submitPost(formRef.current!);
+    await act(async () => first.resolve({}));
+    expect(formRef.current!.errors).toEqual({ title: 'Duplicate' });
+    expect(formRef.current!.data.title).toBe('Draft');
+  });
+
   it('snapshots synchronous setData() before submit, in-flight edits, and queued actions', async () => {
     const firstFlight = deferred<Record<string, unknown>>();
     const secondFlight = deferred<Record<string, unknown>>();

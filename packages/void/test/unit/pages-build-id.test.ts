@@ -314,7 +314,7 @@ describe('createPagesPlugin build id', () => {
     const plugin = createPagesPlugin(join(appRoot, 'pages'), {
       name: 'test:pages',
       generateRenderer: () => '',
-      generateClient: () => '',
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config: () => ({}),
       ...pluginOptions,
     });
@@ -368,7 +368,7 @@ describe('createPagesPlugin build id', () => {
     const plugin = createPagesPlugin(join(root, 'pages'), {
       name: 'test:pages',
       generateRenderer: () => '',
-      generateClient: () => '',
+      client: { runtime: 'test-runtime', start: 'startTestPages' },
       config: () => ({}),
     });
     // The same plugin instance builds twice, as through Vite's JavaScript API.
@@ -424,7 +424,7 @@ describe('createPagesPlugin build id', () => {
       const plugin = createPagesPlugin(join(root, 'pages'), {
         name: 'test:pages',
         generateRenderer: () => '',
-        generateClient: () => '',
+        client: { runtime: 'test-runtime', start: 'startTestPages' },
         config: () => ({}),
       });
       const hook = getHookHandler(plugin.config) as unknown as (

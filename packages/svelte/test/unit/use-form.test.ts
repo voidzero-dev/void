@@ -50,10 +50,12 @@ function svelteBrowserUrl(specifier: string): string {
 async function writeCompiled(file: string, code: string): Promise<void> {
   await writeFile(
     join(TMP, file),
-    code.replaceAll(
-      /(from |import )['"](svelte(?:\/[^'"]*)?)['"]/g,
-      (_, keyword: string, specifier: string) => `${keyword}'${svelteBrowserUrl(specifier)}'`,
-    ),
+    code
+      .replaceAll(
+        /(from |import )['"](svelte(?:\/[^'"]*)?)['"]/g,
+        (_, keyword: string, specifier: string) => `${keyword}'${svelteBrowserUrl(specifier)}'`,
+      )
+      .replaceAll(/(from ['"]\.\/[^'"]+\.svelte)\.ts(['"])/g, '$1.js$2'),
   );
 }
 
@@ -63,18 +65,23 @@ let Host: Component<{
   options?: { resetOnSuccess?: boolean };
   onform: (form: TestForm) => void;
 }>;
-let useIslandForm: (defaults: Record<string, unknown>) => TestIslandForm;
+let IslandHost: Component<{
+  defaults: Record<string, unknown>;
+  onform: (form: TestIslandForm) => void;
+}>;
 const mounted: Array<ReturnType<typeof import('svelte').mount>> = [];
 
 beforeAll(async () => {
   svelte = await import(/* @vite-ignore */ svelteBrowserUrl('svelte'));
-  const source = join(import.meta.dirname, '../../src/runtime/use-form.svelte.ts');
-  const { code } = await transformWithOxc(await readFile(source, 'utf8'), source);
   await mkdir(TMP, { recursive: true });
-  await writeCompiled(
-    'use-form.svelte.js',
-    compileModule(code, { filename: source, generate: 'client' }).js.code,
-  );
+  for (const name of ['form-binding', 'use-form', 'use-island-form']) {
+    const source = join(import.meta.dirname, `../../src/runtime/${name}.svelte.ts`);
+    const { code } = await transformWithOxc(await readFile(source, 'utf8'), source);
+    await writeCompiled(
+      `${name}.svelte.js`,
+      compileModule(code, { filename: source, generate: 'client' }).js.code,
+    );
+  }
   const host = `<script>
   import { useForm } from './use-form.svelte.js';
   let { defaults, options, onform } = $props();
@@ -85,13 +92,16 @@ beforeAll(async () => {
     compile(host, { filename: 'Host.svelte', generate: 'client' }).js.code,
   );
   Host = (await import(pathToFileURL(join(TMP, 'Host.js')).href)).default;
-  const islandSource = join(import.meta.dirname, '../../src/runtime/use-island-form.svelte.ts');
-  const island = await transformWithOxc(await readFile(islandSource, 'utf8'), islandSource);
+  const islandHost = `<script>
+  import { useIslandForm } from './use-island-form.svelte.js';
+  let { defaults, onform } = $props();
+  onform(useIslandForm(defaults));
+</script>`;
   await writeCompiled(
-    'use-island-form.svelte.js',
-    compileModule(island.code, { filename: islandSource, generate: 'client' }).js.code,
+    'IslandHost.js',
+    compile(islandHost, { filename: 'IslandHost.svelte', generate: 'client' }).js.code,
   );
-  ({ useIslandForm } = await import(pathToFileURL(join(TMP, 'use-island-form.svelte.js')).href));
+  IslandHost = (await import(pathToFileURL(join(TMP, 'IslandHost.js')).href)).default;
 });
 
 afterAll(async () => {
@@ -103,6 +113,18 @@ afterEach(() => {
     void svelte.unmount(component);
   }
 });
+
+function useIslandForm(defaults: Record<string, unknown>): TestIslandForm {
+  let form!: TestIslandForm;
+  mounted.push(
+    svelte.mount(IslandHost, {
+      target: document.createElement('div'),
+      props: { defaults, onform: (value) => (form = value) },
+    }),
+  );
+  svelte.flushSync();
+  return form;
+}
 
 function mountForm(
   defaults: Record<string, unknown>,
@@ -512,5 +534,26 @@ describe('useForm action results', () => {
     await form.post();
 
     expect(form.result).toBeUndefined();
+  });
+});
+
+describe('useForm errors kept in a variable', () => {
+  it('reads and lists the latest errors after an edit or a reply', async () => {
+    const { form, visits } = mountOverlappingForm();
+    const errors = form.errors;
+
+    // A validator that assigns, then checks whether anything failed.
+    errors.title = 'Required';
+    expect(Object.keys(errors)).toEqual(['title']);
+    expect('title' in errors).toBe(true);
+    expect(errors.title).toBe('Required');
+
+    const submit = form.post();
+    visits[0].resolve({ errors: { 'profile.name': 'Too short' } });
+    await submit;
+    expect({ ...errors }).toEqual({ 'profile.name': 'Too short' });
+
+    delete errors['profile.name'];
+    expect(Object.keys(errors)).toEqual([]);
   });
 });
