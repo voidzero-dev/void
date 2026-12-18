@@ -13,7 +13,11 @@ import {
 import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshness.ts';
 import { HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
 import { clearInsightListCache } from '../../src/analytics/insights/read.ts';
-import type { TrafficReportBody } from '../../src/analytics/insights/report-types.ts';
+import type {
+  ErrorsReportBody,
+  PagesReportBody,
+  TrafficReportBody,
+} from '../../src/analytics/insights/report-types.ts';
 import app from '../../src/index.ts';
 import {
   clearTables,
@@ -23,7 +27,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { HOUR, fakeAnalytics, schedulerHarness } from './insights-harness.ts';
+import { HOUR, fakeAnalytics, schedulerHarness, seedCore, seedDims } from './insights-harness.ts';
 import type { Event } from './insights-harness.ts';
 
 let env: TestEnv;
@@ -116,5 +120,50 @@ describe('visits', () => {
     expect(all.totals).toMatchObject({ views: 600, visits: 40 });
     expect(host.totals).toMatchObject({ visits: 40 });
     expect(all.series.at(-2)?.visits).toBe(40);
+  });
+});
+
+describe('top lists', () => {
+  it('ranks a page by its views over page loads and in-app navigations', async () => {
+    const { id, jwt } = await project();
+    // 100 pages with 10 page loads each fill the hourly list; /a has 8 loads and 8
+    // in-app navigations, 16 views in all.
+    await seedDims(env.db, id, 'd1', [
+      ...Array.from({ length: 100 }, (_, index) => ({
+        key: ['shop.void.app', `/p${index}`, 'document'],
+        measures: [10, 1],
+      })),
+      { key: ['shop.void.app', '/a', 'document'], measures: [8, 1] },
+      { key: ['shop.void.app', '/a', 'nav'], measures: [8, 0] },
+    ]);
+
+    const pages = await get<PagesReportBody>(id, jwt, '?range=24h&report=pages');
+
+    expect(pages.pages?.[0]).toEqual({ host: 'shop.void.app', path: '/a', views: 16, visits: 1 });
+    expect(pages.kinds).toEqual({ document: 998, nav: 8 });
+  });
+
+  it('keeps a rare 5xx and a human 404 among many bot 404s in the failing paths', async () => {
+    const { id, jwt } = await project();
+    await seedCore(env.db, id, [{ grain: '1h', at: LAST_HOUR, requests: 1000, s5xx: 2 }]);
+    const failing = (path: string, status: string, bot: number, requests: number) => ({
+      key: [path, 'ssr', status, bot],
+      measures: [requests, 0, 0, 0, 0, 0, 0, 0, requests, Math.floor(LAST_HOUR / 1000)],
+    });
+    await seedDims(env.db, id, 'd5', [
+      // A scanner: 150 paths with 3 bot 404s each.
+      ...Array.from({ length: 150 }, (_, index) => failing(`/wp-${index}.php`, '404', 1, 3)),
+      failing('/checkout', '500', 0, 2),
+      failing('/old-link', '404', 0, 1),
+    ]);
+
+    const humans = await get<ErrorsReportBody>(id, jwt, '?range=24h&report=errors');
+    const everyone = await get<ErrorsReportBody>(id, jwt, '?range=24h&report=errors&traffic=all');
+
+    expect(humans.rate5xx).toBeGreaterThan(0);
+    expect(humans.topPaths?.s5xx).toMatchObject([{ path: '/checkout', requests: 2 }]);
+    expect(humans.topPaths?.s404).toMatchObject([{ path: '/old-link', requests: 1 }]);
+    expect(everyone.topPaths?.s5xx).toMatchObject([{ path: '/checkout', requests: 2 }]);
+    expect(everyone.topPaths?.s404).toHaveLength(20);
   });
 });

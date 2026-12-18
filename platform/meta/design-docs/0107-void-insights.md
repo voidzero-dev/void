@@ -314,17 +314,23 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
 - Sets per dim (`insight_dims.entries` is `{ <set>: { rows, floor, complete } }`; `other` is
   `{ <set>: measures }`; rows are key cells then measures, columns in `LIST_SPECS`):
 
-  | dim      | sets                      | K hourly / daily                                |
-  | -------- | ------------------------- | ----------------------------------------------- |
-  | pages    | pages, landing            | 100 / 500                                       |
-  | sources  | referrers, ref_pages      | 50 / 200, 100 / 500                             |
-  | audience | audience                  | whole up to 2,000, then top 2,000 by views      |
-  | bots     | crawlers, agent_files     | all; 200 / 2,000 non-asset + 200 asset per host |
-  | paths    | failing_paths, slow_paths | 100 / 200 each                                  |
+  | dim      | sets                      | K hourly / daily                                                 |
+  | -------- | ------------------------- | ---------------------------------------------------------------- |
+  | pages    | pages, landing            | 100 / 500                                                        |
+  | sources  | referrers, ref_pages      | 50 / 200, 100 / 500                                              |
+  | audience | audience                  | whole up to 2,000, then top 2,000 by views                       |
+  | bots     | crawlers, agent_files     | all; 200 / 2,000 non-asset + 200 asset per host                  |
+  | paths    | failing_paths, slow_paths | 50 / 100 per group (5xx, 404, other 4xx × human, bot); 100 / 200 |
 
-  The 9 sets are the 9 `insight_lists` names. `floor` = the highest rank measure of a dropped
-  entry; `complete` = nothing dropped. A merge adds the floors of incomplete buckets into
-  `bound` (how short a listed entry can be) and reports `floor` = trim floor + bound.
+  `pages` is keyed by host and path, with views, visits and nav views, so a page whose views
+  split between page loads and in-app navigations ranks by its total, as the reports add it
+  up. `failing_paths` keeps a top K per group: the Errors report lists 5xx and 404 paths and
+  filters by traffic after the cut, so bot 404s from a scanner cannot push out a rare 5xx or
+  a human's 404. Its rows are ordered by their place in their group, so the 96 KiB cap of a
+  30d/90d body trims every group evenly. The 9 sets are the 9 `insight_lists` names.
+  `floor` = the highest rank measure of a dropped entry; `complete` = nothing dropped. A
+  merge adds the floors of incomplete buckets into `bound` (how short a listed entry can be)
+  and reports `floor` = trim floor + bound.
 
 - `host_totals` hold each host's exact sums over every group, kept in minimal mode: pages and
   sources views and visits, audience requests, views and nav views (humans and bots), bots

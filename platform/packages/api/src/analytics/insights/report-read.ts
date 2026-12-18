@@ -497,7 +497,7 @@ function pagePaths(
   files: InsightListResult | null,
 ): Map<string, Array<number>> {
   const rows = [
-    ...(pages?.body.rows ?? []).map((row) => [row[1], row[3]]),
+    ...(pages?.body.rows ?? []).map((row) => [row[1], row[2]]),
     ...(files?.body.rows ?? []).map((row) => [row[2], row[6]]),
   ];
   return sumBy(
@@ -804,7 +804,7 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
   // [host, path, views, visits] of human pages and of agent files with views.
   const totals = sumBy(
     [
-      ...(pages?.body.rows ?? []).map((row) => [row[0], row[1], row[3], row[4]]),
+      ...(pages?.body.rows ?? []).map((row) => [row[0], row[1], row[2], row[3]]),
       ...(files?.body.rows ?? [])
         .filter((row) => num(row[6]) > 0)
         .map((row) => [row[0], row[2], row[6], 0]),
@@ -814,12 +814,10 @@ async function pagesBody(loaded: Loaded): Promise<PagesReportBody> {
   );
   let document = 0;
   let nav = 0;
+  // [host, path, views, visits, nav views]: the rest of a page's views are page loads.
   for (const row of pages?.body.rows ?? []) {
-    if (text(row[2]) === 'nav') {
-      nav += num(row[3]);
-    } else {
-      document += num(row[3]);
-    }
+    nav += num(row[4]);
+    document += num(row[2]) - num(row[4]);
   }
   const other = pages?.body.other;
   return {

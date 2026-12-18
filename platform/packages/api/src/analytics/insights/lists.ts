@@ -29,7 +29,9 @@ export type ListLimit =
   | Readonly<{ kind: 'whole'; n: number }>
   | Readonly<{ kind: 'all' }>
   /** Per host: the top `n` non-asset entries and the top `asset` asset entries (content class 7). */
-  | Readonly<{ kind: 'perHost'; n: number; asset: number }>;
+  | Readonly<{ kind: 'perHost'; n: number; asset: number }>
+  /** The top `n` of each group the spec's `group` names, so a busy group cannot push out a quiet one. */
+  | Readonly<{ kind: 'perGroup'; n: number }>;
 
 type ListSpec = Readonly<{
   name: InsightListName;
@@ -43,6 +45,8 @@ type ListSpec = Readonly<{
   hostColumn: number | null;
   /** Index of the content class cell, for `perHost` asset limits. */
   classColumn: number | null;
+  /** The group of an entry's key, for `perGroup` limits. */
+  group: ((key: ReadonlyArray<ListCell>) => string) | null;
   hourly: ListLimit;
   daily: ListLimit;
   /** Hidden in minimal mode (path or referrer), and stripped from stored rows. */
@@ -67,6 +71,17 @@ function isErrorStatus(status: ListCell): boolean {
   return text.startsWith('4') || text.startsWith('5');
 }
 
+/**
+ * A failing path's allowance: 5xx, 404 or another 4xx, for humans or bots. The Errors
+ * report lists 5xx and 404 paths and filters by traffic after the cut, so bot 404s from
+ * scanners must not push out a rare 5xx or a human's 404.
+ */
+function failingGroup(key: ReadonlyArray<ListCell>): string {
+  const status = String(key[2]);
+  const kind = status.startsWith('5') ? '5xx' : status === '404' ? '404' : '4xx';
+  return `${kind}:${String(key[3])}`;
+}
+
 const D5_BIN_COLUMNS = Array.from(
   { length: D5_LATENCY_BOUNDS_MS.length + 1 },
   (_, index) => `b${index + 1}`,
@@ -74,13 +89,18 @@ const D5_BIN_COLUMNS = Array.from(
 
 /** Defaults: ranked by the first measure, host first, no class column, all sums, hidden in minimal mode. */
 const SPEC_INPUT = {
+  // Ranked per page (host and path), as the reports add it up; nav views keep the
+  // document and in-app navigation split.
   pages: {
     family: 'd1',
-    keyColumns: ['host', 'path', 'kind'],
-    measureColumns: ['views', 'visits'],
+    keyColumns: ['host', 'path'],
+    measureColumns: ['views', 'visits', 'nav_views'],
     hourly: { kind: 'top', n: 100 },
     daily: { kind: 'top', n: 500 },
-    project: (row) => ({ key: row.key, measures: row.measures }),
+    project: (row) => ({
+      key: [row.key[0], row.key[1]],
+      measures: [row.measures[0], row.measures[1], row.key[2] === 'nav' ? row.measures[0] : 0],
+    }),
   },
   landing: {
     family: 'd1',
@@ -158,8 +178,9 @@ const SPEC_INPUT = {
     measureColumns: ['requests', 'last_seen'],
     ops: ['sum', 'max'],
     hostColumn: null,
-    hourly: { kind: 'top', n: 100 },
-    daily: { kind: 'top', n: 200 },
+    group: failingGroup,
+    hourly: { kind: 'perGroup', n: 50 },
+    daily: { kind: 'perGroup', n: 100 },
     project: (row) =>
       isErrorStatus(row.key[2])
         ? { key: row.key, measures: [row.measures[0], row.measures.at(-1) ?? 0] }
@@ -180,7 +201,10 @@ const SPEC_INPUT = {
   },
 } satisfies Record<
   string,
-  Omit<ListSpec, 'name' | 'ops' | 'rank' | 'hostColumn' | 'classColumn' | 'minimalHidden'> &
+  Omit<
+    ListSpec,
+    'name' | 'ops' | 'rank' | 'hostColumn' | 'classColumn' | 'group' | 'minimalHidden'
+  > &
     Partial<ListSpec>
 >;
 
@@ -195,6 +219,7 @@ export const LIST_SPECS = Object.fromEntries(
       rank: 0,
       hostColumn: 0,
       classColumn: null,
+      group: null,
       minimalHidden: true,
       ...input,
     },
@@ -266,6 +291,9 @@ function applyLimit(spec: ListSpec, entries: Array<Ranked>, limit: ListLimit) {
   if (limit.kind === 'top' || limit.kind === 'whole') {
     return { kept: entries.slice(0, limit.n), dropped: entries.slice(limit.n) };
   }
+  if (limit.kind === 'perGroup') {
+    return limitPerGroup(spec, entries, limit.n);
+  }
   const counts = new Map<string, number>();
   const kept: Array<Ranked> = [];
   const dropped: Array<Ranked> = [];
@@ -282,6 +310,29 @@ function applyLimit(spec: ListSpec, entries: Array<Ranked>, limit: ListLimit) {
     }
   }
   return { kept, dropped };
+}
+
+/**
+ * The top `n` of each group of sorted `entries`. The kept entries are ordered by their
+ * place in their group first, so a byte cap (`fitListBody`) trims every group evenly.
+ */
+function limitPerGroup(spec: ListSpec, entries: Array<Ranked>, n: number) {
+  const counts = new Map<string, number>();
+  const kept: Array<{ entry: Ranked; place: number }> = [];
+  const dropped: Array<Ranked> = [];
+  for (const entry of entries) {
+    const group = spec.group?.(entry.key) ?? '';
+    const place = counts.get(group) ?? 0;
+    if (place < n) {
+      counts.set(group, place + 1);
+      kept.push({ entry, place });
+    } else {
+      dropped.push(entry);
+    }
+  }
+  // A stable sort keeps the rank order among entries of the same place.
+  kept.sort((left, right) => left.place - right.place);
+  return { kept: kept.map((item) => item.entry), dropped };
 }
 
 function aggregate(spec: ListSpec, entries: Iterable<Entry>): Array<Ranked> {
@@ -512,15 +563,16 @@ const FOLD_ENTRIES = 10_000;
 
 /**
  * What an oversized fold keeps, as an estimate (`complete: false`, its floor in the
- * bound): a top or whole list its top 5,000; a per-host list its own per-host and asset
- * allowance, so assets cannot crowd out pages; a list kept whole (crawlers, whose keys
- * are labels, classes and statuses) is never cut, because reports total all its rows.
+ * bound): a top or whole list its top 5,000; a per-host or per-group list its own
+ * allowance, so assets cannot crowd out pages nor bot 404s a 5xx; a list kept whole
+ * (crawlers, whose keys are labels, classes and statuses) is never cut, because reports
+ * total all its rows.
  */
 function foldCut(limit: ListLimit): ListLimit | null {
   if (limit.kind === 'all') {
     return null;
   }
-  return limit.kind === 'perHost' ? limit : { kind: 'top', n: 5000 };
+  return limit.kind === 'perHost' || limit.kind === 'perGroup' ? limit : { kind: 'top', n: 5000 };
 }
 
 /**

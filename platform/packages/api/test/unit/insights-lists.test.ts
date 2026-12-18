@@ -158,11 +158,11 @@ describe('list builder', () => {
     const first = records.get(P1)!;
     const pages = first.entries.pages;
     expect(pages.rows).toHaveLength(100);
-    expect(pages.rows[0]).toEqual(['example.com', '/p0', 'document', 200, 0]);
+    expect(pages.rows[0]).toEqual(['example.com', '/p0', 200, 0, 0]);
     expect(pages.complete).toBe(false);
     // Dropped: /p100../p104 (views 100..96) and /docs (3).
     const dropped = [100, 99, 98, 97, 96, 3];
-    expect(first.other.pages).toEqual([dropped.reduce((a, b) => a + b, 0), 3]);
+    expect(first.other.pages).toEqual([dropped.reduce((a, b) => a + b, 0), 3, 0]);
     expect(pages.floor).toBe(100);
     expect(first.hostTotals).toEqual({
       'example.com': [
@@ -177,7 +177,7 @@ describe('list builder', () => {
     const second = records.get(P2)!;
     expect(second.complete).toBe(true);
     expect(second.entries.pages).toEqual({
-      rows: [['example.com', '/', 'document', 1, 1]],
+      rows: [['example.com', '/', 1, 1, 0]],
       floor: 0,
       complete: true,
     });
@@ -266,31 +266,64 @@ describe('list builder', () => {
     }).get(P1)!;
     expect(record.entries.pages).toMatchObject({ complete: false, floor: 4 });
   });
+
+  it('ranks a page by its views over page loads and in-app navigations', () => {
+    const rows = [
+      ...Array.from({ length: 100 }, (_, index) => page(P1, `/p${index}`, 10)),
+      page(P1, '/a', 8),
+      { projectId: P1, key: ['example.com', '/a', 'nav'], measures: [8, 0] },
+    ];
+    const pages = dims('d1', rows).get(P1)!.entries.pages;
+    // /a has 16 views in all, more than any other page; a dropped page has 10.
+    expect(pages.rows[0]).toEqual(['example.com', '/a', 16, 0, 8]);
+    expect(pages).toMatchObject({ complete: false, floor: 10 });
+  });
+
+  it('keeps 5xx, 404 and other 4xx paths of humans and bots apart in failing paths', () => {
+    const failing = (path: string, status: string, bot: number, requests: number): DimsRow => ({
+      projectId: P1,
+      key: [path, 'ssr', status, bot],
+      measures: [requests, 0, 0, 0, 0, 0, 0, 0, requests, 100],
+    });
+    const rows = [
+      // A scanner: 150 paths with 3 bot 404s each.
+      ...Array.from({ length: 150 }, (_, index) => failing(`/wp-${index}.php`, '404', 1, 3)),
+      failing('/checkout', '500', 0, 2),
+      failing('/old-link', '404', 0, 1),
+      ...Array.from({ length: 60 }, (_, index) => failing(`/admin-${index}`, '403', 0, 5)),
+    ];
+    const set = buildDims('d5', rows, { scale: 'hourly', minimal: false }).get(P1)!.entries
+      .failing_paths;
+    const kept = (status: string, bot: number) =>
+      set.rows.filter((row) => row[2] === status && row[3] === bot).map((row) => row[0]);
+    expect(kept('500', 0)).toEqual(['/checkout']);
+    expect(kept('404', 0)).toEqual(['/old-link']);
+    // Each group keeps its own top 50.
+    expect(kept('404', 1)).toHaveLength(50);
+    expect(kept('403', 0)).toHaveLength(50);
+    expect(set).toMatchObject({ complete: false, floor: 5 });
+    // Rows are ordered by their place in the group, so a byte cap trims each group evenly.
+    expect(set.rows.slice(0, 4).map((row) => row[2])).toEqual(['403', '404', '500', '404']);
+  });
 });
 
 describe('merging stored sets', () => {
   const spec = LIST_SPECS.pages;
-  const row = (path: string, views: number, host = 'example.com') => [
-    host,
-    path,
-    'document',
-    views,
-    0,
-  ];
+  const row = (path: string, views: number, host = 'example.com') => [host, path, views, 0, 0];
 
   it('is exact when every bucket is complete', () => {
     const merged = mergeListSources(
       spec,
       [
-        { rows: [row('/a', 3), row('/b', 1)], floor: 0, complete: true, other: [0, 0] },
-        { rows: [row('/b', 4)], floor: 0, complete: true, other: [0, 0] },
+        { rows: [row('/a', 3), row('/b', 1)], floor: 0, complete: true, other: [0, 0, 0] },
+        { rows: [row('/b', 4)], floor: 0, complete: true, other: [0, 0, 0] },
       ],
       { limit: { kind: 'top', n: 10 } },
     );
     expect(merged).toEqual({
-      columns: ['host', 'path', 'kind', 'views', 'visits'],
+      columns: ['host', 'path', 'views', 'visits', 'nav_views'],
       rows: [row('/b', 5), row('/a', 3)],
-      other: [0, 0],
+      other: [0, 0, 0],
       floor: 0,
       bound: 0,
       complete: true,
@@ -302,8 +335,8 @@ describe('merging stored sets', () => {
     const merged = mergeListSources(
       spec,
       [
-        { rows: [row('/a', 10), row('/b', 9)], floor: 2, complete: false, other: [5, 0] },
-        { rows: [row('/c', 8), row('/a', 1)], floor: 1, complete: false, other: [3, 0] },
+        { rows: [row('/a', 10), row('/b', 9)], floor: 2, complete: false, other: [5, 0, 0] },
+        { rows: [row('/c', 8), row('/a', 1)], floor: 1, complete: false, other: [3, 0, 0] },
       ],
       { limit: { kind: 'top', n: 2 } },
     );
@@ -311,7 +344,7 @@ describe('merging stored sets', () => {
     expect(merged.bound).toBe(3);
     // /c (8) was trimmed; it could hide up to 3 more in the buckets it was missing from.
     expect(merged.floor).toBe(11);
-    expect(merged.other).toEqual([16, 0]);
+    expect(merged.other).toEqual([16, 0, 0]);
     expect(merged.complete).toBe(false);
   });
 
@@ -323,10 +356,10 @@ describe('merging stored sets', () => {
           rows: [row('/c', 8), row('/d', 8), row('/a', 7)],
           floor: 2,
           complete: false,
-          other: [5, 0],
+          other: [5, 0, 0],
         },
       ],
-      [{ rows: [row('/a', 7), row('/b', 9)], floor: 0, complete: true, other: [3, 0] }],
+      [{ rows: [row('/a', 7), row('/b', 9)], floor: 0, complete: true, other: [3, 0, 0] }],
     ];
     const first = foldListSources(spec, null, parts[0], { limit });
     const fold = foldListSources(spec, first, parts[1], { limit });
@@ -341,7 +374,7 @@ describe('merging stored sets', () => {
     const cut = foldListSources(
       spec,
       null,
-      [{ rows: many, floor: 0, complete: true, other: [0, 0] }],
+      [{ rows: many, floor: 0, complete: true, other: [0, 0, 0] }],
       {
         limit,
       },
@@ -412,7 +445,7 @@ describe('merging stored sets', () => {
           rows: [row('/a', 3), row('/x', 2, 'docs.example.com')],
           floor: 0,
           complete: true,
-          other: [0, 0],
+          other: [0, 0, 0],
         },
       ],
       { limit: { kind: 'all' }, host: 'docs.example.com' },
@@ -436,7 +469,7 @@ describe('merging stored sets', () => {
           rows: Array.from({ length: 3000 }, (_, index) => row(`/page-${index}`, 3000 - index)),
           floor: 0,
           complete: true,
-          other: [0, 0],
+          other: [0, 0, 0],
         },
       ],
       { limit: { kind: 'all' } },

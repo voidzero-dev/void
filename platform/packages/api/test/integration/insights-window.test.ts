@@ -331,13 +331,13 @@ describe('one window per range', () => {
 
     // 90d before today's rebuild, merged from the parts and today's hours.
     const whole90 = await oneMerge(day(89), true);
-    expect(top(whole90)).toEqual([HOST, '/winner', 'document', 297, 3]);
+    expect(top(whole90)).toEqual([HOST, '/winner', 297, 3, 0]);
     const merged = await read('90d');
     expect(merged.source).toBe('merged');
     expect(sameList(merged.body, whole90)).toEqual(whole90);
     // 7d: day 1 from its 1d row and today from hourly rows.
     const whole7 = await oneMerge(day(6), true);
-    expect(top(whole7)).toEqual([HOST, '/winner', 'document', 198, 2]);
+    expect(top(whole7)).toEqual([HOST, '/winner', 198, 2, 0]);
     expect(sameList((await read('7d')).body, whole7)).toEqual(whole7);
 
     // The daily rebuild folds the same parts.
@@ -353,6 +353,6 @@ describe('one window per range', () => {
         ),
       );
     expect(stored.body).toEqual(await oneMerge(day(89), false));
-    expect(top((await read('90d')).body)).toEqual([HOST, '/winner', 'document', 297, 3]);
+    expect(top((await read('90d')).body)).toEqual([HOST, '/winner', 297, 3, 0]);
   });
 });

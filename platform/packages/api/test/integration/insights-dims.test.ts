@@ -190,7 +190,7 @@ describe('hourly bundle', () => {
     expect(pagesRow).toMatchObject({ source: 'hourly', provisional: false, complete: false });
     const pages = setOf(pagesRow, 'pages')!;
     const expected = topPages(fake.events, big.id, start, HOUR);
-    expect(pages.rows.map((row) => [row[1], row[3]])).toEqual(expected.slice(0, 100));
+    expect(pages.rows.map((row) => [row[1], row[2]])).toEqual(expected.slice(0, 100));
     // 20 pages left out, ranked 21..1 (/p1 has one extra view from chatgpt.com).
     const dropped = expected.slice(100);
     expect(pages.floor).toBe(dropped[0][1]);
@@ -226,7 +226,7 @@ describe('hourly bundle', () => {
 
     const smallPages = await dimsRow(small.id, '1h', start, 'pages');
     expect(setOf(smallPages, 'pages')).toEqual({
-      rows: [['example.com', '/', 'document', 1, 1]],
+      rows: [['example.com', '/', 1, 1, 0]],
       floor: 0,
       complete: true,
     });
@@ -260,7 +260,7 @@ describe('hourly bundle', () => {
     expect(await writeDimsRecords(env.db, { ...write, provisional: true }, partial.values())).toBe(
       0,
     );
-    expect(setOf(await dimsRow(id, '1h', HOUR, 'pages'), 'pages')!.rows[0][3]).toBe(3);
+    expect(setOf(await dimsRow(id, '1h', HOUR, 'pages'), 'pages')!.rows[0][2]).toBe(3);
     // No records: no query.
     const { queries } = await captureQueries(env.db, () =>
       writeDimsRecords(env.db, write, new Map<string, DimsRecord>().values()),
@@ -332,7 +332,7 @@ describe('daily job', () => {
     expect(pagesRow).toMatchObject({ source: 'daily_pass', provisional: false, complete: false });
     const pages = setOf(pagesRow, 'pages')!;
     const expected = topPages(fake.events, id, yesterday, TODAY);
-    expect(pages.rows.map((row) => [row[1], row[3]])).toEqual(expected.slice(0, 500));
+    expect(pages.rows.map((row) => [row[1], row[2]])).toEqual(expected.slice(0, 500));
     expect(pages.floor).toBe(1);
     expect((pagesRow.other as Record<string, Array<number>>).pages[0]).toBe(101);
 
@@ -586,7 +586,7 @@ describe('new projects and deploy boosts', () => {
     expect(inList.map(familyOf).sort()).toEqual(['d1', 'd2', 'd3', 'd4']);
     const pages = await dimsRow(id, '1h', HOUR, 'pages');
     expect(pages).toMatchObject({ provisional: true });
-    expect(setOf(pages, 'pages')!.rows.map((row) => [row[1], row[3]])).toEqual([
+    expect(setOf(pages, 'pages')!.rows.map((row) => [row[1], row[2]])).toEqual([
       // Equal views; /m1 has the visit.
       ['/m1', 4],
       ['/m0', 4],
@@ -752,7 +752,7 @@ describe('launch day, boosts during a tick, sampling splits', () => {
     expect(h.state().shards[0]).toMatchObject({ missingSettle: [], missingDims: [] });
     // Hourly lists of the early hours exist too (the 24h and 7d lists read them).
     expect(setOf(await dimsRow(id, '1h', TODAY + 3 * HOUR_MS, 'pages'), 'pages')?.rows).toEqual([
-      ['example.com', '/', 'document', 1, 0],
+      ['example.com', '/', 1, 0, 0],
     ]);
 
     // The daily pass in hour 0 compacts the day's 1h rows into its 1d row.
@@ -888,7 +888,7 @@ describe('read path', () => {
     await hourly('/old', 9, false, HOUR - 30 * HOUR_MS);
     const now = HOUR + 10 * MINUTE_MS;
     const day = await read24h(now);
-    expect(day.body.rows.map((row) => [row[1], row[3]])).toEqual([
+    expect(day.body.rows.map((row) => [row[1], row[2]])).toEqual([
       ['/a', 5],
       ['/b', 4],
     ]);
@@ -921,7 +921,7 @@ describe('read path', () => {
     });
     // The stored list holds the closed days; today's hourly rows are added up to now.
     expect(month).toMatchObject({ source: 'prebuilt', hostFiltered: true, dataThrough: now });
-    expect(month.body.rows).toEqual([['docs.example.com', '/guide', 'document', 7, 2]]);
+    expect(month.body.rows).toEqual([['docs.example.com', '/guide', 7, 2, 0]]);
     expect(month.body.other).toBeNull();
   });
 });
