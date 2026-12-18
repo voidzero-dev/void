@@ -714,7 +714,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       return [];
     }
     for (const half of halves) {
-      half.slowCalls = 0;
+      half.slowCalls = {};
     }
     state.shards.splice(index, 1, ...halves);
     report.splits++;
@@ -859,13 +859,18 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
   };
 
   /**
-   * A call that ran out of time. The second in a row splits a shard of 2+ projects for the
-   * next tick, like a too-large answer; a shard of one project would be as slow split.
+   * A call that ran out of time. The second in a row of one family (a commit of another
+   * family of the shard does not reset it) splits a shard of 2+ projects for the next tick,
+   * like a too-large answer; a shard of one project would be as slow split.
    */
-  const noteSlow = async (range: ShardRange) => {
+  const noteSlow = async (range: ShardRange, key: string) => {
     noteLarge(range);
     const shard = shardAt(range);
-    if (!shard || ++shard.slowCalls < SLOW_SPLIT_AFTER) {
+    if (!shard) {
+      return;
+    }
+    shard.slowCalls[key] = (shard.slowCalls[key] ?? 0) + 1;
+    if (shard.slowCalls[key] < SLOW_SPLIT_AFTER) {
       return;
     }
     try {
@@ -952,7 +957,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         reason: answer.kind === 'failed' ? answer.reason : answer.kind,
       });
       if (answer.kind === 'slow' && job.range) {
-        await noteSlow(job.range);
+        await noteSlow(job.range, `${job.family}:${job.scale}`);
       }
       return fail(job.lane);
     }
@@ -995,7 +1000,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     report[job.lane].ok++;
     const shard = job.range ? shardAt(job.range) : undefined;
     if (shard) {
-      shard.slowCalls = 0;
+      delete shard.slowCalls[`${job.family}:${job.scale}`];
     }
     if (sampled && job.range) {
       // A half that is still sampled was written; it splits for the next tick.

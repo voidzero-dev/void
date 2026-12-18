@@ -83,8 +83,11 @@ export type ShardState = {
    * split further, keyed `<family>:<hourly|daily>`.
    */
   floors: Record<string, number>;
-  /** Calls in a row that ran out of time; the second splits a shard of 2+ projects. */
-  slowCalls: number;
+  /**
+   * Calls in a row that ran out of time, keyed `<family>:<hourly|daily>` like `floors`; the
+   * second of one family splits a shard of 2+ projects. Only a commit of that family resets it.
+   */
+  slowCalls: Record<string, number>;
   /**
    * Since when every answer of this shard was small: no split signal (too large, sampled,
    * slow) and no answer over `SMALL_ANSWER_BYTES`. `null` until its first tick.
@@ -109,7 +112,7 @@ export function newShard(range: ShardRange): ShardState {
     missingDays: [],
     provisional: { d1d4: 0, d5: 0 },
     floors: {},
-    slowCalls: 0,
+    slowCalls: {},
     quietSince: null,
   };
 }
@@ -123,6 +126,10 @@ function doneBefore(through: number | null, missing: ReadonlyArray<Span>): numbe
 /** Fills fields a shard stored before they existed. */
 export function normalizeShard(shard: Partial<ShardState> & ShardRange): ShardState {
   const full = { ...newShard({ lo: shard.lo, hi: shard.hi }), ...shard };
+  // Stored as one count for the whole shard before it was kept per family.
+  if (typeof full.slowCalls !== 'object' || full.slowCalls === null) {
+    full.slowCalls = {};
+  }
   // Stored before the committed watermarks existed: derive them from the missing spans.
   if (shard.coreDone === undefined) {
     full.coreDone = doneBefore(full.coreThrough, full.missingCore);
@@ -256,7 +263,7 @@ export function mergeShards(left: ShardState, right: ShardState): ShardState {
       d5: Math.min(left.provisional.d5, right.provisional.d5),
     },
     floors: {},
-    slowCalls: 0,
+    slowCalls: {},
     quietSince:
       left.quietSince === null || right.quietSince === null
         ? null

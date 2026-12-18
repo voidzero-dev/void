@@ -712,7 +712,7 @@ describe('InsightsScheduler', () => {
       [null, 'proj_i000'],
       ['proj_i000', null],
     ]);
-    expect(h.state().shards.map((shard) => shard.slowCalls)).toEqual([0, 0]);
+    expect(h.state().shards.map((shard) => shard.slowCalls)).toEqual([{}, {}]);
 
     // The halves read the next window.
     await h.tick(HOUR + 17 * MINUTE_MS);
@@ -731,7 +731,33 @@ describe('InsightsScheduler', () => {
       await h.tick(HOUR + (7 + 5 * tick) * MINUTE_MS);
     }
     expect(h.state().shards).toHaveLength(1);
-    expect(h.state().shards[0].slowCalls).toBe(3);
+    expect(h.state().shards[0].slowCalls).toEqual({ 'core:hourly': 3 });
+  });
+
+  it('splits a shard whose one list keeps running out of time while its other calls commit', async () => {
+    await twoProjects();
+    fakeAnalytics();
+    fastQueryDeadline();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // Every D2 (sources) call stalls; CORE, SETTLE and D1, D3-D5 answer.
+    const answer = vi.mocked(globalThis.fetch).getMockImplementation()!;
+    vi.mocked(globalThis.fetch).mockImplementation(async (input, init) =>
+      familyOf(String(init?.body)) === 'd2' ? stalledBody() : answer(input, init),
+    );
+    const state = backfilledState();
+    state.shards[0].dimsThrough = HOUR - HOUR_MS;
+    const h = schedulerHarness(env, { state });
+    // The bundle's D2 runs out of time and D3 commits right after it.
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(h.state().shards).toHaveLength(1);
+    // The next tick queues the hour; its catch-up D2 runs out of time again, after CORE
+    // and D1 committed: the second D2 in a row.
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    expect(h.state().shards.map((shard) => [shard.lo, shard.hi])).toEqual([
+      [null, 'proj_i000'],
+      ['proj_i000', null],
+    ]);
+    expect(h.state().lastTick).toMatchObject({ splits: 1 });
   });
 
   it('splits a sampled shard and reads both halves before writing anything', async () => {
