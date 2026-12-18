@@ -30,8 +30,8 @@ export const initCommand: CliCommand = defineCommand({
       type: 'boolean',
       description: 'Create the GitHub Actions deploy workflow and set up coding agents',
     },
-    // `--toolchain vite-plus` is accepted without effect so existing scripts keep working.
-    toolchain: { type: 'string', choices: ['vite-plus'], hidden: true, description: 'Retired' },
+    // Retired; the converter accepts `vite-plus` without effect and explains any other value.
+    toolchain: { type: 'string', hidden: true, description: 'Retired' },
   },
   examples: [
     ['void init', 'Scaffold or configure the current project'],

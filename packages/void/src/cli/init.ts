@@ -138,15 +138,19 @@ export function toInitArgs(input: CliInput): InitArgs {
     framework?: ScaffoldFramework;
     starter?: ScaffoldStarterMode;
     deploy?: DeploymentPlatform;
+    toolchain?: string;
   };
-  if (values.git && values['no-git']) {
-    throw new Error('init: Choose either --git or --no-git.');
+  // `--toolchain vite-plus` is accepted without effect so existing scripts keep working.
+  if (values.toolchain !== undefined && values.toolchain !== 'vite-plus') {
+    throw new Error('init: --toolchain is no longer supported. New apps use Vite+.');
   }
+  // Like `vp create`, the last of --git and --no-git wins.
+  const gitFlag = [...input.argv].reverse().find((arg) => arg === '--git' || arg === '--no-git');
   return {
     tsconfig: values.tsconfig === true,
     github: values.github === true,
     install: values['no-install'] ? false : undefined,
-    git: values.git ? true : values['no-git'] ? false : undefined,
+    git: gitFlag === undefined ? undefined : gitFlag === '--git',
     framework: values.framework,
     starter: values.starter,
     deploy: values.deploy,

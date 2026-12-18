@@ -231,7 +231,7 @@ describe('init scaffold arguments', () => {
       'init: --toolchain is no longer supported. New apps use Vite+.',
     );
     expect(() => parseInitArgs(['--framework', 'angular'])).toThrow(
-      'init: --framework must be one of react, vue, svelte, solid.',
+      'init: --framework must be react, vue, svelte, or solid.',
     );
     expect(parseInitArgs(['--no-install', '--no-git'])).toMatchObject({
       install: false,
