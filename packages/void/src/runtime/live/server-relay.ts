@@ -10,6 +10,8 @@ export type LiveRelayHandlers = {
   onEvent(event: LiveClientEvent): void;
   /** The relay can't tell whether it missed events, so its subscribers can't either. */
   onMissed(): void;
+  /** The other app refused the relay, so it stopped. */
+  onRefused(): void;
 };
 
 /**
@@ -85,6 +87,7 @@ export class LiveRelay {
     }
     this.refused = true;
     this.client.close();
+    this.handlers.onRefused();
     console.warn(
       `live: app "${target.app}" refused the relay's subscription to "${target.topic}", so it stops until the topic's next subscribe: ${reason}`,
     );

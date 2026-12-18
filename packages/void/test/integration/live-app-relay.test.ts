@@ -31,6 +31,7 @@ import { connectLiveStream } from '../../src/runtime/live/client.ts';
 import type { LiveClient, LiveSubscriptionStatus } from '../../src/runtime/live/client.ts';
 import { fetchEventSource } from '../../src/runtime/live/fetch-event-source.ts';
 import type { LiveClientEvent } from '../../src/runtime/live/index.ts';
+import { topicDigest, topicInstanceName } from '../../src/runtime/live/names.ts';
 import { createTestApp, testLiveApp } from '../../src/testing/index.ts';
 import type { TestApp } from '../../src/testing/index.ts';
 
@@ -362,6 +363,7 @@ function openTab(base: string, email?: string) {
 describe('live subscriptions between two built apps', () => {
   let server: ReturnType<typeof createTestServer>;
   let inboxUrl: URL;
+  let inboxName: string;
   let dashboardName: string;
   let rebuiltName: string;
   const standIn = testLiveApp();
@@ -438,6 +440,7 @@ describe('live subscriptions between two built apps', () => {
       // A platform Worker, whose tabs' requests carry dispatch's person grant.
       [ACCESS_IDENTITY_BINDING]: { type: 'text', value: '2' },
     });
+    inboxName = inbox.name;
     server = createTestServer();
     await server.update({
       workers: [
@@ -631,6 +634,24 @@ describe('live subscriptions between two built apps', () => {
       'the event',
     );
   }, 60_000);
+
+  it('keeps a refused relay stopped after its topic object restarts', async () => {
+    expect(await route('rebuilt')).toBe('rebuilt');
+    onTestFinished(() => route('current').then(() => {}));
+    const topic = 'dashboard:Person:evicted';
+    const start = (await stats()).attempts;
+    await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
+    await delay(500);
+    const refused = (await stats()).attempts;
+    // The topic object loses its memory, as an eviction or a deploy would. Its prune alarm fires
+    // a minute after the subscribe, while the tab is still subscribed.
+    await server.getWorker(inboxName).evictDurableObject('VoidLiveStreamDurableObject', {
+      name: topicInstanceName('app', await topicDigest('app', topic)),
+    });
+    await delay(62_000);
+    expect((await stats()).attempts).toBe(refused);
+  }, 90_000);
 
   it('relays a testLiveApp() publish to the tabs', async () => {
     expect(await route('stand-in')).toBe('stand-in');
