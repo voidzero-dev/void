@@ -179,7 +179,8 @@ export async function printCliError(error: unknown, json: boolean): Promise<void
             ? // A refusal's details (urgent blockers, a closed request's state) stay in the JSON.
               { ...error.details, error: error.code, message, ...statusField(error.status) }
             : error instanceof PlatformApiError
-              ? { error: error.code ?? 'invalid_command', message, status: error.status }
+              ? // A platform refusal has a status; one from an older platform may have no code.
+                { error: error.code ?? 'request_failed', message, status: error.status }
               : { error: 'invalid_command', message },
       )}\n`,
     );

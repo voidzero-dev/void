@@ -34,7 +34,7 @@ function isOpenRequest(
 function noRequestRefusal(slug: string, status?: number): CliCommandError {
   return new CliCommandError(
     `project: ${slug} has no public request to bypass. Run: void project zero-trust public`,
-    'no public request',
+    'no_public_request',
     status,
   );
 }
@@ -132,27 +132,28 @@ function closedRefusalText(slug: string, state: string, fallback: string): strin
 
 /** The CLI copy of a 409 from the bypass route, keeping its code; else `null`. */
 function bypassRefusal(slug: string, error: PlatformApiError): CliCommandError | null {
-  let body: { error?: unknown; state?: unknown; blockers?: { count?: unknown; ids?: unknown } };
-  try {
-    body = JSON.parse(error.body) as typeof body;
-  } catch {
-    return null;
-  }
-  if (body.error === 'no public request') {
+  if (error.code === 'no_public_request') {
     return noRequestRefusal(slug, error.status);
   }
-  if (body.error === 'public request closed') {
+  if (
+    error.code !== 'public_request_closed' &&
+    error.code !== 'security_public_request_has_urgent_findings'
+  ) {
+    return null;
+  }
+  const body = JSON.parse(error.body) as {
+    state?: unknown;
+    blockers?: { count?: unknown; ids?: unknown };
+  };
+  if (error.code === 'public_request_closed') {
     // A protect, a pass or another bypass closed the request this bypass saw (edge #72).
     const state = typeof body.state === 'string' ? body.state : '';
     return new CliCommandError(
       closedRefusalText(slug, state, error.message),
-      body.error,
+      error.code,
       error.status,
       { state },
     );
-  }
-  if (body.error !== 'security public request has urgent findings') {
-    return null;
   }
   const ids = Array.isArray(body.blockers?.ids)
     ? body.blockers.ids.filter((id): id is string => typeof id === 'string').map(cleanLine)
@@ -160,7 +161,7 @@ function bypassRefusal(slug: string, error: PlatformApiError): CliCommandError |
   const count = ids.length;
   return new CliCommandError(
     `project: ${slug} has ${count} urgent ${count === 1 ? 'finding' : 'findings'} open (${ids.join(', ')}). A bypass skips only the scan, not open findings.\n  Resolve them first: fixed (then deploy the fix), or false-positive / accepted-risk with a comment.\n  Then the request unlocks.   → void project security list --urgent`,
-    body.error,
+    error.code,
     error.status,
     { blockers: { count, ids } },
   );

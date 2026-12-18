@@ -44,7 +44,10 @@ describe('internal email action request bounds', () => {
       await vi.advanceTimersByTimeAsync(5001);
       const response = await result;
       expect(response.status).toBe(408);
-      expect(await response.json()).toEqual({ error: 'action request timed out' });
+      expect(await response.json()).toEqual({
+        error: 'request_timeout',
+        message: 'The action request timed out.',
+      });
       expect(cancel).toHaveBeenCalledOnce();
     } finally {
       vi.useRealTimers();

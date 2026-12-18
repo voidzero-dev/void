@@ -1,4 +1,5 @@
 import { PLATFORM_APPLICATION_KEY, PLATFORM_SANDBOX_DRAIN_KEY } from '@void/platform';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { asc, eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -10,6 +11,7 @@ import {
   test,
   vi,
 } from 'vite-plus/test';
+import { hmacSignState } from '../../src/auth/hmac.ts';
 import { getDeployment } from '../../src/db.ts';
 import { app } from '../../src/index.ts';
 import { getProjectDeploymentWorkerName, getProjectQueueName } from '../../src/naming.ts';
@@ -1613,7 +1615,11 @@ describe('operator installation-aware system and worker operations', () => {
 
 describe('proxy token rotation', () => {
   const rotationTarget = (projectId: string) => `proxy-token-rotation:${projectId}`;
-  const tok = (projectId: string, gen: number) => deriveProxyToken(JWT_SECRET, projectId, gen);
+  // Generation 0 is the legacy raw-root HMAC, which nothing derives any more.
+  const tok = (projectId: string, gen: number) =>
+    gen === 0
+      ? hmacSignState(projectId, JWT_SECRET)
+      : deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), projectId, gen);
 
   /** Cloudflare mock whose script bindings come from seeded scripts; a missing script is a 404. */
   function cloudflare() {
@@ -1985,7 +1991,7 @@ describe('operator reads with the shared Cloudflare read budget', () => {
     });
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
-      error: 'platform busy',
+      error: 'platform_busy',
       message: expect.stringContaining('The platform is busy right now.'),
       details: { retryAfterSeconds: expect.any(Number) },
     });
@@ -2007,7 +2013,7 @@ describe('operator reads with the shared Cloudflare read budget', () => {
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('90');
     expect(await response.json()).toMatchObject({
-      error: 'platform busy',
+      error: 'platform_busy',
       details: { retryAfterSeconds: 90 },
     });
     expect(budget.calls.rateLimit).toBe(1);

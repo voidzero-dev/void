@@ -494,14 +494,14 @@ async function runAuth(origin: string, args: OperatorArgs): Promise<void> {
 }
 
 /**
- * Seconds a `503 platform busy` refusal asks the follow loop to wait, or null for any other error.
+ * Seconds a `503 platform_busy` refusal asks the follow loop to wait, or null for any other error.
  * The operator API puts `retryAfterSeconds` in `details`; a missing or odd value waits a minute.
  */
 function platformBusyWait(error: unknown): number | null {
   if (
     !(error instanceof OperatorClientError) ||
     error.status !== 503 ||
-    error.code !== 'platform busy'
+    error.code !== 'platform_busy'
   ) {
     return null;
   }

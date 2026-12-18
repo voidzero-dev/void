@@ -271,7 +271,6 @@ export async function backfillPlatformQueueTokens(
     accountId: env.CF_ACCOUNT_ID,
     apiToken: env.CF_API_TOKEN,
     dispatchNamespace: env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE,
-    jwtSecret: env.JWT_SECRET,
     resolveLimits: (projectId) => resolveProjectDispatchLimits(db, projectId),
     dryRun,
     cursor,

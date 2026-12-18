@@ -29,7 +29,7 @@ describe('admin operation rejection rendering', () => {
     expect(response.status).toBe(401);
     const html = await response.text();
     expect(html).toMatch(
-      /<a\b[^>]*\shref="\/admin\/logout"[^>]*>[\s\S]*?Sign in again[\s\S]*?<\/a>/,
+      /<form\b(?=[^>]*method="post")(?=[^>]*action="\/admin\/logout")[^>]*>\s*<button\b[^>]*type="submit"[^>]*>[\s\S]*?Sign in again[\s\S]*?<\/button>/,
     );
   });
 

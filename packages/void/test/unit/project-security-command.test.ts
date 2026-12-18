@@ -169,7 +169,7 @@ describe('void project security', () => {
         Response.json({ ok: true, id: 'F-1', state: 'resolved', resolution: 'fixed' }),
       [`POST ${F}/F-2/resolve`]: () =>
         Response.json(
-          { error: 'finding changed', message: 'F-2 is already resolved (fixed).' },
+          { error: 'finding_changed', message: 'F-2 is already resolved (fixed).' },
           { status: 409 },
         ),
       [`POST ${F}/F-3/resolve`]: () =>
@@ -199,7 +199,7 @@ describe('void project security', () => {
       [`PUT ${S}/model`]: () =>
         ++puts === 1
           ? Response.json(
-              { error: 'provider notice not accepted', version: 3, notice: ['Run by Anthropic.'] },
+              { error: 'provider_notice_not_accepted', version: 3, notice: ['Run by Anthropic.'] },
               { status: 422 },
             )
           : Response.json({ ok: true, model: { ...status.model, id: 'anthropic/claude-x' } }),
@@ -254,7 +254,7 @@ describe('void project security', () => {
       [`GET ${S}`]: () => Response.json({ ...status, modelChoices: choices }),
       [`PUT ${S}/model`]: () =>
         Response.json(
-          { error: 'security model not allowed', message: 'x/y is not a security audit model.' },
+          { error: 'security_model_not_allowed', message: 'x/y is not a security audit model.' },
           { status: 422 },
         ),
     });

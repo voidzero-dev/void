@@ -210,7 +210,11 @@ describe('POST /internal/platform/email-bootstrap', () => {
   it('does not let an invalid probe token bypass the lifecycle gate', async () => {
     const response = await app.fetch(request('wrong-token'), bindings());
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ error: 'Platform disabled', reason: 'maintenance' });
+    expect(await response.json()).toEqual({
+      error: 'platform_disabled',
+      message: 'The platform is paused for an upgrade or repair. Retry when it finishes.',
+      reason: 'maintenance',
+    });
   });
 
   it('fails readiness when the durable setup operation is blocked', async () => {

@@ -20,7 +20,10 @@ export type ProxyTokenRotationReason =
   | 'user-suspended'
   | 'untrusted-deploy-replaced'
   | 'operator'
-  | 'operator-bulk';
+  | 'operator-bulk'
+  // Migration 0083: projects whose Workers still hold a generation-0 token. Remove with
+  // proxy-token-generation-zero.ts on or after 2027-03-17.
+  | 'generation-zero-retired';
 
 export function rotationLog(event: string, projectId: string, detail = ''): void {
   console.log(`[proxy-token-rotation] ${event} ${projectId}${detail ? ` ${detail}` : ''}`);

@@ -1329,7 +1329,7 @@ describe('operator transport and execution', () => {
     await expect(
       new OperatorClient('https://one.example', 'operator', fetcher).request('/users'),
     ).rejects.toMatchObject({
-      code: 'Platform disabled',
+      code: 'platform_disabled',
       status: 503,
       message: 'Operator request failed (HTTP 503): Platform disabled. Run `void platform enable`.',
     });
@@ -1343,7 +1343,7 @@ describe('operator transport and execution', () => {
     await expect(
       new OperatorClient('https://one.example', 'operator', fetcher).request('/users'),
     ).rejects.toMatchObject({
-      code: 'Platform disabled',
+      code: 'platform_disabled',
       status: 503,
       message:
         'Operator request failed (HTTP 503): the platform is paused for an upgrade or repair. Retry when it finishes.',
@@ -1827,14 +1827,14 @@ describe('operator transport and execution', () => {
     const fetcher = vi
       .fn<typeof fetch>()
       .mockResolvedValue(
-        Response.json({ error: 'logs unavailable', message: 'Logs are down.' }, { status: 503 }),
+        Response.json({ error: 'logs_unavailable', message: 'Logs are down.' }, { status: 503 }),
       );
     await expect(
       followOperatorLogs(
         new OperatorClient('https://one.example', 'token', fetcher),
         parseOperatorArgs(['deployment', 'logs', 'id', '--follow']),
       ),
-    ).rejects.toMatchObject({ code: 'logs unavailable', status: 503 });
+    ).rejects.toMatchObject({ code: 'logs_unavailable', status: 503 });
   });
   it('notes minimal runtime logs once while following', async () => {
     const controller = new AbortController();

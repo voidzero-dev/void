@@ -440,55 +440,62 @@ describe('project team target selection', () => {
   it.each([
     {
       error: 'project invitation not found',
+      code: 'project_invitation_not_found',
       status: 404,
       message: 'Invitation not found on https://api.example.test',
       recovery: 'void connect <url>',
     },
     {
       error: 'forbidden',
+      code: 'forbidden',
       status: 403,
       message: 'Your account cannot respond',
       recovery: 'void account logout',
     },
     {
       error: 'project invitation has expired',
+      code: 'project_invitation_expired',
       status: 409,
       message: 'This invitation has expired',
       recovery: 'invite you again',
     },
     {
       error: 'project invitation is no longer pending',
+      code: 'project_invitation_not_pending',
       status: 409,
       message: 'already been answered or revoked',
       recovery: 'check your access',
     },
-  ])('explains $error with a recovery action', async ({ error, status, message, recovery }) => {
-    const root = await rootWithPlatform('void');
-    vi.stubEnv('VOID_TOKEN', 'test-token');
-    vi.stubEnv('VOID_API_URL', 'https://api.example.test');
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => Response.json({ error }, { status })),
-    );
+  ])(
+    'explains $error with a recovery action',
+    async ({ error, code, status, message, recovery }) => {
+      const root = await rootWithPlatform('void');
+      vi.stubEnv('VOID_TOKEN', 'test-token');
+      vi.stubEnv('VOID_API_URL', 'https://api.example.test');
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Response.json({ error }, { status })),
+      );
 
-    const result = runProjectCommand(root, {
-      subcommand: 'team',
-      action: 'accept',
-      invitationId: 'pinv_1',
-    });
-    await expect(result).rejects.toThrow(message);
-    await expect(result).rejects.toThrow(recovery);
-    await expect(result).rejects.toBeInstanceOf(PlatformApiError);
-    await expect(result).rejects.toMatchObject({
-      status,
-      code: error,
-      body: JSON.stringify({ error }),
-    });
-  });
+      const result = runProjectCommand(root, {
+        subcommand: 'team',
+        action: 'accept',
+        invitationId: 'pinv_1',
+      });
+      await expect(result).rejects.toThrow(message);
+      await expect(result).rejects.toThrow(recovery);
+      await expect(result).rejects.toBeInstanceOf(PlatformApiError);
+      await expect(result).rejects.toMatchObject({
+        status,
+        code,
+        body: JSON.stringify({ error }),
+      });
+    },
+  );
 
   it.each([
     ['forbidden', 'This deployment token cannot respond to invitations. Use your platform login.'],
-    ['account suspended', 'This account is suspended. Contact the platform administrator.'],
+    ['account_suspended', 'This account is suspended. Contact the platform administrator.'],
   ])('preserves the server explanation for invitation rejection %s', async (code, message) => {
     const root = await rootWithPlatform('void');
     vi.stubEnv('VOID_TOKEN', 'test-token');

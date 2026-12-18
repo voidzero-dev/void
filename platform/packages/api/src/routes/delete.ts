@@ -1,23 +1,21 @@
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import {
   ProjectAccessDeniedError,
   ProjectNotFoundError,
-  projectAccessErrorBody,
+  projectAccessErrorResponse,
 } from '../project-access.ts';
 import { userActor } from '../project-audit.ts';
 import { ProjectOperationInProgressError, teardownProject } from '../provisioning/cleanup.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
 
 const app = new Hono<ApiEnv>();
 
-app.delete('/:id', async (context) => {
-  const projectId = context.req.param('id');
-  const access = await requireProjectRouteCapability(context, projectId, 'delete');
-  if (access instanceof Response) {
-    return access;
-  }
-  const project = access.project;
+app.delete('/:id', projectAccess('delete'), async (context) => {
+  const access = context.get('projectAccess');
+  const { project } = access;
+  const projectId = project.id;
 
   // `teardownProject` handles the FOR UPDATE lock, status='deleting' flip,
   // bulk deployment cancellation, critical CF cleanup (container apps from
@@ -32,10 +30,10 @@ app.delete('/:id', async (context) => {
     }));
   } catch (error) {
     if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-      return context.json(projectAccessErrorBody(error), error.status);
+      return projectAccessErrorResponse(context, error);
     }
     if (error instanceof ProjectOperationInProgressError) {
-      return context.json({ error: error.message }, 409);
+      return apiError(context, 409, 'project_operation_in_progress', error.message);
     }
     throw error;
   }

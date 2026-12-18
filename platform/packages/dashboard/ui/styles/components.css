@@ -100,11 +100,6 @@
     justify-content: center;
   }
 
-  .dashboard-account-spacer {
-    width: 2.75rem;
-    height: 2.75rem;
-  }
-
   .dashboard-footer {
     border-top: 1px solid var(--color-border);
   }

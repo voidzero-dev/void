@@ -4005,14 +4005,18 @@ https://void.cloud
 
 === void help platform status (exit 0)
 --- stdout
-╭─void platform status─────────────────╮
-│                                      │
-│  Inspect a platform and its health.  │
-│                                      │
-│  Usage                               │
-│    void platform status [id]         │
-│                                      │
-╰──────────────────────────────────────╯
+╭─void platform status─────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Inspect a platform and its health.                                          │
+│                                                                              │
+│  Usage                                                                       │
+│    void platform status [id] [--check]                                       │
+│                                                                              │
+│  Options                                                                     │
+│  --check                            Also check the saved installation in     │
+│  Cloudflare, such as signup grants that still name GitHub usernames          │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
 
 === void help platform discover (exit 0)
 --- stdout

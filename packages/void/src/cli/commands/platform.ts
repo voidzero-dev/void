@@ -542,6 +542,13 @@ export const platformCommand: CliCommand = defineCommand({
     status: defineCommand({
       description: 'Inspect a platform and its health',
       args: ['[id]'],
+      options: {
+        check: {
+          type: 'boolean',
+          description:
+            'Also check the saved installation in Cloudflare, such as signup grants that still name GitHub usernames',
+        },
+      },
       run: runPlatform,
     }),
     discover: defineCommand({

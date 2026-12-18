@@ -1,8 +1,8 @@
-import { deleteCookie } from 'hono/cookie';
 import { defineHandler, defineHead } from 'void';
 import { fetchApi, getApiErrorMessage, readApiJson } from '../lib/api.ts';
 import { dashboardRequestOrigin } from '../lib/origin.ts';
 import { discoveryDisplayName, platformPageTitle } from '../lib/platform-title.ts';
+import { clearSessionToken } from '../lib/session-cookie.ts';
 
 export type Props = {
   methods: Array<{ id: string; label: string }>;
@@ -53,7 +53,7 @@ export const action = defineHandler(async (context) => {
     if (!response.ok) {
       return context.text(await getApiErrorMessage(response), response.status as 400);
     }
-    deleteCookie(context, 'void_token', { path: '/' });
+    clearSessionToken(context);
     return context.redirect('/login', 303);
   }
   if (typeof body.connectionId !== 'string') {
