@@ -779,6 +779,12 @@ export async function createVoidRouter<Component = unknown>(
       }
 
       const { pageData } = result;
+      // submitAction delivers validation to the caller. Publishing those same errors
+      // to every form on the page would overwrite local edits and onError callbacks.
+      const page =
+        resource.options._onActionResult && pageData.errors
+          ? { ...result, pageData: { ...pageData, errors: null } }
+          : result;
       const url = pageRouteUrl(
         pageData.url,
         resource.resolvedUrl ?? resource.fetchUrl + resource.hash,
@@ -789,7 +795,7 @@ export async function createVoidRouter<Component = unknown>(
 
       const preserveState = resource.options.preserveState;
       const renderAndCommit = async (): Promise<boolean> => {
-        if (!(await renderPage(result, url, preserveState, discardVisit(resource)))) {
+        if (!(await renderPage(page, url, preserveState, discardVisit(resource)))) {
           return false;
         }
         const rendered = shownPage;
@@ -824,7 +830,7 @@ export async function createVoidRouter<Component = unknown>(
       if (!committed) {
         throw new DOMException('Navigation aborted', 'AbortError');
       }
-      committedPage = result;
+      committedPage = page;
       if (activeNavigationId === resource.id) {
         setRouteState(
           committedRouteUrl(pageData.url, currentUrl()),

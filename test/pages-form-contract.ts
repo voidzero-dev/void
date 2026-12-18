@@ -62,6 +62,24 @@ export function registerSharedFormTests({
     }
   });
 
+  it('keeps validation errors on the submitting form when the action renders the page', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-contract/errors');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.getByRole('button', { name: 'Save', exact: true }).click();
+      await expect
+        .poll(() => readJson(page.getByTestId('errors')))
+        .toEqual({ title: 'Title is required' });
+      await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
+      expect(await readJson(page.getByTestId('other-errors'))).toEqual({});
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('useForm replaces errors set during a submit with the validation errors it answers with', async ({
     expect,
   }) => {
@@ -165,12 +183,14 @@ import { Form, useForm } from '@void/react';
 
 export default function FormContractErrors() {
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+  const other = useForm('/form-contract/errors', { title: '', note: '' });
   useEffect(() => {
     document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
   }, [form.wasSuccessful]);
   return (
     <Form form={form}>
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>
+      <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
       <output data-testid="pending">{String(form.pending)}</output>
       <label>
         Title
@@ -208,6 +228,7 @@ export default function NestedIslandForm() {
 import { onMounted, watchEffect } from 'vue';
 import { Form, useForm } from '@void/vue';
 const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+const other = useForm('/form-contract/errors', { title: '', note: '' });
 // Vue runs a watchEffect once during the server render, where there is no document.
 onMounted(() => {
   watchEffect(() => {
@@ -220,6 +241,7 @@ onMounted(() => {
 <template>
   <Form :form="form">
     <output data-testid="errors">{{ JSON.stringify(form.errors) }}</output>
+    <output data-testid="other-errors">{{ JSON.stringify(other.errors) }}</output>
     <output data-testid="pending">{{ String(form.pending) }}</output>
     <label>Title<input v-model="form.data.title" /></label>
     <button type="button" @click="form.setError('note', 'Set while saving')">Set note error</button>
@@ -254,6 +276,7 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
     'errors.svelte': `<script lang="ts">
   import { Form, useForm } from '@void/svelte';
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+  const other = useForm('/form-contract/errors', { title: '', note: '' });
   $effect(() => {
     void form.wasSuccessful;
     document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
@@ -262,6 +285,7 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
 
 <Form {form}>
   <output data-testid="errors">{JSON.stringify(form.errors)}</output>
+  <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
   <output data-testid="pending">{String(form.pending)}</output>
   <label>Title<input bind:value={form.data.title} /></label>
   <button type="button" onclick={() => form.setError('note', 'Set while saving')}>Set note error</button>
@@ -293,6 +317,7 @@ import { Form, useForm } from '@void/solid';
 
 export default function FormContractErrors() {
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
+  const other = useForm('/form-contract/errors', { title: '', note: '' });
   createEffect(() => {
     void form.wasSuccessful;
     document.body.dataset.flagRuns = String(Number(document.body.dataset.flagRuns ?? 0) + 1);
@@ -300,6 +325,7 @@ export default function FormContractErrors() {
   return (
     <Form form={form}>
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>
+      <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
       <output data-testid="pending">{String(form.pending)}</output>
       <label>
         Title
