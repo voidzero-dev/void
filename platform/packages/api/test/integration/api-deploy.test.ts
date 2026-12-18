@@ -1,9 +1,9 @@
+import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import {
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   createDeployArtifact,
   createDeployUploadPayload,
 } from '@void/deploy-core';
-import { CLOUDFLARE_API_DEADLINE_MS } from '@void/deploy-cloudflare/api';
 import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
@@ -2566,10 +2566,8 @@ describe('POST /projects/:id/deploy', () => {
     });
     // Shorten the Cloudflare client's 60 second request deadline so the hung DELETE times out.
     const realSetTimeout = globalThis.setTimeout;
-    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
-      handler: () => void,
-      ms?: number,
-    ) => realSetTimeout(handler, ms === CLOUDFLARE_API_DEADLINE_MS ? 20 : ms)) as typeof setTimeout);
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((handler: () => void, ms?: number) =>
+      realSetTimeout(handler, ms === CLOUDFLARE_API_DEADLINE_MS ? 20 : ms)) as typeof setTimeout);
 
     const res = await app.fetch(
       await buildDeployRequest(env, project.id, user.jwt, {
