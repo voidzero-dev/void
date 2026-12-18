@@ -85,7 +85,7 @@ Query families, each one cross-project query per shard:
 | D19 | Preview requests carry double10 = 1 and are left out of CORE, SETTLE, D1-D5 and Tier 2 (unless the SQL reads `is_preview`); pre-v2 rows read 0 and stay in. Deploys lists only production deployment IDs. |
 | D20 | Tier 2 jobs run round-robin by owner; a run that misses its slot by more than one period is skipped. The submit estimate is a scheduled Tier 2 job.                                                       |
 | D21 | Minimal mode applies at read time to stored dims, lists and Tier 2 snapshots, and stored path data is pruned once minimal mode is seen.                                                                   |
-| D22 | Legacy `stale` is set only when the scheduler is held back. Freshness goes in `generatedAt`, tier and gaps.                                                                                               |
+| D22 | Legacy `stale` is set only when the scheduler is held back (including CORE calls that keep failing). Freshness goes in `generatedAt`, tier and gaps, all from committed data.                             |
 
 ## Phase 0 results
 
@@ -103,6 +103,7 @@ runs checks 2 and 4 read-only on staging with the shipped CORE and DIMS queries 
 | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Shard key              | blob1 string range (`blob1 >= 'lo' AND blob1 < 'hi'`). First shard has no lower bound, last none upper, so every value is covered.                                                |
 | Starting shard size    | 1 shard (no project predicate). Split on the 3 query-limit 429s (memory, time, too large), an answer over 16 MiB, or `x-abr-multiplier` > 1 on an answer with 2+ projects.        |
+| Slow shard             | A call gets 25 s for headers and body together. A second timeout in a row splits a shard that holds 2+ projects (`projects` table); one busy project would be as slow split.      |
 | Histogram              | Ratio 1.25 from 1 ms to 30 s: 48 cumulative bounds. CORE has about 68 aggregate columns.                                                                                          |
 | Queue                  | No queue. The DO runs the jobs.                                                                                                                                                   |
 | Tier 2 string rule     | String literals may not hold `'` or `\`, for good: AE refuses them. LIKE patterns cannot escape `%` or `_`.                                                                       |
@@ -270,6 +271,15 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
   record). Watermarks move only after the Postgres commit. A too-large answer splits the shard
   and retries both halves once; a queue answer drops concurrency to 1. One 30 s retry per
   boundary after a failure or a full budget.
+- Failures stay inside the job (PR #1270 review): one 25 s deadline covers an AE call's headers
+  and body, and a timeout, a broken body or any other non-429 error fails that call alone, so
+  the tick still saves what other jobs committed. No new AE call starts after 10 minutes of a
+  tick (`held: 'time'`), so calls in flight and the Postgres work fit the 15-minute alarm limit.
+- Two watermarks per shard: `coreThrough`/`dimsThrough` say what is scheduled (written or
+  queued for catch-up) and plan the lanes; `coreDone`/`dimsDone` and `coreDoneAt` move only on
+  a commit, and reads show those. Queued spans are reported as gaps right away (`pending`), and
+  while the newest CORE window is queued (its calls keep failing past the 10-minute overlap)
+  freshness is held back with reason `failing`.
 - SETTLE bundle slot k runs at the hh:(5k+2) tick. Phase 4 adds D1-D5 to the bundle (6 calls).
 - Self-hosted installs add the class through the deferred-binding upgrade step that the
   security scheduler uses; the runtime manifest carries `insights: 1`, and rollback below
@@ -334,6 +344,9 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   inside an already compacted day compacts the day again.
 - `x-abr-multiplier` > 1 splits a shard only when the answer holds rows of 2+ projects. One
   busy project is sampled however small its shard, so splitting it would only add shards.
+  The sampled answer is not written: both halves read again in the same tick, and a later list
+  of the same bundle reads the pieces an earlier one split the shard into. A half that is still
+  sampled is written and splits for the next tick.
 - 7d lists: a closed day without its 1d row yet (before its daily pass, or while the pass
   waits in the backfill lane) is read from its 1h rows (kept 25 h), marked provisional.
 - A shard of one prefix that is still too large raises a HAVING floor for that DIMS family and
@@ -392,12 +405,13 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
   a part of an older day cannot be split by host or page. The 7d grid of 6 h buckets
   therefore starts at its first whole day and has 25 to 28 buckets; the live read with
   `path` keeps 28.
-- Freshness comes from the scheduler DO, not Postgres: `generatedAt` = last tick,
-  `dataThrough` = the project's shard watermark, `nextUpdateAt` = next CORE or bundle slot
-  plus the alarm lag. Without the DO (tests, older installs) the meta falls back to the
-  capacity tiers and `generatedAt: null`.
+- Freshness comes from the scheduler DO, not Postgres: `generatedAt` = the last tick that
+  committed CORE data, `dataThrough` = the end of the shard's committed data,
+  `nextUpdateAt` = next CORE or bundle slot plus the alarm lag. Without the DO (tests, older
+  installs) the meta falls back to the capacity tiers and `generatedAt: null`.
 - `stale` (legacy shape) is set only when the scheduler is held back: a token 429 pause
-  (`retryAfterSeconds`), an administrator pause, or a degrade step above 0.
+  (`retryAfterSeconds`), an administrator pause, CORE calls that keep failing, or a degrade
+  step above 0. `gaps` include the spans still queued for catch-up.
 - `since` is the oldest stored core bucket of the project, not the row v2 rollout date.
 - Minimal mode is checked at read time on every body: path, referrer and file lists come
   back empty with `hidden: 'not_recorded'` even if older stored rows still hold them.
@@ -432,7 +446,7 @@ create/edit ─▶ draft ─submit─▶ estimating ─(Tier 2 lane: 1 count+SUM
    ├─ self-hosted, autoApprove off (default) ─▶ pending ─admin approve(revId)─▶ active
    │                                            └─ revId no longer current/pending ─▶ 409
    └─ estimate compile fails (minimal mode) ─▶ draft
-active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest paused(over_cap)
+active ─5 own failures─▶ paused(failing) · plan downgrade ─▶ newest paused(over_cap)
 ```
 
 - Tables (migration 0084): `custom_reports` (state, approved tier/window/row cap,
@@ -468,6 +482,13 @@ active ─5 failures─▶ paused(failing) · plan downgrade ─▶ newest pause
   period writes one `skipped` run and moves to the current slot. Tier 2 calls are kept in
   their own record, not in the Insights call record, so they never count against the
   Insights soft cap.
+- Failures (PR #1270 review): every run that reached AE writes a run row and moves
+  `next_run_at` and the cursor, so one heavy report never holds the lane. Only the report's
+  own failures count toward the 5-failure pause: a compile error, AE refusing the SQL (400,
+  422), or a too-large or too-much-memory answer. A 5xx, a timeout, AE's own "timed out" 429, a
+  full queue or a transport error is recorded as failed and keeps the count. An estimate that
+  meets such trouble stays `estimating` and is tried again on the next tick, up to 6 calls,
+  before it goes to review.
 - Schedule: `next_run_at = k × period + hash(report id) mod (period / 5 min) × 5 min`.
   A report's first approval sets `next_run_at` to the next 5-minute boundary, so the first
   result comes 2-7 min after approval. The next slot is the first one at least a period after
