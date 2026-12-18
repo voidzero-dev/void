@@ -234,6 +234,75 @@ describe('init Git arguments', () => {
       }
     },
   );
+
+  it.each([
+    ['leaves Git to vp create', [], 0],
+    ['still honours --git under vp create', ['--git'], 1],
+  ])('%s', async (_name, args, gitInits) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-vp-create-'));
+    // Outside CI, init asks whether to initialize Git.
+    delete process.env.CI;
+    vi.stubEnv('VP_RAW_SUBCOMMAND', 'create');
+    try {
+      mockSelect
+        .mockResolvedValueOnce('react')
+        .mockResolvedValueOnce('static')
+        .mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValue(false);
+      await runInitCommand(root, parseInitArgs(args));
+      expect(await pathExists(join(root, 'pages', 'index.tsx'))).toBe(true);
+      expect(mockConfirm).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Initialize a git repository?' }),
+      );
+      const gitCalls = mockSpawnSync.mock.calls.filter(([command]) => command === 'git');
+      expect(gitCalls).toHaveLength(gitInits);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('adds a workspace member under vp create without Git options or prompts', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-vp-create-workspace-'));
+    delete process.env.CI;
+    vi.stubEnv('VP_RAW_SUBCOMMAND', 'create');
+    try {
+      await writeFile(join(root, 'package.json'), JSON.stringify({ workspaces: ['apps/*'] }));
+      const child = join(root, 'apps', 'web');
+      await mkdir(child, { recursive: true });
+      mockSelect
+        .mockResolvedValueOnce('react')
+        .mockResolvedValueOnce('static')
+        .mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValue(false);
+      await runInitCommand(child, parseInitArgs(['--no-install']));
+      expect(await pathExists(join(child, 'pages', 'index.tsx'))).toBe(true);
+      expect(mockConfirm).not.toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Initialize a git repository?' }),
+      );
+      expect(mockSpawnSync.mock.calls.filter(([command]) => command === 'git')).toEqual([]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('still asks about Git when another vp command runs init', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-init-vp-dlx-'));
+    delete process.env.CI;
+    vi.stubEnv('VP_RAW_SUBCOMMAND', 'dlx');
+    try {
+      mockSelect
+        .mockResolvedValueOnce('react')
+        .mockResolvedValueOnce('static')
+        .mockResolvedValueOnce('none');
+      mockConfirm.mockResolvedValue(false);
+      await runInitCommand(root);
+      expect(mockConfirm).toHaveBeenCalledWith(
+        expect.objectContaining({ message: 'Initialize a git repository?' }),
+      );
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('init scaffold arguments', () => {
