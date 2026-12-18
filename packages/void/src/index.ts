@@ -30,6 +30,7 @@ import {
   restoreCloudflarePreviewPointer,
   stashCloudflareDeployPointer,
 } from './cloudflare-config.ts';
+import { syncAppNameTypes } from './codegen/app-name-types.ts';
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
@@ -242,6 +243,7 @@ export function voidPlugin(options?: {
   let application = analyzeApplicationSync(root, { config });
   const hasFlagsSource = application.bindings.needsFlags;
   syncBindingTypes(root, config, application.workflows, hasFlagsSource);
+  syncAppNameTypes(root, config);
   const { paths, dialect, bindingNames, authConfigPath } = application;
   const analyses = new Map<RouteEnvironment, ApplicationAnalysis>();
   const getApplicationAnalysis = (environment: RouteEnvironment, refresh = false) => {
@@ -1319,6 +1321,7 @@ export function voidPlugin(options?: {
     durableObjects,
     workflows,
     durableObjectTombstones,
+    appCalls: { apps: config.apps, callers: config.callers },
     onDevAssetRoutingPolicyChange: updateDevAssetRoutingPolicy,
   });
 
