@@ -3,20 +3,19 @@ import type { Db } from '../db/client.ts';
 import type { ApiEnv } from '../env.ts';
 import {
   platformHumanSessions,
-  platformLoginConnections,
   projectCredentials,
   projectDeployCredentials,
   users,
 } from '../schema.ts';
 import { isAdminSuspended } from '../suspension.ts';
 import type { User } from '../types.ts';
-import { readAuthSettings } from './configuration.ts';
 import { readLegacyBearer } from './legacy-jwt.ts';
 import { CREDENTIAL_BEARER_PREFIX, projectCredentialEnd } from './project-credentials.ts';
 import type { ProjectCredential, ProjectCredentialEnd } from './project-credentials.ts';
 import { hashLoginProof } from './proofs.ts';
 import {
   SESSION_BEARER_PREFIX,
+  readHumanSessionSnapshot,
   validateHumanSession,
   validHumanSessionSnapshot,
 } from './sessions.ts';
@@ -98,26 +97,18 @@ async function authenticateSession(
       }>,
   { companyIdentity }: BearerContext,
 ): Promise<BearerAuthentication> {
-  const sessionQuery = db
-    .select({ session: platformHumanSessions, user: users, connection: platformLoginConnections })
-    .from(platformHumanSessions)
-    .innerJoin(
-      platformLoginConnections,
-      eq(platformLoginConnections.id, platformHumanSessions.connection_id),
-    )
-    .innerJoin(users, eq(users.id, platformHumanSessions.user_id))
-    .where(
-      'tokenHash' in lookup
-        ? eq(platformHumanSessions.token_hash, lookup.tokenHash)
-        : and(
-            eq(platformHumanSessions.id, lookup.legacy.sid),
-            eq(platformHumanSessions.user_id, lookup.legacy.sub),
-            eq(platformHumanSessions.audience, lookup.legacy.aud),
-            // A signed bearer can only name a session from before opaque bearers.
-            isNull(platformHumanSessions.token_hash),
-          ),
-    );
-  const [settings, [row]] = await Promise.all([readAuthSettings(db), sessionQuery]);
+  const { settings, row } = await readHumanSessionSnapshot(
+    db,
+    'tokenHash' in lookup
+      ? eq(platformHumanSessions.token_hash, lookup.tokenHash)
+      : and(
+          eq(platformHumanSessions.id, lookup.legacy.sid),
+          eq(platformHumanSessions.user_id, lookup.legacy.sub),
+          eq(platformHumanSessions.audience, lookup.legacy.aud),
+          // A signed bearer can only name a session from before opaque bearers.
+          isNull(platformHumanSessions.token_hash),
+        ),
+  );
   if (!row) {
     return 'tokenHash' in lookup ? INVALID : SESSION_ENDED;
   }
