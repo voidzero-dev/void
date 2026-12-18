@@ -162,6 +162,74 @@ export function registerSharedFormTests({
     }
   });
 
+  it('useForm reset clears the errors of the fields it changes and keeps the rest', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    const state = async () => ({
+      title: await page.getByTestId('reset-title').textContent(),
+      errors: await readJson(page.getByTestId('reset-errors')),
+    });
+    try {
+      await page.goto(BASE + '/form-contract/fields');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await page.getByRole('button', { name: 'Clear title', exact: true }).click();
+      await expect
+        .poll(state)
+        .toEqual({ title: '', errors: { title: 'Required', note: 'Too short' } });
+      await page.getByRole('button', { name: 'Reset title', exact: true }).click();
+      await expect.poll(state).toEqual({ title: 'Saved', errors: { note: 'Too short' } });
+      // A reset that leaves the field as it is keeps its error.
+      await page.getByRole('button', { name: 'Reset note', exact: true }).click();
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(resolve);
+          }),
+      );
+      expect(await state()).toEqual({ title: 'Saved', errors: { note: 'Too short' } });
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('useForm reruns a field validator only when its own field changes', async ({ expect }) => {
+    const page = await newPage();
+    const errors = () => readJson(page.getByTestId('checked-errors'));
+    try {
+      await page.goto(BASE + '/form-contract/fields');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await expect.poll(errors).toEqual({ title: 'Required', note: 'Required' });
+
+      // The title validator reads only the title, so a note edit leaves it idle.
+      await page.getByRole('button', { name: 'Clear title error', exact: true }).click();
+      await expect.poll(errors).toEqual({ note: 'Required' });
+      await page.getByLabel('Checked note', { exact: true }).fill('Hello');
+      await expect.poll(errors).toEqual({});
+
+      // The note validator, which assigns its error in Vue and Svelte, ignores title edits.
+      await page.getByLabel('Checked note', { exact: true }).fill('');
+      await expect.poll(errors).toEqual({ note: 'Required' });
+      await page.getByRole('button', { name: 'Clear note error', exact: true }).click();
+      await expect.poll(errors).toEqual({});
+      await page.getByLabel('Checked title', { exact: true }).fill('Draft');
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(resolve);
+          }),
+      );
+      expect(await errors()).toEqual({});
+
+      // A reset that empties the note runs its validator, whose error describes the reset value.
+      await page.getByLabel('Checked note', { exact: true }).fill('Hello');
+      await page.getByRole('button', { name: 'Reset checked note', exact: true }).click();
+      await expect.poll(errors).toEqual({ note: 'Required' });
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('useIslandForm resets nested defaults after a nested edit', async ({ expect }) => {
     const page = await newPage();
     const errors: Array<string> = [];
@@ -224,6 +292,50 @@ export default function FormContractErrors() {
   );
 }
 `,
+    'fields.tsx': `import { useEffect } from 'react';
+import { useForm } from '@void/react';
+
+export default function FormContractFields() {
+  const form = useForm('/form-contract/errors', { title: 'Saved', note: '' });
+  const checked = useForm('/form-contract/errors', { title: '', note: '' });
+  useEffect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  }, [checked.data.title]);
+  useEffect(() => {
+    if (!checked.data.note) checked.setError('note', 'Required');
+  }, [checked.data.note]);
+  return (
+    <div>
+      <output data-testid="reset-title">{form.data.title}</output>
+      <output data-testid="reset-errors">{JSON.stringify(form.errors)}</output>
+      <button
+        type="button"
+        onClick={() => {
+          form.setData('title', '');
+          form.setError('title', 'Required');
+          form.setError('note', 'Too short');
+        }}
+      >
+        Clear title
+      </button>
+      <button type="button" onClick={() => form.reset('title')}>Reset title</button>
+      <button type="button" onClick={() => form.reset('note')}>Reset note</button>
+      <output data-testid="checked-errors">{JSON.stringify(checked.errors)}</output>
+      <label>
+        Checked title
+        <input value={checked.data.title} onChange={(event) => checked.setData('title', event.currentTarget.value)} />
+      </label>
+      <label>
+        Checked note
+        <input value={checked.data.note} onChange={(event) => checked.setData('note', event.currentTarget.value)} />
+      </label>
+      <button type="button" onClick={() => checked.clearErrors('title')}>Clear title error</button>
+      <button type="button" onClick={() => checked.clearErrors('note')}>Clear note error</button>
+      <button type="button" onClick={() => checked.reset('note')}>Reset checked note</button>
+    </div>
+  );
+}
+`,
     'island.island.tsx': `import NestedIslandForm from './_NestedIslandForm.tsx' with { island: 'load' };
 
 export default function FormContractIsland() {
@@ -271,6 +383,42 @@ onMounted(() => {
   </Form>
 </template>
 `,
+    'fields.vue': `<script setup lang="ts">
+import { onMounted, watchEffect } from 'vue';
+import { useForm } from '@void/vue';
+const form = useForm('/form-contract/errors', { title: 'Saved', note: '' });
+const checked = useForm('/form-contract/errors', { title: '', note: '' });
+function clearTitle() {
+  form.data.title = '';
+  form.setError('title', 'Required');
+  form.setError('note', 'Too short');
+}
+onMounted(() => {
+  watchEffect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  });
+  watchEffect(() => {
+    if (!checked.data.note) checked.errors.note = 'Required';
+  });
+});
+</script>
+
+<template>
+  <div>
+    <output data-testid="reset-title">{{ form.data.title }}</output>
+    <output data-testid="reset-errors">{{ JSON.stringify(form.errors) }}</output>
+    <button type="button" @click="clearTitle">Clear title</button>
+    <button type="button" @click="form.reset('title')">Reset title</button>
+    <button type="button" @click="form.reset('note')">Reset note</button>
+    <output data-testid="checked-errors">{{ JSON.stringify(checked.errors) }}</output>
+    <label>Checked title<input v-model="checked.data.title" /></label>
+    <label>Checked note<input v-model="checked.data.note" /></label>
+    <button type="button" @click="checked.clearErrors('title')">Clear title error</button>
+    <button type="button" @click="checked.clearErrors('note')">Clear note error</button>
+    <button type="button" @click="checked.reset('note')">Reset checked note</button>
+  </div>
+</template>
+`,
     'island.island.vue': `<script setup lang="ts">
 import NestedIslandForm from './_NestedIslandForm.vue' with { island: 'load' };
 </script>
@@ -314,6 +462,37 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   <button type="submit">Save</button>
 </Form>
 `,
+    'fields.svelte': `<script lang="ts">
+  import { useForm } from '@void/svelte';
+  const form = useForm('/form-contract/errors', { title: 'Saved', note: '' });
+  const checked = useForm('/form-contract/errors', { title: '', note: '' });
+  function clearTitle() {
+    form.data.title = '';
+    form.setError('title', 'Required');
+    form.setError('note', 'Too short');
+  }
+  $effect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  });
+  $effect(() => {
+    if (!checked.data.note) checked.errors.note = 'Required';
+  });
+</script>
+
+<div>
+  <output data-testid="reset-title">{form.data.title}</output>
+  <output data-testid="reset-errors">{JSON.stringify(form.errors)}</output>
+  <button type="button" onclick={clearTitle}>Clear title</button>
+  <button type="button" onclick={() => form.reset('title')}>Reset title</button>
+  <button type="button" onclick={() => form.reset('note')}>Reset note</button>
+  <output data-testid="checked-errors">{JSON.stringify(checked.errors)}</output>
+  <label>Checked title<input bind:value={checked.data.title} /></label>
+  <label>Checked note<input bind:value={checked.data.note} /></label>
+  <button type="button" onclick={() => checked.clearErrors('title')}>Clear title error</button>
+  <button type="button" onclick={() => checked.clearErrors('note')}>Clear note error</button>
+  <button type="button" onclick={() => checked.reset('note')}>Reset checked note</button>
+</div>
+`,
     'island.island.svelte': `<script lang="ts">
   import NestedIslandForm from './_NestedIslandForm.svelte' with { island: 'load' };
 </script>
@@ -356,6 +535,50 @@ export default function FormContractErrors() {
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
       <button type="submit">Save</button>
     </Form>
+  );
+}
+`,
+    'fields.tsx': `import { createEffect } from 'solid-js';
+import { useForm } from '@void/solid';
+
+export default function FormContractFields() {
+  const form = useForm('/form-contract/errors', { title: 'Saved', note: '' });
+  const checked = useForm('/form-contract/errors', { title: '', note: '' });
+  createEffect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  });
+  createEffect(() => {
+    if (!checked.data.note) checked.setError('note', 'Required');
+  });
+  return (
+    <div>
+      <output data-testid="reset-title">{form.data.title}</output>
+      <output data-testid="reset-errors">{JSON.stringify(form.errors)}</output>
+      <button
+        type="button"
+        onClick={() => {
+          form.setData('title', '');
+          form.setError('title', 'Required');
+          form.setError('note', 'Too short');
+        }}
+      >
+        Clear title
+      </button>
+      <button type="button" onClick={() => form.reset('title')}>Reset title</button>
+      <button type="button" onClick={() => form.reset('note')}>Reset note</button>
+      <output data-testid="checked-errors">{JSON.stringify(checked.errors)}</output>
+      <label>
+        Checked title
+        <input value={checked.data.title} onInput={(event) => checked.setData('title', event.currentTarget.value)} />
+      </label>
+      <label>
+        Checked note
+        <input value={checked.data.note} onInput={(event) => checked.setData('note', event.currentTarget.value)} />
+      </label>
+      <button type="button" onClick={() => checked.clearErrors('title')}>Clear title error</button>
+      <button type="button" onClick={() => checked.clearErrors('note')}>Clear note error</button>
+      <button type="button" onClick={() => checked.reset('note')}>Reset checked note</button>
+    </div>
   );
 }
 `,
