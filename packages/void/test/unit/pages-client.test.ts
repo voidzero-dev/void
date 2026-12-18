@@ -5450,6 +5450,24 @@ describe('page client prefetch', () => {
     expect(signalOf(1)).not.toBe(signalOf(0));
   });
 
+  it('shares a signal when the visit import resolves before the hover import', async () => {
+    const prefetch = vi.fn();
+    const module = { default: {}, prefetch };
+    const hover = controlledPromise<typeof module>();
+    const load = vi.fn(async () => module).mockImplementationOnce(() => hover.promise);
+    const { router } = await createRouter(() => {}, {
+      components: { home: loadComponent, 'people/[username]': load },
+    });
+    const warming = router.prefetch('/~ada');
+    await router.visit('/~ada');
+    const signal = router.prefetchSignal;
+    hover.resolve(module);
+    await warming;
+    await settle();
+    expect(prefetch).toHaveBeenCalledOnce();
+    expect(signal).toBe(prefetch.mock.calls[0][0].signal);
+  });
+
   it('hands the one-shot signal to the rendered visit until it leaves', async () => {
     const { router, pagePrefetch } = await createRouter(() => {});
     await router.prefetch('/~ada', { cacheFor: '0s' });
@@ -5820,6 +5838,7 @@ describe('page client prefetch', () => {
     await settle();
 
     expect(prefetchContext).not.toHaveBeenCalled();
+    expect(router.prefetchSignal).toBeUndefined();
   });
 
   it('calls it once for every spelling of the same destination', async () => {

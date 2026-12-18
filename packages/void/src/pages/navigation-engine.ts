@@ -839,15 +839,20 @@ export async function createPageNavigationEngine<Component>(
     const cached = _pagePrefetches.get(key);
     const current = cached?.hotModule === hotModule ? cached : undefined;
     const now = Date.now();
-    if (current && intent !== 'refresh' && now < current.reusableUntil) {
+    // A visit's import can beat the hover import. If the hook hasn't claimed a
+    // signal yet, let the visit start it so the page renders with that signal.
+    if (
+      current &&
+      (!visit || current.controller) &&
+      intent !== 'refresh' &&
+      now < current.reusableUntil
+    ) {
       if (visit) {
         current.visit = visit;
         if (current.singleUse) {
           current.reusableUntil = current.staleAt = 0;
           clearTimeout(current.timer);
-          if (current.controller) {
-            expirePagePrefetch(current);
-          }
+          expirePagePrefetch(current);
         }
       }
       return current;
