@@ -1569,9 +1569,13 @@
 --- stderr
 {"error":"invalid_command","message":"platform: --limit must be an integer from 1 to 100."}
 
-=== void platform user list --json --json (exit 1)
+=== void email usage --project a --project b (exit 1)
 --- stderr
-{"error":"keychain_unavailable","message":"The system keychain is locked or unavailable, so the operator session can't be read. Unlock or set up a system keychain, or set VOID_OPERATOR_TOKEN with an explicit origin."}
+■ email: --project can only be specified once.
+
+=== void email usage --project a --project b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: --project can only be specified once."}
 
 === void platform user show --json (exit 1)
 --- stderr

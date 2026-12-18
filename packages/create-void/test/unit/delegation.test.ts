@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { parseInitArgs, runInitCommand } from '../../../void/src/cli/init.ts';
+import { runInitCommand } from '../../../void/src/cli/init.ts';
+import { parseInitArgs } from '../../../void/test/helpers/cli-args.ts';
 import { detectPM, runVoidInit } from '../../src/pm.ts';
 
 const VOID_VERSION = JSON.parse(
