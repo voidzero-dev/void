@@ -1,4 +1,4 @@
-import { appendSqliteClassMigration } from '@void/deploy-core';
+import { appCallBindingName, appendSqliteClassMigration } from '@void/deploy-core';
 import type { ApplicationAnalysis } from './application-analysis.ts';
 import { SEND_EMAIL_BINDING } from './cli/email-cloudflare.ts';
 import type { resolveLiveBindingConfig } from './cli/wrangler.ts';
@@ -21,6 +21,7 @@ import { defaultCloudflareWorkerName } from './plugin-cloudflare-config.ts';
 import type { WorkerConfig, WorkerConfigFields } from './plugin-cloudflare-config.ts';
 import type { EnvSchemaFacts } from './plugin-env-schema.ts';
 import { cloudflareQueueName, readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
+import { appCallTargets } from './router/app-callers.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { DEV_INBOX_ENV_VAR, DEV_INBOX_TOKEN_ENV_VAR } from './runtime/email/dev-inbox.ts';
@@ -435,6 +436,26 @@ export function mergeWorkerBindings(
     if (additions.length) {
       result.workflows = additions;
     }
+  }
+
+  // `callApp()` on a native deploy (record 0105): a service binding to each app's `VoidAppCall`
+  // entrypoint, whose props name this Worker as the caller. Dev calls go over HTTP instead, and a
+  // platform deploy gets its bindings from the API.
+  const appTargets = Object.entries(appCallTargets(config));
+  if (
+    appTargets.length > 0 &&
+    viteCommand === 'build' &&
+    process.env[CLOUDFLARE_DEPLOY_BUILD_ENV] === '1'
+  ) {
+    const caller =
+      process.env[CLOUDFLARE_WORKER_NAME_BUILD_ENV] ||
+      (resolved.name ?? defaultCloudflareWorkerName(root));
+    result.services = appTargets.map(([name, { project }]) => ({
+      binding: appCallBindingName(name),
+      service: project,
+      entrypoint: 'VoidAppCall',
+      props: { caller },
+    }));
   }
 
   if (bindings.needsSandbox && sandboxConfig) {
