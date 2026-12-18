@@ -9,6 +9,7 @@ import { compileScript, parse } from 'vue/compiler-sfc';
 import { renderToString } from 'vue/server-renderer';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pagesPlugin } from '../../src/plugin-pages.ts';
+import { patchProps } from '../../src/runtime/patch-props.ts';
 
 const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__');
 const PAGES_DIR = join(TMP, 'pages');
@@ -64,23 +65,6 @@ function compilePage(source: string): Vue.Component & Record<string, unknown> {
   return new Function('Vue', code)(Vue) as Vue.Component & Record<string, unknown>;
 }
 
-function extractPatchProps(moduleSource: string): PatchProps {
-  const marker = 'function hasRuntimePropsDeclaration';
-  const start = moduleSource.indexOf(marker);
-  if (start === -1) {
-    throw new Error('Expected patchProps runtime in generated module.');
-  }
-  const afterPatchProps = moduleSource.indexOf('function replaceRecord', start);
-  const exportRender = moduleSource.indexOf('export async function renderPage', start);
-  const end = afterPatchProps === -1 ? exportRender : afterPatchProps;
-  if (end === -1) {
-    throw new Error('Expected patchProps runtime boundary in generated module.');
-  }
-  const block = moduleSource.slice(start, end);
-  // oxlint-disable-next-line typescript/no-unsafe-call -- Execute the generated fixture with its test bindings.
-  return new Function(`${block}; return patchProps;`)() as PatchProps;
-}
-
 async function loadGeneratedPatchProps(
   plugin: PagesPluginHooks,
   virtualId: '\0virtual:void-pages-renderer' | '\0virtual:void-pages-client',
@@ -91,7 +75,9 @@ async function loadGeneratedPatchProps(
   if (!source) {
     throw new Error(`Expected generated module for ${virtualId}.`);
   }
-  return extractPatchProps(source);
+  // Both modules render through the runtime's patchProps.
+  expect(source).toContain('from "@void/vue/pages-client"');
+  return patchProps;
 }
 
 function setupWatcher(plugin: PagesPluginHooks, logError = vi.fn(), invalidateModule = vi.fn()) {

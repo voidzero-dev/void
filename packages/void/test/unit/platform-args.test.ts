@@ -1,8 +1,28 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { assertNoninteractivePlatformMutationAcknowledged } from '../../src/cli/platform-lifecycle.ts';
 
 describe('platform args', () => {
+  // As before the command table, show takes the change options; its runner ignores them.
+  it('accepts the change options on protection show', () => {
+    expect(
+      parsePlatformArgs([
+        'config',
+        'auth',
+        'protection',
+        'show',
+        '--installation',
+        'i',
+        '--file',
+        'f.json',
+        '--yes',
+      ]),
+    ).toMatchObject({ action: 'protection', target: 'show' });
+    expect(parsePlatformArgs(['config', 'auth', 'protection', 'show', '--plan'])).toMatchObject({
+      action: 'protection',
+      target: 'show',
+    });
+  });
   it('accepts a first API hostname during upgrade', () => {
     expect(
       parsePlatformArgs(['upgrade', 'example', '--control-plane-domain', 'API.example.com.']),
@@ -170,7 +190,7 @@ describe('platform args', () => {
     expect(() => parsePlatformArgs(['repair', '--auth-config'])).toThrow('requires a value');
     for (const command of ['upgrade', 'enable', 'disable', 'uninstall']) {
       expect(() => parsePlatformArgs([command, '--auth-config', 'auth.json'])).toThrow(
-        "Unknown flag '--auth-config'",
+        "platform: Unknown option '--auth-config'.",
       );
     }
   });
@@ -186,7 +206,9 @@ describe('platform args', () => {
       plan: true,
       yes: false,
     });
-    expect(() => parsePlatformArgs(['domain', 'set'])).toThrow('requires an application domain');
+    expect(() => parsePlatformArgs(['domain', 'set'])).toThrow(
+      'platform: Usage: void platform domain set <domain> [options].',
+    );
     expect(() => parsePlatformArgs(['domain', 'set', 'example.com', '--plan', '--yes'])).toThrow(
       'either',
     );
@@ -263,7 +285,7 @@ describe('platform args', () => {
       parsePlatformArgs(['install', '--runtime', '/tmp/void-runtime', '--plan']),
     ).toMatchObject({ runtime: '/tmp/void-runtime' });
     expect(() => parsePlatformArgs(['disable', '--runtime', '/tmp/void-runtime'])).toThrow(
-      "Unknown flag '--runtime'",
+      "platform: Unknown option '--runtime'.",
     );
     expect(
       parsePlatformArgs([
@@ -298,7 +320,7 @@ describe('platform args', () => {
       yes: false,
     });
     expect(() => parsePlatformArgs(['uninstall', '--delete-zone'])).toThrow(
-      "Unknown flag '--delete-zone'",
+      "platform: Unknown option '--delete-zone'.",
     );
   });
 

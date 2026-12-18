@@ -1,4 +1,4 @@
-import { outro, cancel } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { getToken, getSiteDomain } from './auth.ts';
 import { PlatformClient } from './client.ts';
 import { promptAndCreateProject } from './create-project.ts';
@@ -29,8 +29,7 @@ export async function runLink(root: string, slug?: string): Promise<void> {
 
   const token = getToken(root);
   if (!token) {
-    cancel('No auth token found. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('No auth token found. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -40,8 +39,7 @@ export async function runLink(root: string, slug?: string): Promise<void> {
     // Non-interactive: link by slug
     const resolved = resolveProjectBySlug(projects, slug);
     if (!resolved) {
-      cancel(`project: No project found with slug '${slug}'.`);
-      process.exit(1);
+      throw new Error(`project: No project found with slug '${slug}'.`);
     }
     const config = attachSelectedPlatform(resolved, client.apiUrl);
     writeProjectConfig(root, config);

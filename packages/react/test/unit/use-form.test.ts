@@ -541,6 +541,63 @@ describe('useForm callbacks', () => {
 });
 
 describe('useForm state derivation and error management', () => {
+  it('keeps recentlySuccessful for its full time after a success whose render suspends', async () => {
+    const pageReady = deferred<void>();
+    let formRef!: TestForm;
+    let setPage!: (page: 'form' | 'saved') => void;
+    function Saved() {
+      use(pageReady.promise);
+      return createElement('p', null, 'Saved');
+    }
+    function App() {
+      const [page, set] = useState<'form' | 'saved'>('form');
+      setPage = set;
+      const form = useForm(actionUrl, { title: '' });
+      // The form as committed, not as a render that suspended left it.
+      useLayoutEffect(() => {
+        formRef = form;
+      });
+      return page === 'saved' ? createElement(Saved) : null;
+    }
+    // Like the router: the success renders the next page in a transition, which suspends.
+    const visit = vi.fn(async () => {
+      startTransition(() => setPage('saved'));
+      return {};
+    });
+    await mountApp(
+      createElement(
+        RouterContext.Provider,
+        { value: routerWithVisit(visit) },
+        createElement(Suspense, { fallback: 'Loading' }, createElement(App)),
+      ),
+    );
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      await submitPost(formRef);
+      await act(async () => {
+        vi.advanceTimersByTime(3000);
+      });
+      expect(formRef.pending).toBe(true);
+
+      await act(async () => {
+        pageReady.resolve();
+      });
+      expect(formRef.pending).toBe(false);
+      expect(formRef.recentlySuccessful).toBe(true);
+
+      await act(async () => {
+        vi.advanceTimersByTime(1999);
+      });
+      expect(formRef.recentlySuccessful).toBe(true);
+      await act(async () => {
+        vi.advanceTimersByTime(1);
+      });
+      expect(formRef.recentlySuccessful).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('snapshots synchronous setData() before submit, in-flight edits, and queued actions', async () => {
     const firstFlight = deferred<Record<string, unknown>>();
     const secondFlight = deferred<Record<string, unknown>>();

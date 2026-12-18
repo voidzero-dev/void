@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { VoidRouter } from 'void/pages-client';
-import { createSSRApp, defineComponent, h, nextTick, watch } from 'vue';
+import { computed, createSSRApp, defineComponent, h, nextTick, watch, watchEffect } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { useForm as typedUseForm } from '../../src/runtime/use-form.ts';
 import { useIslandForm } from '../../src/runtime/use-island-form.ts';
@@ -68,6 +68,16 @@ async function mountForm(
 }
 
 describe('useForm reset', () => {
+  it('clears only errors whose values changed during reset', async () => {
+    const form = await mountForm({ title: 'Saved', note: '' });
+    form.data.title = '';
+    form.setError('title', 'Required');
+    form.setError('note', 'Too short');
+    form.reset('title');
+    expect(form.data.title).toBe('Saved');
+    expect(form.errors).toEqual({ note: 'Too short' });
+  });
+
   it('reset() restores submitted values after success', async () => {
     const form = await mountForm({ title: '', body: '' });
     form.data.title = 'Hello';
@@ -121,6 +131,33 @@ describe('useForm reset', () => {
 });
 
 describe('useForm setError', () => {
+  it.each(['setError', 'assignment'])('isolates field validators using %s', async (method) => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { title: '', body: '' }));
+    const stops = ['title', 'body'].map((field) =>
+      watchEffect(() => {
+        if (!form.data[field]) {
+          if (method === 'setError') {
+            form.setError(field, 'Required');
+          } else {
+            form.errors[field] = 'Required';
+          }
+        }
+      }),
+    );
+    try {
+      await nextTick();
+      expect({ ...form.errors }).toEqual({ title: 'Required', body: 'Required' });
+      form.clearErrors('title');
+      form.data.body = 'New body';
+      await nextTick();
+      expect({ ...form.errors }).toEqual({});
+    } finally {
+      for (const stop of stops) {
+        stop();
+      }
+    }
+  });
+
   it('clears errors after repeated nested object and array edits', async () => {
     const app = createSSRApp(
       defineComponent({
@@ -552,5 +589,45 @@ describe('useForm action results', () => {
     await form.post();
 
     expect(form.result).toBeUndefined();
+  });
+});
+
+describe('useForm errors kept in a variable', () => {
+  it('supports watching the errors object directly', async () => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { email: '' }));
+    const seen: Array<Record<string, string>> = [];
+    const stop = watch(form.errors, (errors) => seen.push({ ...errors }));
+    try {
+      form.setError('email', 'Required');
+      await nextTick();
+      form.data.email = 'user@example.com';
+      await nextTick();
+      expect(seen).toEqual([{ email: 'Required' }, {}]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('reads and lists the latest errors after an edit or a reply', async () => {
+    const { form, visits } = await mountOverlappingForm();
+    const errors = form.errors;
+    const count = computed(() => Object.keys(errors).length);
+
+    // A validator that assigns, then checks whether anything failed.
+    errors.title = 'Required';
+    expect(Object.keys(errors)).toEqual(['title']);
+    expect('title' in errors).toBe(true);
+    expect(errors.title).toBe('Required');
+    expect(count.value).toBe(1);
+
+    const submit = form.post();
+    visits[0].resolve({ errors: { 'profile.name': 'Too short' } });
+    await submit;
+    expect({ ...errors }).toEqual({ 'profile.name': 'Too short' });
+    expect(count.value).toBe(1);
+
+    delete errors['profile.name'];
+    expect(Object.keys(errors)).toEqual([]);
+    expect(count.value).toBe(0);
   });
 });

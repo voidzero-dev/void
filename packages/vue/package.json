@@ -25,13 +25,9 @@
       "types": "./dist/plugin.d.mts",
       "import": "./dist/plugin.mjs"
     },
-    "./deferred": {
-      "types": "./dist/runtime/use-deferred.d.mts",
-      "import": "./dist/runtime/use-deferred.mjs"
-    },
-    "./pages-boundary": {
-      "types": "./dist/runtime/PageErrorBoundary.d.mts",
-      "import": "./dist/runtime/PageErrorBoundary.mjs"
+    "./pages-client": {
+      "types": "./dist/runtime/pages-client.d.mts",
+      "import": "./dist/runtime/pages-client.mjs"
     }
   },
   "publishConfig": {

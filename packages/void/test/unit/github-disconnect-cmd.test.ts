@@ -48,7 +48,6 @@ function makeClient(over: Partial<FakeClient> = {}): {
 let exitSpy: ReturnType<typeof vi.spyOn>;
 let successSpy: ReturnType<typeof vi.spyOn>;
 let infoSpy: ReturnType<typeof vi.spyOn>;
-let errorSpy: ReturnType<typeof vi.spyOn>;
 let originalIsTTY: boolean | undefined;
 
 beforeEach(() => {
@@ -63,7 +62,6 @@ beforeEach(() => {
   }) as never);
   successSpy = vi.spyOn(output, 'printSuccess').mockImplementation(() => {});
   infoSpy = vi.spyOn(log, 'info').mockImplementation(() => {});
-  errorSpy = vi.spyOn(log, 'error').mockImplementation(() => {});
 });
 
 afterEach(() => {
@@ -86,18 +84,16 @@ describe('runGithubDisconnect', () => {
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
-  it('refuses without --yes in a non-interactive shell (exit 1, no delete)', async () => {
+  it('refuses without --yes in a non-interactive shell (no delete)', async () => {
     const { client, deleteGithubConnection } = makeClient();
 
     await expect(
       runGithubDisconnect('/project', client, { subcommand: 'disconnect', projectName: slug }),
-    ).rejects.toThrow('process.exit(1)');
-
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(deleteGithubConnection).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith(
+    ).rejects.toThrow(
       'disconnect: Refusing to disconnect without confirmation in a non-interactive shell. Re-run with --yes.',
     );
+
+    expect(deleteGithubConnection).not.toHaveBeenCalled();
   });
 
   it('reports success and does not delete when the project is not connected', async () => {
@@ -125,7 +121,7 @@ describe('runGithubDisconnect', () => {
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
-  it('maps a 403 on read to a no-access message (exit 1)', async () => {
+  it('maps a 403 on read to a no-access message', async () => {
     const forbidden = new PlatformApiError(
       'Failed to get GitHub connection',
       403,
@@ -144,11 +140,7 @@ describe('runGithubDisconnect', () => {
         projectName: slug,
         yes: true,
       }),
-    ).rejects.toThrow('process.exit(1)');
-
-    expect(errorSpy).toHaveBeenCalledWith(
-      expect.stringContaining('project membership (reader or higher)'),
-    );
+    ).rejects.toThrow('project membership (reader or higher)');
     expect(deleteGithubConnection).not.toHaveBeenCalled();
   });
 
@@ -173,8 +165,7 @@ describe('runGithubDisconnect', () => {
         projectName: slug,
         yes: true,
       }),
-    ).rejects.toThrow('process.exit(1)');
-    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('Use your platform login.'));
+    ).rejects.toThrow('Use your platform login.');
     expect(deleteGithubConnection).not.toHaveBeenCalled();
   });
 

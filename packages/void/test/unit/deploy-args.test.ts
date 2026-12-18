@@ -41,7 +41,7 @@ describe('parseDeployArgs', () => {
     { args: ['--dir='] },
     { args: ['--dir', ''] },
   ])('reports a missing directory path for $args', ({ args }) => {
-    expect(() => parseDeployArgs(args)).toThrow('deploy: --dir requires a directory path.');
+    expect(() => parseDeployArgs(args)).toThrow('deploy: --dir requires a value.');
   });
 
   it('parses --spa flag', () => {
@@ -70,12 +70,12 @@ describe('parseDeployArgs', () => {
   });
 
   it('throws when --project has no value', () => {
-    expect(() => parseDeployArgs(['--project'])).toThrow('deploy: --project requires a slug.');
+    expect(() => parseDeployArgs(['--project'])).toThrow('deploy: --project requires a value.');
   });
 
   it('throws when --project value looks like another flag', () => {
     expect(() => parseDeployArgs(['--project', '--foo'])).toThrow(
-      'deploy: --project requires a slug.',
+      'deploy: --project requires a value.',
     );
   });
 
@@ -106,11 +106,9 @@ describe('parseDeployArgs', () => {
 
   it('rejects an unsupported or missing platform', () => {
     expect(() => parseDeployArgs(['--platform', 'other'])).toThrow(
-      "deploy: --platform must be 'cloudflare' or 'void'.",
+      'deploy: --platform must be cloudflare or void.',
     );
-    expect(() => parseDeployArgs(['--platform'])).toThrow(
-      "deploy: --platform requires a value ('cloudflare' or 'void').",
-    );
+    expect(() => parseDeployArgs(['--platform'])).toThrow('deploy: --platform requires a value.');
   });
 
   it('rejects duplicate platforms even if the final value is valid', () => {
@@ -182,10 +180,10 @@ describe('parseDeployArgs --preview', () => {
       '--preview requires --platform cloudflare',
     );
     expect(() => parseDeployArgs(['--platform', 'cloudflare', '--preview'])).toThrow(
-      '--preview requires a name',
+      '--preview requires a value',
     );
     expect(() => parseDeployArgs(['--platform', 'cloudflare', '--preview='])).toThrow(
-      '--preview requires a name',
+      '--preview requires a value',
     );
     expect(() =>
       parseDeployArgs(['--platform', 'cloudflare', '--preview', 'a', '--preview', 'b']),
@@ -212,7 +210,7 @@ describe('parseDeployArgs --preview', () => {
       '--readiness-attempts requires --platform cloudflare',
     );
     expect(() => parseDeployArgs(['--platform', 'cloudflare', '--readiness-attempts'])).toThrow(
-      '--readiness-attempts must be a positive integer',
+      '--readiness-attempts requires a value',
     );
     expect(() =>
       parseDeployArgs(['--platform', 'cloudflare', '--readiness-attempts', '0']),

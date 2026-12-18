@@ -257,7 +257,7 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
     );
   });
 
-  it('exits(1) with the auth-failed message (NOT "no project access") when the retry is rejected with 403', async () => {
+  it('fails with the auth-failed message (NOT "no project access") when the retry is rejected with 403', async () => {
     (process.stdin as { isTTY?: boolean }).isTTY = true;
     const connectGithub = vi
       .fn()
@@ -280,16 +280,15 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
       },
     });
 
-    await expect(promise).rejects.toThrow('process.exit(1)');
+    // Must NOT surface the generic 403 mapping.
+    await expect(promise).rejects.toThrow(
+      new Error(
+        'connect: GitHub authorization failed or expired. Run `void github connect` again.',
+      ),
+    );
 
     expect(getGithubConnectAuthorizeUrl).toHaveBeenCalledTimes(1);
     expect(connectGithub).toHaveBeenCalledTimes(2);
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errorSpy).toHaveBeenCalledWith(
-      'connect: GitHub authorization failed or expired. Run `void github connect` again.',
-    );
-    // Must NOT surface the generic 403 mapping.
-    expect(errorSpy).not.toHaveBeenCalledWith("connect: You don't have access to this project.");
     expect(successSpy).not.toHaveBeenCalled();
   });
 
@@ -317,7 +316,7 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
     expect(successSpy).not.toHaveBeenCalled();
   });
 
-  it('maps a non-connect_authorization_required error via describeConnectError and exits (owner-path handling unchanged)', async () => {
+  it('maps a non-connect_authorization_required error via describeConnectError and fails (owner-path handling unchanged)', async () => {
     const connectGithub = vi
       .fn()
       .mockRejectedValueOnce(
@@ -330,14 +329,12 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
 
     const { promise, getGithubConnectAuthorizeUrl } = driveConnect({ connectGithub });
 
-    await expect(promise).rejects.toThrow('process.exit(1)');
+    await expect(promise).rejects.toThrow(
+      'connect: This project is already connected to a GitHub repository.',
+    );
 
     expect(getGithubConnectAuthorizeUrl).not.toHaveBeenCalled();
     expect(connectGithub).toHaveBeenCalledTimes(1);
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errorSpy).toHaveBeenCalledWith(
-      'connect: This project is already connected to a GitHub repository.',
-    );
     expect(successSpy).not.toHaveBeenCalled();
   });
 
@@ -346,14 +343,12 @@ describe('runConnect — non-owner member connect-authorization round-trip', () 
 
     const { promise, getGithubConnectAuthorizeUrl } = driveConnect({ connectGithub });
 
-    await expect(promise).rejects.toThrow('process.exit(1)');
+    await expect(promise).rejects.toThrow(
+      'connect: this installation requires per-repo authorization, which needs an interactive browser sign-in. Run `void github connect` locally to authorize, then retry.',
+    );
 
     expect(getGithubConnectAuthorizeUrl).not.toHaveBeenCalled();
     expect(connectGithub).toHaveBeenCalledTimes(1);
-    expect(exitSpy).toHaveBeenCalledWith(1);
-    expect(errorSpy).toHaveBeenCalledWith(
-      'connect: this installation requires per-repo authorization, which needs an interactive browser sign-in. Run `void github connect` locally to authorize, then retry.',
-    );
     expect(successSpy).not.toHaveBeenCalled();
   });
 });
@@ -402,11 +397,10 @@ describe('runConnect — auto-join fallback', () => {
       joinCallbackQuery: joinCallback,
       args: { executor: 'container' },
     });
-    await expect(promise).rejects.toThrow('process.exit(1)');
-
-    expect(errorSpy).toHaveBeenCalledWith(
+    await expect(promise).rejects.toThrow(
       'No GitHub App installation found for your account or your organizations. Run `void github install` first.',
     );
+
     expect(listGithubInstallations).toHaveBeenCalledTimes(1); // zero joined → no re-list
     expect(connectGithub).not.toHaveBeenCalled();
   });
@@ -431,14 +425,11 @@ describe('runConnect — auto-join fallback', () => {
       getGithubJoinUrl,
       args: { executor: 'container' },
     });
-    await expect(promise).rejects.toThrow('process.exit(1)');
-
-    expect(errorSpy).toHaveBeenCalledWith(
-      'No GitHub App installation found for your account or your organizations. Run `void github install` first.',
-    );
     // The join-command-only copy must not leak into connect:
-    expect(errorSpy).not.toHaveBeenCalledWith(
-      'Organization installation sharing is not enabled on this Void instance.',
+    await expect(promise).rejects.toThrow(
+      new Error(
+        'No GitHub App installation found for your account or your organizations. Run `void github install` first.',
+      ),
     );
   });
 
@@ -453,12 +444,11 @@ describe('runConnect — auto-join fallback', () => {
       listGithubInstallations,
       getGithubJoinUrl,
     });
-    await expect(promise).rejects.toThrow('process.exit(1)');
-
-    expect(getGithubJoinUrl).not.toHaveBeenCalled();
-    expect(errorSpy).toHaveBeenCalledWith(
+    await expect(promise).rejects.toThrow(
       'No active GitHub App installation. Run `void github install` first, or `void github join` if your organization already installed the Void GitHub App.',
     );
+
+    expect(getGithubJoinUrl).not.toHaveBeenCalled();
   });
 
   it('recovers a missing --installation id via auto-join', async () => {
@@ -592,8 +582,7 @@ describe('runConnect — member repo prompt (redacted repository list)', () => {
       listGithubInstallations: vi.fn(async () => [memberInstallation()]),
       args: { repo: undefined },
     });
-    await expect(promise).rejects.toThrow('process.exit(1)');
-    expect(errorSpy).toHaveBeenCalledWith(
+    await expect(promise).rejects.toThrow(
       'connect: --repo <owner/repo> is required — this installation does not expose a repository list to your account.',
     );
     expect(mockText).not.toHaveBeenCalled();

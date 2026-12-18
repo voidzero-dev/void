@@ -1,4 +1,4 @@
-import { formatUrl, printNextStep, log } from './output.ts';
+import { formatUrl, log, pc } from './output.ts';
 
 const ROLLBACK_GUIDE =
   'https://developers.cloudflare.com/workers/versions-and-deployments/rollbacks/#rolling-back-from-a-split-deployment';
@@ -47,11 +47,15 @@ export function logCloudflareUserError(
   const lines = formatCloudflareUserMessage(message).split('\n');
   const linkIndex = lines.indexOf(ROLLBACK_GUIDE);
   if (linkIndex >= 0) {
-    const output = { columns: Infinity, write: process.stdout.write.bind(process.stdout) };
+    // Unwrapped, so the guide's URL stays whole.
+    const output = { columns: Infinity, write: process.stderr.write.bind(process.stderr) };
     log.error(style(lines.slice(0, linkIndex).join('\n')), {
-      output: output as typeof process.stdout,
+      output: output as typeof process.stderr,
     });
-    printNextStep(formatUrl(ROLLBACK_GUIDE), { wrap: false });
+    log.message(formatUrl(ROLLBACK_GUIDE), {
+      symbol: pc.blue('→'),
+      output: output as typeof process.stderr,
+    });
   }
   const details = lines.slice(linkIndex + 1).join('\n');
   if (linkIndex < 0 || details.trim()) {

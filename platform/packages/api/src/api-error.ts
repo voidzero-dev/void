@@ -134,6 +134,20 @@ const LEGACY_SENTENCE_BY_CODE: ReadonlyMap<string, string> = new Map(
 
 const LegacyErrorBody = looseObject({ error: string() });
 
+// Void 1.18 omits its version on discovery and operator requests. Only these
+// two 503s need the old spelling for `platform status` and `logs --follow`.
+function unversionedErrorCode(context: Context): string | undefined {
+  if (context.res.status !== 503 || context.req.method !== 'GET') {
+    return;
+  }
+  if (context.req.path === '/.well-known/void-platform') {
+    return 'platform_disabled';
+  }
+  if (/^\/operator\/v1\/deployments\/[^/]+\/logs$/.test(context.req.path)) {
+    return 'platform_busy';
+  }
+}
+
 /**
  * Answers a CLI older than 1.19.0, which says its version in `X-Void-CLI-Version`, with the
  * sentences it branches on: it still signs in again on an expired token, waits out a busy
@@ -141,12 +155,17 @@ const LegacyErrorBody = looseObject({ error: string() });
  */
 export const legacyCliErrors: MiddlewareHandler = async (context, next) => {
   await next();
+  if (context.res.status < 400) {
+    return;
+  }
   const cliVersion = context.req.header(PlatformHeader.CliVersion.name);
-  if (
-    context.res.status < 400 ||
-    cliVersion === undefined ||
-    (compareVersions(cliVersion, FIRST_CODED_ERROR_VERSION) ?? 0) >= 0
-  ) {
+  let onlyCode: string | undefined;
+  if (cliVersion === undefined) {
+    onlyCode = unversionedErrorCode(context);
+    if (!onlyCode) {
+      return;
+    }
+  } else if ((compareVersions(cliVersion, FIRST_CODED_ERROR_VERSION) ?? 0) >= 0) {
     return;
   }
   const body = safeParse(
@@ -156,7 +175,10 @@ export const legacyCliErrors: MiddlewareHandler = async (context, next) => {
       .json()
       .catch(() => undefined),
   );
-  const sentence = body.success && LEGACY_SENTENCE_BY_CODE.get(body.output.error);
+  if (!body.success || (onlyCode && body.output.error !== onlyCode)) {
+    return;
+  }
+  const sentence = LEGACY_SENTENCE_BY_CODE.get(body.output.error);
   if (!sentence) {
     return;
   }

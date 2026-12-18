@@ -34,6 +34,10 @@ type TestWindow = Window & {
   __userPrefetches?: Array<{ id: string; path: string; appName: string; dataClient: string }>;
   /** The path whose next page prefetch rejects. */
   __failUserPrefetch?: string;
+  /** The signal each users/[id] prefetch received, by path. */
+  __userPrefetchSignals?: Record<string, AbortSignal>;
+  /** The `router.prefetchSignal` the users/[id] page read while it rendered. */
+  __userRenderSignal?: AbortSignal;
   /** The router of the users/[id] page. */
   __userRouter?: {
     refresh(): Promise<unknown>;
@@ -440,6 +444,29 @@ export function registerSharedClientTests({
 
         expect(await userPrefetches(page)).toEqual([alice]);
         expect(await page.evaluate(() => (window as TestWindow).__SPA_MARKER)).toBe(true);
+      } finally {
+        await page.context().close();
+      }
+    });
+
+    it('gives the page the signal of its own prefetch while it renders', async () => {
+      const page = await openUsers();
+      try {
+        await page.click('a[href="/~1"]');
+        await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+        // The page can render while the prefetch context loads, before `prefetch` is called
+        // with the same signal.
+        await waitForPrefetches(page, 1);
+        expect(
+          await page.evaluate(() => {
+            const test = window as TestWindow;
+            const rendered = test.__userRenderSignal;
+            return {
+              rendered: rendered !== undefined,
+              own: rendered === test.__userPrefetchSignals?.['/~1'],
+            };
+          }),
+        ).toEqual({ rendered: true, own: true });
       } finally {
         await page.context().close();
       }

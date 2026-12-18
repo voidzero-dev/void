@@ -93,8 +93,7 @@ async function resolveSecretBackend(root: string, args: SecretArgs): Promise<Sec
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });

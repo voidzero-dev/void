@@ -9,7 +9,7 @@ import {
 import type { PlatformSignupAllowlistEntry } from '@void/platform';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { log } from '../../src/cli/output.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { runPlatformCommand } from '../../src/cli/platform-cmd.ts';
 import { convertSignupAllowlistUsernames } from '../../src/cli/platform-install-provisioning.ts';
 import { writeInstallationManifest } from '../../src/cli/platform-registry.ts';

@@ -20,6 +20,14 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -36,6 +44,7 @@ declare global {
     __boundClickData?: string;
     __boundClickEventType?: string;
     __formResultReads?: Array<unknown>;
+    __dirtyStates?: Array<boolean>;
   }
 }
 
@@ -69,11 +78,16 @@ import { Form, useForm } from '@void/solid';
 declare global {
   interface Window {
     __formResultReads?: Array<unknown>;
+    __dirtyStates?: Array<boolean>;
   }
 }
 
 export default function FormResultPage() {
   const form = useForm('/form-result?report', { reason: 'spam' });
+
+  createEffect(() => {
+    window.__dirtyStates = [...(window.__dirtyStates ?? []), form.hasChanges];
+  });
 
   // Whatever a reader of the success flag sees is what the router published for this submit.
   createEffect(() => {
@@ -84,6 +98,7 @@ export default function FormResultPage() {
 
   return (
     <Form form={form}>
+      <input aria-label="Reason" value={form.data.reason} onInput={event => form.setData('reason', event.currentTarget.value)} />
       <output data-testid="form-result">{JSON.stringify(form.result)}</output>
       <button type="submit" disabled={form.pending}>
         Report
@@ -113,6 +128,8 @@ let browser: Browser;
 beforeAll(async () => {
   fixture = await createIsolatedPlayground(ROOT, 'playground/solid-pages');
   await writeHeadOverrideFixture(fixture.root, 'solid');
+  await writePageIdentityFixture(fixture.root, 'solid');
+  await writeFormContractFixtures(fixture.root, 'solid');
   await writeLiveStatusFixture(fixture.root, 'solid');
   await writeFormResultFixture(fixture.root);
   browser = await launchPagesBrowser();
@@ -134,6 +151,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -271,6 +289,21 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   });
 
+  it('reruns a hasChanges effect only when the dirty flag changes', async () => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-result');
+      await waitForHydration(page);
+      const input = page.getByLabel('Reason');
+      await input.fill('a');
+      await input.fill('ab');
+      await input.fill('spam');
+      expect(await page.evaluate(() => window.__dirtyStates)).toEqual([false, true, false]);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('publishes a page action result before the success flags flip', async () => {
     const page = await newPage();
     try {
@@ -374,6 +407,8 @@ describe('solid-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineSharedIslandTests(
     () => PREVIEW_BASE,
     () => browser,

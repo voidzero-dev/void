@@ -1,7 +1,7 @@
 import { outro, wrapTextWithPrefix } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import type { LogEntry, LogsResult } from './client.ts';
+import type { LogEntry } from './client.ts';
 import { dim, errorStackFrames, formatCount, pc, log } from './output.ts';
 import { MINIMAL_RUNTIME_LOGS_NOTE } from './platform-runtime-logs.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
@@ -41,36 +41,27 @@ export async function runLogsCommand(
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   if (!/^\d+(m|h|d)$/.test(range)) {
-    log.error(`logs: Invalid range '${range}'. Use a format like 15m, 2h, or 3d.`);
-    process.exit(1);
+    throw new Error(`logs: Invalid range '${range}'. Use a format like 15m, 2h, or 3d.`);
   }
 
   const linked = readProjectConfig(root);
   if (!linked) {
-    log.error('No linked project. Run `void project link` first.');
-    process.exit(1);
+    throw new Error('No linked project. Run `void project link` first.');
   }
 
   const client = new PlatformClient(token, { root });
 
-  let result: LogsResult;
-  try {
-    result = await client.getLogs(
-      linked.projectId,
-      range,
-      200,
-      deployment || undefined,
-      level || undefined,
-    );
-  } catch (err) {
-    log.error(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
+  const result = await client.getLogs(
+    linked.projectId,
+    range,
+    200,
+    deployment || undefined,
+    level || undefined,
+  );
 
   const entries = filterLogEntries(result.entries, level, filter);
   if (result.runtimeLogs === 'minimal') {

@@ -1,7 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import type { PlatformClient, ProjectResponse } from './client.ts';
-import { log } from './output.ts';
 import { readProjectConfig } from './project.ts';
 import type { ProjectConfig } from './project.ts';
 
@@ -38,7 +37,7 @@ export async function requireProjectBySlug(
   return project;
 }
 
-/** Resolves --project, then VOID_PROJECT, then the linked project; exits with an error otherwise. */
+/** Resolves --project, then VOID_PROJECT, then the linked project; throws otherwise. */
 export async function resolveCommandProjectId(
   client: Pick<PlatformClient, 'listProjects'>,
   root: string,
@@ -48,15 +47,13 @@ export async function resolveCommandProjectId(
   if (requestedSlug) {
     const project = resolveProjectBySlug(await client.listProjects(), requestedSlug);
     if (!project) {
-      log.error(`project: No project found with slug '${requestedSlug}'.`);
-      process.exit(1);
+      throw new Error(`project: No project found with slug '${requestedSlug}'.`);
     }
     return project.projectId;
   }
   const config = readProjectConfig(root);
   if (!config) {
-    log.error('No linked project. Run `void project link` or pass --project <name>.');
-    process.exit(1);
+    throw new Error('No linked project. Run `void project link` or pass --project <name>.');
   }
   return config.projectId;
 }
