@@ -474,8 +474,6 @@ describe('deploy token scope enforcement', () => {
     expect(res.status).not.toBe(403);
   });
 
-  // A signed deploy token names no revocable row unless it carries a CI credential, so build-token
-  // JWTs from before opaque credentials are refused rather than trusted until they expire.
   it('honours a revocation the previous runtime records after the credential copy', async () => {
     const user = await createTestUser(env.db, 'legacy-ci');
     const project = await createTestProject(env.db, user.id, 'legacy-ci');
@@ -515,6 +513,8 @@ describe('deploy token scope enforcement', () => {
     expect(await res.json()).toMatchObject({ error: 'deploy credential revoked or expired' });
   });
 
+  // A signed deploy token names no revocable row unless it carries a CI credential, so build-token
+  // JWTs from before opaque credentials are refused rather than trusted until they expire.
   it('rejects a signed deploy token without a credential claim', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'build-unbound');
