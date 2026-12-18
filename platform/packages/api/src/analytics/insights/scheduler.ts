@@ -851,6 +851,7 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       {
         grain: job.scale === 'daily' ? '1d' : '1h',
         bucketStart: job.scale === 'daily' ? dayStart(job.span[0]) : hourStart(job.span[0]),
+        through: job.span[1],
         provisional: job.provisional,
         source: job.scale === 'daily' ? 'daily_pass' : 'hourly',
       },

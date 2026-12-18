@@ -253,3 +253,38 @@ describe('bots', () => {
     expect(totals(prebuilt)).toEqual(totals(merged));
   });
 });
+
+describe('provisional rows', () => {
+  it('an ordinary D5 pass never replaces a deploy boost that covers more of the hour', async () => {
+    const { id, jwt } = await project();
+    await seedCore(env.db, id, [{ grain: '5m', at: HOUR, requests: 100, s5xx: 9 }]);
+    const failing = (requests: number) => [
+      {
+        key: ['/api/x', 'api', '500', 0],
+        measures: [requests, 0, 0, 0, 0, 0, 0, 0, requests, Math.floor(HOUR / 1000)],
+      },
+    ];
+    const pass = (requests: number, through: number) =>
+      seedDims(env.db, id, 'd5', failing(requests), {
+        bucketStart: HOUR,
+        provisional: true,
+        through,
+      });
+    const shown = async () =>
+      (await get<ErrorsReportBody>(id, jwt, '?range=24h&report=errors')).topPaths?.s5xx[0]
+        ?.requests;
+
+    // A boost at :45 reads the hour up to :45: 9 failures.
+    await pass(9, HOUR + 45 * MINUTE_MS);
+    // The ordinary pass of a later shard slot reads only up to its :30 checkpoint.
+    await pass(4, HOUR + 30 * MINUTE_MS);
+    expect(await shown()).toBe(9);
+    // A pass that covers as much or more replaces it.
+    await pass(11, HOUR + 50 * MINUTE_MS);
+    expect(await shown()).toBe(11);
+    // The exact hour always wins.
+    await seedDims(env.db, id, 'd5', failing(12), { bucketStart: HOUR });
+    await pass(13, HOUR + HOUR_MS);
+    expect(await shown()).toBe(12);
+  });
+});

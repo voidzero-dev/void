@@ -11,7 +11,7 @@ import type { DimsFamily, DimsRow } from '../../src/analytics/insights/dims-quer
 import { writeDimsRecords } from '../../src/analytics/insights/dims-writer.ts';
 import type { InsightsFreshness } from '../../src/analytics/insights/freshness.ts';
 import { buildDims } from '../../src/analytics/insights/lists.ts';
-import { HOUR_MS, MINUTE_MS, newShard } from '../../src/analytics/insights/plan.ts';
+import { DAY_MS, HOUR_MS, MINUTE_MS, newShard } from '../../src/analytics/insights/plan.ts';
 import { InsightsScheduler, emptyInsightsState } from '../../src/analytics/insights/scheduler.ts';
 import type { InsightsState } from '../../src/analytics/insights/scheduler.ts';
 import { insightCore } from '../../src/schema.ts';
@@ -521,9 +521,12 @@ export async function seedDims(
     minimal?: boolean;
     grain?: '1h' | '1d';
     provisional?: boolean;
+    /** End of the window the rows cover; the bucket's end by default. */
+    through?: number;
   } = {},
 ) {
   const daily = options.grain === '1d';
+  const bucketStart = options.bucketStart ?? HOUR - HOUR_MS;
   const records = buildDims(
     family,
     rows.map((row) => ({ ...row, projectId })),
@@ -533,7 +536,8 @@ export async function seedDims(
     db,
     {
       grain: daily ? '1d' : '1h',
-      bucketStart: options.bucketStart ?? HOUR - HOUR_MS,
+      bucketStart,
+      through: options.through ?? bucketStart + (daily ? DAY_MS : HOUR_MS),
       provisional: options.provisional ?? false,
       source: daily ? 'daily_pass' : 'hourly',
     },

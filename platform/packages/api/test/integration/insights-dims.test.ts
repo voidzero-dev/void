@@ -243,6 +243,7 @@ describe('hourly bundle', () => {
     const write = {
       grain: '1h' as const,
       bucketStart: HOUR,
+      through: HOUR + HOUR_MS,
       provisional: false,
       source: 'hourly' as const,
     };

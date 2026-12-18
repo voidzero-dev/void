@@ -3,7 +3,7 @@
  *
  * - `writeDimsRecords`: upsert per (project, grain, bucket, dim), JOIN projects
  *   (only active projects), `IS DISTINCT FROM` guard, and a provisional row
- *   never replaces an exact one.
+ *   never replaces an exact one, nor a provisional one that covers more.
  * - `rebuildProjectLists`: 30d/90d `insight_lists` from 1d dims, with a hash skip.
  * - `pruneInsights` and `stripMinimalInsights`: retention and minimal mode.
  * - `findNewProjects`: projects whose first core row is recent.
@@ -34,9 +34,23 @@ const BYTES_PER_STATEMENT = 2 * 1024 * 1024;
 type DimsWrite = Readonly<{
   grain: '1h' | '1d';
   bucketStart: number;
+  /** End of the window the records cover (epoch ms). */
+  through: number;
   provisional: boolean;
   source: 'hourly' | 'daily_pass' | 'merged';
 }>;
+
+/**
+ * The `host_totals` key that holds the end of the window a row covers. A host never starts
+ * with `$`, and host total readers take arrays only, so the number is never read as a host.
+ */
+export const DIMS_THROUGH_KEY = '$through';
+
+/** A row's covered-through time in SQL; 0 when it has none. */
+function throughOf(table: string): string {
+  const cell = `${table}.host_totals -> '${DIMS_THROUGH_KEY}'`;
+  return `(CASE WHEN jsonb_typeof(${cell}) = 'number' THEN (${cell})::text::float8 ELSE 0 END)`;
+}
 
 const DIMS_COMPARED = [
   'entries',
@@ -60,7 +74,8 @@ async function upsertDimsChunk(tx: DbOrTx, json: string): Promise<number> {
     ON CONFLICT ("project_id", "grain", "bucket_start", "dim") DO UPDATE SET
       ${sql.raw(DIMS_COMPARED.map((name) => `"${name}" = excluded."${name}"`).join(', '))},
       "updated_at" = now()
-    WHERE (insight_dims.provisional OR NOT excluded.provisional)
+    WHERE (NOT excluded.provisional OR (insight_dims.provisional
+        AND ${sql.raw(throughOf('excluded'))} >= ${sql.raw(throughOf('insight_dims'))}))
       AND (${identifiers(DIMS_COMPARED, 'insight_dims')})
         IS DISTINCT FROM (${identifiers(DIMS_COMPARED, 'excluded')})
     RETURNING insight_dims.project_id`);
@@ -69,7 +84,10 @@ async function upsertDimsChunk(tx: DbOrTx, json: string): Promise<number> {
 
 /**
  * Upserts one dims record per project in one transaction; returns how many
- * rows were inserted or changed. No records: no query.
+ * rows were inserted or changed. No records: no query. A provisional pass
+ * replaces a provisional row only when it covers at least as much: a deploy
+ * boost reads up to the current boundary, an ordinary D5 pass of a later
+ * shard slot only up to its checkpoint.
  */
 export async function writeDimsRecords(
   db: Db,
@@ -87,7 +105,7 @@ export async function writeDimsRecords(
       bucket_start: bucket,
       dim: record.dim,
       entries: record.entries,
-      host_totals: record.hostTotals,
+      host_totals: { ...record.hostTotals, [DIMS_THROUGH_KEY]: write.through },
       other: record.other,
       floor: record.floor,
       complete: record.complete,

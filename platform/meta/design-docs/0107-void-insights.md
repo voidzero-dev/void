@@ -340,7 +340,10 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   `slow_paths` keeps the busiest dynamic paths (ssr, isr, api) with 8 coarse latency bins
   (50, 100, 250, 500, 1000, 2500, 5000 ms); Phase 5 ranks them by p95 from those bins (`coarseQuantile`).
 - Provisional rows (new-project pass, D5 pass, boost) never replace an exact row; the
-  bundle replaces a provisional row.
+  bundle replaces a provisional row. A provisional row replaces another only when it covers
+  at least as much: every row stores the end of its read window under `host_totals.$through`
+  (no schema change; host total readers take arrays only). A boost reads D5 up to the current
+  boundary, while the ordinary D5 pass of a later shard slot reads only up to its checkpoint.
 - New projects: found at each 15-minute CORE run (first `insight_core` row under 2 h old),
   then D1-D4 over the current hour with an IN list of up to 400 (800 tracked).
 - Boost: `requestInsightsDeployBoost` runs after each production go-live (static, worker and
