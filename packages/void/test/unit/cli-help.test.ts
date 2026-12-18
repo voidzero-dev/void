@@ -188,7 +188,7 @@ describe('rendered help advertises the flags the parser honours', () => {
 
   it('points `project reports` to the built-in reports', () => {
     expect(render(['project', 'reports'])).toContain(
-      'Built-in reports: void project analytics --report <name>.',
+      'Built-in reports: `void project analytics --report <name>`.',
     );
   });
 

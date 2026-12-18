@@ -3,6 +3,7 @@
  * Object, without importing the Durable Object module itself (the dashboard
  * type-checks these routes through `api.ts`).
  */
+import { within } from '@void/deploy-core/async';
 import type { ApiEnv } from '../../env.ts';
 import { isRecord } from './caps.ts';
 
@@ -25,18 +26,14 @@ export async function boundedSchedulerCall<T>(
   run: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number = SCHEDULER_CALL_TIMEOUT_MS,
 ): Promise<T | null> {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<null>((resolve) => {
-    timer = setTimeout(() => {
-      controller.abort(new Error('scheduler call timed out'));
-      resolve(null);
-    }, timeoutMs);
-  });
+  const timedOut = new Error('scheduler call timed out');
   try {
-    return await Promise.race([run(controller.signal), timeout]);
-  } finally {
-    clearTimeout(timer);
+    return await within({ ms: timeoutMs, reason: () => timedOut }, run);
+  } catch (error) {
+    if (error === timedOut) {
+      return null;
+    }
+    throw error;
   }
 }
 
