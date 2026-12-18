@@ -11,6 +11,7 @@ declare global {
     >;
     __navigateInAction(destination: string, method: string): void;
     __finishAction?: () => void;
+    __tryVisit: VoidRouter['visit'];
     __visit(destination: string, options?: { shallow: boolean }): void;
     // The signal each page's prefetch received, and the one each page read from its router.
     __prefetchSignals: Record<string, AbortSignal>;
@@ -66,6 +67,10 @@ function ShellLayout({ children }: { children: React.ReactNode }) {
 }
 
 function Home() {
+  const navigation = useNavigation();
+  if (navigation.state === 'loading' && location.search.includes('throwOnLoad')) {
+    throw new Error('Failed to render loading state');
+  }
   return React.createElement(
     'main',
     null,
@@ -211,6 +216,7 @@ void startReactPages({
   navigationFallback: location.search.includes('fallback=off') ? undefined : NavigationFallback,
 }).then((client) => {
   router = client.router;
+  window.__tryVisit = (url, options) => router.visit(url, options);
   window.__visit = (destination, options) =>
     void router.visit(destination, options).catch(() => {});
   window.__navigateInAction = (destination, method) => {

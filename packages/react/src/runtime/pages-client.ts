@@ -316,6 +316,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     initialRouteUrl,
     start,
     commitInitialRender,
+    failNavigation,
   } = await createVoidRouter<ReactComponent>({
     ...routerConfig,
     adapter: {
@@ -506,6 +507,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
         }
       },
       onUncaughtError: (error: unknown) => {
+        failNavigation(error);
         const failed = pendingRender;
         pendingRender = null;
         let url = currentUrl();

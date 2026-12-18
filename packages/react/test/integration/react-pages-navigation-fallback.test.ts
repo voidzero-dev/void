@@ -101,6 +101,40 @@ it.each([
   },
 );
 
+it.each(['render', 'data'] as const)(
+  'rejects a visit waiting for %s if the current page throws before the response',
+  async (resolveOn) => {
+    const page = await browser.newPage();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route('**/dashboard', async (route) => {
+      await gate;
+      await route.abort();
+    });
+    try {
+      await page.goto(new URL('/?fallback=off&throwOnLoad', base).href);
+      await page.locator('#app[data-hydrated="true"]').waitFor();
+      const visit = () =>
+        page.evaluate(
+          (resolveOn) =>
+            window.__tryVisit('/dashboard', resolveOn === 'data' ? { resolveOn } : {}).then(
+              () => 'resolved',
+              (error: unknown) => (error instanceof Error ? error.message : String(error)),
+            ),
+          resolveOn,
+        );
+      await expect(visit()).resolves.toBe('Failed to render loading state');
+      // A saved router cannot render into the unmounted root either.
+      await expect(visit()).resolves.toBe('Failed to render loading state');
+    } finally {
+      release();
+      await page.close();
+    }
+  },
+);
+
 it('restores document history scroll after the initial Suspense content commits', async () => {
   const page = await browser.newPage();
   const releasePage = async () => {
