@@ -9,10 +9,6 @@ export type PlatformFeatureCommand = 'install' | 'upgrade' | 'repair';
 export type PlatformFeatureFlag = Readonly<{
   name: `--${string}`;
   commands: ReadonlyArray<PlatformFeatureCommand>;
-  /** Help for `void platform install`. */
-  installDescription: string;
-  /** Help for `void platform upgrade` and `repair`. */
-  maintenanceDescription: string;
 }>;
 
 /** A field of the API's deploy `/capabilities` response that reports a capability. */
@@ -104,8 +100,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     flag: {
       name: '--custom-domains',
       commands: ['install', 'upgrade', 'repair'],
-      installDescription: 'Let projects add their own domains (requires --dedicated-zone)',
-      maintenanceDescription: 'Turn on project custom domains; omission keeps the saved setting',
     },
     runtimeTokenPermissions: [{ key: 'ssl_and_certificates', type: 'edit' }],
     runtimeTokenCheck: 'Zone → SSL and Certificates → Edit on the application zone',
@@ -161,10 +155,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     flag: {
       name: '--security-audits',
       commands: ['install', 'upgrade', 'repair'],
-      installDescription:
-        'Allow security audits. Needs Cloudflare Containers and Workers AI; it turns nothing on until an administrator sets a scan mode',
-      maintenanceDescription:
-        'Allow security audits (needs Containers and Workers AI); omission keeps the saved setting',
     },
     // The scanner runs on Containers, as Sandbox does.
     runtimeTokenPermissions: CONTAINERS_PERMISSIONS,
@@ -192,9 +182,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     flag: {
       name: '--images',
       commands: ['install', 'upgrade', 'repair'],
-      installDescription: 'Let projects bind Cloudflare Images, metered by plan',
-      maintenanceDescription:
-        'Let projects bind Cloudflare Images; omission keeps the saved setting',
     },
     deployCapability: 'images',
   },
@@ -210,10 +197,6 @@ export const PLATFORM_FEATURES: Readonly<Record<keyof PlatformCapabilities, Plat
     flag: {
       name: '--artifacts',
       commands: ['install', 'upgrade', 'repair'],
-      installDescription:
-        'Give each project its own Cloudflare Artifacts namespace. Needs Account → Artifacts → Write on the runtime token',
-      maintenanceDescription:
-        'Give each project its own Cloudflare Artifacts namespace; omission keeps the saved setting',
     },
     // Account → Artifacts → Write has no short key. Project deletion and transfer delete
     // repositories and revoke tokens with the runtime token.
