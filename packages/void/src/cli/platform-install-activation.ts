@@ -17,7 +17,6 @@ import {
   secretCheckpoint,
   createPlatformHealthProbeToken,
   platformWorkerSecretPayload,
-  platformWorkerSecretPolicy,
 } from './platform-installer-secrets.ts';
 import type {
   InstallationCheckpointWriter,
@@ -187,7 +186,8 @@ export async function enableInstallationServices(input: {
             // verified against its own staged checkpoint, so none may be reused.
             reuseMatchingVersion: false,
             runner: runPinnedPlatformWrangler,
-            secretPolicy: platformWorkerSecretPolicy(key, workerDeploymentSecrets, plan),
+            // No secret policy: deploying Workers already gave the proxy keys derived from this
+            // root and removed the root itself, and every version built on that inherits both.
             workerExisted: true,
           });
       if (rollback) {

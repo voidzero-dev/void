@@ -2240,7 +2240,7 @@ describe('platform installer', () => {
 
     await expect(
       readActivePlatformWorkerSnapshot('wrangler.json', 'account', 'worker', marker, runner),
-    ).resolves.toEqual({ migrationTag: 'v4', triggerConfig, versionId });
+    ).resolves.toEqual({ migrationTag: 'v4', secretNames: [], triggerConfig, versionId });
     await expect(
       readActivePlatformWorkerSnapshot(
         'wrangler.json',
