@@ -30,6 +30,11 @@
     "./App.svelte": {
       "svelte": "./src/runtime/App.svelte",
       "default": "./src/runtime/App.svelte"
+    },
+    "./pages-client": {
+      "types": "./dist/runtime/pages-client.d.ts",
+      "svelte": "./src/runtime/pages-client.ts",
+      "default": "./src/runtime/pages-client.ts"
     }
   },
   "publishConfig": {

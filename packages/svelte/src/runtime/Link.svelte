@@ -9,7 +9,7 @@
     method = "GET",
     data = undefined,
     preserveScroll = false,
-    preserveState = false,
+    preserveState = undefined,
     replace = false,
     reloadDocument = false,
     viewTransition = undefined,

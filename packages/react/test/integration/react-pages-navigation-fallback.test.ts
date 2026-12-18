@@ -340,3 +340,156 @@ it('shows a visited page without remounting the fallback while refreshing it', a
     await page.close();
   }
 });
+
+it("gives each page its own prefetch signal, and keeps the leaving page's during a transition", async () => {
+  const page = await browser.newPage();
+  for (const path of ['signal', 'slow']) {
+    await page.route(`**/${path}`, async (route) => {
+      if (route.request().headers()['x-voidpages'] !== 'true') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        body: JSON.stringify({
+          component: path,
+          props: {},
+          params: {},
+          shared: {},
+          url: `/${path}`,
+          errors: null,
+        }),
+      });
+    });
+  }
+  const signals = () =>
+    page.evaluate(() => {
+      const own = window.__prefetchSignals;
+      return {
+        signalRender: window.__renderSignals['/signal'] === own['/signal'],
+        leaving: window.__leavingSignal === own['/signal'],
+        slowRender: window.__renderSignals['/slow'] === own['/slow'],
+        distinct: !!own['/signal'] && !!own['/slow'] && own['/signal'] !== own['/slow'],
+      };
+    });
+
+  try {
+    // Without a navigation fallback, the page on screen stays while the next one suspends.
+    await page.goto(`${base}?fallback=off`);
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+    await page.evaluate(() => window.__visit('/signal'));
+    await page.getByRole('heading', { name: 'Signal page' }).waitFor();
+    await page.evaluate(() => window.__visit('/slow'));
+    await page.waitForFunction(() => window.__slowPageRendering === true);
+    // A shallow change to the leaving page must not be replayed onto the suspended page.
+    await page.evaluate(() => window.__visit('/signal?panel=1', { shallow: true }));
+    await page.waitForURL('**/signal?panel=1');
+    await page.getByRole('button', { name: 'Read signal' }).click();
+    await page.evaluate(() => window.__resolveSlowPage?.());
+    await page.getByRole('heading', { name: 'Slow page' }).waitFor();
+    expect(await page.locator('output').textContent()).toBe('/slow');
+    expect(await signals()).toEqual({
+      signalRender: true,
+      leaving: true,
+      slowRender: true,
+      distinct: true,
+    });
+  } finally {
+    await page.evaluate(() => window.__resolveSlowPage?.()).catch(() => {});
+    await page.close();
+  }
+});
+
+it('keeps the page and its draft when an action answers while the next page is still rendering', async () => {
+  const page = await browser.newPage();
+  const pageData = (component: string) => ({
+    status: 200,
+    contentType: 'application/json',
+    headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    body: JSON.stringify({
+      component,
+      props: {},
+      params: {},
+      shared: {},
+      url: `/${component}`,
+      errors: null,
+    }),
+  });
+  await page.route('**/slow', async (route) => {
+    if (route.request().headers()['x-voidpages'] !== 'true') {
+      await route.continue();
+      return;
+    }
+    await route.fulfill(pageData('slow'));
+  });
+  await page.route('**/draft', async (route) => {
+    if (route.request().headers()['x-voidpages'] !== 'true') {
+      await route.continue();
+      return;
+    }
+    await route.fulfill(
+      route.request().method() === 'POST'
+        ? { status: 409, contentType: 'text/plain', body: 'Conflict' }
+        : pageData('draft'),
+    );
+  });
+
+  try {
+    // Without a navigation fallback, the draft page stays while the next one suspends.
+    await page.goto(`${base}?fallback=off`);
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+    await page.evaluate(() => window.__visit('/draft'));
+    await page.getByRole('heading', { name: 'Draft page' }).waitFor();
+    await page.getByLabel('Draft').fill('Unsaved words');
+    await page.evaluate(() => window.__visit('/slow'));
+    await page.waitForFunction(() => window.__slowPageRendering === true);
+    const conflict = page.waitForResponse(
+      (response) => response.url().endsWith('/draft') && response.status() === 409,
+    );
+    await page.getByRole('button', { name: 'Save' }).click();
+    await conflict;
+    // The superseded render can now finish.
+    await page.evaluate(() => window.__resolveSlowPage?.());
+    await page.waitForTimeout(300);
+
+    expect(await page.getByRole('heading', { name: 'Slow page' }).count()).toBe(0);
+    expect(await page.getByLabel('Draft').inputValue()).toBe('Unsaved words');
+    expect(new URL(page.url()).pathname).toBe('/draft');
+  } finally {
+    await page.evaluate(() => window.__resolveSlowPage?.()).catch(() => {});
+    await page.close();
+  }
+});
+
+it('commits the destination when its layout effect starts an action that fails', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('**/draft', async (route) => {
+      await route.fulfill(
+        route.request().method() === 'POST'
+          ? { status: 409, contentType: 'text/plain', body: 'Conflict' }
+          : {
+              status: 200,
+              contentType: 'application/json',
+              headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+              body: JSON.stringify({
+                component: 'draft',
+                props: { saveOnMount: true },
+                url: '/draft',
+              }),
+            },
+      );
+    });
+    await page.goto(`${base}?fallback=off`);
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+    const conflict = page.waitForResponse((r) => r.status() === 409);
+    await page.evaluate(() => window.__visit('/draft'));
+    await conflict;
+    await expect.poll(() => new URL(page.url()).pathname, { timeout: 1500 }).toBe('/draft');
+    expect(await page.locator('output').textContent()).toBe('/draft');
+  } finally {
+    await page.close();
+  }
+});

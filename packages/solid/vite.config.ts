@@ -8,6 +8,7 @@ export default defineConfig({
       'src/runtime/index.ts',
       'src/runtime/context.ts',
       'src/runtime/lazy-render.ts',
+      'src/runtime/pages-client.ts',
     ],
     format: 'esm',
     dts: true,

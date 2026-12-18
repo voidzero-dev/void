@@ -23,6 +23,7 @@ import { hasActionKey, pageActionTargetId, searchWithoutActionKey } from './acti
 import { pagesBuildId } from './build-id.ts';
 import { DEFERRED, separateDeferred } from './defer.ts';
 import type { ResolvedDeferredGroup } from './defer.ts';
+import { renderPageDocument } from './document.ts';
 import {
   absolutizeHead,
   nonceAttr,
@@ -383,21 +384,13 @@ function renderClientOnlyPage(
   assetTags: AssetTags,
   renderFn: RenderPageWithMetadata,
 ): string {
-  const pageData = serializePageData(pageObj);
-  const headHtml = pageObj.head ? renderHeadToString(pageObj.head, assetTags.nonce) : '';
-  const htmlAttrs = pageObj.head ? renderHtmlAttrs(pageObj.head) : '';
-  const bodyAttrs = pageObj.head ? renderBodyAttrs(pageObj.head) : '';
-  const preambleScript = renderFn.preamble?.(assetTags.nonce) ?? '';
-
-  return `<!doctype html>
-<html${htmlAttrs}>
-<head>${headHtml}${preambleScript}${assetTags.css}${assetTags.preloads}</head>
-<body${bodyAttrs}>
-  <script id="__VOID_PAGE_DATA__" type="application/json">${pageData}</script>
-  <div id="app" data-void-ssr="false"></div>
-  ${assetTags.body}
-</body>
-</html>`;
+  return renderPageDocument({
+    page: pageObj,
+    assetTags,
+    head: renderFn.preamble?.(assetTags.nonce),
+    appAttributes: ' data-void-ssr="false"',
+    appHtml: '',
+  });
 }
 
 async function renderPageHtml(
