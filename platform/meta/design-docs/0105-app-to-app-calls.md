@@ -298,7 +298,8 @@ Worker streams without buffering is [open](#open-questions).
    proxy bindings:
    `{ type: 'service', name: '__VOID_APP_INBOX', service: dispatch, entrypoint: 'AppCallDispatcher', props: { caller: dashboardId, target: { projectId: inboxId, slug: 'inbox-prod' } } }`.
    The deploy resolves `project: 'inbox-prod'` to the project's ID, so a slug that is later deleted
-   and taken by another project fails closed instead of reaching the new owner.
+   and taken by another project fails closed instead of reaching the new owner
+   ([Reused project names](#reused-project-names)).
 4. **Dispatch checks the call** in the same order as public traffic, and answers any failure
    itself, so the inbox Worker never runs:
    - maintenance or platform disabled: `unavailable`;
@@ -709,6 +710,26 @@ which Workers Free includes:
   only by bypassing the SDK. That protects against accidental loops, not deliberate ones, and
   metering bounds a deliberate loop like any other traffic. Workers' own limit on nested
   subrequests is [open](#open-questions).
+
+### Reused project names
+
+A deleted project's slug can be registered again by another account. If a routine deploy or a
+rollback looked the slug up again, the dashboard would start sending its people's calls to that
+account, or the inbox would start accepting that account's.
+
+- **Stored with the deployment.** A production deploy resolves each slug in `apps` and `callers`
+  once, at admission under the project lock, and stores the project ID beside it in the
+  deployment's manifest. Upload, cutover, rollback and recovery use those IDs and never look a slug
+  up again, so a rollback restores exactly the projects that deployment was deployed with.
+- **Why the manifest.** The IDs belong to the deployment and travel with it. A column would need a
+  migration for the same result.
+- **On the next deploy.** The deploy fails with `app_call_project_changed` when a slug now names a
+  different project than the live deployment stored for it. The exception is a project with the
+  deploying project's owner, who has recreated their own app. The check compares slugs, so renaming
+  an entry or pointing it at another slug still deploys. Removing the entry, deploying, and adding
+  it back accepts the new project on purpose.
+- **Clients can't send IDs.** The manifest allows only `project` in these entries, so an upload that
+  carries a `projectId` is refused.
 
 ### Revocation and rotation
 
