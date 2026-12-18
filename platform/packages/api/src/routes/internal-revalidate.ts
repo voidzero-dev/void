@@ -18,12 +18,7 @@ app.post('/:id', async (context) => {
 
   const token = context.req.header('x-void-internal');
   if (!token) {
-    return apiError(
-      context,
-      401,
-      'internal_auth_required',
-      'Send the project token in the X-Void-Internal header.',
-    );
+    return apiError(context, 401, 'internal_auth_required', 'Send the project revalidation token.');
   }
   if (!isProjectId(projectId)) {
     return apiError(

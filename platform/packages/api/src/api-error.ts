@@ -1,3 +1,4 @@
+import { PlatformHeader } from '@void/edge/platform-headers';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { looseObject, safeParse, string } from 'valibot';
@@ -97,7 +98,7 @@ const ProseCliErrorBody = looseObject({ error: string() });
  */
 export const proseCliErrors: MiddlewareHandler = async (context, next) => {
   await next();
-  const cliVersion = context.req.header('x-void-cli-version');
+  const cliVersion = context.req.header(PlatformHeader.CliVersion.name);
   if (
     context.res.status < 400 ||
     cliVersion === undefined ||
