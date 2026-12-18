@@ -165,6 +165,14 @@ Resetting a field clears its validation error only if the value changes. For exa
 
 A submission clears `errors` when it starts. Its validation errors then replace every error, including one set with `setError` while the request was in flight.
 
+Validation errors stay until you edit their field or a newer response with errors replaces them. A response without errors leaves them in place, whether it comes from a refresh, a navigation that keeps the page, or another form's successful submit:
+
+```ts
+// After a failed submit, form.errors is { title: 'Title is required' }.
+await router.refresh();
+// form.errors still holds the title error until the title is edited.
+```
+
 For a native React form, use `form.post`, `form.put`, `form.patch`, or `form.delete` as a native form action. For an awaitable mutation, use `action()`. In Vue, Svelte, and Solid, form submissions return `Promise<void>`; catch thrown errors or use your framework's error handling.
 
 For dynamic routes, pass `params` in the options:
