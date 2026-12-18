@@ -920,6 +920,8 @@ export const live = defineLiveStream({ id: 'app', allowAnonymousControl: true })
 `,
       'routes/live.ts': inboxFiles['routes/live.ts'],
     });
+    // The other describes' cleanup has already run.
+    onTestFinished(() => rm(root, { recursive: true, force: true }));
     const bundleDir = getWorkerBundleDir(root);
     const { manifest } = JSON.parse(readFileSync(getWorkerConfigPath(root), 'utf8')) as {
       manifest: { mainModule: string };
