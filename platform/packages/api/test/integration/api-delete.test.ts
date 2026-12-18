@@ -3,6 +3,7 @@ import {
   platformProjectWorkersDevHostname,
   platformWorkersDevAliasKey,
 } from '@void/platform';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq, sql } from 'drizzle-orm';
 import {
   describe,
@@ -168,7 +169,7 @@ describe('DELETE /projects/:id', () => {
     );
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({
-      error: 'project not found',
+      error: 'project_not_found',
       message: expect.stringMatching(/check the project ID/i),
     });
   });
@@ -212,7 +213,10 @@ describe('DELETE /projects/:id', () => {
     );
 
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'project operation in progress' });
+    expect(await res.json()).toEqual({
+      error: 'project_operation_in_progress',
+      message: 'Project operation in progress. Retry when it finishes.',
+    });
     expect(await db.getProject(env.db, project.id)).not.toBeNull();
   });
 
@@ -725,7 +729,8 @@ describe('DELETE /projects/:id', () => {
   });
 
   it.each([
-    ['a never-rotated project', null, [0, 1]],
+    // Generation 0 is never derived any more; its checks go through the API (see api-authorize-proxy).
+    ['a never-rotated project', null, [1]],
     ['a rotated project', 2, [1, 2, 3]],
   ])('rejects every proxy token of %s once it is deleted', async (_label, floor, gens) => {
     const user = await createTestUser(env.db);
@@ -736,9 +741,9 @@ describe('DELETE /projects/:id', () => {
     mockCfApi();
     const accepted = async (gen: number) =>
       verifyProxyToken({
-        jwtSecret: env.JWT_SECRET,
+        keyring: ProxyKeyring.fromRoot(env.JWT_SECRET),
         projectId: project.id,
-        token: await deriveProxyToken(env.JWT_SECRET, project.id, gen),
+        token: await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, gen),
         readState: () => readProxyTokenState(env.ROUTING, project.id),
       });
     expect(await accepted(gens.at(-1)!)).toBe(true);
@@ -1463,7 +1468,10 @@ describe('POST /projects/:id/email/destinations — losing the teardown race', (
     // generic 500 — this is the same "not inserted" answer the sibling-DELETE
     // race already gives, not a new code.
     expect(res.status).toBe(409);
-    expect(await res.json()).toEqual({ error: 'destination concurrently modified, try again' });
+    expect(await res.json()).toEqual({
+      error: 'email_destination_conflict',
+      message: 'The destination changed during the request. Try again.',
+    });
 
     // And the account-level address is handed back rather than burning a slot
     // of the shared 200-destination cap forever.

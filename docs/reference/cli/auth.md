@@ -64,9 +64,12 @@ method interactively. The optional dashboard exposes the same flow in **Account*
 
 ### `void account logout` {#void-account-logout}
 
-Removes saved credentials, or says you're not logged in when there are none. With
-`--everywhere`, it first ends every session of your account on the platform: other
-browsers, CLI logins and connected apps. Project deploy tokens keep working. The
+Ends your session on the platform, then removes the saved token from this
+machine. If the platform can't be reached, logout still removes the token and
+warns that the platform may accept it until it expires. Says you're not logged
+in when there is no saved token. With `--everywhere`, it first ends every
+session of your account on the platform: other browsers, CLI logins and
+connected apps. Project deploy tokens keep working. The
 optional dashboard has the same action, **Sign out everywhere**, under **Account**. If the keychain is locked or unavailable, logout still removes a token that an older CLI version saved in its config file, then fails with the keychain error because the keychain couldn't be checked. Unlock the keychain and run it again.
 
 ### `void account whoami` {#void-account-whoami}

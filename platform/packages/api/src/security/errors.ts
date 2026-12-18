@@ -1,19 +1,35 @@
 import { SECURITY_ERRORS } from '@void/platform/security-policy';
-import type { SecurityErrorName } from '@void/platform/security-policy';
+import type { SecurityError, SecurityErrorName } from '@void/platform/security-policy';
+
+/** Every `error` code a refused security request answers with. */
+export type SecurityErrorCode =
+  | SecurityError['code']
+  | 'finding_not_found'
+  | 'finding_severity_not_editable'
+  | 'invalid_argument'
+  | 'not_found'
+  | 'project_deleting'
+  | 'revision_conflict'
+  | 'security_check_in_progress'
+  | 'security_check_too_large'
+  | 'security_check_upload_missing'
+  | 'security_no_model'
+  | 'security_not_in_scope'
+  | 'security_provider_key_rejected';
 
 /**
- * A refused security audit request. `code` is the `error` string the CLI matches
+ * A refused security audit request. `code` is the `error` code the CLI matches
  * (`SECURITY_ERRORS` in `@void/platform/security-policy`); `details` holds the extra
  * fields the spec names for that code (for example `missing` for an entitlement miss).
  */
 export class SecurityApiError extends Error {
   readonly status: 400 | 404 | 409 | 413 | 422 | 503;
-  readonly code: string;
+  readonly code: SecurityErrorCode;
   readonly details?: Record<string, unknown>;
 
   constructor(
     status: SecurityApiError['status'],
-    code: string,
+    code: SecurityErrorCode,
     message: string,
     details?: Record<string, unknown>,
   ) {

@@ -1117,9 +1117,9 @@ describe('per-deploy sandbox integration', () => {
       env,
     );
     expect(res.status).toBe(400);
-    const body = await res.json<{ event: string; message: string }>();
-    expect(body.event).toBe('error');
-    expect(body.message).toContain('sandbox is not supported for static/spa deployments');
+    const body = await res.json<{ event: string; error: string; message: string }>();
+    expect(body).toMatchObject({ event: 'error', error: 'invalid_manifest' });
+    expect(body.message).toBe('Sandbox is not supported for static/spa deployments.');
   });
 });
 
@@ -1392,7 +1392,7 @@ describe('project Sandbox controller', () => {
     // The next deploy's precheck cancels the stale one in two steps, then runs.
     await age();
     const first = await deploy(project.id, user.jwt);
-    expect(await first.json()).toMatchObject({ error: 'deploy cancellation requested' });
+    expect(await first.json()).toMatchObject({ error: 'deployment_canceling' });
     await age();
     await deployedBy(project.id, user.jwt);
     const [canceled] = await env.db

@@ -3533,7 +3533,7 @@ describe('shared mail domain ingress', () => {
     const { connection } = await aliasedProject({ alias: 'pending' });
     const alias = await resolveIngress(connection, 'acme-mail+billing@mail.example.com');
     expect(alias.status).toBe(503);
-    expect(await alias.json()).toEqual({ error: 'shared recipient routing is not ready' });
+    expect(await alias.json()).toMatchObject({ error: 'shared_recipient_not_ready' });
     const slug = await resolveIngress(connection, 'acme@mail.example.com');
     expect(slug.status).toBe(200);
     expect(await slug.json()).toMatchObject({ mailbox: 'acme' });
@@ -3543,7 +3543,7 @@ describe('shared mail domain ingress', () => {
     const { connection } = await aliasedProject({ slug: 'blocked' });
     const slug = await resolveIngress(connection, 'acme+billing@mail.example.com');
     expect(slug.status).toBe(503);
-    expect(await slug.json()).toEqual({ error: 'shared recipient routing is not ready' });
+    expect(await slug.json()).toMatchObject({ error: 'shared_recipient_not_ready' });
     const alias = await resolveIngress(connection, 'acme-mail@mail.example.com');
     expect(alias.status).toBe(200);
     expect(await alias.json()).toMatchObject({ mailbox: 'acme-mail' });
@@ -3553,6 +3553,9 @@ describe('shared mail domain ingress', () => {
     const { connection } = await aliasedProject();
     const response = await resolveIngress(connection, 'acme-other@mail.example.com');
     expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'unknown shared recipient' });
+    expect(await response.json()).toEqual({
+      error: 'shared_recipient_not_found',
+      message: 'No active project uses this shared email address.',
+    });
   });
 });

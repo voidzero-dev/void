@@ -205,7 +205,7 @@ describe('cloudflare Worker settings in managed deployments', () => {
     });
     expect(result.status).toBe(400);
     expect(JSON.parse(result.body).message).toMatch(
-      /^limits\.subRequests 1000000 exceeds your plan maximum of \d+$/,
+      /^The requested limits\.subRequests of 1000000 exceeds your plan maximum of \d+\.$/,
     );
   });
 });

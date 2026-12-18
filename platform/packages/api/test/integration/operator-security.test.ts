@@ -596,7 +596,7 @@ describe('operator security routes', () => {
       .where(eq(securityPublicRequests.project_id, s.project.id));
     const refused = await call(path, { body: { reason: 'ship it' } });
     expect(refused.status).toBe(409);
-    expect(refused.body.error).toBe('security public request has urgent findings');
+    expect(refused.body.error).toBe('security_public_request_has_urgent_findings');
     expect(await env.db.select().from(securityScanBypasses)).toHaveLength(0);
 
     // The finding closed: the bypass goes through and is recorded.

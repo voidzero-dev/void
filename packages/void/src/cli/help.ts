@@ -529,7 +529,17 @@ const HELP_TREE = {
         'Select the default Void platform by installation slug, name, saved ID, or API URL.',
         'void platform use [id]',
       ),
-      status: basicSubcommand('Inspect a platform and its health.', 'void platform status [id]'),
+      status: {
+        summary: 'Inspect a platform and its health.',
+        usage: ['void platform status [id] [--check]'],
+        options: [
+          {
+            command: '--check',
+            description:
+              'Also check the saved installation in Cloudflare, such as signup grants that still name GitHub usernames',
+          },
+        ],
+      },
       discover: {
         summary: 'Recover owned platform installations from Cloudflare.',
         usage: ['void platform discover [--account <id>] [--installation <id-or-name>]'],

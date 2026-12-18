@@ -530,8 +530,22 @@
     {
       "idx": 82,
       "version": "7",
-      "when": 1797539542697,
-      "tag": "0082_asset_segments",
+      "when": 1797538960938,
+      "tag": "0082_opaque_credentials",
+      "breakpoints": true
+    },
+    {
+      "idx": 83,
+      "version": "7",
+      "when": 1797545908826,
+      "tag": "0083_retire_generation_zero_proxy_tokens",
+      "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1797576806512,
+      "tag": "0084_asset_segments",
       "breakpoints": true
     }
   ]

@@ -120,20 +120,23 @@ describe('PlatformClient permission errors', () => {
     await expect(client().listGithubInstallations()).rejects.not.toThrow('admin or owner');
   });
 
-  it.each(['account suspended', 'project owner suspended'])(
-    'explains %s without changing accounts',
-    (code) => {
-      const error = new PlatformApiError(
-        'Failed to list secrets',
-        403,
-        JSON.stringify({ error: code }),
-        'configure',
-      );
-      expect(error.message).toContain('platform administrator');
-      expect(error.message).not.toMatch(/collaborator|auth logout/);
-      expect(error.code).toBe(code);
-    },
-  );
+  // An older platform sends the sentence; the client reads the same code from it.
+  it.each([
+    ['account_suspended', 'account_suspended'],
+    ['account suspended', 'account_suspended'],
+    ['project_owner_suspended', 'project_owner_suspended'],
+    ['project owner suspended', 'project_owner_suspended'],
+  ])('explains %s without changing accounts', (sent, code) => {
+    const error = new PlatformApiError(
+      'Failed to list secrets',
+      403,
+      JSON.stringify({ error: sent }),
+      'configure',
+    );
+    expect(error.message).toContain('platform administrator');
+    expect(error.message).not.toMatch(/collaborator|auth logout/);
+    expect(error.code).toBe(code);
+  });
 
   it('retains opaque denial bodies for diagnostics without dumping HTML', () => {
     const body = '<html>Cloudflare Access denied</html>';
@@ -168,15 +171,15 @@ describe('PlatformClient permission errors', () => {
   });
 
   it.each([
-    { error: 'forbidden', message: '<html>upstream login</html>' },
-    { error: 'forbidden', message: '{"error":"upstream"}' },
-    { error: '<h1>Denied</h1>', message: [] },
-    { error: '{"error":"upstream"}', message: '["denied"]' },
-  ])('never renders nested markup or JSON error fields: %j', (payload) => {
+    [{ error: 'forbidden', message: '<html>upstream login</html>' }, 'forbidden'],
+    [{ error: 'forbidden', message: '{"error":"upstream"}' }, 'forbidden'],
+    [{ error: '<h1>Denied</h1>', message: [] }, undefined],
+    [{ error: '{"error":"upstream"}', message: '["denied"]' }, undefined],
+  ])('never renders nested markup or JSON error fields: %j', (payload, code) => {
     const body = JSON.stringify(payload);
     const error = new PlatformApiError('Read failed', 403, body);
     expect(error.body).toBe(body);
-    expect(error.code).toBe(payload.error);
+    expect(error.code).toBe(code);
     expect(error.message).not.toMatch(/[<>[\]{}]/);
   });
 
@@ -200,30 +203,36 @@ describe('PlatformClient permission errors', () => {
   });
 
   it.each([
-    [401, 'session revoked; sign in again', 'void connect'],
-    [401, 'user not found', 'active account'],
-    [401, 'deploy credential revoked or expired', 'project owner'],
-    [403, 'deploy token build is no longer active', 'Start a new build'],
-    [403, 'github_identity_required', 'void github link'],
-    [403, 'connect_authorization_required', 'interactive terminal'],
-    [403, 'invalid connect grant', 'void github connect'],
-  ])('gives recovery for legacy %s %s', (status, code, recovery) => {
-    const error = new PlatformApiError('Request failed', status, JSON.stringify({ error: code }));
+    [401, 'session revoked; sign in again', 'session_revoked', 'void connect'],
+    [401, 'user not found', 'user_not_found', 'active account'],
+    [401, 'deploy credential revoked or expired', 'deploy_credential_revoked', 'project owner'],
+    [403, 'deploy token build is no longer active', 'deploy_build_inactive', 'Start a new build'],
+    [403, 'github_identity_required', 'github_identity_required', 'void github link'],
+    [
+      403,
+      'connect_authorization_required',
+      'connect_authorization_required',
+      'interactive terminal',
+    ],
+    [403, 'invalid connect grant', 'invalid_connect_grant', 'void github connect'],
+  ])('gives recovery for legacy %s %s', (status, sent, code, recovery) => {
+    const error = new PlatformApiError('Request failed', status, JSON.stringify({ error: sent }));
     expect(error.code).toBe(code);
     expect(error.message).toContain(recovery);
     expect(error.message).not.toContain('auth logout');
   });
 
-  it.each(['invalid or expired token', 'unauthorized', 'missing token'])(
-    'explains recovery for legacy 401 %s',
-    (code) => {
-      const error = new PlatformApiError('Read failed', 401, JSON.stringify({ error: code }));
-      expect(error.code).toBe(code);
-      expect(error.message).toContain('void connect <platform-url>');
-      expect(error.message).toContain('VOID_TOKEN');
-      expect(error.message).not.toContain('auth logout');
-    },
-  );
+  it.each([
+    ['invalid or expired token', 'invalid_token'],
+    ['unauthorized', 'unauthorized'],
+    ['missing token', 'unauthorized'],
+  ])('explains recovery for legacy 401 %s', (sent, code) => {
+    const error = new PlatformApiError('Read failed', 401, JSON.stringify({ error: sent }));
+    expect(error.code).toBe(code);
+    expect(error.message).toContain('void connect <platform-url>');
+    expect(error.message).toContain('VOID_TOKEN');
+    expect(error.message).not.toContain('auth logout');
+  });
 
   it.each(['', '<html>Login required</html>', '{"message":{}}'])(
     'explains opaque 401 without misdiagnosing a role: %s',
@@ -253,17 +262,15 @@ describe('PlatformClient permission errors', () => {
 describe('deploy preflight rejections', () => {
   const assets = { '/index.html': { hash: 'hash', size: 1 } };
   it.each([
-    [403, { error: 'forbidden' }],
-    [403, { error: 'project owner suspended' }],
-    [401, { error: 'invalid or expired token' }],
-    [426, { error: 'cli_outdated', message: 'Upgrade the CLI.' }],
-  ])('stops after an explicit HTTP %s rejection', async (status, body) => {
+    [403, { error: 'forbidden' }, 'forbidden'],
+    [403, { error: 'project_owner_suspended' }, 'project_owner_suspended'],
+    [403, { error: 'project owner suspended' }, 'project_owner_suspended'],
+    [401, { error: 'invalid or expired token' }, 'invalid_token'],
+    [426, { error: 'cli_outdated', message: 'Upgrade the CLI.' }, 'cli_outdated'],
+  ])('stops after an explicit HTTP %s rejection: %j', async (status, body, code) => {
     const fetch = vi.fn(async () => Response.json(body, { status }));
     vi.stubGlobal('fetch', withPlatformDiscovery(fetch));
-    await expect(client().preflight(project, assets)).rejects.toMatchObject({
-      status,
-      code: body.error,
-    });
+    await expect(client().preflight(project, assets)).rejects.toMatchObject({ status, code });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
@@ -315,10 +322,10 @@ describe('deploy preflight rejections', () => {
 });
 
 describe('platform busy reads', () => {
-  const busy = (retryAfterSeconds?: number) =>
+  const busy = (retryAfterSeconds?: number, error = 'platform_busy') =>
     Response.json(
       {
-        error: 'platform busy',
+        error,
         message: 'The platform is busy right now. Try again in about 5 minutes.',
         ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
       },
@@ -334,10 +341,19 @@ describe('platform busy reads', () => {
     vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => busy(250))));
     const error = await operation(client()).catch((error: unknown) => error);
     expect(error).toBeInstanceOf(PlatformApiError);
-    expect(error).toMatchObject({ status: 503, code: 'platform busy' });
+    expect(error).toMatchObject({ status: 503, code: 'platform_busy' });
     expect((error as Error).message).toBe(
       `${prefix}: The platform is busy right now. Try again in about 5 minutes.`,
     );
+  });
+
+  it('reads the busy sentence an older platform sends', async () => {
+    vi.stubGlobal('fetch', withPlatformDiscovery(vi.fn(async () => busy(250, 'platform busy'))));
+    await expect(client().getLogs(project, '1h')).rejects.toMatchObject({
+      status: 503,
+      code: 'platform_busy',
+      message: 'logs: The platform is busy right now. Try again in about 5 minutes.',
+    });
   });
 
   it('rounds a short wait to a minute and says a few minutes without a number', async () => {

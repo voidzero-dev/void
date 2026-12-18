@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { apiError } from '../../api-error.ts';
 import { isTerminalBuildStatus } from '../../build-status.ts';
 import { getBuild } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
@@ -22,7 +23,7 @@ app.get('/:id/logs', async (context) => {
     );
   } catch (error) {
     if (error instanceof OperatorError) {
-      return context.json({ error: error.message }, error.status);
+      return apiError(context, error.status, error.code, error.message);
     }
     throw error;
   }
@@ -38,7 +39,7 @@ app.get('/:id', async (context) => {
   }
   const build = await getBuild(context.get('db'), context.req.param('id'));
   if (!build) {
-    return context.json({ error: 'build not found' }, 404);
+    return apiError(context, 404, 'build_not_found', 'Build not found.');
   }
   return context.json({ status: build.status, terminal: isTerminalBuildStatus(build.status) });
 });

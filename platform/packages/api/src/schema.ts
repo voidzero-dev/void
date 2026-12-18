@@ -5,6 +5,7 @@ import type {
   PlatformLoginKind,
 } from '@void/platform';
 import { sql } from 'drizzle-orm';
+import type { AnyPgColumn } from 'drizzle-orm/pg-core';
 import {
   bigint,
   boolean,
@@ -280,6 +281,12 @@ export const platformLoginIdentities = pgTable(
   ],
 );
 
+export type PlatformSessionAudience = 'api' | 'admin' | 'operator' | 'link';
+
+// One row per login session. Its bearer is `void_s_` and 32 random bytes; only the SHA-256 hash is
+// stored, set once when the bearer is issued. A null hash is a session whose bearer was never issued
+// (an unredeemed auth code) or one from before opaque sessions, whose signed bearer is accepted until
+// it expires. Operator and account-link sessions are children: revoking or expiring the parent ends them.
 export const platformHumanSessions = pgTable(
   'platform_human_sessions',
   {
@@ -291,7 +298,13 @@ export const platformHumanSessions = pgTable(
       .notNull()
       .references(() => platformLoginConnections.id),
     generation: integer('generation').notNull(),
-    audience: text('audience').notNull().$type<'api' | 'admin'>(),
+    audience: text('audience').notNull().$type<PlatformSessionAudience>(),
+    token_hash: text('token_hash'),
+    parent_id: text('parent_id').references((): AnyPgColumn => platformHumanSessions.id, {
+      onDelete: 'cascade',
+    }),
+    // The account's administrator role grant when the session started; a role change rotates it.
+    admin_session_generation: text('admin_session_generation'),
     // When a company gate is required, both identities must belong to the same person.
     access_issuer: text('access_issuer'),
     access_subject: text('access_subject'),
@@ -305,7 +318,16 @@ export const platformHumanSessions = pgTable(
     index('platform_human_sessions_connection').on(table.connection_id),
     index('platform_human_sessions_user').on(table.user_id),
     index('platform_human_sessions_expiry').on(table.expires_at),
-    check('platform_human_sessions_audience', sql`${table.audience} IN ('api', 'admin')`),
+    index('platform_human_sessions_parent').on(table.parent_id),
+    uniqueIndex('platform_human_sessions_token').on(table.token_hash),
+    check(
+      'platform_human_sessions_audience',
+      sql`${table.audience} IN ('api', 'admin', 'operator', 'link')`,
+    ),
+    check(
+      'platform_human_sessions_parent',
+      sql`(${table.parent_id} IS NOT NULL) = (${table.audience} IN ('operator', 'link'))`,
+    ),
     check(
       'platform_human_sessions_access_identity',
       sql`(${table.access_issuer} IS NULL) = (${table.access_subject} IS NULL)`,
@@ -464,8 +486,11 @@ export const projectAiLogging = pgTable(
   (table) => [check('project_ai_logging_mode', sql`${table.mode} IN ('off', 'metadata', 'full')`)],
 );
 
+// Opaque, grant-bound preview credentials: a single-use `launch` ticket in the preview URL, then a
+// `view` cookie for the visit. Both end with the connected-app grant.
 export const previewTickets = pgTable('preview_tickets', {
   token_hash: text('token_hash').primaryKey(),
+  kind: text('kind').notNull().default('launch').$type<'launch' | 'view'>(),
   project_id: text('project_id')
     .notNull()
     .references(() => projects.id, { onDelete: 'cascade' }),
@@ -475,10 +500,8 @@ export const previewTickets = pgTable('preview_tickets', {
   expires_at: timestamp('expires_at', { mode: 'string', withTimezone: true }).notNull(),
 });
 
-// Revocable project-scoped credentials for headless CI. The bearer value is a
-// signed aud:deploy JWT; this row is the authoritative revocation and expiry
-// record checked on every request. Human login-provider lifecycle does not
-// revoke these independent deployment credentials.
+// Superseded by `project_credentials`. Kept so the previous runtime keeps working while an upgrade
+// rolls out, and read only for revocations it records in that window; dropped in the next release.
 export const projectDeployCredentials = pgTable(
   'project_deploy_credentials',
   {
@@ -500,6 +523,78 @@ export const projectDeployCredentials = pgTable(
     index('project_deploy_credentials_project').on(table.project_id, table.created_at),
     index('project_deploy_credentials_expiry').on(table.expires_at),
     check('project_deploy_credentials_name', sql`length(${table.name}) BETWEEN 1 AND 80`),
+  ],
+);
+
+export type ProjectCredentialKind = 'ci' | 'build' | 'prerender' | 'approval';
+/** What a credential may reach. Route allowlists in `middleware/auth.ts` are keyed by scope. */
+export type ProjectCredentialScope = 'deploy' | 'bindings' | 'publish';
+
+// Every machine credential for one project. The bearer is `void_p_` and 32 random bytes; only the
+// SHA-256 hash is stored. Each kind has one binding, and the credential ends with it:
+// ci credentials stand alone, build credentials end with their build, prerender credentials with
+// the session or credential that minted them, and approval credentials with their publish approval.
+// A null hash is a CI credential issued before opaque tokens, whose signed bearer is accepted until it
+// expires (at most 90 days).
+export const projectCredentials = pgTable(
+  'project_credentials',
+  {
+    id: text('id').primaryKey(),
+    project_id: text('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'cascade' }),
+    kind: text('kind').notNull().$type<ProjectCredentialKind>(),
+    scopes: text('scopes').array().notNull().$type<Array<ProjectCredentialScope>>(),
+    issued_by: text('issued_by')
+      .notNull()
+      .references(() => users.id),
+    name: text('name'),
+    token_hash: text('token_hash'),
+    parent_credential_id: text('parent_credential_id').references(
+      (): AnyPgColumn => projectCredentials.id,
+      { onDelete: 'cascade' },
+    ),
+    build_id: text('build_id').references(() => builds.id, { onDelete: 'cascade' }),
+    session_id: text('session_id').references(() => platformHumanSessions.id, {
+      onDelete: 'cascade',
+    }),
+    approval_id: text('approval_id').references(() => oauthRequests.id, { onDelete: 'cascade' }),
+    expires_at: timestamp('expires_at', { mode: 'string', withTimezone: true }).notNull(),
+    revoked_at: timestamp('revoked_at', { mode: 'string', withTimezone: true }),
+    created_at: timestamp('created_at', { mode: 'string', withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    index('project_credentials_project').on(table.project_id, table.created_at),
+    index('project_credentials_expiry').on(table.expires_at),
+    index('project_credentials_parent').on(table.parent_credential_id),
+    uniqueIndex('project_credentials_token').on(table.token_hash),
+    check(
+      'project_credentials_kind',
+      sql`${table.kind} IN ('ci', 'build', 'prerender', 'approval')`,
+    ),
+    check(
+      'project_credentials_scopes',
+      sql`cardinality(${table.scopes}) > 0 AND ${table.scopes} <@ ARRAY['deploy', 'bindings', 'publish']::text[]`,
+    ),
+    check(
+      'project_credentials_name',
+      sql`(${table.kind} = 'ci') = (${table.name} IS NOT NULL) AND (${table.name} IS NULL OR length(${table.name}) BETWEEN 1 AND 80)`,
+    ),
+    check(
+      'project_credentials_binding',
+      sql`CASE ${table.kind}
+        WHEN 'ci' THEN num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}, ${table.approval_id}) = 0
+        WHEN 'build' THEN ${table.build_id} IS NOT NULL AND num_nonnulls(${table.parent_credential_id}, ${table.session_id}, ${table.approval_id}) = 0
+        WHEN 'prerender' THEN num_nonnulls(${table.parent_credential_id}, ${table.session_id}) = 1 AND num_nonnulls(${table.build_id}, ${table.approval_id}) = 0
+        ELSE ${table.approval_id} IS NOT NULL AND num_nonnulls(${table.parent_credential_id}, ${table.build_id}, ${table.session_id}) = 0
+      END`,
+    ),
+    check(
+      'project_credentials_token',
+      sql`${table.token_hash} IS NOT NULL OR ${table.kind} = 'ci'`,
+    ),
   ],
 );
 
@@ -1295,9 +1390,11 @@ export const platformSettings = pgTable('platform_settings', {
 });
 
 // ---------------------------------------------------------------------------
-// Operator sessions and mutation audit, separate from browser/deployment auth.
+// Operator mutation audit. Operator sessions are `platform_human_sessions` children.
 // Audit identities survive account deletion deliberately.
 // ---------------------------------------------------------------------------
+// Superseded by operator child sessions. Kept, unread, so the previous runtime keeps working while
+// an upgrade rolls out; dropped in the next release.
 export const operatorSessions = pgTable(
   'operator_sessions',
   {
@@ -1418,7 +1515,13 @@ export const oauthNonces = pgTable('oauth_nonces', {
 // ---------------------------------------------------------------------------
 export const authCodes = pgTable('auth_codes', {
   code: text('code').primaryKey(),
-  jwt: text('jwt').notNull(),
+  // The session's bearer is issued when the code is redeemed; the code never holds a bearer.
+  // Nullable only while the previous runtime, which wrote `jwt`, may still be serving.
+  session_id: text('session_id').references(() => platformHumanSessions.id, {
+    onDelete: 'cascade',
+  }),
+  // Written only by the previous runtime; never read. Dropped in the next release.
+  jwt: text('jwt'),
   cli_state: text('cli_state'),
   code_challenge: text('code_challenge'),
   code_challenge_method: text('code_challenge_method'),

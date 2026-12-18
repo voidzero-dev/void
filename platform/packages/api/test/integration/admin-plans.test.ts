@@ -144,9 +144,10 @@ describe('administrator plan dashboard', () => {
   test('requires an administrator and same-origin writes before changing the catalog', async () => {
     expect((await request(home, undefined, { Cookie: '' })).status).toBe(302);
     const regular = await createTestUser(env.db, 'regular');
+    // An admin session held by someone who isn't an administrator is no session: sign in again.
     expect(
       (await request(home, undefined, { Cookie: `admin_token=${regular.adminJwt}` })).status,
-    ).toBe(403);
+    ).toBe(302);
     expect(
       (
         await request(

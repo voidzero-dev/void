@@ -9,22 +9,27 @@ import {
   afterEach,
   vi,
 } from 'vite-plus/test';
-import { signDeployToken } from '../../src/auth/deploy-token.ts';
-import { signJwt } from '../../src/auth/jwt.ts';
 import { createDeployment } from '../../src/db.ts';
 import { getProject } from '../../src/db.ts';
 import app from '../../src/index.ts';
-import { builds, deployments } from '../../src/schema.ts';
 import {
-  createTestBuild,
-  setupEnv,
-  teardownEnv,
-  clearTables,
-  createTestUser,
-  createTestProject,
-  mockCfApi,
+  builds,
+  deployments,
+  projectCredentials,
+  projectDeployCredentials,
+} from '../../src/schema.ts';
+import {
   cfSuccess,
+  clearTables,
+  createTestBuild,
+  createTestBuildCredential,
+  createTestProject,
+  createTestUser,
+  mockCfApi,
   readAllEvents,
+  setupEnv,
+  signLegacyTestJwt,
+  teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -73,7 +78,7 @@ describe('deploy token scope enforcement', () => {
           status: 'building',
         })
       ).id;
-    return signDeployToken({ projectId, userId, login, buildId: boundBuildId }, env.JWT_SECRET);
+    return createTestBuildCredential(env.db, { projectId, userId, buildId: boundBuildId });
   }
 
   it('lets the real deploy endpoint through (auth passes; not 403)', async () => {
@@ -495,15 +500,58 @@ describe('deploy token scope enforcement', () => {
     expect(res.status).not.toBe(403);
   });
 
-  // A deploy token must be bound to a build or a CI credential. One with
-  // neither would skip both the build-state and the revocation checks.
-  it('rejects a deploy token with neither a build nor a credential claim', async () => {
+  it('honours a revocation the previous runtime records after the credential copy', async () => {
+    const user = await createTestUser(env.db, 'legacy-ci');
+    const project = await createTestProject(env.db, user.id, 'legacy-ci');
+    // A CI token from before opaque credentials, as the upgrade migration copies it.
+    const row = {
+      id: 'legacy_ci_credential',
+      project_id: project.id,
+      issued_by: user.id,
+      name: 'CI',
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    await env.db.insert(projectDeployCredentials).values(row);
+    await env.db.insert(projectCredentials).values({ ...row, kind: 'ci', scopes: ['deploy'] });
+    const token = await signLegacyTestJwt({
+      sub: user.id,
+      aud: 'deploy',
+      project: project.id,
+      credential: row.id,
+    });
+    const read = () =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        env,
+      );
+    expect((await read()).status).toBe(200);
+
+    // The previous API Worker still serves requests until the new one is live, and revokes there.
+    await env.db
+      .update(projectDeployCredentials)
+      .set({ revoked_at: new Date().toISOString() })
+      .where(eq(projectDeployCredentials.id, row.id));
+
+    const res = await read();
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: 'deploy_credential_revoked' });
+  });
+
+  // A signed deploy token names no revocable row unless it carries a CI credential, so build-token
+  // JWTs from before opaque credentials are refused rather than trusted until they expire.
+  it('rejects a signed deploy token without a credential claim', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'build-unbound');
-    const token = await signJwt(
-      { sub: user.id, login: user.login, aud: 'deploy', project: project.id },
-      env.JWT_SECRET,
-      { ttlSeconds: 15 * 60 },
+    const build = await createTestBuild(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      status: 'building',
+    });
+    const token = await signLegacyTestJwt(
+      { sub: user.id, login: user.login, aud: 'deploy', project: project.id, build: build.id },
+      15 * 60,
     );
     mockCfApi();
 
@@ -521,8 +569,9 @@ describe('deploy token scope enforcement', () => {
       const res = await app.fetch(request, env);
       expect(res.status).toBe(401);
       expect(await res.json()).toEqual({
-        error: 'invalid or expired token',
-        message: 'This deploy credential is invalid. Ask the project owner to issue a replacement.',
+        error: 'invalid_token',
+        message:
+          'Your sign-in or credential is invalid or has expired. Sign in again, or replace the credential used by your automation.',
       });
     }
     const [deployment] = await env.db
@@ -568,7 +617,7 @@ describe('deploy token scope enforcement', () => {
         );
         expect(res.status).toBe(403);
         expect(await res.json()).toEqual({
-          error: 'deploy token build is no longer active',
+          error: 'deploy_build_inactive',
           message: expect.stringMatching(/start a new build/i),
         });
       });

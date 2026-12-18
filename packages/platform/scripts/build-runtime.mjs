@@ -167,7 +167,7 @@ try {
     managedWorkflows: 1,
     projectLimits: 1,
     sandboxSnapshotLimits: 1,
-    authenticationProtocolVersion: 2,
+    authenticationProtocolVersion: 3,
     deploymentExecution: 1,
     appAccessSetup: 1,
     runtimeLogs: 1,

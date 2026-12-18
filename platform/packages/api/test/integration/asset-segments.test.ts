@@ -692,6 +692,10 @@ describe('asset segment uploads', () => {
     const response = await segmentUrlsRequest(project, user.jwt, 1, ASSET_SEGMENT_MAX_ASSETS + 1);
 
     expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'invalid_request',
+      message: expect.any(String),
+    });
   });
 });
 

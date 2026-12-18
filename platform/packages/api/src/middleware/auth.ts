@@ -1,19 +1,17 @@
-import { and, eq, gt, isNull } from 'drizzle-orm';
-import type { MiddlewareHandler } from 'hono';
-import { verifyJwt } from '../auth/jwt.ts';
-import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
-import { validateHumanSession } from '../auth/sessions.ts';
-import { ACTIVE_BUILD_STATUSES, getBuild, getUser } from '../db.ts';
+import { and, eq } from 'drizzle-orm';
+import type { Context, MiddlewareHandler } from 'hono';
+import { apiError } from '../api-error.ts';
+import { authenticateBearer } from '../auth/bearer.ts';
+import type { BearerRefusal } from '../auth/bearer.ts';
+import type { ProjectCredentialScope } from '../auth/project-credentials.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
-import { deploymentOperations, projectDeployCredentials, projects, users } from '../schema.ts';
-import { isAdminSuspended } from '../suspension.ts';
+import { deploymentOperations, oauthRequests, projects, users } from '../schema.ts';
 
 /**
- * Endpoints a scoped (`aud:'deploy'`) token may call. A remote-build deploy
- * token authenticates as the build's billing owner and is minted for one
- * purpose only — running the real `void deploy` CLI against the single project
- * named in `payload.project`. Without this allowlist the token could reach every
+ * Endpoints a `deploy`-scoped credential (CI and build credentials) may call. It
+ * authenticates as the user who issued it and is minted for one purpose only —
+ * running the real `void deploy` CLI against its own project. Without this allowlist the token could reach every
  * route mounted under `/projects/*` (delete, secrets PUT, github connect,
  * domains, rollback, cancel), so a leaked
  * 15-minute CI token could take over the project. Default-deny: anything not
@@ -37,11 +35,10 @@ import { isAdminSuspended } from '../suspension.ts';
  *   - `POST /projects/:id/deploy/worker-upload-urls` presigned Worker module PUTs
  *   - `POST /projects/:id/deploy`              manifest finalize
  *
- * `:id` is matched against `payload.project` by the caller — the entries
- * below carry a `null` segment placeholder for the project id.
+ * The entries carry a `null` segment placeholder for the credential's project id.
  */
-type DeployAllowEntry = Readonly<{ method: string; segments: ReadonlyArray<string | null> }>;
-const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
+type CredentialRoute = Readonly<{ method: string; segments: ReadonlyArray<string | null> }>;
+const DEPLOY_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'GET', segments: ['projects'] },
   { method: 'GET', segments: ['projects', 'resolve'] },
   { method: 'GET', segments: ['projects', null] },
@@ -59,27 +56,105 @@ const DEPLOY_TOKEN_ALLOWLIST: ReadonlyArray<DeployAllowEntry> = [
   { method: 'POST', segments: ['projects', null, 'deploy'] },
 ];
 
+/** A publish approval uploads and finalizes the one approved deployment, then reads its receipt. */
+const PUBLISH_ROUTES: ReadonlyArray<CredentialRoute> = [
+  { method: 'GET', segments: ['projects', null] },
+  { method: 'POST', segments: ['projects', null, 'deploy', 'upload-urls'] },
+  { method: 'POST', segments: ['projects', null, 'deploy', 'asset-segment-urls'] },
+  { method: 'POST', segments: ['projects', null, 'deploy'] },
+  { method: 'GET', segments: ['projects', null, 'deployments', ':deploymentId', 'events'] },
+];
+
+/** Every API route a credential scope reaches. `bindings` reaches only the proxy. Default-deny. */
+const CREDENTIAL_SCOPE_ROUTES: Readonly<
+  Record<ProjectCredentialScope, ReadonlyArray<CredentialRoute>>
+> = {
+  deploy: DEPLOY_ROUTES,
+  publish: PUBLISH_ROUTES,
+  bindings: [],
+};
+
+const SEGMENT_PATTERNS = new Map<string, RegExp>([
+  [':deploymentId', /^[A-Za-z0-9_-]{1,128}$/],
+  [':name', /^[A-Za-z_][A-Za-z0-9_]{0,255}$/],
+]);
+
 /**
- * Returns `true` when `method`+`path` is on the deploy-token allowlist for the
- * given project scope. `path` is matched as exact, slash-split segments so a
- * sibling like `/deploy/upload-urls` can never be confused with `/deploy`. The
- * `null` placeholder in an entry matches exactly the scoped project id, so a
- * P-scoped token can never reach another project's path.
+ * Whether one of `scopes` reaches `method` + `path`. Paths match as exact, slash-split segments,
+ * so `/deploy/upload-urls` is never confused with `/deploy`. The `null` placeholder matches only
+ * the credential's own project.
  */
-function isDeployTokenAllowed(method: string, path: string, projectScope: string): boolean {
+export function credentialReaches(
+  scopes: ReadonlyArray<ProjectCredentialScope>,
+  method: string,
+  path: string,
+  projectId: string,
+): boolean {
   const segments = path.split('/').filter((segment) => segment.length > 0);
-  return DEPLOY_TOKEN_ALLOWLIST.some((entry) => {
-    if (entry.method !== method || entry.segments.length !== segments.length) {
-      return false;
-    }
-    return entry.segments.every((expected, index) =>
-      expected === ':deploymentId'
-        ? /^[A-Za-z0-9_-]{1,128}$/.test(segments[index])
-        : expected === null
-          ? segments[index] === projectScope
-          : segments[index] === expected,
-    );
-  });
+  return scopes.some((scope) =>
+    CREDENTIAL_SCOPE_ROUTES[scope].some(
+      (entry) =>
+        entry.method === method &&
+        entry.segments.length === segments.length &&
+        entry.segments.every((expected, index) => {
+          const segment = segments[index] ?? '';
+          if (expected === null) {
+            return segment === projectId;
+          }
+          const pattern = SEGMENT_PATTERNS.get(expected);
+          return pattern ? pattern.test(segment) : segment === expected;
+        }),
+    ),
+  );
+}
+
+const REFUSALS = {
+  invalid: {
+    status: 401,
+    error: 'invalid_token',
+    message:
+      'Your sign-in or credential is invalid or has expired. Sign in again, or replace the credential used by your automation.',
+  },
+  'session-ended': {
+    status: 401,
+    error: 'session_revoked',
+    message: 'Your session is no longer active. Sign in to this platform again before continuing.',
+  },
+  suspended: {
+    status: 403,
+    error: 'account_suspended',
+    message: 'Your account is suspended. Contact a platform administrator to restore access.',
+  },
+  'credential-ended': {
+    status: 401,
+    error: 'deploy_credential_revoked',
+    message:
+      'This deploy credential has expired or been revoked. Ask the project owner to issue a new credential and update your deployment configuration.',
+  },
+  'build-inactive': {
+    status: 403,
+    error: 'deploy_build_inactive',
+    message:
+      'This build is no longer active. Start a new build to obtain a valid deployment credential.',
+  },
+  'approval-inactive': {
+    status: 401,
+    error: 'invalid_token',
+    message: 'Deployment approval expired or is unavailable.',
+  },
+  'parent-inactive': {
+    status: 401,
+    error: 'invalid_token',
+    message: 'The sign-in or credential that issued this credential has ended.',
+  },
+} as const satisfies Record<
+  BearerRefusal['reason'],
+  Readonly<{ status: 401 | 403; error: string; message: string }>
+>;
+
+export function bearerRefused(context: Context<ApiEnv>, refusal: BearerRefusal): Response {
+  const { status, error, message } = REFUSALS[refusal.reason];
+  return apiError(context, status, error, message);
 }
 
 export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) => {
@@ -98,249 +173,120 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
 
   const header = context.req.header('Authorization');
   if (!header?.startsWith('Bearer ')) {
-    return context.json(
-      { error: 'unauthorized', message: 'Sign in to this platform before continuing.' },
-      401,
-    );
+    return apiError(context, 401, 'unauthorized', 'Sign in to this platform before continuing.');
   }
 
-  const token = header.slice(7);
-  // Accept full `api` tokens and short-lived project-scoped `deploy` tokens
-  // (minted for remote builds). Verify the signature/expiry without pinning the
-  // audience, then accept only these two audiences.
-  const payload = await verifyJwt(token, context.env.JWT_SECRET);
-  if (!payload || !['api', 'deploy', 'oauth-deploy', 'oauth-preview'].includes(payload.aud)) {
-    return context.json(
-      {
-        error: 'invalid or expired token',
-        message:
-          'Your sign-in or credential is invalid or has expired. Sign in again, or replace the credential used by your automation.',
-      },
-      401,
-    );
+  const db = context.get('db');
+  const authentication = await authenticateBearer(db, header.slice(7), {
+    root: context.env.JWT_SECRET,
+    companyIdentity: context.get('companyIdentity'),
+  });
+  if ('refusal' in authentication) {
+    return bearerRefused(context, authentication.refusal);
   }
+  const { principal } = authentication;
+  // Application routes accept only full sign-in sessions; admin, operator and link sessions have
+  // their own entry points.
+  if (principal.kind === 'session' && principal.session.audience !== 'api') {
+    return bearerRefused(context, { reason: 'invalid' });
+  }
+  context.set('user', principal.user);
 
-  if (
-    payload.aud === 'api' &&
-    !(await validateHumanSession(context.get('db'), payload, context.get('companyIdentity')))
-  ) {
-    return context.json(
-      {
-        error: 'session revoked; sign in again',
-        message:
-          'Your session is no longer active. Sign in to this platform again before continuing.',
-      },
-      401,
-    );
-  }
-
-  const user = await getUser(context.get('db'), payload.sub);
-  if (!user) {
-    return context.json(
-      {
-        error: 'user not found',
-        message:
-          'This account is no longer available. Sign in with an active account on this platform.',
-      },
-      401,
-    );
-  }
-  if (isAdminSuspended(user.suspended_reason)) {
-    return context.json(
-      {
-        error: 'account suspended',
-        message: 'Your account is suspended. Contact a platform administrator to restore access.',
-      },
-      403,
-    );
-  }
-
-  context.set('user', user);
+  const previewApproval =
+    principal.kind === 'credential' &&
+    principal.credential.kind === 'approval' &&
+    (await previewApprovalOf(context, principal.credential.approval_id ?? ''));
   const projectId = context.req.path.match(/^\/projects\/(proj_[a-z0-9]+)(?:\/|$)/)?.[1];
-  if (projectId && payload.aud !== 'oauth-preview') {
-    const [project] = await context
-      .get('db')
+  if (projectId && !previewApproval) {
+    const [project] = await db
       .select({ preview: projects.preview_client_id })
       .from(projects)
       .where(eq(projects.id, projectId));
     if (
       project?.preview &&
       !(
-        payload.aud === 'api' &&
+        principal.kind === 'session' &&
         context.req.method === 'DELETE' &&
         context.req.path === '/projects/' + projectId
       )
     ) {
-      return context.json(
-        { error: 'Private preview projects can only be updated with preview authorization.' },
+      return apiError(
+        context,
         403,
+        'preview_authorization_required',
+        'Private preview projects can only be updated with preview authorization.',
       );
     }
   }
-  if (payload.aud === 'oauth-deploy' || payload.aud === 'oauth-preview') {
-    try {
-      if (!payload.oauthApproval || !payload.project) {
-        throw new OAuthError('invalid_token', 'A publish approval is required.', 401);
-      }
-      const { approval, user: actor } = await activeOAuthApproval(
-        context.get('db'),
-        payload.oauthApproval,
-        context.get('companyIdentity'),
-      );
-      if (
-        actor.id !== payload.sub ||
-        approval.data.projectId !== payload.project ||
-        (payload.aud === 'oauth-preview') !== (approval.data.kind === 'preview')
-      ) {
-        throw new OAuthError('invalid_token', 'Invalid publish approval.', 401);
-      }
-      const path = context.req.path;
-      const base = '/projects/' + payload.project;
-      const allowed =
-        (context.req.method === 'POST' &&
-          [
-            base + '/deploy/upload-urls',
-            base + '/deploy/asset-segment-urls',
-            base + '/deploy',
-          ].includes(path)) ||
-        (context.req.method === 'GET' &&
-          (path === base || (path.startsWith(base + '/deployments/') && path.endsWith('/events'))));
-      if (!allowed) {
-        throw new OAuthError(
-          'access_denied',
-          'This credential permits only the approved deployment.',
-          403,
-        );
-      }
-      if (context.req.method === 'GET' && path.endsWith('/events')) {
-        const deploymentId = path.slice((base + '/deployments/').length, -'/events'.length);
-        const [receipt] = await context
-          .get('db')
-          .select({ id: deploymentOperations.id })
-          .from(deploymentOperations)
-          .where(
-            and(
-              eq(deploymentOperations.id, deploymentId),
-              eq(deploymentOperations.project_id, payload.project),
-              eq(deploymentOperations.idempotency_key, approval.id),
-            ),
-          );
-        if (!receipt) {
-          throw new OAuthError(
-            'access_denied',
-            'This credential can read only its own deployment receipt.',
-            403,
-          );
-        }
-      }
-      context.set('deployScope', payload.project);
-      context.set('oauthApproval', approval.id);
-      context.set('deployTokenExpiresAt', payload.exp);
-    } catch (error) {
-      return context.json(
-        {
-          error: 'invalid_token',
-          message: error instanceof Error ? error.message : 'Invalid approval.',
-        },
-        error instanceof OAuthError ? error.status : 401,
-      );
-    }
+
+  if (principal.kind === 'session') {
+    context.set('humanSession', { id: principal.session.id, audience: 'api' });
     return next();
   }
-  if (payload.aud === 'api' && payload.sid) {
-    context.set('humanSession', { id: payload.sid, audience: 'api' });
-  }
+  const { credential } = principal;
 
-  if (payload.aud === 'deploy') {
-    // Every deploy token names its project and is bound to either one build
-    // (remote builds) or one revocable CI credential. A token with neither
-    // would skip both the build-state and the revocation checks below.
-    if (!payload.project || (!payload.build && !payload.credential)) {
-      return context.json(
-        {
-          error: 'invalid or expired token',
-          message:
-            'This deploy credential is invalid. Ask the project owner to issue a replacement.',
-        },
-        401,
-      );
-    }
-    context.set('deployScope', payload.project);
-    // Bind the token to its build. The deploy endpoint rejects a token whose
-    // build is no longer active so a stale/superseded runner can't deploy.
-    // Undefined for CI credential tokens, which are checked for revocation below.
-    context.set('deployBuild', payload.build);
-    context.set('deployTokenExpiresAt', payload.exp);
-    if (payload.credential) {
-      const credential = await context
-        .get('db')
-        .select({ id: projectDeployCredentials.id })
-        .from(projectDeployCredentials)
-        .innerJoin(projects, eq(projects.id, projectDeployCredentials.project_id))
+  // Default-deny: a credential reaches only its scopes' routes, and only for its own project.
+  if (
+    !credentialReaches(
+      credential.scopes,
+      context.req.method,
+      context.req.path,
+      credential.project_id,
+    )
+  ) {
+    return apiError(
+      context,
+      403,
+      'forbidden',
+      credential.kind === 'approval'
+        ? 'This credential permits only the approved deployment.'
+        : 'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.',
+    );
+  }
+  context.set('credential', credential);
+  context.set('deployScope', credential.project_id);
+  context.set('deployTokenExpiresAt', Math.floor(Date.parse(credential.expires_at) / 1000));
+  if (credential.kind === 'build') {
+    context.set('deployBuild', credential.build_id ?? undefined);
+  }
+  if (credential.kind === 'ci') {
+    context.set('deployCredential', credential.id);
+  }
+  if (credential.kind === 'approval') {
+    const approvalId = credential.approval_id ?? '';
+    // The receipt stream is the approved deployment's own, never another's.
+    if (context.req.method === 'GET' && context.req.path.endsWith('/events')) {
+      const base = '/projects/' + credential.project_id + '/deployments/';
+      const deploymentId = context.req.path.slice(base.length, -'/events'.length);
+      const [receipt] = await db
+        .select({ id: deploymentOperations.id })
+        .from(deploymentOperations)
         .where(
           and(
-            eq(projectDeployCredentials.id, payload.credential),
-            eq(projectDeployCredentials.project_id, payload.project),
-            eq(projectDeployCredentials.issued_by, payload.sub),
-            eq(projects.user_id, payload.sub),
-            isNull(projectDeployCredentials.revoked_at),
-            gt(projectDeployCredentials.expires_at, new Date().toISOString()),
+            eq(deploymentOperations.id, deploymentId),
+            eq(deploymentOperations.project_id, credential.project_id),
+            eq(deploymentOperations.idempotency_key, approvalId),
           ),
-        )
-        .limit(1)
-        .then((rows) => rows[0]);
-      if (!credential) {
-        return context.json(
-          {
-            error: 'deploy credential revoked or expired',
-            message:
-              'This deploy credential has expired or been revoked. Ask the project owner to issue a new credential and update your deployment configuration.',
-          },
-          401,
         );
-      }
-      context.set('deployCredential', payload.credential);
-    }
-    // Default-deny: a deploy token may only reach the handful of endpoints the
-    // real `void deploy` flow needs, and only for its own project. The
-    // deploy.ts cross-project guard remains as defense-in-depth.
-    if (!isDeployTokenAllowed(context.req.method, context.req.path, payload.project)) {
-      return context.json(
-        {
-          error: 'forbidden',
-          message:
-            'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.',
-        },
-        403,
-      );
-    }
-    // A deploy token bound to a build is only valid while that build is in
-    // flight. Once the build is superseded/cancelled/failed/complete the token
-    // must not be able to mutate project state (e.g. POST /projects/:id/database
-    // provisions Hyperdrive, /deploy/{preflight,upload-urls} stage assets) — so
-    // revoke centrally here, before ANY allowlisted route runs. The /deploy
-    // handler keeps its own up-front guard and final-transaction re-check (the
-    // latter still matters for a mid-flight supersede during the long deploy);
-    // this gates the other allowlisted endpoints too. CI credential tokens carry
-    // no `build` claim and were checked for revocation above.
-    if (payload.build) {
-      const boundBuild = await getBuild(context.get('db'), payload.build);
-      if (
-        !boundBuild ||
-        !ACTIVE_BUILD_STATUSES.includes(boundBuild.status) ||
-        boundBuild.project_id !== payload.project
-      ) {
-        return context.json(
-          {
-            error: 'deploy token build is no longer active',
-            message:
-              'This build is no longer active. Start a new build to obtain a valid deployment credential.',
-          },
+      if (!receipt) {
+        return apiError(
+          context,
           403,
+          'invalid_token',
+          'This credential can read only its own deployment receipt.',
         );
       }
     }
+    context.set('oauthApproval', approvalId);
   }
-
   await next();
 };
+
+async function previewApprovalOf(context: Context<ApiEnv>, approvalId: string): Promise<boolean> {
+  const [approval] = await context
+    .get('db')
+    .select({ data: oauthRequests.data })
+    .from(oauthRequests)
+    .where(eq(oauthRequests.id, approvalId));
+  return approval?.data.kind === 'preview';
+}

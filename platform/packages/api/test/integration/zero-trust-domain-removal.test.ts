@@ -310,7 +310,8 @@ describe('Zero Trust custom domain removal', () => {
       await expectDomainUntouched(cloudflare.fetcher);
       expect(removed.status).toBe(409);
       expect(await removed.json()).toEqual({
-        error: expect.stringContaining('The platform is being uninstalled'),
+        error: 'zero_trust_unavailable',
+        message: expect.stringContaining('The platform is being uninstalled'),
       });
     });
 

@@ -26,7 +26,7 @@ vp run check:platform
 vp test run
 ```
 
-The normal Void Cloud deployment script updates the proxy, email gateway and tail Workers in parallel. If any fails, it waits for the others to finish and stops before dispatch or migrations. Dispatch depends on tail. After dispatch succeeds, the script applies PostgreSQL migrations, deploys the API and then deploys the dashboard, which uses the API for authentication.
+The normal Void Cloud deployment script updates the email gateway and tail Workers in parallel. If either fails, it waits for both to finish and stops before dispatch or migrations. Dispatch depends on tail. After dispatch succeeds, the script applies PostgreSQL migrations and deploys the API, then the proxy, then the dashboard. The proxy needs the API’s `/internal/authorize-proxy` route to check sessions and project credentials.
 
 The email gateway must already be able to relay requests from pages the new API serves, such as the email confirmation form. The first email rollout uses the separate order in [Configure the shared mail zone](#configure-the-shared-mail-zone). The API hosts the build scheduler and build-container Durable Objects.
 
@@ -202,7 +202,8 @@ Keep these values recoverable through the deployment owner's secret manager:
 | Configuration                                                                         | Purpose                                                         |
 | ------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | `CF_API_TOKEN`, `CF_ACCOUNT_ID`, `CF_ZONE_ID`                                         | Runtime Cloudflare account and application-zone access          |
-| `JWT_SECRET`                                                                          | API sessions and API/proxy platform authentication              |
+| `JWT_SECRET`                                                                          | API root key: every platform signing key is derived from it     |
+| `PLATFORM_PROXY_KEY`                                                                  | Proxy keys, `ProxyKeyring.serialize(JWT_SECRET)`; see below     |
 | `EMAIL_SIGNING_SECRET`                                                                | Email request proofs, receipts, and confirmation tokens         |
 | `PROJECT_SECRET_KEYS_JSON`, `PROJECT_SECRET_ACTIVE_KEY_VERSION`                       | Encryption of project secrets                                   |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`                                            | GitHub sign-in OAuth application                                |
@@ -214,7 +215,16 @@ Keep these values recoverable through the deployment owner's secret manager:
 
 The project-secret keyring is a JSON object mapping key versions to base64-encoded 32-byte keys. The active version must exist in that object. Preserve older keys while any stored secret still uses them; losing a key makes those secrets unreadable. Database backups alone do not contain the decryption keys.
 
-The API and proxy share their JWT signing configuration. Change it as a coordinated operation because existing sessions and remote-binding clients depend on it. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
+Existing hosted proxies can upgrade with their current `JWT_SECRET` binding. When `PLATFORM_PROXY_KEY` is absent, the proxy derives its three keys from that binding. If the derived key is present but invalid, or both bindings are missing, the proxy returns HTTP 503.
+
+For new proxies, set only `PLATFORM_PROXY_KEY`. To remove the root key from an existing proxy, derive the value after `vp run build:core`.
+
+```sh
+cd packages/platform
+JWT_SECRET=<root> node --input-type=module -e "import { ProxyKeyring } from '@void/platform/platform-key'; console.log(await ProxyKeyring.serialize(process.env.JWT_SECRET))"
+```
+
+Set `PLATFORM_PROXY_KEY` on the proxy and verify the upgraded proxy before deleting its old `JWT_SECRET` binding. Keep `JWT_SECRET` on the API. If you rotate the root, update the derived proxy key and coordinate the change with project token rotation. Email uses a separate signing secret shared by the API, proxy, and email gateway. Keep stable, distinct values for production and staging, and rotate each shared credential independently as a coordinated operation. Inspect the Worker bindings and application configuration before rotating either one.
 
 ### Feature flags
 
@@ -275,7 +285,7 @@ For repository deployments, add the equivalent values to the selected `env.produ
 - API, proxy, and email gateway: the same `EMAIL_SENDER_DOMAIN`.
 - API and email gateway: `EMAIL_SHARED_ACCOUNT_ID`, `EMAIL_SHARED_ZONE_ID`, and `EMAIL_SHARED_INGRESS_NAME`, identifying the platform account, mail zone, and dedicated gateway Worker.
 - API: `EMAIL_GATEWAY_ORIGIN`, the gateway's HTTPS origin reachable from customer ingress Workers.
-- API, proxy, and email gateway: the same installation `EMAIL_SIGNING_SECRET`; the API retains its separate `JWT_SECRET`, scoped runtime token, and project-encryption keys.
+- API, proxy, and email gateway: the same installation `EMAIL_SIGNING_SECRET`; the API retains its separate `JWT_SECRET`, scoped runtime token, and project-encryption keys. The proxy holds `PLATFORM_PROXY_KEY`, derived from `JWT_SECRET`, never `JWT_SECRET` itself.
 
 Store one stable, high-entropy `EMAIL_SIGNING_SECRET` in each deployment owner's secret manager and in the corresponding `Prod` or `Staging` GitHub environment. The hosted deployment preflight rejects a missing, short, or whitespace-padded value before database migrations or Worker changes. API, proxy, and gateway deployments upload the selected environment's value as an encrypted Worker secret, including when the gateway is created for the first time. Do not generate a new value for each deployment or put it in Wrangler `vars`.
 
@@ -289,7 +299,7 @@ vp run --filter @voidcloud/platform deploy:api
 
 Use the corresponding `deploy:staging:*` commands for staging. After email is enabled and all three Workers exist, the normal platform deployment command can update them.
 
-A dedicated-key cutover has no compatibility bridge to the previous JWT-backed email protocol. Provision the same environment-specific `EMAIL_SIGNING_SECRET` for all three deployments, keep inbound routing disabled, and complete the gateway, proxy, and API rollout before enabling email traffic. Preserve `JWT_SECRET` on the API and proxy: login sessions and non-email authentication still depend on it. After cutover, remove a previous gateway's `JWT_SECRET` binding because Worker deployments preserve existing secrets. If a rollout stops between Workers, leave routing disabled and resume with the same email signing value.
+A dedicated-key cutover has no compatibility bridge to the previous JWT-backed email protocol. Provision the same environment-specific `EMAIL_SIGNING_SECRET` for all three deployments, keep inbound routing disabled, and complete the gateway, proxy, and API rollout before enabling email traffic. Preserve `JWT_SECRET` on the API: sessions and every derived platform key depend on it. The proxy needs only `PLATFORM_PROXY_KEY`. After cutover, remove a previous gateway's `JWT_SECRET` binding because Worker deployments preserve existing secrets. If a rollout stops between Workers, leave routing disabled and resume with the same email signing value.
 
 The API's scheduled reconciliation creates the shared connection and reserved shared-domain route only when the complete identity is configured. Confirm the resulting operation and inbound readiness before directing traffic to the gateway. Provision routing and Sending independently: a provider permission or plan refusal must remain visible in the corresponding readiness state. Sending to arbitrary recipients requires Cloudflare Email Sending onboarding and its supported plan.
 

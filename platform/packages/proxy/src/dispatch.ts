@@ -1,17 +1,17 @@
 import { isRecord } from '@void/deploy-core';
 import {
   deriveProxyInternalAuth,
+  deriveProxyToken,
   PROXY_INTERNAL_AUTH_HEADER,
-  ProxyTokenStateError,
 } from '@voidcloud/api/proxy-token';
-import { tenantSendToken } from './proxy-token.ts';
-import type { Env } from './types.ts';
+import { proxyKeyring } from './keyring.ts';
+import type { Env, ProxyApiBindings } from './types.ts';
 
 type WorkerResolution = Readonly<{
   workerName: string;
   deploymentId: string;
-  /** Generation of the token the active Worker holds, when the API reports it. */
-  proxyTokenGen?: number;
+  /** The token the active Worker holds, for the generation its deployment row records. */
+  proxyToken: string;
   /** The owner plan's per-invocation limits, the same ones fetch dispatches with. */
   limits?: DynamicDispatchLimits;
 }>;
@@ -28,16 +28,16 @@ type DispatchOptions = Readonly<{
  * while rollback changes the active deployment and therefore the worker name.
  */
 async function resolveWorker(
-  api: Fetcher,
-  jwtSecret: string,
+  env: ProxyApiBindings,
   projectId: string,
 ): Promise<WorkerResolution | null> {
-  const res = await api.fetch(`https://api/internal/resolve-worker/${projectId}`, {
+  const keyring = proxyKeyring(env);
+  const res = await env.API.fetch(`https://api/internal/resolve-worker/${projectId}`, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       [PROXY_INTERNAL_AUTH_HEADER]: await deriveProxyInternalAuth(
-        jwtSecret,
+        keyring,
         'resolve-worker',
         projectId,
       ),
@@ -51,14 +51,23 @@ async function resolveWorker(
     throw new Error(`worker resolution failed with status ${res.status}`);
   }
 
-  const data = await res.json<Partial<Record<keyof WorkerResolution, unknown>>>();
-  if (typeof data.workerName !== 'string' || typeof data.deploymentId !== 'string') {
+  const data = await res.json<Partial<Record<keyof WorkerResolution | 'proxyTokenGen', unknown>>>();
+  if (
+    typeof data.workerName !== 'string' ||
+    typeof data.deploymentId !== 'string' ||
+    !isGeneration(data.proxyTokenGen)
+  ) {
     throw new Error('worker resolution returned an invalid response');
   }
   return {
     workerName: data.workerName,
     deploymentId: data.deploymentId,
-    ...(isGeneration(data.proxyTokenGen) ? { proxyTokenGen: data.proxyTokenGen } : {}),
+    // Only the API can make a generation-0 token, so it sends that token itself;
+    // deriving one throws. Remove on or after 2027-03-17.
+    proxyToken:
+      data.proxyTokenGen === 0 && typeof data.proxyToken === 'string'
+        ? data.proxyToken
+        : await deriveProxyToken(keyring, projectId, data.proxyTokenGen),
     ...(isRecord(data.limits) ? { limits: data.limits } : {}),
   };
 }
@@ -83,7 +92,7 @@ export async function dispatchToWorker(
 ): Promise<Response | null> {
   let resolution: WorkerResolution | null;
   try {
-    resolution = await resolveWorker(env.API, env.JWT_SECRET, projectId);
+    resolution = await resolveWorker(env, projectId);
   } catch {
     return options.fallbackOnDispatchError
       ? null
@@ -91,19 +100,6 @@ export async function dispatchToWorker(
   }
   if (!resolution) {
     return null;
-  }
-
-  let token: string;
-  try {
-    token = await tenantSendToken(env, projectId, resolution.proxyTokenGen);
-  } catch (error) {
-    if (!(error instanceof ProxyTokenStateError)) {
-      throw error;
-    }
-    console.error('[proxy-token] state unavailable', { projectId, error });
-    return options.fallbackOnDispatchError
-      ? null
-      : Response.json({ error: 'project token state unavailable' }, { status: 502 });
   }
 
   let worker: Fetcher;
@@ -123,7 +119,7 @@ export async function dispatchToWorker(
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-void-internal': token,
+        'x-void-internal': resolution.proxyToken,
       },
       body: JSON.stringify(body),
     });

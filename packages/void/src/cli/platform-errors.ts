@@ -1,4 +1,5 @@
 import { stripVTControlCharacters } from 'node:util';
+import { LEGACY_PLATFORM_ERROR_SENTENCES } from '@void/platform/legacy-errors';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 
 type PlatformErrorPayload = {
@@ -9,6 +10,89 @@ type PlatformErrorPayload = {
   clientVersion?: string;
   reason?: string;
 };
+
+/**
+ * The platform API error codes this CLI acts on. Every error body carries a stable
+ * snake_case `error` code and a `message` to show. [Error codes](../../../../docs/reference/platform-api-errors.md)
+ */
+export type PlatformErrorCode =
+  | 'account_suspended'
+  | 'analytics_unavailable'
+  | 'authorization_required'
+  | 'capability_unavailable'
+  | 'cli_outdated'
+  | 'connect_authorization_required'
+  | 'deploy_build_inactive'
+  | 'deploy_credential_revoked'
+  | 'forbidden'
+  | 'github_already_linked'
+  | 'github_connection_not_found'
+  | 'github_identity_conflict'
+  | 'github_identity_required'
+  | 'github_oauth_not_configured'
+  | 'installation_access_revoked'
+  | 'installation_inactive'
+  | 'installation_not_found'
+  | 'invalid_connect_grant'
+  | 'invalid_host'
+  | 'invalid_token'
+  | 'no_public_request'
+  | 'platform_busy'
+  | 'platform_disabled'
+  | 'project_already_connected'
+  | 'project_deleting'
+  | 'project_invitation_expired'
+  | 'project_invitation_not_found'
+  | 'project_invitation_not_pending'
+  | 'project_member_exists'
+  | 'project_member_not_found'
+  | 'project_not_found'
+  | 'project_owner_cannot_leave'
+  | 'project_owner_not_member'
+  | 'project_owner_suspended'
+  | 'project_slug_too_short'
+  | 'provider_notice_not_accepted'
+  | 'public_request_closed'
+  | 'registered_user_not_found'
+  | 'repository_not_accessible'
+  | 'security_model_not_allowed'
+  | 'security_public_request_has_urgent_findings'
+  | 'session_revoked'
+  | 'too_many_pending_invitations'
+  | 'unauthorized'
+  | 'user_not_found'
+  | 'worker_modules_missing';
+
+const PLATFORM_ERROR_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+
+// Every sentence an older platform sends must map to a code this CLI knows.
+LEGACY_PLATFORM_ERROR_SENTENCES satisfies Readonly<Record<string, PlatformErrorCode>>;
+
+/**
+ * The body's error code: the `error` field when it is a snake_case code, or the code for a
+ * sentence an older platform sent. An unknown sentence has no code.
+ */
+export function platformErrorCode(
+  payload: Readonly<{ error?: unknown }> | null,
+): string | undefined {
+  const error = payload?.error;
+  if (typeof error !== 'string' || !error) {
+    return undefined;
+  }
+  if (PLATFORM_ERROR_CODE.test(error)) {
+    return error;
+  }
+  return hasOwnKey(LEGACY_PLATFORM_ERROR_SENTENCES, error)
+    ? LEGACY_PLATFORM_ERROR_SENTENCES[error]
+    : undefined;
+}
+
+/** A sentence an older platform put in `error` that maps to no code; shown as the explanation. */
+function legacyErrorSentence(payload: PlatformErrorPayload): string | undefined {
+  return payload.error && !PLATFORM_ERROR_CODE.test(payload.error)
+    ? plainExplanation(payload.error)
+    : undefined;
+}
 
 export type ProjectPermission = 'read' | 'configure' | 'deploy' | 'settings' | 'members' | 'owner';
 
@@ -87,46 +171,49 @@ function permissionMessage(permission?: ProjectPermission): string {
   return 'Ask the platform administrator to check your access to this action.';
 }
 
-const rejectionMessages = {
-  'invalid or expired token':
+/**
+ * What to do about a rejection when the platform sent no `message`. Platforms from 1.19.0
+ * explain every error themselves, so this only fills in for older ones.
+ */
+const rejectionGuidance = {
+  invalid_token:
     'The platform reported an invalid or expired token. Sign in again with `void connect <platform-url>`, or replace `VOID_TOKEN` if you supplied it.',
-  'missing authorization header':
+  authorization_required:
     'A platform login or token is required. Sign in with `void connect <platform-url>`, or supply a valid `VOID_TOKEN` for that platform.',
-  'session revoked; sign in again':
+  session_revoked:
     'Your platform session was revoked. Sign in again with `void connect <platform-url>`, or replace `VOID_TOKEN` if you supplied it.',
-  'user not found':
+  user_not_found:
     'This account is no longer available. Contact the platform administrator or sign in with an active account on this platform.',
-  'deploy credential revoked or expired':
+  deploy_credential_revoked:
     'This project deploy credential was revoked or expired. Ask the project owner to issue a replacement and update the credential used by your automation.',
-  'deploy token build is no longer active':
+  deploy_build_inactive:
     'This build is no longer active. Start a new build to obtain a valid deployment credential.',
   github_identity_required:
     'Link your GitHub account with `void github link`, then retry this operation.',
   connect_authorization_required:
     'This GitHub repository requires authorization. Run `void github connect` in an interactive terminal to authorize access, then retry.',
-  'invalid connect grant':
-    'GitHub authorization failed or expired. Run `void github connect` again.',
-  'installation access revoked':
+  invalid_connect_grant: 'GitHub authorization failed or expired. Run `void github connect` again.',
+  installation_access_revoked:
     'Access to this GitHub installation was revoked. Ask its administrator to restore access, then run `void github join`.',
-  'account suspended':
+  account_suspended:
     'This account is suspended. Contact the platform administrator to restore access.',
-  'project owner suspended':
+  project_owner_suspended:
     'The project owner is suspended. Ask the owner to contact the platform administrator.',
-  'project is being deleted':
+  project_deleting:
     'This project is being deleted. Wait for deletion to finish before creating a replacement.',
-  'registered user not found':
+  registered_user_not_found:
     'No registered account matches that email address. Ask the recipient to sign in to this platform first, then invite their registered email.',
-  'the project owner cannot be invited or changed as a member':
+  project_owner_not_member:
     'The project owner cannot be invited or changed through team membership commands. Choose another member.',
-  'the project owner cannot leave the project':
+  project_owner_cannot_leave:
     'The project owner cannot leave. Ask a platform administrator to transfer ownership first.',
-  'user is already a project member':
+  project_member_exists:
     'This user is already a project member. Use `void project team list` to find their user ID, then `void project team role` to change their role.',
-  'project member not found':
+  project_member_not_found:
     'This user is no longer a project member. Run `void project team list` to check current members.',
-  'project has too many pending invitations':
+  too_many_pending_invitations:
     'This project has reached its pending invitation limit. Run `void project team invitations` and revoke invitations that are no longer needed.',
-} satisfies Record<string, string>;
+} satisfies Partial<Record<PlatformErrorCode, string>>;
 
 export function formatPlatformApiError(
   action: string,
@@ -136,7 +223,8 @@ export function formatPlatformApiError(
 ): string {
   const parsed = parsePlatformErrorBody(body);
   const message = platformErrorMessage(parsed);
-  if (status === 426 && parsed?.error === 'cli_outdated' && message) {
+  const code = platformErrorCode(parsed);
+  if (status === 426 && code === 'cli_outdated' && message) {
     return message;
   }
   if (!parsed) {
@@ -153,13 +241,11 @@ export function formatPlatformApiError(
   }
   const detail =
     message ??
-    (status === 403 && parsed.error === 'forbidden'
+    (status === 403 && code === 'forbidden'
       ? `Access denied. ${permissionMessage(permission)}`
-      : ((parsed.error && hasOwnKey(rejectionMessages, parsed.error)
-          ? rejectionMessages[parsed.error]
-          : undefined) ??
-        (status === 401 && ['unauthorized', 'missing token'].includes(parsed.error ?? '')
-          ? rejectionMessages['invalid or expired token']
-          : plainExplanation(parsed.error))));
+      : ((code && hasOwnKey(rejectionGuidance, code) ? rejectionGuidance[code] : undefined) ??
+        (status === 401 && code === 'unauthorized'
+          ? rejectionGuidance.invalid_token
+          : legacyErrorSentence(parsed))));
   return `${action} (HTTP ${status}): ${detail || unexplainedRejection(status)}`;
 }

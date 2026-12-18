@@ -1,4 +1,3 @@
-import { hmacSignState } from '../auth/hmac.ts';
 import { getDispatchWorkerProxyToken } from '../provisioning/cloudflare-api.ts';
 import type { ProxyTokenLookup } from '../provisioning/cloudflare-api.ts';
 import type { DispatchLimits } from '../routing-limits.ts';
@@ -8,7 +7,6 @@ export type BackfillQueueTokensOptions = Readonly<{
   accountId: string;
   apiToken: string;
   dispatchNamespace: string;
-  jwtSecret: string;
   /**
    * The project's current plan limits, as `republishProjectOwnerState` computes
    * them; `undefined` when the project or its owner no longer exists.
@@ -73,9 +71,9 @@ function canonicalLimits(limits: Record<string, number> | null | undefined): str
  * carries a previous plan's, and stamp `proxyToken` on any entry written
  * before the dispatch relay started forwarding `x-void-internal`.
  * The stamped token is read from the target worker's
- * `__VOID_PROXY_TOKEN` binding so it survives `JWT_SECRET` rotation —
- * a freshly `hmacSignState(projectId, currentSecret)` value would 401
- * any worker deployed before the rotation.
+ * `__VOID_PROXY_TOKEN` binding, the one token that Worker accepts. A Worker
+ * without the binding predates it and held a generation-0 token, which the
+ * platform no longer mints; its entry is skipped until the project redeploys.
  *
  * Concurrency-safe-ish: each entry is re-read immediately before the
  * put; if the value changed we skip the write so a concurrent deploy
@@ -152,12 +150,10 @@ export async function backfillQueueTokens(
         );
         errored++;
         continue;
-      } else if (entry.projectId) {
-        // lookup.kind === 'missing' — legacy worker, no baked binding.
-        // Fall back to re-derivation. Only safe while JWT_SECRET has
-        // not rotated since this worker was deployed.
-        proxyToken = await hmacSignState(entry.projectId, opts.jwtSecret);
       } else {
+        console.warn(
+          `[backfill-queue-tokens] Worker "${entry.workerName}" has no __VOID_PROXY_TOKEN binding. Skipping "${name}"; redeploy its project.`,
+        );
         skipped++;
         continue;
       }

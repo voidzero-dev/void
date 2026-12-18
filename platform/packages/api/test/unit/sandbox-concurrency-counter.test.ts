@@ -868,11 +868,25 @@ export default {
             contents: `export const PLATFORM_USAGE_PROTOCOL_VERSION = ${JSON.stringify(PLATFORM_USAGE_PROTOCOL_VERSION)};`,
           },
           ...asyncModules,
+          {
+            type: 'ESModule',
+            path: resolve(root, '@void/platform/platform-key'),
+            contents: stripTypeScriptTypes(
+              await readFile(
+                resolve(
+                  import.meta.dirname,
+                  '../../../../../packages/platform/src/platform-key.ts',
+                ),
+                'utf8',
+              ),
+            ),
+          },
           ...(await Promise.all(
             [
               'sandbox-concurrency-counter.ts',
               'alarm.ts',
               'usage-auth.ts',
+              'base64url.ts',
               'cloudflare-read-budget-store.ts',
             ].map(source),
           )),

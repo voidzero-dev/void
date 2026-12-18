@@ -476,7 +476,7 @@ describe('error body deadline', () => {
 describe('busyBody', () => {
   it('rounds the wait up to whole minutes', () => {
     expect(busyBody(30)).toEqual({
-      error: 'platform busy',
+      error: 'platform_busy',
       message: 'The platform is busy right now. Try again in about a minute.',
       retryAfterSeconds: 30,
     });

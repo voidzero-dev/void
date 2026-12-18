@@ -29,6 +29,7 @@ import {
   resolvePlatformRuntime,
 } from '@void/platform/installer';
 import type { PlatformRuntimeDatabaseManifest } from '@void/platform/installer';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -83,6 +84,8 @@ import {
   createPlatformHealthProbeToken,
   createPlatformInstallationSecrets,
   platformWorkerSecretPayload,
+  platformWorkerSecretPolicy,
+  PROXY_PLATFORM_KEY_STEP,
   resolveBootstrapGitHubId,
 } from '../../src/cli/platform-installer-secrets.ts';
 import {
@@ -125,6 +128,7 @@ type DefaultedClientMethods =
   | 'deleteKvValue'
   | 'disableHyperdriveCaching'
   | 'getHyperdriveConfig'
+  | 'getKvValue'
   | 'hasWorkerDurableObjectBinding'
   | 'getWorkerPlainTextBindings'
   | 'listKvKeys'
@@ -162,6 +166,7 @@ function installPlatform(
       apiBaseUrl: resolvePinnedApiBaseUrl(),
       deleteKvBulk: unexpectedCloudflareCall('deleteKvBulk'),
       deleteKvValue: async () => {},
+      getKvValue: async () => null,
       hasWorkerDurableObjectBinding: async () => true,
       getWorkerPlainTextBindings: unexpectedCloudflareCall('getWorkerPlainTextBindings'),
       listKvKeys: unexpectedCloudflareCall('listKvKeys'),
@@ -343,6 +348,7 @@ function creatingClient(): TestInstallerDependencies['client'] {
     createZone: async () => {
       throw new Error('existing zone must not be created');
     },
+    getKvValue: async () => null,
     putKvValue: async () => {},
     putR2Object: async () => {},
   };
@@ -1155,7 +1161,7 @@ describe('platform installer', () => {
     ).toMatchObject({ jwtSecret: '', projectSecretKey: '' });
   });
 
-  it('generates and preserves a dedicated email signing key only for email installations', () => {
+  it('generates and preserves a dedicated email signing key only for email installations', async () => {
     const emailDisabled = freshSecrets({
       emailSigningSecret: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
@@ -1164,7 +1170,7 @@ describe('platform installer', () => {
       'EMAIL_SIGNING_SECRET',
     );
     expect(
-      platformWorkerSecretPayload('emailGateway', emailDisabled, 'account', 'zone', false),
+      await platformWorkerSecretPayload('emailGateway', emailDisabled, 'account', 'zone', false),
     ).toBeNull();
     const existingEmailDisabled = freshSecrets({
       emailSigningSecret: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
@@ -1183,14 +1189,22 @@ describe('platform installer', () => {
       'EMAIL_SIGNING_SECRET',
       freshEmail.emailSigningSecret,
     );
-    expect(
-      platformWorkerSecretPayload('proxy', freshEmail, 'account', 'zone', false),
-    ).toMatchObject({
+    const freshProxy = await platformWorkerSecretPayload(
+      'proxy',
+      freshEmail,
+      'account',
+      'zone',
+      false,
+    );
+    expect(freshProxy).toMatchObject({
       EMAIL_SIGNING_SECRET: freshEmail.emailSigningSecret,
-      JWT_SECRET: TEST_PLATFORM_JWT_SECRET,
+      PLATFORM_PROXY_KEY: await ProxyKeyring.serialize(TEST_PLATFORM_JWT_SECRET),
     });
+    // The proxy holds only keys derived from the root, never the root itself.
+    expect(freshProxy).not.toHaveProperty('JWT_SECRET');
+    expect(Object.values(freshProxy ?? {})).not.toContain(TEST_PLATFORM_JWT_SECRET);
     expect(
-      platformWorkerSecretPayload('emailGateway', freshEmail, 'account', 'zone', false),
+      await platformWorkerSecretPayload('emailGateway', freshEmail, 'account', 'zone', false),
     ).toEqual({ EMAIL_SIGNING_SECRET: freshEmail.emailSigningSecret });
 
     expect(() =>
@@ -1240,14 +1254,16 @@ describe('platform installer', () => {
       R2_ACCESS_KEY_ID: 'r2-id',
       R2_SECRET_ACCESS_KEY: 'r2-secret',
     });
-    expect(platformWorkerSecretPayload('api', restored, 'account', 'zone', true)).toEqual(
+    expect(await platformWorkerSecretPayload('api', restored, 'account', 'zone', true)).toEqual(
       restored.workerSecretUpdates,
     );
-    expect(platformWorkerSecretPayload('proxy', restored, 'account', 'zone', true)).toEqual({
+    expect(await platformWorkerSecretPayload('proxy', restored, 'account', 'zone', true)).toEqual({
       CF_API_TOKEN: 'cf-token',
       EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
-    expect(platformWorkerSecretPayload('emailGateway', restored, 'account', 'zone', true)).toEqual({
+    expect(
+      await platformWorkerSecretPayload('emailGateway', restored, 'account', 'zone', true),
+    ).toEqual({
       EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
 
@@ -1278,7 +1294,7 @@ describe('platform installer', () => {
     ).toBe('');
   });
 
-  it('checkpoints a first-enable email key as a resumable Worker secret update', () => {
+  it('checkpoints a first-enable email key as a resumable Worker secret update', async () => {
     const secrets = createPlatformInstallationSecrets({
       bootstrapGitHubId: '',
       bootstrapGitHubLogin: '',
@@ -1299,7 +1315,7 @@ describe('platform installer', () => {
       EMAIL_SIGNING_SECRET: secrets.emailSigningSecret,
     });
     for (const worker of ['api', 'proxy', 'emailGateway'] as const) {
-      expect(platformWorkerSecretPayload(worker, secrets, 'account', 'zone', true)).toEqual({
+      expect(await platformWorkerSecretPayload(worker, secrets, 'account', 'zone', true)).toEqual({
         EMAIL_SIGNING_SECRET: secrets.emailSigningSecret,
       });
     }
@@ -2227,7 +2243,7 @@ describe('platform installer', () => {
 
     await expect(
       readActivePlatformWorkerSnapshot('wrangler.json', 'account', 'worker', marker, runner),
-    ).resolves.toEqual({ migrationTag: 'v4', triggerConfig, versionId });
+    ).resolves.toEqual({ migrationTag: 'v4', secretNames: [], triggerConfig, versionId });
     await expect(
       readActivePlatformWorkerSnapshot(
         'wrangler.json',
@@ -3748,7 +3764,7 @@ describe('platform installer', () => {
     expect(requests).toEqual(['https://api.github.com/users/Octocat']);
   });
 
-  it('preserves deployed secrets and never rotates restored runtime keys', () => {
+  it('preserves deployed secrets and never rotates restored runtime keys', async () => {
     const {
       jwtSecret: _jwtSecret,
       projectSecretKey: _projectSecretKey,
@@ -3805,12 +3821,14 @@ describe('platform installer', () => {
       projectSecretKeysJson: JSON.stringify({ v1: currentV1, v2: currentV2 }),
     });
     expect(
-      platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', false),
+      await platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', false),
     ).toMatchObject({
       PROJECT_SECRET_ACTIVE_KEY_VERSION: 'v2',
       PROJECT_SECRET_KEYS_JSON: JSON.stringify({ v1: currentV1, v2: currentV2 }),
     });
-    expect(platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', true)).toBeNull();
+    expect(
+      await platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', true),
+    ).toBeNull();
   });
 
   it('stores a restored complete project-secret keyring in encrypted recovery state', async () => {
@@ -3881,7 +3899,7 @@ describe('platform installer', () => {
     expect(envelope).not.toContain(TEST_PLATFORM_EMAIL_SIGNING_SECRET);
   });
 
-  it("does not replay another workstation's stale recovery secrets during an upgrade", () => {
+  it("does not replay another workstation's stale recovery secrets during an upgrade", async () => {
     const stale = {
       cloudflareApiToken: 'revoked-old-token',
       githubClientId: 'old-oauth-id',
@@ -3908,21 +3926,23 @@ describe('platform installer', () => {
       ...input,
       cloudflareApiToken: 'new-runtime-token',
     });
-    expect(platformWorkerSecretPayload('api', rotatedOnOtherHost, 'account', 'zone', true)).toEqual(
-      { CF_API_TOKEN: 'new-runtime-token' },
-    );
     expect(
-      platformWorkerSecretPayload('proxy', rotatedOnOtherHost, 'account', 'zone', true),
+      await platformWorkerSecretPayload('api', rotatedOnOtherHost, 'account', 'zone', true),
+    ).toEqual({ CF_API_TOKEN: 'new-runtime-token' });
+    expect(
+      await platformWorkerSecretPayload('proxy', rotatedOnOtherHost, 'account', 'zone', true),
     ).toEqual({ CF_API_TOKEN: 'new-runtime-token' });
     const routineUpgrade = createPlatformInstallationSecrets(input);
     expect(routineUpgrade.cloudflareApiToken).toBe(stale.cloudflareApiToken);
-    expect(platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', true)).toBeNull();
     expect(
-      platformWorkerSecretPayload('proxy', routineUpgrade, 'account', 'zone', true),
+      await platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', true),
+    ).toBeNull();
+    expect(
+      await platformWorkerSecretPayload('proxy', routineUpgrade, 'account', 'zone', true),
     ).toBeNull();
     // Recovery still supplies the known credentials when a Worker is missing.
     expect(
-      platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', false),
+      await platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', false),
     ).toMatchObject({
       CF_API_TOKEN: stale.cloudflareApiToken,
       JWT_SECRET: stale.jwtSecret,
@@ -3935,7 +3955,7 @@ describe('platform installer', () => {
       ...stale,
       updateExistingWorkers: false,
     });
-    expect(platformWorkerSecretPayload('api', resumed, 'account', 'zone', true)).toBeNull();
+    expect(await platformWorkerSecretPayload('api', resumed, 'account', 'zone', true)).toBeNull();
   });
 
   it('resumes encrypted per-Worker credential updates without replaying the baseline', async () => {
@@ -4030,8 +4050,8 @@ describe('platform installer', () => {
       r2SecretAccessKey: '',
       updateExistingWorkers: true,
     });
-    expect(platformWorkerSecretPayload('api', later, 'account', 'zone', true)).toBeNull();
-    expect(platformWorkerSecretPayload('proxy', later, 'account', 'zone', true)).toBeNull();
+    expect(await platformWorkerSecretPayload('api', later, 'account', 'zone', true)).toBeNull();
+    expect(await platformWorkerSecretPayload('proxy', later, 'account', 'zone', true)).toBeNull();
 
     writePendingInstallationSecrets(manifest, {
       ...baseline,
@@ -4164,6 +4184,90 @@ describe('platform installer', () => {
     );
   });
 
+  it('requires the root to upgrade a proxy that has not yet received its derived keys', async () => {
+    const original = await examplePlan();
+    const proxy = original.actions.find((action) => action.key === 'proxy-worker');
+    if (!proxy || proxy.kind !== 'worker') {
+      throw new Error('The example plan has no proxy Worker.');
+    }
+    const plan = { ...original, actions: [{ ...proxy, action: 'update' as const }] };
+    const manifest = recordInstallationStep(
+      createPlatformInstallationManifest({
+        account: plan.account,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        deployment: plan.deployment,
+        id: plan.installationId,
+        ownershipNonce: 'ownership-nonce-0123456789abcdef',
+        platformVersion: '1.0.0',
+      }),
+      {
+        completedAt: '2026-01-01T00:00:00.000Z',
+        key: 'bootstrap-access:v1',
+        resultHash: 'bootstrap-hash',
+      },
+      '2026-01-01T00:00:00.000Z',
+    );
+    const upgrade = {
+      bootstrapGitHubId: '',
+      bootstrapGitHubLogin: '',
+      cloudflareApiToken: '',
+      databaseUrl: 'postgres://user:password@db.example.com/void',
+      existingInstallation: true,
+      githubClientId: '',
+      githubClientSecret: '',
+      r2AccessKeyId: '',
+      r2SecretAccessKey: '',
+    };
+
+    expect(() =>
+      assertRequiredPlatformSecrets(plan, manifest, createPlatformInstallationSecrets(upgrade)),
+    ).toThrow('Upgrading the proxy Worker requires VOID_PLATFORM_JWT_SECRET');
+    expect(() =>
+      assertRequiredPlatformSecrets(
+        plan,
+        manifest,
+        createPlatformInstallationSecrets({ ...upgrade, jwtSecret: TEST_PLATFORM_JWT_SECRET }),
+      ),
+    ).not.toThrow();
+    // Once the proxy holds its keys, a routine upgrade no longer needs the root.
+    const keyed = recordInstallationStep(
+      manifest,
+      {
+        completedAt: '2026-01-02T00:00:00.000Z',
+        key: PROXY_PLATFORM_KEY_STEP,
+        resultHash: 'completed',
+      },
+      '2026-01-02T00:00:00.000Z',
+    );
+    expect(() =>
+      assertRequiredPlatformSecrets(plan, keyed, createPlatformInstallationSecrets(upgrade)),
+    ).not.toThrow();
+  });
+
+  it('derives the proxy key only when an upload sends it, and again when the API is recreated', async () => {
+    const original = await examplePlan();
+    const api = original.actions.find((action) => action.key === 'api-worker');
+    if (!api || api.kind !== 'worker') {
+      throw new Error('The example plan has no API Worker.');
+    }
+    const upgrade = { ...original, actions: [{ ...api, action: 'update' as const }] };
+    const recreated = { ...original, actions: [{ ...api, action: 'create' as const }] };
+    const withRoot = freshSecrets();
+    const withoutRoot = freshSecrets({ existingInstallation: true, jwtSecret: '' });
+
+    expect(platformWorkerSecretPolicy('api', withRoot, upgrade)).toBeNull();
+    const policy = platformWorkerSecretPolicy('proxy', withRoot, upgrade);
+    expect(policy).toMatchObject({ rederive: false, retired: ['JWT_SECRET'] });
+    expect(await policy?.derived.PLATFORM_PROXY_KEY?.()).toBe(
+      await ProxyKeyring.serialize(TEST_PLATFORM_JWT_SECRET),
+    );
+    expect(platformWorkerSecretPolicy('proxy', withRoot, recreated)?.rederive).toBe(true);
+    // Building the policy needs no root; only sending the key does.
+    await expect(
+      platformWorkerSecretPolicy('proxy', withoutRoot, upgrade)?.derived.PLATFORM_PROXY_KEY?.(),
+    ).rejects.toThrow('VOID_PLATFORM_JWT_SECRET is required to deploy the proxy Worker');
+  });
+
   it('accepts a completed legacy authentication migration without setup authority on later upgrades', async () => {
     const original = await examplePlan();
     const plan = {
@@ -4253,11 +4357,13 @@ describe('platform installer', () => {
     });
 
     expect(() => assertRequiredPlatformSecrets(plan, manifest, secrets)).not.toThrow();
-    expect(platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', false)).toEqual({
+    expect(
+      await platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', false),
+    ).toEqual({
       EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
     expect(
-      platformWorkerSecretPayload(
+      await platformWorkerSecretPayload(
         'emailGateway',
         { ...secrets, cloudflareApiToken: 'must-not-be-deployed' },
         'account',
@@ -4266,7 +4372,7 @@ describe('platform installer', () => {
       ),
     ).toEqual({ EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET });
     expect(
-      platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', true),
+      await platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', true),
     ).toBeNull();
   });
 
@@ -4461,6 +4567,7 @@ describe('platform installer', () => {
             lifecycleEvents.push(`delete:${key}`);
             routingValues.delete(key);
           },
+          getKvValue: async (_account, _namespace, key) => routingValues.get(key) ?? null,
           putKvValue: async (_account, _namespace, key, value) => {
             routingValues.set(key, value);
             if (key === PLATFORM_DISABLED_KEY) {
@@ -5269,6 +5376,43 @@ describe('platform installer', () => {
     );
     return { ...platform, deployed, migrations, upgraded };
   }
+
+  it('converts GitHub username grants added after installation at the next upgrade', async () => {
+    const platform = await installedPlatform();
+    // Added with `void platform signup allow github octocat` after the install.
+    const routing = new Map([
+      ['signup:allowlist', JSON.stringify([{ type: 'github', pattern: 'octocat' }])],
+    ]);
+    const github = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toBe('https://api.github.com/users/octocat');
+      return Response.json({ id: 583_231, login: 'octocat' });
+    });
+    vi.stubGlobal('fetch', github);
+    try {
+      await installPlatform(platform.upgradedPlan, platform.secrets, platform.sourceManifest, {
+        acquireDatabaseLifecycleLock,
+        claimDatabase,
+        client: {
+          ...platform.upgradeClient,
+          getKvValue: async (_account, _namespace, key) => routing.get(key) ?? null,
+          putKvValue: async (_account, _namespace, key, value) => {
+            routing.set(key, value);
+          },
+        },
+        deployWorker: async () => {},
+        prepareDatabase,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+        verifyHealth: async () => {},
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(github).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(routing.get('signup:allowlist')!)).toEqual([
+      { type: 'identity', connectionId: 'github', subject: '583231', note: 'GitHub @octocat' },
+    ]);
+  });
 
   async function disabledPlatform() {
     const platform = await upgradedPlatform();

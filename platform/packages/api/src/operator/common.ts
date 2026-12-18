@@ -3,16 +3,96 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { busyBody } from '../cloudflare-read-budget.ts';
 import type { PlatformBusyError } from '../cloudflare-read-budget.ts';
 import type { ApiEnv } from '../env.ts';
+import type { SecurityErrorCode } from '../security/errors.ts';
+
+/**
+ * Every `error` code the operator API answers with. Operator clients branch on these, so a
+ * new failure gets a new snake_case code here rather than prose. Security refusals keep
+ * their shared `SecurityErrorCode`.
+ */
+export type OperatorErrorCode =
+  | SecurityErrorCode
+  | 'access_human_identity_required'
+  | 'access_verification_required'
+  | 'ai_logging_publish_failed'
+  | 'ai_logging_publish_pending'
+  | 'already_migrated'
+  | 'asset_migration_unverified'
+  | 'attempt_too_recent'
+  | 'build_logs_read_failed'
+  | 'build_not_found'
+  | 'capability_unavailable'
+  | 'conflict'
+  | 'custom_plan_reset'
+  | 'default_plan'
+  | 'deployment_unprotected'
+  | 'email_domain_error'
+  | 'forbidden'
+  | 'images_disabled'
+  | 'invalid_argument'
+  | 'invalid_content_type'
+  | 'invalid_cursor'
+  | 'invalid_installation'
+  | 'invalid_json'
+  | 'invalid_plan'
+  | 'invalid_plan_configuration'
+  | 'invalid_protection'
+  | 'invalid_request'
+  | 'invalid_saved_plan_ai_logging'
+  | 'invalid_saved_plan_catalog'
+  | 'invalid_saved_zero_trust_configuration'
+  | 'invalid_state'
+  | 'invalid_zero_trust_configuration'
+  | 'invitation_pending'
+  | 'last_admin'
+  | 'lifecycle_busy'
+  | 'mirror_failed'
+  | 'no_live_deployment'
+  | 'normalization_unverified'
+  | 'not_found'
+  | 'operation_too_recent'
+  | 'operator_error'
+  | 'owner_missing'
+  | 'ownership_state_conflict'
+  | 'ownership_transfer_blocked'
+  | 'ownership_transfer_rollout_pending'
+  | 'partial_failure'
+  | 'plan_archived'
+  | 'plan_exists'
+  | 'plan_has_accounts'
+  | 'plan_limit'
+  | 'plan_reconciliation_pending'
+  | 'plan_rollout_pending'
+  | 'platform_busy'
+  | 'preview_changed'
+  | 'project_busy'
+  | 'project_deleting'
+  | 'project_limit'
+  | 'queue_routing_requires_reconciliation'
+  | 'reauthentication_required'
+  | 'revision_conflict'
+  | 'rotation_unavailable'
+  | 'security_input_unavailable'
+  | 'security_not_in_scope'
+  | 'security_scan_in_progress'
+  | 'security_scan_not_cancelable'
+  | 'security_scheduler_unavailable'
+  | 'unauthorized'
+  | 'worker_read_failed'
+  | 'workflow_runtime_unsupported'
+  | 'zero_trust_not_ready'
+  | 'zero_trust_reconciliation_failed'
+  | 'zero_trust_unavailable';
 
 export class OperatorError extends Error {
   readonly status: ContentfulStatusCode;
-  readonly code: string;
+  readonly code: OperatorErrorCode;
   readonly details?: Record<string, unknown>;
 
   constructor(
     status: number,
     message: string,
-    code = 'operator_error',
+    code: OperatorErrorCode = 'operator_error',
     details?: Record<string, unknown>,
   ) {
     super(message);
@@ -24,7 +104,7 @@ export class OperatorError extends Error {
 }
 
 /**
- * A refused Cloudflare read as the operator API's 503 `platform busy`, with
+ * A refused Cloudflare read as the operator API's 503 `platform_busy`, with
  * `details.retryAfterSeconds` for `void operator ... --follow` to wait on.
  */
 export function operatorBusyError(error: PlatformBusyError): OperatorError {

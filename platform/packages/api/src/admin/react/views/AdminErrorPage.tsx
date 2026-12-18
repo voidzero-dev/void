@@ -20,13 +20,17 @@ export function AdminErrorPage({
         <h1 id="void-auth-title">{status === 401 ? 'Sign in again' : 'Unable to continue'}</h1>
         <p>{message}</p>
       </div>
-      <Link
-        reloadDocument={status === 401}
-        className="void-auth-button void-auth-button-primary"
-        href={status === 401 ? '/admin/logout' : '/admin/'}
-      >
-        {status === 401 ? 'Sign in again' : 'Refresh dashboard'}
-      </Link>
+      {status === 401 ? (
+        <form method="post" action="/admin/logout">
+          <button className="void-auth-button void-auth-button-primary" type="submit">
+            Sign in again
+          </button>
+        </form>
+      ) : (
+        <Link className="void-auth-button void-auth-button-primary" href="/admin/">
+          Refresh dashboard
+        </Link>
+      )}
     </AuthPage>
   );
 }

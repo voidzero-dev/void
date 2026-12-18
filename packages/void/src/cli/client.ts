@@ -27,9 +27,10 @@ import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
 import {
   formatPlatformApiError,
   parsePlatformErrorBody,
+  platformErrorCode,
   platformErrorMessage,
 } from './platform-errors.ts';
-import type { ProjectPermission } from './platform-errors.ts';
+import type { PlatformErrorCode, ProjectPermission } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
 import type {
   ProjectSecurityStatus,
@@ -167,7 +168,7 @@ export function isCliOutdatedError(err: unknown): err is PlatformApiError {
   if (err.status !== 426) {
     return false;
   }
-  return parsePlatformErrorBody(err.body)?.error === 'cli_outdated';
+  return err.code === 'cli_outdated';
 }
 
 /**
@@ -186,16 +187,24 @@ export class DeployConflictError extends Error {
 export class PlatformApiError extends Error {
   readonly status: number;
   readonly body: string;
+  /** The platform's snake_case error code; absent when an older platform's sentence maps to none. */
   readonly code?: string;
 
   constructor(action: string, status: number, body: string, permission?: ProjectPermission) {
-    const parsed = parsePlatformErrorBody(body);
     super(formatPlatformApiError(action, status, body, permission));
     this.name = 'PlatformApiError';
     this.status = status;
     this.body = body;
-    this.code = parsed?.error ?? parsed?.message;
+    this.code = platformErrorCode(parsePlatformErrorBody(body));
   }
+}
+
+/** Whether `error` is a platform API refusal with `code`. */
+export function hasPlatformErrorCode(
+  error: unknown,
+  code: PlatformErrorCode,
+): error is PlatformApiError {
+  return error instanceof PlatformApiError && error.code === code;
 }
 
 /**
@@ -284,33 +293,20 @@ export function aboutMinutes(seconds: unknown): string {
 }
 
 /**
- * Reads a `503 { error: 'platform busy', retryAfterSeconds }` refusal, or null for any other
+ * Reads a `503 { error: 'platform_busy', retryAfterSeconds }` refusal, or null for any other
  * error. The platform answers this way when its shared budget of Cloudflare reads is spent.
  */
 function readPlatformBusy(error: unknown): { retryAfterSeconds?: number } | null {
-  if (!(error instanceof PlatformApiError) || error.status !== 503) {
+  if (!hasPlatformErrorCode(error, 'platform_busy') || error.status !== 503) {
     return null;
   }
-  let json: unknown;
-  try {
-    json = JSON.parse(error.body);
-  } catch {
-    return null;
-  }
-  if (
-    !json ||
-    typeof json !== 'object' ||
-    (json as { error?: unknown }).error !== 'platform busy'
-  ) {
-    return null;
-  }
-  const seconds = (json as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+  const seconds = (JSON.parse(error.body) as { retryAfterSeconds?: unknown }).retryAfterSeconds;
   return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
     ? { retryAfterSeconds: seconds }
     : {};
 }
 
-/** True for a `503 platform busy` refusal; its message is already the line to show. */
+/** True for a `503 platform_busy` refusal; its message is already the line to show. */
 export function isPlatformBusyError(error: unknown): error is PlatformApiError {
   return readPlatformBusy(error) !== null;
 }
@@ -341,7 +337,7 @@ function analyticsApiError(error: PlatformApiError): Error {
     error.message = `project: Analytics is busy right now. Try again in ${aboutMinutes(busy.retryAfterSeconds)}.`;
     return error;
   }
-  if (error.status === 503 && parsed?.error === 'analytics unavailable') {
+  if (error.status === 503 && error.code === 'analytics_unavailable') {
     return new Error('project: Analytics is unavailable right now. Try again in a minute.', {
       cause: error,
     });
@@ -355,7 +351,7 @@ function analyticsApiError(error: PlatformApiError): Error {
 
 export function isExpiredTokenError(error: unknown): boolean {
   if (error instanceof PlatformApiError) {
-    return error.status === 401 && error.code === 'invalid or expired token';
+    return error.status === 401 && error.code === 'invalid_token';
   }
   return false;
 }
@@ -1191,6 +1187,11 @@ export class PlatformClient {
 
   async whoami(): Promise<{ id: string; login: string; plan: string }> {
     return this.json(`${this.baseUrl}/me`, 'Failed to fetch user info');
+  }
+
+  /** Ends the presented login session and the sessions started from it, such as operator sessions. */
+  async logout(): Promise<void> {
+    await this.call(`${this.baseUrl}/auth/logout`, 'Failed to end the session', { method: 'POST' });
   }
 
   /** Ends every login session of the signed-in account, including this one. */
@@ -2030,6 +2031,7 @@ export class PlatformClient {
           throw new DeployConflictError(
             parsed.deployment,
             platformErrorMessage(parsed) ??
+              // Platforms before 1.19.0 put the explanation in `error`.
               platformErrorMessage({ message: parsed.error }) ??
               'deploy in progress',
           );

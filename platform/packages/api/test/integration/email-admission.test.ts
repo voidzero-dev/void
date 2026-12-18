@@ -30,6 +30,7 @@ import {
   emailZoneConnections,
 } from '../../src/email/connection-schema.ts';
 import { setEmailRecipientPolicy } from '../../src/email/settings.ts';
+import app from '../../src/index.ts';
 import { emailDestinations, projects, users } from '../../src/schema.ts';
 import {
   captureQueries,
@@ -107,7 +108,7 @@ async function fixture() {
     address: 'two@example.com',
     status: 'verified',
   });
-  return { ...project, userId: user.id };
+  return { ...project, userId: user.id, ownerJwt: user.jwt };
 }
 
 async function waitForPostgresLockWaiter(): Promise<void> {
@@ -864,6 +865,32 @@ describe('authoritative email admission', () => {
       ]),
     );
     expect((await getProjectEmailUsage(env.db, project.id)).attempts).toBe(1);
+  });
+
+  it('pauses project deletion with a full sentence while a provider attempt is unresolved', async () => {
+    const project = await fixture();
+    const started = await admitEmailAction(env.db, input(project.id, 'started'));
+    await transitionEmailRecipients(
+      env.db,
+      started.operationId,
+      ['one@example.com'],
+      'attempt_started',
+    );
+
+    const response = await app.fetch(
+      new Request(`http://localhost/projects/${project.id}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${project.ownerJwt}` },
+      }),
+      env,
+    );
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({
+      error: 'project_operation_in_progress',
+      message:
+        'Project deletion is waiting on 1 email provider attempt with an unresolved outcome. Retry when it settles.',
+    });
   });
 
   it('expires completed unknown metadata but retains a PII-free active-attempt fence', async () => {

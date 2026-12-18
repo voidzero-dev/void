@@ -67,7 +67,7 @@ async function readErrorJson(response: Response): Promise<{ error?: unknown; mes
 }
 
 async function isUnknownHostError(response: Response): Promise<boolean> {
-  return (await readErrorJson(response)).error === 'invalid host parameter';
+  return (await readErrorJson(response)).error === 'invalid_host';
 }
 
 /** "about a minute" or "about N minutes", rounded up. */
@@ -131,7 +131,7 @@ async function readAnalytics(
   if (response.status === 503) {
     // The API's own line says when to try again; any other 503 keeps the fixed copy.
     const json = await readErrorJson(response);
-    if (json.error === 'platform busy' && typeof json.message === 'string' && json.message) {
+    if (json.error === 'platform_busy' && typeof json.message === 'string' && json.message) {
       return { error: json.message };
     }
     return { error: ANALYTICS_UNAVAILABLE };

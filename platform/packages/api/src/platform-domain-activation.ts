@@ -1,4 +1,5 @@
 import type { Context } from 'hono';
+import { apiError } from './api-error.ts';
 import type { ApiEnv } from './env.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import {
@@ -15,14 +16,19 @@ export async function platformDomainActivation(context: Context<ApiEnv>): Promis
     !context.env.PLATFORM_APPLICATION ||
     !context.env.PLATFORM_INSTALLATION_ID
   ) {
-    return context.json({ error: 'not found' }, 404);
+    return apiError(context, 404, 'route_not_found', 'This route does not exist.');
   }
   let target;
   try {
     const body = await context.req.json<{ application: unknown }>();
     target = parseZeroTrustApplicationTarget(body.application);
   } catch {
-    return context.json({ error: 'Invalid application domain target.' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_application_target',
+      'Invalid application domain target.',
+    );
   }
   try {
     const result = await activatePlatformApplication(context.env, context.get('db'), target);
@@ -31,16 +37,18 @@ export async function platformDomainActivation(context: Context<ApiEnv>): Promis
       result.ready ? 200 : 202,
     );
   } catch (error) {
-    if (
-      error instanceof ZeroTrustConfigurationError ||
-      error instanceof ZeroTrustUnavailableError
-    ) {
-      return context.json({ error: error.message }, 409);
+    if (error instanceof ZeroTrustConfigurationError) {
+      return apiError(context, 409, 'zero_trust_configuration_invalid', error.message);
+    }
+    if (error instanceof ZeroTrustUnavailableError) {
+      return apiError(context, error.status, 'zero_trust_unavailable', error.message);
     }
     console.error('[platform] application domain activation failed', error);
-    return context.json(
-      { error: 'Application domain protection is not ready. Retry domain setup.' },
+    return apiError(
+      context,
       503,
+      'domain_protection_not_ready',
+      'Application domain protection is not ready. Retry domain setup.',
     );
   }
 }

@@ -26,6 +26,7 @@ import {
   string,
 } from 'valibot';
 import type { BaseIssue } from 'valibot';
+import { apiError } from '../api-error.ts';
 import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
 import {
   assetSegmentKey,
@@ -37,7 +38,7 @@ import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
 import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { getProject, getUser, getDeployment, updateDeploymentStatus } from '../db.ts';
 import type { Db } from '../db.ts';
-import { handleManifestOnlyDeploy } from '../deploy/execute.ts';
+import { handleManifestOnlyDeploy, WRONG_PROJECT_CREDENTIAL_MESSAGE } from '../deploy/execute.ts';
 import { requireActiveDeployAccess } from '../deploy/recovery.ts';
 import {
   CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
@@ -63,9 +64,10 @@ import {
   checkCliVersionOrRespond,
   checkPerAssetUploadOrRespond,
 } from '../middleware/cli-version.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { createDeployLogger } from '../observability/logger.ts';
 import type { DeployLogger } from '../observability/logger.ts';
-import { ProjectAccessDeniedError, projectAccessErrorBody } from '../project-access.ts';
+import { ProjectAccessDeniedError, projectAccessErrorResponse } from '../project-access.ts';
 import { ProjectRequiresNormalizationError, requireNormalizedProject } from '../project-state.ts';
 import { presignAssetPut } from '../r2-presign.ts';
 import {
@@ -77,7 +79,7 @@ import {
 import type { StoredWorkerModule } from '../worker-modules.ts';
 import { listR2Objects } from '../worker-upload.ts';
 import type { WorkerModule } from '../worker-upload.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting } from './project-access.ts';
 
 export {
   MAX_REVALIDATE_QUERY_ALLOWLIST_ENTRIES,
@@ -121,24 +123,24 @@ const STORED_MODULE_CHECK_READS = 32;
  */
 function validateUploadUrlsAsset(asset: unknown, index: number): string | null {
   if (asset === null || asset === undefined || typeof asset !== 'object' || Array.isArray(asset)) {
-    return `invalid assets[${index}]: must be an object`;
+    return `assets[${index}] must be an object.`;
   }
   const assetObject = asset as Record<string, unknown>;
   if (typeof assetObject.blake3 !== 'string' || !HEX_32_REGEX.test(assetObject.blake3)) {
-    return `invalid assets[${index}].blake3: must be 32 lowercase hex characters`;
+    return `assets[${index}].blake3 must be 32 lowercase hex characters.`;
   }
   if (typeof assetObject.md5 !== 'string' || !HEX_32_REGEX.test(assetObject.md5)) {
-    return `invalid assets[${index}].md5: must be 32 lowercase hex characters`;
+    return `assets[${index}].md5 must be 32 lowercase hex characters.`;
   }
   if (
     typeof assetObject.size !== 'number' ||
     !Number.isInteger(assetObject.size) ||
     assetObject.size < 0
   ) {
-    return `invalid assets[${index}].size: must be a non-negative integer`;
+    return `assets[${index}].size must be a non-negative integer.`;
   }
   if (typeof assetObject.contentType !== 'string' || assetObject.contentType.length === 0) {
-    return `invalid assets[${index}].contentType: must be a non-empty string`;
+    return `assets[${index}].contentType must be a non-empty string.`;
   }
   return null;
 }
@@ -176,27 +178,32 @@ function assetApprovalKey(asset: Pick<UploadUrlsRequestAsset, 'blake3' | 'md5' |
  * off a CLI-side retry against `/deploy/upload-urls` for the affected
  * blake3s. Tracking issue: see meta/design-docs/0068 follow-up.
  */
-app.post('/:id/deploy/upload-urls', async (context) => {
+app.post('/:id/deploy/upload-urls', projectAccess('deploy'), async (context) => {
   const request = await beginUploadUrlsRequest(context);
   if (request instanceof Response) {
     return request;
   }
   const { projectId, logger, startedAt, body } = request;
   if (!Array.isArray(body.assets)) {
-    return context.json({ error: 'request body must include an `assets` array' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_assets',
+      'The request body must include an `assets` array.',
+    );
   }
   if (body.assets.length > DEPLOY_UPLOAD_URLS_BATCH_LIMIT) {
-    return context.json(
-      {
-        error: `assets[] has ${body.assets.length} entries, exceeds the ${DEPLOY_UPLOAD_URLS_BATCH_LIMIT} per-request limit`,
-      },
+    return apiError(
+      context,
       400,
+      'too_many_assets',
+      `assets[] has ${body.assets.length} entries, over the limit of ${DEPLOY_UPLOAD_URLS_BATCH_LIMIT} per request.`,
     );
   }
   for (let i = 0; i < body.assets.length; i++) {
     const err = validateUploadUrlsAsset(body.assets[i], i);
     if (err) {
-      return context.json({ error: err }, 400);
+      return apiError(context, 400, 'invalid_assets', `Invalid asset: ${err}`);
     }
   }
   const assets = body.assets as ReadonlyArray<UploadUrlsRequestAsset>;
@@ -358,7 +365,7 @@ function requestBodyProblem(issues: ReadonlyArray<BaseIssue<unknown>>): string {
  * length and SHA-256, which R2 checks the bytes against. A publish
  * approval's segments go under its own prefix (`approvalUploadPrefix`).
  */
-app.post('/:id/deploy/asset-segment-urls', async (context) => {
+app.post('/:id/deploy/asset-segment-urls', projectAccess('deploy'), async (context) => {
   const request = await beginUploadUrlsRequest(context);
   if (request instanceof Response) {
     return request;
@@ -366,7 +373,7 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
   const { projectId, logger, startedAt, body } = request;
   const parsed = safeParse(AssetSegmentUrlsRequest, body, { abortEarly: true });
   if (!parsed.success) {
-    return context.json({ error: requestBodyProblem(parsed.issues) }, 400);
+    return apiError(context, 400, 'invalid_request', requestBodyProblem(parsed.issues));
   }
   const { segments } = parsed.output;
   logger.info('asset_segment_urls', 'request', { segmentCount: segments.length });
@@ -486,7 +493,7 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
  * signs Content-MD5, Content-Length and `If-None-Match: *`, so a stored module
  * can never be replaced. Returns `{ id, uploads: { [sha256]: { url, headers } } }`.
  */
-app.post('/:id/deploy/worker-upload-urls', async (context) => {
+app.post('/:id/deploy/worker-upload-urls', projectAccess('deploy'), async (context) => {
   const request = await beginUploadUrlsRequest(context);
   if (request instanceof Response) {
     return request;
@@ -494,11 +501,11 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
   const { projectId, logger, startedAt, body } = request;
   const problem = workerUploadModulesProblem(body.modules, 'modules');
   if (problem) {
-    return context.json(
-      problem.error
-        ? { error: problem.error, message: problem.message }
-        : { error: problem.message },
+    return apiError(
+      context,
       problem.status,
+      problem.error ?? 'invalid_worker_modules',
+      problem.error ? problem.message : `Invalid Worker modules: ${problem.message}.`,
     );
   }
   const modules = body.modules as ReadonlyArray<WorkerUploadModule>;
@@ -506,13 +513,18 @@ app.post('/:id/deploy/worker-upload-urls', async (context) => {
   const prefix = deploymentInputPrefix(projectId, id);
   if (body.store !== undefined) {
     if (body.store !== true) {
-      return context.json({ error: 'store must be true when present' }, 400);
+      return apiError(context, 400, 'invalid_request', 'Set store to true or leave it out.');
     }
     const problem =
       body.originalSources !== undefined &&
       originalSourcesProblem(body.originalSources, 'originalSources', { md5: true });
     if (problem) {
-      return context.json({ error: problem.message }, problem.status);
+      return apiError(
+        context,
+        problem.status,
+        'invalid_original_sources',
+        `Invalid original sources: ${problem.message}.`,
+      );
     }
     const originalSources = body.originalSources as StoreObject | undefined;
     return await storeWorkerUploadUrls(context, request, modules, id, originalSources);
@@ -586,13 +598,20 @@ async function storeWorkerUploadUrls(
   for (const { at, ...module } of objects) {
     const md5 = (module as { md5?: unknown }).md5;
     if (typeof md5 !== 'string' || !HEX_32_REGEX.test(md5)) {
-      return context.json({ error: `${at}.md5 must be 32 lowercase hex characters` }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_worker_modules',
+        `Invalid Worker modules: ${at}.md5 must be 32 lowercase hex characters.`,
+      );
     }
     const seen = byHash.get(module.sha256);
     if (seen && (seen.size !== module.size || seen.md5 !== md5)) {
-      return context.json(
-        { error: `${at} has the sha256 of another module but a different size or md5` },
+      return apiError(
+        context,
         400,
+        'invalid_worker_modules',
+        `Invalid Worker modules: ${at} has the sha256 of another module but a different size or md5.`,
       );
     }
     byHash.set(module.sha256, { size: module.size, md5 });
@@ -706,8 +725,8 @@ async function storeWorkerUploadUrls(
 }
 
 /**
- * The shared start of the direct-upload URL routes: deploy capability, the
- * deleting/version/normalization gates, and a size-capped JSON object body.
+ * The shared start of the direct-upload URL routes, after `projectAccess('deploy')`:
+ * the deleting/version/normalization gates and a size-capped JSON object body.
  * Returns the error response when a gate rejects the request.
  */
 async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
@@ -719,12 +738,8 @@ async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
       body: Record<string, unknown>;
     }>
 > {
-  const projectId = context.req.param('id') as string;
-  const access = await requireProjectRouteCapability(context, projectId, 'deploy');
-  if (access instanceof Response) {
-    return access;
-  }
-  const project = access.project;
+  const { project } = context.get('projectAccess');
+  const projectId = project.id;
   // Fast 410 — mirror `handleManifestOnlyDeploy`. The unlocked read here
   // is a TOCTOU best-effort: it short-circuits the common case (project
   // already marked `deleting` before this request arrived). The
@@ -734,7 +749,11 @@ async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
   // teardown that already committed before we acquired the lock will be
   // observed by the in-tx re-read and surface as a 410.
   if (project.status === 'deleting') {
-    return context.json({ error: 'project is being deleted' }, 410);
+    return projectDeleting(
+      context,
+      410,
+      'Wait for deletion to finish before creating a replacement.',
+    );
   }
   // CLI version gate runs BEFORE body parsing so a stale CLI sending a
   // multipart body gets the friendly 426 upgrade message instead of an
@@ -754,7 +773,7 @@ async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
     await requireNormalizedProject(context.get('db'), project);
   } catch (error) {
     if (error instanceof ProjectRequiresNormalizationError) {
-      return context.json({ error: error.code, message: error.message }, 409);
+      return apiError(context, 409, error.code, error.message);
     }
     throw error;
   }
@@ -774,7 +793,7 @@ async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
   // moment the threshold is crossed; native `Response.json()` then handles
   // streaming + parsing efficiently. Mirrors `handleManifestOnlyDeploy`.
   if (!context.req.raw.body) {
-    return context.json({ error: 'request body is required' }, 400);
+    return apiError(context, 400, 'invalid_request', 'Send a JSON request body.');
   }
   let totalBytes = 0;
   let overflowed = false;
@@ -798,16 +817,18 @@ async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
     }).json();
   } catch (err) {
     if (overflowed) {
-      return context.json(
-        {
-          error: `request body exceeds ${MAX_UPLOAD_URLS_BODY_BYTES} bytes`,
-        },
+      return apiError(
+        context,
         413,
+        'request_body_too_large',
+        `The request body is larger than ${MAX_UPLOAD_URLS_BODY_BYTES} bytes.`,
       );
     }
-    return context.json(
-      { error: `invalid JSON body: ${err instanceof Error ? err.message : String(err)}` },
+    return apiError(
+      context,
       400,
+      'invalid_json',
+      `The request body is not valid JSON (${err instanceof Error ? err.message : String(err)}).`,
     );
   }
   if (
@@ -816,7 +837,7 @@ async function beginUploadUrlsRequest(context: Context<ApiEnv>): Promise<
     typeof parsed !== 'object' ||
     Array.isArray(parsed)
   ) {
-    return context.json({ error: 'request body must be a JSON object' }, 400);
+    return apiError(context, 400, 'invalid_request', 'The request body must be a JSON object.');
   }
   const body = parsed as Record<string, unknown>;
   return { projectId, logger, startedAt, body };
@@ -865,30 +886,34 @@ async function presignUnderProjectLock(
     });
   } catch (err) {
     if (err instanceof OAuthError) {
-      return context.json({ error: err.code, message: err.message }, err.status);
+      return apiError(context, err.status, err.code, err.message);
     }
     if (err instanceof ProjectAccessDeniedError) {
-      return context.json(projectAccessErrorBody(err), 403);
+      return projectAccessErrorResponse(context, err);
     }
     if (err instanceof ProjectRequiresNormalizationError) {
-      return context.json({ error: err.code, message: err.message }, 409);
+      return apiError(context, 409, err.code, err.message);
     }
     if (err instanceof Error && err.message === UPLOAD_URLS_PROJECT_DELETING) {
-      return context.json({ error: 'project is being deleted' }, 410);
+      return projectDeleting(
+        context,
+        410,
+        'Wait for deletion to finish before creating a replacement.',
+      );
     }
     logger.error(step, 'presign_error', err, logFields);
-    return context.json(
-      {
-        error: `failed to presign upload URLs: ${err instanceof Error ? err.message : String(err)}`,
-      },
+    return apiError(
+      context,
       500,
+      'upload_url_presign_failed',
+      `Could not presign upload URLs: ${err instanceof Error ? err.message : String(err)}`,
     );
   }
   return null;
 }
 
 // Deploy to a project
-app.post('/:id/deploy', handleManifestOnlyDeploy);
+app.post('/:id/deploy', projectAccess('deploy'), handleManifestOnlyDeploy);
 
 const ADMISSION_REJECTED_MESSAGE = 'Admitted deployment is no longer authorized or valid';
 const ADMISSION_REASON_MAX_BYTES = 8192;
@@ -1035,7 +1060,7 @@ export async function executeQueuedDeployment(
       context.set('deploymentExecution', { operation, workerFiles, budget });
       await next();
     })
-    .post('/:id/deploy', handleManifestOnlyDeploy);
+    .post('/:id/deploy', projectAccess('deploy'), handleManifestOnlyDeploy);
   const response = await executor.fetch(
     new Request(`https://deployment.invalid/${operation.project_id}/deploy`, {
       method: 'POST',
@@ -1069,44 +1094,50 @@ export async function executeQueuedDeployment(
   }
 }
 
-app.get('/:id/deployments/:deploymentId/events', async (context) => {
-  const projectId = context.req.param('id');
-  const access = await requireProjectRouteCapability(context, projectId, 'read');
-  if (access instanceof Response) {
-    return access;
-  }
+app.get('/:id/deployments/:deploymentId/events', projectAccess('read'), async (context) => {
+  const projectId = context.get('projectAccess').project.id;
   if (context.get('deployScope') && context.get('deployScope') !== projectId) {
-    return context.json({ error: 'forbidden' }, 403);
+    return apiError(context, 403, 'forbidden', WRONG_PROJECT_CREDENTIAL_MESSAGE);
   }
   const since = Number(context.req.query('since') ?? 0);
   if (!Number.isSafeInteger(since) || since < 0) {
-    return context.json({ error: 'invalid progress cursor' }, 400);
+    return apiError(
+      context,
+      400,
+      'invalid_progress_cursor',
+      'The progress cursor must be a non-negative integer.',
+    );
   }
   const operation = await getDeploymentOperation(
     context.get('db'),
     context.req.param('deploymentId'),
   );
   if (!operation || operation.project_id !== projectId) {
-    return context.json({ error: 'deployment receipt not found' }, 404);
+    return apiError(
+      context,
+      404,
+      'deployment_not_found',
+      'This deployment could not be found in this project.',
+    );
   }
   return context.json(deploymentEventPage(operation, since));
 });
 
 // Deploy preflight — returns which assets need uploading based on diff with last deploy
-app.post('/:id/deploy/preflight', async (context) => {
-  const projectId = context.req.param('id');
-  const access = await requireProjectRouteCapability(context, projectId, 'deploy');
-  if (access instanceof Response) {
-    return access;
-  }
-  const project = access.project;
+app.post('/:id/deploy/preflight', projectAccess('deploy'), async (context) => {
+  const { project } = context.get('projectAccess');
+  const projectId = project.id;
   // Mirror /upload-urls and handleManifestOnlyDeploy: short-circuit when
   // the project is being torn down so callers get the more specific 410
   // before any body parsing or version-gate work. A stale CLI on a
   // deleting project should see "project is being deleted", not "upgrade
   // your CLI" — upgrading won't make the project come back.
   if (project.status === 'deleting') {
-    return context.json({ error: 'project is being deleted' }, 410);
+    return projectDeleting(
+      context,
+      410,
+      'Wait for deletion to finish before creating a replacement.',
+    );
   }
   // CLI version gate runs AFTER project authz + status so a stale CLI
   // hitting a missing/foreign/deleting project gets the more specific
@@ -1119,7 +1150,7 @@ app.post('/:id/deploy/preflight', async (context) => {
     await requireNormalizedProject(context.get('db'), project);
   } catch (error) {
     if (error instanceof ProjectRequiresNormalizationError) {
-      return context.json({ error: error.code, message: error.message }, 409);
+      return apiError(context, 409, error.code, error.message);
     }
     throw error;
   }

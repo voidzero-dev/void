@@ -76,6 +76,10 @@ describe('GitHub webhook ingress Worker', () => {
       env(fetch),
     );
     expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({
+      error: 'invalid_signature',
+      message: 'The webhook signature does not match the configured GitHub webhook secret.',
+    });
     expect(fetch).not.toHaveBeenCalled();
   });
 
@@ -115,6 +119,10 @@ describe('GitHub webhook ingress Worker', () => {
       env(fetch),
     );
     expect(tooLarge.status).toBe(413);
+    expect(await tooLarge.json()).toEqual({
+      error: 'body_too_large',
+      message: `The webhook body is larger than ${GITHUB_WEBHOOK_MAX_BODY_BYTES} bytes.`,
+    });
     const inconsistent = await githubWebhookIngressFetch(
       await request('{}', { 'Content-Length': '1' }),
       env(fetch),

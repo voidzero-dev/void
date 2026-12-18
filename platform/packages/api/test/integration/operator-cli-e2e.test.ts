@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { afterAll, beforeAll, beforeEach, expect, onTestFinished, test, vi } from 'vite-plus/test';
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
 import { getUser } from '../../src/db.ts';
@@ -173,7 +174,7 @@ test('built CLI configures the logging policy enforced by the actual AI proxy', 
     fetch: (input: string | Request, init?: RequestInit) =>
       app.fetch(new Request(input, init), env),
   };
-  const aiToken = await deriveProxyToken(env.JWT_SECRET, project.id, 0);
+  const aiToken = await deriveProxyToken(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id, 1);
   const request = () =>
     new Request('https://ai-proxy/ai/run', {
       method: 'POST',
@@ -189,7 +190,12 @@ test('built CLI configures the logging policy enforced by the actual AI proxy', 
         },
       }),
     });
-  const bindings = { ...env, AI: ai, API: api as Fetcher };
+  const bindings = {
+    ...env,
+    AI: ai,
+    API: api as Fetcher,
+    PLATFORM_PROXY_KEY: await ProxyKeyring.serialize(env.JWT_SECRET),
+  };
   expect((await proxy.fetch(request(), bindings)).status).toBe(200);
   expect(ai.run).toHaveBeenLastCalledWith(
     'test-model',
@@ -198,7 +204,9 @@ test('built CLI configures the logging policy enforced by the actual AI proxy', 
       gateway: {
         id: 'void',
         collectLog: true,
-        metadata: { projectId: await deriveAiUsageTag(env.JWT_SECRET, project.id) },
+        metadata: {
+          projectId: await deriveAiUsageTag(ProxyKeyring.fromRoot(env.JWT_SECRET), project.id),
+        },
       },
       extraHeaders: { 'cf-aig-collect-log-payload': 'false' },
     }),

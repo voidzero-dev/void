@@ -24,7 +24,7 @@ import {
   purgeExpiredOAuthRequests,
 } from '../../src/auth/oauth.ts';
 import { createCodeChallenge } from '../../src/auth/pkce.ts';
-import { createHumanSession, revokeConnectionSessions } from '../../src/auth/sessions.ts';
+import { revokeConnectionSessions } from '../../src/auth/sessions.ts';
 import { getProjectResources } from '../../src/db.ts';
 import { processDeploymentBatch } from '../../src/deployment-execution.ts';
 import type { ApiEnv } from '../../src/env.ts';
@@ -54,6 +54,7 @@ import {
   presignedKey,
   putPresigned,
   readAllEvents,
+  startTestSession,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -137,13 +138,13 @@ async function authorize(extra: Record<string, string> = {}) {
     ...extra,
   });
   const response = await request('/oauth/authorize?' + params, {
-    headers: { Cookie: 'void_oauth_user=' + user.jwt },
+    headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
   });
   const html = await response.text();
   return {
     response,
     html,
-    cookie: cookies(response) + '; void_oauth_user=' + user.jwt,
+    cookie: cookies(response) + '; __Host-void_oauth_user=' + user.jwt,
     id: html.match(/name="request" value="([^"]+)"/)?.[1],
   };
 }
@@ -228,10 +229,10 @@ async function publishApproval(profile: string, slug: string, prepared = artifac
   expect(pending.status).toBe(201);
   const { request_id: id } = await pending.json<{ request_id: string }>();
   const opened = await request('/oauth/authorize?request=' + id, {
-    headers: { Cookie: 'void_oauth_user=' + user.jwt },
+    headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
   });
   expect(opened.status).toBe(200);
-  return { id, cookie: cookies(opened) + '; void_oauth_user=' + user.jwt };
+  return { id, cookie: cookies(opened) + '; __Host-void_oauth_user=' + user.jwt };
 }
 
 /** Approve publishing `prepared` and return the app's deploy credentials. */
@@ -806,7 +807,7 @@ describe('registered OAuth applications', () => {
   );
   it('invalidates derived grants when the upstream human session is revoked', async () => {
     await importLegacyAuthentication(env.db, env);
-    const human = await createHumanSession(env.db, env.JWT_SECRET, {
+    const human = await startTestSession(env.db, {
       userId: user.id,
       connectionId: 'github',
       revision: 1,
@@ -1370,12 +1371,29 @@ describe('registered OAuth applications', () => {
     expect(target.searchParams.has('token')).toBe(false);
     const signedIn = await app.fetch(new Request(target, { headers: { Cookie: proof } }), env, ctx);
     expect(signedIn.status).toBe(302);
-    expect(signedIn.headers.get('Set-Cookie')).toContain('void_oauth_user=');
-    expect(signedIn.headers.get('Set-Cookie')).toContain('HttpOnly');
+    const session = signedIn.headers
+      .getSetCookie()
+      .find((cookie) => cookie.startsWith('__Host-void_oauth_user='));
+    for (const attribute of ['Path=/;', 'HttpOnly', 'Secure']) {
+      expect(session).toContain(attribute);
+    }
+    // Signing in removes the cookie an earlier release saved under the old name and path.
+    expect(signedIn.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([
+        expect.stringMatching(/^void_oauth_user=;.*Max-Age=0.*Path=\/oauth/),
+      ]),
+    );
     const consent = await request('/oauth/authorize?request=' + requestId, {
       headers: { Cookie: proof + '; ' + cookies(signedIn) },
     });
     expect(await consent.text()).toContain('Connect application');
+    // An app on the parent domain can set the unprefixed name, so a valid session there is ignored.
+    const planted = await request('/oauth/authorize?request=' + requestId, {
+      headers: { Cookie: `${proof}; ${session!.split(';')[0].replace('__Host-', '')}` },
+    });
+    const signIn = await planted.text();
+    expect(signIn).not.toContain('Connect application');
+    expect(signIn).toContain('/oauth/login?request=' + requestId);
   });
   it('returns only identity and rejects the grant on account and administrator APIs', async () => {
     const { token } = await connect();
@@ -1427,7 +1445,7 @@ describe('registered OAuth applications', () => {
   });
   it('requires the browser proof and Void origin for consent and honors cancellation', async () => {
     const flow = await authorize();
-    expect((await approve(flow.id!, 'void_oauth_user=' + user.jwt)).status).toBe(403);
+    expect((await approve(flow.id!, '__Host-void_oauth_user=' + user.jwt)).status).toBe(403);
     const csrf = await request('/oauth/approve', {
       method: 'POST',
       headers: {
@@ -1606,7 +1624,9 @@ describe('registered OAuth applications', () => {
     await env.db.update(oauthGrants).set({ expires_at: longAgo });
     const connections = async () =>
       (
-        await request('/oauth/connections', { headers: { Cookie: 'void_oauth_user=' + user.jwt } })
+        await request('/oauth/connections', {
+          headers: { Cookie: '__Host-void_oauth_user=' + user.jwt },
+        })
       ).text();
     const [grant] = await env.db.select().from(oauthGrants);
     expect(await connections()).toContain(grant.id);
@@ -1692,7 +1712,7 @@ describe('registered OAuth applications', () => {
     });
 
     await importLegacyAuthentication(env.db, env);
-    const human = await createHumanSession(env.db, env.JWT_SECRET, {
+    const human = await startTestSession(env.db, {
       userId: user.id,
       connectionId: 'github',
       revision: 1,
@@ -1823,7 +1843,7 @@ describe('registered OAuth applications', () => {
     const flow = await publishApproval(token.access_token, 'alias-slug');
     const response = await approve(flow.id, flow.cookie);
     expect(response.status).toBe(400);
-    expect(await response.text()).toContain('slug already taken');
+    expect(await response.text()).toContain('This project slug is already taken.');
   });
   it('leaves no AI logging policy behind for a new project when approval fails', async () => {
     await setPlatformSetting(env.db, PLAN_AI_LOGGING_SETTING, { modes: { free: 'off' } });

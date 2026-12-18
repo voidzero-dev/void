@@ -3875,7 +3875,7 @@ describe('managed native Durable Objects', () => {
     const response = await rollback(target.id!);
 
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ error: 'workflow schedule limit' });
+    expect(await response.json()).toMatchObject({ error: 'workflow_schedule_limit_exceeded' });
     expect(writes.filter((write) => write.name === worker)).toHaveLength(priorWrites);
     expect(currentRelease(worker)).toBe(active.id);
   });
