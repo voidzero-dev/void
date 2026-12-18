@@ -1,5 +1,4 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -7,6 +6,7 @@ import { toSlash } from 'pathslash';
 import { API, SignatureKind, SymbolFlags, TypeFlags } from 'typescript/unstable/sync';
 import type { Checker, Type } from 'typescript/unstable/sync';
 import { expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { generateRouteTypes } from '../../src/codegen/route-types.ts';
 import { loadVoidConfig } from '../../src/config-loader.ts';
 import { readConfig } from '../../src/config.ts';
@@ -38,8 +38,8 @@ const compilerOptions = {
 
 it.each([true, false])(
   'compiles an app using optional options with exactOptionalPropertyTypes: %s',
-  (exactOptionalPropertyTypes) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-'));
+  async (exactOptionalPropertyTypes) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-exact-optional-'));
     const voidDist = join(packagesDir, 'void', 'dist');
     const { dts } = generateRouteTypes(
       {
@@ -142,33 +142,42 @@ if ('page' in navigation) {
     };
 
     try {
-      for (const [path, content] of Object.entries(files)) {
-        mkdirSync(dirname(join(root, path)), { recursive: true });
-        writeFileSync(join(root, path), content);
-      }
+      await Promise.all(
+        Object.entries(files).map(async ([path, content]) => {
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          await writeFile(join(root, path), content);
+        }),
+      );
       const tsrs = join(
         dirname(createRequire(import.meta.url).resolve('tsrs/package.json')),
         'bin/tsrs',
       );
-      const result = spawnSync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
+      const result = await spawnAsync(process.execPath, [tsrs, '-p', join(root, 'tsconfig.json')], {
         encoding: 'utf8',
         timeout: 30_000,
       });
       expect(result.error).toBeUndefined();
       expect(result.status, result.stdout + result.stderr).toBe(0);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   },
 );
 
-it('types every optional field of a public input to accept undefined', () => {
+it('types every optional field of a public input to accept undefined', async () => {
   const entryFiles: Array<{ label: string; file: string }> = [];
-  for (const dir of appPackages) {
-    const manifest = JSON.parse(readFileSync(join(packagesDir, dir, 'package.json'), 'utf8')) as {
-      name: string;
-      exports: Record<string, string | { types?: string }>;
-    };
+  // Read concurrently, then walk in package order: the walk records each type the first time.
+  const manifests = await Promise.all(
+    appPackages.map(
+      async (dir) =>
+        JSON.parse(await readFile(join(packagesDir, dir, 'package.json'), 'utf8')) as {
+          name: string;
+          exports: Record<string, string | { types?: string }>;
+        },
+    ),
+  );
+  for (const [index, dir] of appPackages.entries()) {
+    const manifest = manifests[index];
     for (const [subpath, target] of Object.entries(manifest.exports)) {
       // Underscored subpaths are Void's internal plumbing.
       const types = typeof target === 'object' ? target.types : undefined;
@@ -181,14 +190,14 @@ it('types every optional field of a public input to accept undefined', () => {
       });
     }
   }
-  const walk = walkPublicInputs(entryFiles);
+  const walk = await walkPublicInputs(entryFiles);
   // Over 700 when written. A walk that stops reaching the options would pass vacuously.
   expect(walk.optionalFields.length).toBeGreaterThan(500);
   expect(walk.rejectingUndefined.sort()).toEqual([]);
 });
 
-it('loads void.config.ts with any optional field set to undefined as if it were left out', () => {
-  const walk = walkPublicInputs([
+it('loads void.config.ts with any optional field set to undefined as if it were left out', async () => {
+  const walk = await walkPublicInputs([
     { label: 'void/config', file: join(packagesDir, 'void', 'dist', 'config-entry.d.mts') },
   ]);
   // Each field as its steps: a property name, `[]` for an array element or `{}` for a record
@@ -204,12 +213,13 @@ it('loads void.config.ts with any optional field set to undefined as if it were 
   // Over 100 when written, about 25 of them inside an array element or a record value.
   expect(fields.length).toBeGreaterThan(80);
   expect(fields.filter((field) => field.includes('[]')).length).toBeGreaterThan(10);
-  const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-config-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-exact-optional-config-'));
   try {
     const mismatched: Array<string> = [];
+    // One config file, rewritten and loaded for each field in turn.
     for (const field of fields) {
       const { source, omitted } = configSettingUndefined(field);
-      writeFileSync(join(root, 'void.config.ts'), `export default ${source};\n`);
+      await writeFile(join(root, 'void.config.ts'), `export default ${source};\n`);
       try {
         // `toStrictEqual` tells a key set to `undefined` apart from a missing one.
         expect(loadVoidConfig(root, { fsCache: false })?.value).toStrictEqual(omitted);
@@ -223,19 +233,19 @@ it('loads void.config.ts with any optional field set to undefined as if it were 
     }
     expect(mismatched).toEqual([]);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
-it('runs void prepare with every inference binding set to undefined', () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-prepare-'));
+it('runs void prepare with every inference binding set to undefined', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'void-exact-optional-prepare-'));
   try {
     const bindings = ['db', 'kv', 'storage', 'ai', 'email', 'browser'];
-    writeFileSync(
+    await writeFile(
       join(root, 'void.config.ts'),
       `export default { inference: { bindings: { ${bindings.map((name) => `${name}: undefined`).join(', ')} } } };\n`,
     );
-    const result = spawnSync(
+    const result = await spawnAsync(
       process.execPath,
       [join(packagesDir, 'void', 'dist', 'cli', 'cli.mjs'), 'prepare'],
       {
@@ -246,7 +256,7 @@ it('runs void prepare with every inference binding set to undefined', () => {
     );
     expect(result.status, result.stdout + result.stderr).toBe(0);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -272,9 +282,11 @@ function configSettingUndefined(field: Array<string>): { source: string; omitted
 }
 
 /** Walks the exported values of `entryFiles`, as an app compiled against the built packages sees them. */
-function walkPublicInputs(entryFiles: Array<{ label: string; file: string }>): PublicInputWalk {
-  const root = mkdtempSync(join(tmpdir(), 'void-exact-optional-inputs-'));
-  writeFileSync(
+async function walkPublicInputs(
+  entryFiles: Array<{ label: string; file: string }>,
+): Promise<PublicInputWalk> {
+  const root = await mkdtemp(join(tmpdir(), 'void-exact-optional-inputs-'));
+  await writeFile(
     join(root, 'tsconfig.json'),
     JSON.stringify({ compilerOptions, files: entryFiles.map((entry) => entry.file) }),
   );
@@ -311,7 +323,7 @@ function walkPublicInputs(entryFiles: Array<{ label: string; file: string }>): P
     return walk;
   } finally {
     api.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }
 

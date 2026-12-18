@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { migrateBundler, migrateWranglerConfig } from '@cloudflare/autoconfig';
@@ -10,11 +10,11 @@ import cases from '../fixtures/cf-config-cases.json' with { type: 'json' };
 
 // Compare Void's evaluation of the converter's helper calls with the config Cloudflare writes.
 async function reference(raw: Record<string, unknown>, mode = 'production') {
-  const dir = mkdtempSync(packageFixturePath(import.meta.dirname, 'cf-config-'));
+  const dir = await mkdtemp(await packageFixturePath(import.meta.dirname, 'cf-config-'));
   try {
     const configPath = join(dir, 'wrangler.json');
-    writeFileSync(configPath, JSON.stringify(raw));
-    writeFileSync(
+    await writeFile(configPath, JSON.stringify(raw));
+    await writeFile(
       join(dir, 'package.json'),
       JSON.stringify({ dependencies: { cf: '1.0.0', '@cloudflare/vite-plugin': '^2.0.0' } }),
     );
@@ -25,9 +25,9 @@ async function reference(raw: Record<string, unknown>, mode = 'production') {
       installDependencies: false,
     });
     // Follow-ups are compared separately. Evaluate the config even if it requires intervention.
-    const generated = readFileSync(join(dir, 'cloudflare.config.ts'), 'utf8');
+    const generated = await readFile(join(dir, 'cloudflare.config.ts'), 'utf8');
     const executablePath = join(dir, 'cloudflare.config.mjs');
-    writeFileSync(
+    await writeFile(
       executablePath,
       generated
         .replace(/^throw new Error\("Migration incomplete\.[^\n]*\);\s*$/m, '')
@@ -41,7 +41,7 @@ async function reference(raw: Record<string, unknown>, mode = 'production') {
       followUps: [...settings.followUps, ...build.followUps],
     };
   } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   }
 }
 

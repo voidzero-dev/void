@@ -47,18 +47,18 @@ defineIslandCssBuildTest({
   },
 });
 
-it('links component styles once when a regular page also uses the layout', () => {
-  const build = buildIslandApp({
+it('links component styles once when a regular page also uses the layout', async () => {
+  const build = await buildIslandApp({
     packageDir,
     pluginName: 'voidSvelte',
     files: { ...files, 'pages/regular.svelte': '<h1>Regular</h1>' },
   });
   try {
     for (const file of ['index.html', 'about.html', 'regular.html']) {
-      const { css } = build.page(file);
+      const { css } = await build.page(file);
       expect(countOf(css, '{outline-width:9px}'), file).toBe(1);
     }
   } finally {
-    build.cleanup();
+    await build.cleanup();
   }
 }, 120_000);

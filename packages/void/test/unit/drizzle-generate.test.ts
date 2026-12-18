@@ -1,17 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { generateValidatedSqliteMigrations } from '../../src/drizzle/generate.ts';
 import { collectMigrations } from '../../src/migrations/collect.ts';
 import { openMigrationValidationDatabase } from '../../src/migrations/sqlite-validation.ts';
@@ -25,37 +19,43 @@ const noTriggers = {
 };
 
 const roots: Array<string> = [];
-function fixture(): string {
-  const root = mkdtempSync(packageFixturePath(import.meta.dirname, 'tmp-drizzle-generate-'));
+async function fixture(): Promise<string> {
+  const root = await mkdtemp(
+    await packageFixturePath(import.meta.dirname, 'tmp-drizzle-generate-'),
+  );
   roots.push(root);
   return root;
 }
 
-function files(root: string): Record<string, string> {
+async function files(root: string): Promise<Record<string, string>> {
   return Object.fromEntries(
-    readdirSync(root, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => [
-        join(entry.parentPath, entry.name),
-        readFileSync(join(entry.parentPath, entry.name)).toString('base64'),
-      ]),
+    await Promise.all(
+      (await readdir(root, { recursive: true, withFileTypes: true }))
+        .filter((entry) => entry.isFile())
+        .map(async (entry): Promise<[string, string]> => [
+          join(entry.parentPath, entry.name),
+          (await readFile(join(entry.parentPath, entry.name))).toString('base64'),
+        ]),
+    ),
   );
 }
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('SQLite migration generation', () => {
   // This exercises three Drizzle Kit CLI runs, which can exceed the default timeout on Windows CI.
   it('rolls back SQL, journal and snapshots when Drizzle copies a newly added column from the old table', async () => {
-    const root = fixture();
+    const root = await fixture();
     const migrations = join(root, 'migrations');
     const schema = join(root, 'schema.ts');
     const config = join(root, 'drizzle.config.json');
-    writeFileSync(
+    await writeFile(
       config,
       JSON.stringify({ dialect: 'sqlite', schema: './schema.ts', out: './migrations' }),
     );
@@ -77,23 +77,23 @@ describe('SQLite migration generation', () => {
         id: text('id').primaryKey(), ${columns}
       });
     `;
-    writeFileSync(schema, schemaSource("token: text('token').default('legacy'),"));
+    await writeFile(schema, schemaSource("token: text('token').default('legacy'),"));
     await generateValidatedSqliteMigrations(migrations, generate, noTriggers);
     expect(collectMigrations(migrations)[0]?.sql).toContain('CREATE TABLE `session`');
-    const before = files(migrations);
+    const before = await files(migrations);
 
     // Removing a default forces a table rebuild while Better Auth adds impersonatedBy.
-    writeFileSync(
+    await writeFile(
       schema,
       schemaSource("token: text('token'), impersonatedBy: text('impersonatedBy'),"),
     );
     await expect(
       generateValidatedSqliteMigrations(migrations, generate, noTriggers),
     ).rejects.toThrow(/impersonatedBy/);
-    expect(files(migrations)).toEqual(before);
+    expect(await files(migrations)).toEqual(before);
 
     // A subsequent additive change must still generate from the ORIGINAL snapshot.
-    writeFileSync(
+    await writeFile(
       schema,
       schemaSource(
         "token: text('token').default('legacy'), impersonatedBy: text('impersonatedBy'),",
@@ -114,26 +114,26 @@ describe('SQLite migration generation', () => {
   }, 20_000);
 
   it('leaves existing invalid history untouched and explains why regenerating cannot fix it', async () => {
-    const root = fixture();
-    writeFileSync(join(root, '0000.sql'), 'CREATE TABLE session (id TEXT);');
-    writeFileSync(join(root, '0001.sql'), 'SELECT "impersonatedBy" FROM session;');
-    const before = files(root);
+    const root = await fixture();
+    await writeFile(join(root, '0000.sql'), 'CREATE TABLE session (id TEXT);');
+    await writeFile(join(root, '0001.sql'), 'SELECT "impersonatedBy" FROM session;');
+    const before = await files(root);
     const generate = vi.fn();
     await expect(generateValidatedSqliteMigrations(root, generate, noTriggers)).rejects.toThrow(
       /Repair the unapplied migration/,
     );
     expect(generate).not.toHaveBeenCalled();
-    expect(files(root)).toEqual(before);
+    expect(await files(root)).toEqual(before);
   });
 
   it('restores original bytes when the generator fails after changing metadata', async () => {
-    const root = fixture();
+    const root = await fixture();
     const meta = join(root, 'meta');
-    mkdirSync(meta);
+    await mkdir(meta);
     const journal = join(meta, '_journal.json');
-    writeFileSync(journal, '{"entries":[]}\n');
-    writeFileSync(join(root, 'README.md'), 'Keep custom files.\n');
-    const before = files(root);
+    await writeFile(journal, '{"entries":[]}\n');
+    await writeFile(join(root, 'README.md'), 'Keep custom files.\n');
+    const before = await files(root);
     await expect(
       generateValidatedSqliteMigrations(
         root,
@@ -145,11 +145,11 @@ describe('SQLite migration generation', () => {
         noTriggers,
       ),
     ).rejects.toThrow(/previous SQL, snapshots and journal were restored/);
-    expect(files(root)).toEqual(before);
+    expect(await files(root)).toEqual(before);
   });
 
   it('removes newly created migration artifacts after a failed initial generation', async () => {
-    const root = join(fixture(), 'migrations');
+    const root = join(await fixture(), 'migrations');
     await expect(
       generateValidatedSqliteMigrations(
         root,
@@ -160,6 +160,6 @@ describe('SQLite migration generation', () => {
         noTriggers,
       ),
     ).rejects.toThrow(/0000.sql/);
-    expect(existsSync(root)).toBe(false);
+    expect(await pathExists(root)).toBe(false);
   });
 });

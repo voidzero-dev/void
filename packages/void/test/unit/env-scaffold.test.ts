@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   collectInferredEntries,
   inferHelperForValue,
@@ -78,30 +79,30 @@ describe('renderEnvTs', () => {
 });
 
 describe('maybeScaffoldEnvTs', () => {
-  function tmpProject(): string {
-    return mkdtempSync(join(tmpdir(), 'void-env-scaffold-'));
+  async function tmpProject(): Promise<string> {
+    return await mkdtemp(join(tmpdir(), 'void-env-scaffold-'));
   }
 
-  it('is a no-op when env.ts already exists', () => {
-    const root = tmpProject();
-    writeFileSync(join(root, 'env.ts'), '// existing');
-    writeFileSync(join(root, '.env'), 'FOO=bar\n');
+  it('is a no-op when env.ts already exists', async () => {
+    const root = await tmpProject();
+    await writeFile(join(root, 'env.ts'), '// existing');
+    await writeFile(join(root, '.env'), 'FOO=bar\n');
     const result = maybeScaffoldEnvTs(root);
     expect(result.written).toBeNull();
     expect(result.skipReason).toBe('env-ts-exists');
-    expect(readFileSync(join(root, 'env.ts'), 'utf8')).toBe('// existing');
+    expect(await readFile(join(root, 'env.ts'), 'utf8')).toBe('// existing');
   });
 
-  it('is a no-op when no dotenv files are present', () => {
-    const root = tmpProject();
+  it('is a no-op when no dotenv files are present', async () => {
+    const root = await tmpProject();
     const result = maybeScaffoldEnvTs(root);
     expect(result.written).toBeNull();
     expect(result.skipReason).toBe('no-dotenv-files');
   });
 
-  it('collects keys from the single .env file', () => {
-    const root = tmpProject();
-    writeFileSync(join(root, '.env'), 'PORT=3000\nDEBUG=true\nSTRIPE_KEY=\n');
+  it('collects keys from the single .env file', async () => {
+    const root = await tmpProject();
+    await writeFile(join(root, '.env'), 'PORT=3000\nDEBUG=true\nSTRIPE_KEY=\n');
 
     const entries = collectInferredEntries(root);
     expect(entries.map((e) => e.key)).toEqual(['DEBUG', 'PORT', 'STRIPE_KEY']);
@@ -115,46 +116,49 @@ describe('maybeScaffoldEnvTs', () => {
     ['module', '', 'env.ts'],
     ['commonjs', '', 'env.mts'],
     ['commonjs', 'app', 'app/env.mts'],
-  ])('writes the inferred schema for a %s package with sourceDir %j', (type, sourceDir, file) => {
-    const root = tmpProject();
-    writeFileSync(join(root, 'package.json'), JSON.stringify({ type }));
-    if (sourceDir) {
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir }));
-    }
-    writeFileSync(
-      join(root, '.env'),
-      [
-        'STRIPE_KEY=sk_live_123',
-        'PORT=3000',
-        'DEBUG=true',
-        'WEBHOOK_URL=https://example.com/hook',
-        '',
-      ].join('\n'),
-    );
-    const result = maybeScaffoldEnvTs(root);
-    expect(result.written).toBe(toSlash(join(root, file)));
-    const body = readFileSync(join(root, file), 'utf8');
-    expect(body).toContain('STRIPE_KEY: string(),');
-    expect(body).toContain('PORT: number(),');
-    expect(body).toContain('DEBUG: boolean(),');
-    expect(body).toContain('WEBHOOK_URL: url(),');
-    if (sourceDir) {
-      expect(existsSync(join(root, 'env.mts'))).toBe(false);
-    }
-  });
+  ])(
+    'writes the inferred schema for a %s package with sourceDir %j',
+    async (type, sourceDir, file) => {
+      const root = await tmpProject();
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type }));
+      if (sourceDir) {
+        await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir }));
+      }
+      await writeFile(
+        join(root, '.env'),
+        [
+          'STRIPE_KEY=sk_live_123',
+          'PORT=3000',
+          'DEBUG=true',
+          'WEBHOOK_URL=https://example.com/hook',
+          '',
+        ].join('\n'),
+      );
+      const result = maybeScaffoldEnvTs(root);
+      expect(result.written).toBe(toSlash(join(root, file)));
+      const body = await readFile(join(root, file), 'utf8');
+      expect(body).toContain('STRIPE_KEY: string(),');
+      expect(body).toContain('PORT: number(),');
+      expect(body).toContain('DEBUG: boolean(),');
+      expect(body).toContain('WEBHOOK_URL: url(),');
+      if (sourceDir) {
+        expect(await pathExists(join(root, 'env.mts'))).toBe(false);
+      }
+    },
+  );
 
   it.each(['env.ts', 'env.mts', 'app/env.ts', 'app/env.mts'])(
     'preserves %s for a CommonJS package with sourceDir configured',
-    (file) => {
-      const root = tmpProject();
-      writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'app' }));
-      writeFileSync(join(root, '.env'), 'FOO=bar\n');
-      mkdirSync(join(root, 'app'));
-      writeFileSync(join(root, file), '// authored');
+    async (file) => {
+      const root = await tmpProject();
+      await writeFile(join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
+      await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'app' }));
+      await writeFile(join(root, '.env'), 'FOO=bar\n');
+      await mkdir(join(root, 'app'));
+      await writeFile(join(root, file), '// authored');
 
       expect(maybeScaffoldEnvTs(root).written).toBeNull();
-      expect(readFileSync(join(root, file), 'utf8')).toBe('// authored');
+      expect(await readFile(join(root, file), 'utf8')).toBe('// authored');
     },
   );
 });

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync } from 'node:fs';
+import { mkdtemp, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
@@ -10,13 +10,13 @@ import { join } from 'node:path';
  *
  * The parent directory is created; the fixture itself is left to the caller.
  */
-export function packageFixturePath(testDir: string, name: string): string {
+export async function packageFixturePath(testDir: string, name: string): Promise<string> {
   const parent = join(testDir, '..', '.tmp-fixtures');
-  mkdirSync(parent, { recursive: true });
+  await mkdir(parent, { recursive: true });
   return join(parent, name);
 }
 
 /** Creates a uniquely named fixture directory for a package, given the package root. */
-export function createPackageFixtureDir(packageDir: string, prefix: string): string {
-  return mkdtempSync(packageFixturePath(join(packageDir, 'test', 'unit'), prefix));
+export async function createPackageFixtureDir(packageDir: string, prefix: string): Promise<string> {
+  return await mkdtemp(await packageFixturePath(join(packageDir, 'test', 'unit'), prefix));
 }

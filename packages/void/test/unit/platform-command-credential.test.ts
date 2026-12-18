@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
@@ -41,7 +41,7 @@ it.each(['linux', 'win32'] as const)(
 );
 
 it('sends the selected token, not ambient credentials, from an in-process operation', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-credential-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-credential-'));
   const requests: Array<{ url: string; authorization: string | null; key: string | null }> = [];
   vi.stubEnv('CLOUDFLARE_API_TOKEN', 'ambient');
   vi.stubEnv('CLOUDFLARE_API_KEY', 'ambient-key');
@@ -75,6 +75,6 @@ it('sends the selected token, not ambient credentials, from an in-process operat
     ]);
   } finally {
     vi.unstubAllGlobals();
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });

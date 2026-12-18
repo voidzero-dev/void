@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
@@ -46,19 +46,21 @@ describe('explicit deployment migration opt-out', () => {
   it.each(['void', 'framework'] as const)(
     'preserves the bundled migration plan when skipping in a %s app',
     async (kind) => {
-      const root = mkdtempSync(join(tmpdir(), 'void-skip-sql-'));
+      const root = await mkdtemp(join(tmpdir(), 'void-skip-sql-'));
       try {
-        for (const [path, content] of Object.entries({
-          'package.json': '{"name":"skip-sql"}',
-          'routes/index.ts': 'export const GET = () => "ok";',
-          'db/migrations/0000_notes.sql': 'CREATE TABLE notes (id INTEGER PRIMARY KEY);',
-          'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
-          'dist/client/index.html': '<h1>Notes</h1>',
-        })) {
-          const file = join(root, path);
-          mkdirSync(dirname(file), { recursive: true });
-          writeFileSync(file, content);
-        }
+        await Promise.all(
+          Object.entries({
+            'package.json': '{"name":"skip-sql"}',
+            'routes/index.ts': 'export const GET = () => "ok";',
+            'db/migrations/0000_notes.sql': 'CREATE TABLE notes (id INTEGER PRIMARY KEY);',
+            'dist/ssr/index.js': 'export default { fetch() { return new Response("ok"); } };',
+            'dist/client/index.html': '<h1>Notes</h1>',
+          }).map(async ([path, content]) => {
+            const file = join(root, path);
+            await mkdir(dirname(file), { recursive: true });
+            await writeFile(file, content);
+          }),
+        );
         const client = {
           preflight: async () => ({ needed: [], skipped: 0 }),
         } as unknown as PlatformClient;
@@ -104,7 +106,7 @@ describe('explicit deployment migration opt-out', () => {
           migrations: { pending: 1 },
         });
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
   );

@@ -1,9 +1,9 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import spawn from 'cross-spawn';
 import { chromium } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -55,14 +55,14 @@ for (const { target, command, args } of targets) {
 
     beforeAll(async () => {
       // Keep the copy on the same drive as the installed dependency links.
-      playground = createIsolatedPlayground(repository, 'playground/node-app');
+      playground = await createIsolatedPlayground(repository, 'playground/node-app');
       root = playground.root;
       const config = readConfig(root);
-      writeFileSync(
+      await writeFile(
         join(root, 'void.config.ts'),
         renderVoidConfig({ ...config, target: target as 'node' | 'bun' | 'deno' }),
       );
-      writeFileSync(
+      await writeFile(
         join(root, 'pages/index.tsx'),
         `
 import { useState } from 'react';
@@ -73,13 +73,13 @@ export default function Home() {
 }
 `,
       );
-      writeFileSync(join(root, 'pages/index.css'), '.counter { color: rgb(12, 34, 56); }');
+      await writeFile(join(root, 'pages/index.css'), '.counter { color: rgb(12, 34, 56); }');
       const layout = join(root, 'pages/layout.tsx');
-      writeFileSync(layout, `import './layout.css';\n${readFileSync(layout, 'utf8')}`);
-      writeFileSync(join(root, 'pages/layout.css'), 'nav { outline-offset: 13px; }');
-      mkdirSync(join(root, 'public'));
-      writeFileSync(join(root, 'public/health.txt'), 'public asset');
-      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      await writeFile(layout, `import './layout.css';\n${await readFile(layout, 'utf8')}`);
+      await writeFile(join(root, 'pages/layout.css'), 'nav { outline-offset: 13px; }');
+      await mkdir(join(root, 'public'));
+      await writeFile(join(root, 'public/health.txt'), 'public asset');
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
       const server = await startServer((port) => {
         child = spawnTestServer(command, [...args, 'dist/ssr/index.js'], {
           cwd: root,
@@ -94,7 +94,7 @@ export default function Home() {
       if (child) {
         await killChild(child);
       }
-      playground?.cleanup();
+      await playground?.cleanup();
     });
 
     it('loads the real manifest and serves every referenced script and stylesheet from app-root startup', async () => {
@@ -115,7 +115,7 @@ export default function Home() {
       expect(styles.length).toBeGreaterThan(0);
       // The entry imports the route by dynamic import: its chunks must still load with the HTML.
       const manifest = JSON.parse(
-        readFileSync(join(root, 'dist/client/.vite/manifest.json'), 'utf8'),
+        await readFile(join(root, 'dist/client/.vite/manifest.json'), 'utf8'),
       ) as Record<string, { file: string; isEntry?: boolean }>;
       for (const key of ['pages/layout.tsx', 'pages/index.tsx']) {
         expect(preloads, key).toContain('/' + manifest[key].file);
@@ -151,7 +151,7 @@ export default function Home() {
 
     it('resolves assets from the emitted module when the working directory changes', async () => {
       const elsewhere = join(root, 'another-working-directory');
-      mkdirSync(elsewhere);
+      await mkdir(elsewhere);
       const relocated = await startServer(
         (port) =>
           spawnTestServer(command, [...args, join(root, 'dist/ssr/index.js')], {
@@ -180,7 +180,7 @@ export default function Home() {
       async () => {
         const client = join(root, 'dist/client');
         const supplied = join(root, 'supplied-client');
-        renameSync(client, supplied);
+        await rename(client, supplied);
         const serve =
           target === 'bun'
             ? `const server = Bun.serve({ fetch: (request, server) => app.fetch(request, { server, ASSETS }), port: Number(process.env.PORT) });
@@ -188,7 +188,7 @@ console.log('Listening on http://localhost:' + server.port);`
             : `serve({ fetch: (request, env) => app.fetch(request, { ...env, ASSETS }), port: Number(process.env.PORT) }, (info) => {
   console.log('Listening on http://localhost:' + info.port);
 });`;
-        writeFileSync(
+        await writeFile(
           join(root, 'supplied-server.mjs'),
           `
 import { readFile } from 'node:fs/promises';
@@ -243,7 +243,7 @@ ${serve}
             await killChild(server.child);
           }
         } finally {
-          renameSync(supplied, client);
+          await rename(supplied, client);
         }
       },
     );

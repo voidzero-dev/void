@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
@@ -37,13 +37,13 @@ async function withMigrationsConfig(
   migrations: Array<Record<string, unknown>>,
   run: (configPath: string) => Promise<void>,
 ): Promise<void> {
-  const root = mkdtempSync(join(tmpdir(), 'void-do-lifecycle-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-do-lifecycle-'));
   try {
     const configPath = join(root, 'wrangler.jsonc');
-    writeFileSync(configPath, JSON.stringify({ migrations }));
+    await writeFile(configPath, JSON.stringify({ migrations }));
     await run(configPath);
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }
 

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { d1ImportUploadTimeoutMs, importD1SqlFile } from '../../src/cli/cf-d1-import.ts';
@@ -11,9 +11,9 @@ const etag = createHash('md5').update(sql).digest('hex');
 const headers = { Authorization: 'Bearer synthetic-token' };
 const endpoint = 'https://api.example.com/import';
 
-function fixture() {
-  const file = join(temporaryDirectory('void-d1-import-'), 'input.sql');
-  writeFileSync(file, sql);
+async function fixture() {
+  const file = join(await temporaryDirectory('void-d1-import-'), 'input.sql');
+  await writeFile(file, sql);
   return { file, headers, endpoint, pollIntervalMs: 0 };
 }
 function response(result: unknown) {
@@ -28,7 +28,7 @@ it('resumes an already uploaded import without uploading or ingesting twice', as
     .mockResolvedValueOnce(response({ at_bookmark: 'current', success: true, status: 'active' }))
     .mockResolvedValueOnce(response({ status: 'complete', success: true }));
   vi.stubGlobal('fetch', fetch);
-  await importD1SqlFile(fixture());
+  await importD1SqlFile(await fixture());
   expect(fetch.mock.calls.map(([, init]): unknown => JSON.parse(String(init?.body)))).toEqual([
     { action: 'init', etag },
     { action: 'poll', current_bookmark: 'current' },
@@ -90,7 +90,7 @@ it.each([
     fetch.mockResolvedValueOnce(value);
   }
   vi.stubGlobal('fetch', fetch);
-  await expect(importD1SqlFile(fixture())).rejects.toThrow(error);
+  await expect(importD1SqlFile(await fixture())).rejects.toThrow(error);
   expect(fetch).toHaveBeenCalledTimes(responses.length);
 });
 
@@ -102,15 +102,18 @@ it('rejects non-HTTPS upload URLs without sending SQL or credentials', async () 
     }),
   );
   vi.stubGlobal('fetch', fetch);
-  await expect(importD1SqlFile(fixture())).rejects.toThrow('insecure');
+  await expect(importD1SqlFile(await fixture())).rejects.toThrow('insecure');
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
 async function importError(): Promise<Error> {
-  const error = await importD1SqlFile(fixture()).then(
-    () => undefined,
-    (reason: unknown) => reason,
-  );
+  const file = await fixture();
+  let error: unknown;
+  try {
+    await importD1SqlFile(file);
+  } catch (reason) {
+    error = reason;
+  }
   expect(error).toBeInstanceOf(Error);
   return error as Error;
 }
@@ -166,7 +169,7 @@ it('bounds each D1 request and the upload instead of the whole import', async ()
   }
   vi.stubGlobal('fetch', fetch);
   const timeout = vi.spyOn(AbortSignal, 'timeout');
-  await importD1SqlFile(fixture());
+  await importD1SqlFile(await fixture());
   const signals = fetch.mock.calls.map(([, init]) => init?.signal);
   for (const signal of signals) {
     expect(signal).toBeInstanceOf(AbortSignal);

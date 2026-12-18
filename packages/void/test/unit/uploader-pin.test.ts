@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
@@ -18,10 +19,10 @@ const reads = {
 let dir: string;
 let resolveArgv: () => Array<string>;
 
-beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), 'void-uploader-pin-'));
+beforeEach(async () => {
+  dir = await mkdtemp(join(tmpdir(), 'void-uploader-pin-'));
   for (let index = 0; index < 20; index++) {
-    writeFileSync(join(dir, `chunk-${index}.mjs`), `export const value = ${index};`);
+    await writeFile(join(dir, `chunk-${index}.mjs`), `export const value = ${index};`);
   }
   resolveArgv = () => [join(dir, 'chunk-0.mjs')];
   // The files were just written. Move the clock past the racy window, as a deploy runs long
@@ -31,9 +32,9 @@ beforeEach(() => {
   vi.mocked(readFileSync).mockClear();
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
-  rmSync(dir, { recursive: true, force: true });
+  await rm(dir, { recursive: true, force: true });
 });
 
 it('does not reread unchanged uploader files on every credentialed check', () => {
@@ -48,12 +49,12 @@ it('does not reread unchanged uploader files on every credentialed check', () =>
   expect(reads.length).toBe(readsToPin);
 });
 
-it('still catches a same-size rewrite that restores the modification time', () => {
+it('still catches a same-size rewrite that restores the modification time', async () => {
   const pinned = hashWranglerUploader(dir, resolveArgv);
   const path = join(dir, 'chunk-7.mjs');
-  const { atime, mtime } = statSync(path);
-  writeFileSync(path, 'export const value = 9;');
-  utimesSync(path, atime, mtime);
+  const { atime, mtime } = await stat(path);
+  await writeFile(path, 'export const value = 9;');
+  await utimes(path, atime, mtime);
 
   expect(hashWranglerUploader(dir, resolveArgv)).not.toBe(pinned);
 });

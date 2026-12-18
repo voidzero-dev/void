@@ -30,18 +30,18 @@ export default function Layout({ children }) { return <Shell>{children}</Shell>;
 export default function BadgePage() { return <Badge />; }`,
   },
   expectedCss: ['.shell{outline-offset:7px}', '{text-indent:9px}', '.badge{word-spacing:5px}'],
-  checkBuild(build) {
+  async checkBuild(build) {
     // Badge hydrates, so this build also covers the client/server entry boundary.
-    expect(build.page('badge.html').html).toContain('<script');
-    for (const [file, text] of build.output('ssr')) {
+    expect((await build.page('badge.html')).html).toContain('<script');
+    for (const [file, text] of await build.output('ssr')) {
       expect(file).not.toContain('islands-client');
       expect(text.includes('hydrateRoot'), file).toBe(false);
     }
   },
 });
 
-it('builds island pages without CSS or JavaScript with no stylesheet, script or client runtime', () => {
-  const build = buildIslandApp({
+it('builds island pages without CSS or JavaScript with no stylesheet, script or client runtime', async () => {
+  const build = await buildIslandApp({
     packageDir,
     pluginName: 'voidReact',
     files: {
@@ -53,17 +53,17 @@ it('builds island pages without CSS or JavaScript with no stylesheet, script or 
   });
   try {
     for (const file of ['index.html', 'about.html']) {
-      const { html } = build.page(file);
+      const { html } = await build.page(file);
       expect(html, file).toContain('</main>');
       expect(html, file).not.toContain('<link');
       expect(html, file).not.toContain('<script');
     }
     // No page loads the islands entry, so it carries no hydration code.
-    for (const [file, text] of build.output('client')) {
+    for (const [file, text] of await build.output('client')) {
       expect(text.includes('hydrateRoot'), file).toBe(false);
     }
   } finally {
-    build.cleanup();
+    await build.cleanup();
   }
 }, 120_000);
 

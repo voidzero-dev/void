@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import type { Browser } from 'playwright';
@@ -15,7 +15,7 @@ export function definePrivatePagesBuildTest(app: {
 }): void {
   it('excludes private helpers from the Pages client and hydrates explicit private islands', async () => {
     const classAttribute = app.pluginName === 'voidReact' ? 'className' : 'class';
-    const build = buildIslandApp({
+    const build = await buildIslandApp({
       packageDir: app.packageDir,
       pluginName: app.pluginName,
       files: {
@@ -46,7 +46,7 @@ export default function Home() { return <Frame><Counter /></Frame>; }`,
     let browser: Browser | undefined;
     try {
       const manifest = JSON.parse(
-        readFileSync(join(build.root, 'dist/client/.vite/manifest.json'), 'utf8'),
+        await readFile(join(build.root, 'dist/client/.vite/manifest.json'), 'utf8'),
       ) as Record<string, unknown>;
       expect(Object.values(manifest)).not.toContainEqual(
         expect.objectContaining({ name: 'pages-client', isEntry: true }),
@@ -54,12 +54,12 @@ export default function Home() { return <Frame><Counter /></Frame>; }`,
       expect(Object.values(manifest)).toContainEqual(
         expect.objectContaining({ name: 'islands-client', isEntry: true }),
       );
-      const { html, css } = build.page('index.html');
+      const { html, css } = await build.page('index.html');
       expect(html).toContain('data-frame="575_SERVER_FRAME"');
       expect(html).toContain('data-layout="docs"');
       expect(css).toContain('.private-frame{outline-offset:11px}');
       expect(css).toContain('.private-layout{word-spacing:3px}');
-      for (const [file, text] of build.output('client')) {
+      for (const [file, text] of await build.output('client')) {
         if (file.endsWith('.js')) {
           expect(text, file).not.toContain('575_SERVER_FRAME');
         }
@@ -88,7 +88,7 @@ export default function Home() { return <Frame><Counter /></Frame>; }`,
     } finally {
       await browser?.close();
       await server?.close();
-      build.cleanup();
+      await build.cleanup();
     }
   }, 120_000);
 }

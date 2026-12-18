@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
@@ -14,14 +14,14 @@ import {
 } from '../../src/cli/project.ts';
 
 const roots: Array<string> = [];
-function makeRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-project-config-'));
+async function makeRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-project-config-'));
   roots.push(root);
   return root;
 }
-function writeProjectJson(root: string, value: unknown): void {
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(join(root, '.void', 'project.json'), JSON.stringify(value));
+async function writeProjectJson(root: string, value: unknown): Promise<void> {
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(join(root, '.void', 'project.json'), JSON.stringify(value));
 }
 function connection(apiUrl = 'https://platform.example.test') {
   return savePlatformConnection({
@@ -34,22 +34,22 @@ function connection(apiUrl = 'https://platform.example.test') {
     proxyUrl: 'https://proxy.example.test',
   });
 }
-beforeEach(() => {
-  process.env.VOID_PLATFORM_REGISTRY_DIR = makeRoot();
+beforeEach(async () => {
+  process.env.VOID_PLATFORM_REGISTRY_DIR = await makeRoot();
 });
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_API_URL;
   delete process.env.VOID_PROXY_URL;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   while (roots.length > 0) {
-    rmSync(roots.pop()!, { recursive: true, force: true });
+    await rm(roots.pop()!, { recursive: true, force: true });
   }
 });
 
 describe('project config', () => {
-  it('does not select a destination from the retired staging flag', () => {
-    const root = makeRoot();
-    writeProjectJson(root, { voidInternalStaging: true });
+  it('does not select a destination from the retired staging flag', async () => {
+    const root = await makeRoot();
+    await writeProjectJson(root, { voidInternalStaging: true });
     expect(readProjectConfig(root)).toBeNull();
     expect(readDeploymentPlatform(root)).toBeNull();
     expect(() => getApiUrl(root)).toThrow('void connect');
@@ -57,9 +57,9 @@ describe('project config', () => {
 
   it.each([false, true])(
     'rejects unscoped legacy project links (active connection: %s)',
-    (active) => {
-      const root = makeRoot();
-      writeProjectJson(root, { projectId: 'proj_123', slug: 'demo' });
+    async (active) => {
+      const root = await makeRoot();
+      await writeProjectJson(root, { projectId: 'proj_123', slug: 'demo' });
       if (active) {
         connection();
       }
@@ -70,9 +70,9 @@ describe('project config', () => {
     },
   );
 
-  it('clears an unscoped project ID when explicitly connecting so it must be relinked', () => {
-    const root = makeRoot();
-    writeProjectJson(root, {
+  it('clears an unscoped project ID when explicitly connecting so it must be relinked', async () => {
+    const root = await makeRoot();
+    await writeProjectJson(root, {
       projectId: 'retired-project',
       slug: 'old-app',
       voidInternalStaging: true,
@@ -87,7 +87,7 @@ describe('project config', () => {
     ).toBe(true);
     expect(readProjectConfig(root)).toBeNull();
     expect(getApiUrl(root)).toBe(selected.apiUrl);
-    expect(JSON.parse(readFileSync(join(root, '.void/project.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(root, '.void/project.json'), 'utf8'))).toEqual({
       platform: 'void',
       platformUrl: selected.apiUrl,
       applicationDomain: selected.applicationDomain,
@@ -95,8 +95,8 @@ describe('project config', () => {
     });
   });
 
-  it('preserves a project pinned to another platform when connecting', () => {
-    const root = makeRoot();
+  it('preserves a project pinned to another platform when connecting', async () => {
+    const root = await makeRoot();
     connection('https://a.example.test');
     writeProjectConfig(root, {
       projectId: 'project-a',
@@ -115,29 +115,29 @@ describe('project config', () => {
     expect(readProjectConfig(root)?.projectId).toBe('project-a');
   });
 
-  it('stores a deployment preference without requiring a project link', () => {
-    const root = makeRoot();
+  it('stores a deployment preference without requiring a project link', async () => {
+    const root = await makeRoot();
     writeDeploymentPlatform(root, 'cloudflare');
     expect(readDeploymentPlatform(root)).toBe('cloudflare');
     expect(readProjectConfig(root)).toBeNull();
   });
 
-  it('preserves an explicit project link when changing deployment targets', () => {
-    const root = makeRoot();
+  it('preserves an explicit project link when changing deployment targets', async () => {
+    const root = await makeRoot();
     const project = {
       projectId: 'proj_123',
       slug: 'demo',
       platformUrl: 'https://platform.example.test',
     };
-    writeProjectJson(root, project);
+    await writeProjectJson(root, project);
     writeDeploymentPlatform(root, 'none');
     expect(readDeploymentPlatform(root)).toBe('none');
     expect(readProjectConfig(root)).toEqual(project);
   });
 
-  it('stores normalized platform metadata and drops retired staging hints', () => {
-    const root = makeRoot();
-    writeProjectJson(root, { voidInternalStaging: true });
+  it('stores normalized platform metadata and drops retired staging hints', async () => {
+    const root = await makeRoot();
+    await writeProjectJson(root, { voidInternalStaging: true });
     writeProjectConfig(root, {
       applicationDomain: 'Apps.Example.com.',
       platformUrl: 'https://platform.example.com/',
@@ -151,22 +151,22 @@ describe('project config', () => {
       slug: 'demo',
     });
     expect(
-      JSON.parse(readFileSync(join(root, '.void/project.json'), 'utf8')).voidInternalStaging,
+      JSON.parse(await readFile(join(root, '.void/project.json'), 'utf8')).voidInternalStaging,
     ).toBeUndefined();
   });
 
-  it('uses a connected platform even when a retired staging-only flag remains', () => {
-    const root = makeRoot();
+  it('uses a connected platform even when a retired staging-only flag remains', async () => {
+    const root = await makeRoot();
     connection();
-    writeProjectJson(root, { voidInternalStaging: true });
+    await writeProjectJson(root, { voidInternalStaging: true });
     expect(getApiUrl(root)).toBe('https://platform.example.test');
     expect(getProxyUrl(root)).toBe('https://proxy.example.test');
   });
 
-  it('uses verified connection metadata rather than project-controlled proxy and app domains', () => {
-    const root = makeRoot();
+  it('uses verified connection metadata rather than project-controlled proxy and app domains', async () => {
+    const root = await makeRoot();
     connection();
-    writeProjectJson(root, {
+    await writeProjectJson(root, {
       platformUrl: 'https://platform.example.test',
       applicationDomain: 'attacker.example',
       proxyUrl: 'https://attacker.example',
@@ -179,9 +179,9 @@ describe('project config', () => {
 
   it.each(['https://attacker.example', 'https://api.void.cloud'])(
     'requires a registered connection for %s',
-    (platformUrl) => {
-      const root = makeRoot();
-      writeProjectJson(root, { platformUrl, projectId: 'project', slug: 'demo' });
+    async (platformUrl) => {
+      const root = await makeRoot();
+      await writeProjectJson(root, { platformUrl, projectId: 'project', slug: 'demo' });
       expect(() => getApiUrl(root)).toThrow(`void connect ${platformUrl}`);
       expect(() =>
         attachSelectedPlatform({ projectId: 'project', slug: 'demo' }, platformUrl),

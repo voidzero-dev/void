@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -10,8 +10,8 @@ import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
 const roots: Array<string> = [];
 
-function linkedProject(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-project-zero-trust-'));
+async function linkedProject(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-project-zero-trust-'));
   roots.push(root);
   process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'registry');
   savePlatformConnection({
@@ -23,8 +23,8 @@ function linkedProject(): string {
     kind: 'connected',
     proxyUrl: 'https://proxy.example.test',
   });
-  mkdirSync(join(root, '.void'));
-  writeFileSync(
+  await mkdir(join(root, '.void'));
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({
       platform: 'void',
@@ -36,19 +36,21 @@ function linkedProject(): string {
   return root;
 }
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('project Zero Trust command', () => {
   it('reports a pending public transition without claiming completion', async () => {
-    const root = linkedProject();
+    const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubGlobal(
@@ -85,7 +87,7 @@ describe('project Zero Trust command', () => {
     expect(output.join('')).not.toContain('✓');
   });
   it('reports an errored protection change without a success checkmark', async () => {
-    const root = linkedProject();
+    const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubGlobal(
@@ -120,7 +122,7 @@ describe('project Zero Trust command', () => {
     expect(output).not.toContain('is protected');
   });
   it('uses VOID_PROJECT without presenting an uninitialized state as public', async () => {
-    const root = linkedProject();
+    const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubEnv('VOID_PROJECT', 'selected-app');
@@ -174,7 +176,7 @@ describe('project Zero Trust command', () => {
     ['configuring', 'still applying Zero Trust configuration'],
     ['ready', 'The platform administrator has disabled project Zero Trust.'],
   ])('explains an unavailable %s platform state', async (platformStatus, message) => {
-    const root = linkedProject();
+    const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubGlobal(
@@ -220,7 +222,7 @@ describe('project Zero Trust command', () => {
   });
 
   it('sends project protection mutations through the command runner', async () => {
-    const root = linkedProject();
+    const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     const fetchMock = vi.fn(async () =>
@@ -276,7 +278,7 @@ describe('project Zero Trust command', () => {
   });
 
   it('removes C1 terminal controls from platform errors', async () => {
-    const root = linkedProject();
+    const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubGlobal(
@@ -327,8 +329,8 @@ describe('project Zero Trust with a public request', () => {
     targetDeploymentId: 'dpl_9a1d',
     blockers: { count: 0, ids: [] },
   });
-  function setup(fetchMock: unknown) {
-    const root = linkedProject();
+  async function setup(fetchMock: unknown) {
+    const root = await linkedProject();
     vi.stubEnv('VOID_TOKEN', 'test-token');
     vi.stubEnv('VOID_API_URL', 'https://api.example.test');
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
@@ -340,7 +342,7 @@ describe('project Zero Trust with a public request', () => {
 
   it('prints a held public as protected, never as public', async () => {
     const reply = { ok: true, project, publicRequest: request('waiting_scan') };
-    const root = setup(vi.fn(async () => Response.json(reply, { status: 202 })));
+    const root = await setup(vi.fn(async () => Response.json(reply, { status: 202 })));
     const out = captureOutput();
     await runProjectCommand(root, { ...bypass, action: 'public' });
     expect(out.output()).toContain('Waiting for a security scan of dpl_9a1d');
@@ -349,7 +351,7 @@ describe('project Zero Trust with a public request', () => {
 
   it('says a held public waits for a platform administrator', async () => {
     const reply = { ok: true, project, publicRequest: request('waiting_approval') };
-    const root = setup(vi.fn(async () => Response.json(reply, { status: 202 })));
+    const root = await setup(vi.fn(async () => Response.json(reply, { status: 202 })));
     const out = captureOutput();
     await runProjectCommand(root, { ...bypass, action: 'public' });
     expect(out.output()).toContain('a platform administrator must approve');
@@ -368,7 +370,7 @@ describe('project Zero Trust with a public request', () => {
         blockers: state === 'held_findings' ? { count: 1, ids: ['F-3'] } : { count: 0, ids: [] },
       };
       const reply = { ok: true, project, publicRequest };
-      const root = setup(
+      const root = await setup(
         vi.fn(async (input: RequestInfo | URL) =>
           String(input).endsWith('/security')
             ? Response.json({ backlogFiles: 0, budget: null, publicApproval })
@@ -416,7 +418,7 @@ describe('project Zero Trust with a public request', () => {
             publicRequest: request('held_no_result'),
           }),
     );
-    const root = setup(fetchMock);
+    const root = await setup(fetchMock);
     const out = captureOutput();
     await runProjectZeroTrustCommand(root, args, { interactive: false });
     const sent = fetchMock.mock.calls.find(([, init]) => init?.method === 'POST')?.[1]?.body;
@@ -434,8 +436,11 @@ describe('project Zero Trust with a public request', () => {
   });
 
   it('refuses security and bypass on a direct Cloudflare target before any request', async () => {
-    const root = linkedProject();
-    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'cloudflare' }));
+    const root = await linkedProject();
+    await writeFile(
+      join(root, '.void', 'project.json'),
+      JSON.stringify({ platform: 'cloudflare' }),
+    );
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     await expect(runProjectCommand(root, args)).rejects.toThrow(

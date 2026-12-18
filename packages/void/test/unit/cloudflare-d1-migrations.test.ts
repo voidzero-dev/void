@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cloudflareBearerAuth, createCloudflareApi } from '@void/deploy-cloudflare/api';
@@ -11,19 +11,19 @@ import {
 
 const roots: Array<string> = [];
 
-function project(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-d1-migrations-'));
+async function project(files: Record<string, string>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-d1-migrations-'));
   roots.push(root);
   for (const [name, content] of Object.entries(files)) {
-    mkdirSync(join(root, name, '..'), { recursive: true });
-    writeFileSync(join(root, name), content);
+    await mkdir(join(root, name, '..'), { recursive: true });
+    await writeFile(join(root, name), content);
   }
   return root;
 }
 
-afterEach(() => {
+afterEach(async () => {
   for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
@@ -62,8 +62,8 @@ function fakeD1(applied: Array<string>, fail?: string) {
 }
 
 describe('D1 migrations', () => {
-  it('orders files by numeric prefix like cf and Wrangler', () => {
-    const root = project({
+  it('orders files by numeric prefix like cf and Wrangler', async () => {
+    const root = await project({
       'migrations/10_c.sql': '',
       'migrations/2_b.sql': '',
       'migrations/0001_a.sql': '',
@@ -78,8 +78,8 @@ describe('D1 migrations', () => {
     ]);
   });
 
-  it('finds nested Drizzle migrations with a pattern', () => {
-    const root = project({
+  it('finds nested Drizzle migrations with a pattern', async () => {
+    const root = await project({
       'drizzle/0001_init/migration.sql': '',
       'drizzle/0000_first/migration.sql': '',
       'drizzle/0000_first/snapshot.json': '',
@@ -90,7 +90,7 @@ describe('D1 migrations', () => {
   });
 
   it('creates the table cf and Wrangler use and lists only unapplied files', async () => {
-    const root = project({ 'migrations/0001_a.sql': '', 'migrations/0002_b.sql': '' });
+    const root = await project({ 'migrations/0001_a.sql': '', 'migrations/0002_b.sql': '' });
     const d1 = fakeD1(['0001_a.sql']);
     await expect(listPendingD1Migrations(d1.target, { root })).resolves.toEqual(['0002_b.sql']);
     expect(d1.statements[0]).toBe(`CREATE TABLE IF NOT EXISTS "d1_migrations"(
@@ -101,7 +101,7 @@ describe('D1 migrations', () => {
   });
 
   it('applies each migration with its record in one query, normalizing CRLF', async () => {
-    const root = project({
+    const root = await project({
       'migrations/0001_a.sql': 'CREATE TABLE a (x);\r\n',
       "migrations/0002_o'b.sql": 'CREATE TABLE b (x);',
     });
@@ -116,7 +116,7 @@ describe('D1 migrations', () => {
   });
 
   it('stops at the first failing migration', async () => {
-    const root = project({
+    const root = await project({
       'migrations/0001_a.sql': 'BROKEN;',
       'migrations/0002_b.sql': 'CREATE TABLE b (x);',
     });

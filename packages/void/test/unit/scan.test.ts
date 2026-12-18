@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { toSlash } from 'pathslash';
 import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
@@ -10,35 +10,35 @@ import { readConfig } from '../../src/config.ts';
 import type { RouteEnvironment } from '../../src/router/parse-filename.ts';
 import { scanRoutePatternsSync } from '../../src/router/scan.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_scan_test__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_scan_test__');
 
 async function scanRoutes(root: string, options?: { environment?: RouteEnvironment }) {
   const config = readConfig(root);
   return (await analyzeApplication(root, { config, environment: options?.environment })).scan;
 }
 
-function createFile(path: string, content = 'export const GET = () => {}') {
+async function createFile(path: string, content = 'export const GET = () => {}') {
   const full = join(TMP, path);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, content);
+  await mkdir(join(full, '..'), { recursive: true });
+  await writeFile(full, content);
 }
 
 describe('scanRoutes', () => {
-  beforeEach(() => {
-    mkdirSync(TMP, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(TMP, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it.each([
     ['a Void Pages app', {}, true],
     ['a Nuxt app, whose pages/ nests routes', { nuxt: '1.0.0' }, false],
   ])('checks page routes in %s', async (_, dependencies, throws) => {
-    createFile('package.json', JSON.stringify({ dependencies }));
-    createFile('pages/users.vue', '<template><NuxtPage /></template>');
-    createFile('pages/users/index.vue', '<template><div /></template>');
+    await createFile('package.json', JSON.stringify({ dependencies }));
+    await createFile('pages/users.vue', '<template><NuxtPage /></template>');
+    await createFile('pages/users/index.vue', '<template><div /></template>');
 
     const scan = scanRoutes(TMP);
     if (throws) {
@@ -52,10 +52,10 @@ describe('scanRoutes', () => {
   });
 
   it('matches the exact directory middleware filename on every filesystem', async () => {
-    createFile('routes/tools/index.ts');
-    createFile('routes/tools/_Middleware.ts', 'export default () => 42;');
-    createFile('routes/admin/index.ts');
-    createFile('routes/admin/_middleware.ts', 'export default (_c, next) => next();');
+    await createFile('routes/tools/index.ts');
+    await createFile('routes/tools/_Middleware.ts', 'export default () => 42;');
+    await createFile('routes/admin/index.ts');
+    await createFile('routes/admin/_middleware.ts', 'export default (_c, next) => next();');
     expect((await scanRoutes(TMP)).directoryMiddleware?.chains).toEqual({
       'admin/index.ts': ['admin/_middleware.ts'],
     });
@@ -65,12 +65,12 @@ describe('scanRoutes', () => {
     const guard = 'export default (_c, next) => next();';
     const extensions = ['ts', 'tsx', 'js', 'jsx', 'mts', 'mjs'];
     for (const extension of extensions) {
-      createFile(`routes/${extension}/index.ts`);
-      createFile(`routes/${extension}/_middleware.${extension}`, guard);
+      await createFile(`routes/${extension}/index.ts`);
+      await createFile(`routes/${extension}/_middleware.${extension}`, guard);
     }
-    createFile('routes/both/index.ts');
-    createFile('routes/both/_middleware.ts', guard);
-    createFile('routes/both/_middleware.tsx', guard);
+    await createFile('routes/both/index.ts');
+    await createFile('routes/both/_middleware.ts', guard);
+    await createFile('routes/both/_middleware.tsx', guard);
 
     const { directoryMiddleware } = await scanRoutes(TMP);
     expect(directoryMiddleware?.chains).toEqual({
@@ -88,7 +88,7 @@ describe('scanRoutes', () => {
   });
 
   it('finds directory middleware only for environment-active file ancestry', async () => {
-    createFile('void.config.ts', 'export default { sourceDir: "app" };');
+    await createFile('void.config.ts', 'export default { sourceDir: "app" };');
     const guard = 'export default (_c, next) => next();';
     for (const file of [
       '_middleware.ts',
@@ -99,7 +99,7 @@ describe('scanRoutes', () => {
       'dev/_middleware.mjs',
       '_middleware.dev.ts',
     ]) {
-      createFile(`app/routes/${file}`, guard);
+      await createFile(`app/routes/${file}`, guard);
     }
     for (const endpoint of [
       'admin.ts',
@@ -107,7 +107,7 @@ describe('scanRoutes', () => {
       '.well-known/status.ts',
       'dev/only.dev.ts',
     ]) {
-      createFile(`app/routes/${endpoint}`);
+      await createFile(`app/routes/${endpoint}`);
     }
 
     const prod = await scanRoutes(TMP, { environment: 'prod' });
@@ -129,14 +129,14 @@ describe('scanRoutes', () => {
     const declarations = (scan: Awaited<ReturnType<typeof scanRoutes>>) =>
       generateRouteTypes(scan, join(...paths), join(TMP, '.void')).dts;
     const previous = declarations(dev);
-    rmSync(join(...paths, 'dev', '_middleware.mjs'));
-    rmSync(join(...paths, 'dev', '_middleware.ts'));
+    await rm(join(...paths, 'dev', '_middleware.mjs'));
+    await rm(join(...paths, 'dev', '_middleware.ts'));
     expect(declarations(await scanRoutes(TMP, { environment: 'dev' }))).toBe(previous);
   });
 
   it('discovers route files with methods from exports', async () => {
-    createFile('routes/api/hello.ts', 'export const GET = () => {}');
-    createFile(
+    await createFile('routes/api/hello.ts', 'export const GET = () => {}');
+    await createFile(
       'routes/api/users/index.ts',
       'export const GET = () => {}\nexport const POST = () => {}',
     );
@@ -154,7 +154,10 @@ describe('scanRoutes', () => {
   });
 
   it('rejects a HEAD export because GET answers HEAD requests', async () => {
-    createFile('routes/api/ping.ts', 'export const GET = () => {}\nexport const HEAD = () => {}');
+    await createFile(
+      'routes/api/ping.ts',
+      'export const GET = () => {}\nexport const HEAD = () => {}',
+    );
 
     await expect(scanRoutes(TMP)).rejects.toThrow(
       "routes: 'api/ping.ts' exports HEAD. HEAD requests are answered by the GET handler; remove the HEAD export.",
@@ -168,12 +171,12 @@ describe('scanRoutes', () => {
   )(
     'discovers .$ext handlers and generates types for environment=$environment',
     async ({ ext, environment }) => {
-      createFile(`routes/api/hello.${ext}`, 'export const GET = () => <h1>Hello</h1>;');
-      createFile(`routes/api/env.dev.${ext}`, 'export const GET = () => <p>Dev</p>;');
-      createFile(`routes/api/env.prod.${ext}`, 'export const POST = () => <p>Prod</p>;');
-      createFile(`routes/.well-known/status.${ext}`, 'export const GET = () => <p>OK</p>;');
-      createFile(`routes/_private.${ext}`, 'export const GET = () => <p>Private</p>;');
-      createFile(`routes/.cache/ignored.${ext}`);
+      await createFile(`routes/api/hello.${ext}`, 'export const GET = () => <h1>Hello</h1>;');
+      await createFile(`routes/api/env.dev.${ext}`, 'export const GET = () => <p>Dev</p>;');
+      await createFile(`routes/api/env.prod.${ext}`, 'export const POST = () => <p>Prod</p>;');
+      await createFile(`routes/.well-known/status.${ext}`, 'export const GET = () => <p>OK</p>;');
+      await createFile(`routes/_private.${ext}`, 'export const GET = () => <p>Private</p>;');
+      await createFile(`routes/.cache/ignored.${ext}`);
 
       const result = await scanRoutes(TMP, { environment });
       const expected = [
@@ -200,11 +203,11 @@ describe('scanRoutes', () => {
   it.each([undefined, 'dev', 'prod'] as const)(
     'keeps pages for environment=%s and writes one action key for a .dev + .prod pair',
     async (environment) => {
-      createFile('pages/debug.dev.tsx', 'export default () => null;');
-      createFile('pages/home.dev.tsx', 'export default () => null;');
-      createFile('pages/home.dev.server.ts', 'export const action = () => ({});');
-      createFile('pages/home.prod.tsx', 'export default () => null;');
-      createFile('pages/home.prod.server.ts', 'export const actions = { save: () => ({}) };');
+      await createFile('pages/debug.dev.tsx', 'export default () => null;');
+      await createFile('pages/home.dev.tsx', 'export default () => null;');
+      await createFile('pages/home.dev.server.ts', 'export const action = () => ({});');
+      await createFile('pages/home.prod.tsx', 'export default () => null;');
+      await createFile('pages/home.prod.server.ts', 'export const actions = { save: () => ({}) };');
 
       const result = await scanRoutes(TMP, { environment });
       const expected = [
@@ -234,17 +237,20 @@ describe('scanRoutes', () => {
   );
 
   it('does not filter the pages of a framework app', async () => {
-    createFile('package.json', JSON.stringify({ dependencies: { nuxt: '1.0.0' } }));
-    createFile('pages/debug.dev.vue', '<template><div /></template>');
+    await createFile('package.json', JSON.stringify({ dependencies: { nuxt: '1.0.0' } }));
+    await createFile('pages/debug.dev.vue', '<template><div /></template>');
 
     const result = await scanRoutes(TMP, { environment: 'prod' });
     expect(result.pages.pages.map((page) => page.componentPath)).toEqual(['debug.dev.vue']);
   });
 
   it.each(['tsx', 'jsx'])('keeps .%s out of cron and queue discovery', async (ext) => {
-    createFile(`routes/hello.${ext}`, 'export const GET = () => <p>Hello</p>;');
-    createFile(`crons/sync.${ext}`, 'export const cron = "0 * * * *"; export default () => {};');
-    createFile(`queues/emails.${ext}`, 'export default async () => {};');
+    await createFile(`routes/hello.${ext}`, 'export const GET = () => <p>Hello</p>;');
+    await createFile(
+      `crons/sync.${ext}`,
+      'export const cron = "0 * * * *"; export default () => {};',
+    );
+    await createFile(`queues/emails.${ext}`, 'export default async () => {};');
 
     const result = await scanRoutes(TMP);
     expect(result.routes.map((route) => route.filePath)).toEqual([`hello.${ext}`]);
@@ -253,13 +259,16 @@ describe('scanRoutes', () => {
   });
 
   it('discovers conventions under explicit sourceDir only', async () => {
-    createFile('void.json', JSON.stringify({ sourceDir: 'src' }));
-    createFile('routes/api/root.ts', 'export const GET = () => {}');
-    createFile('src/routes/api/hello.ts', 'export const GET = () => {}');
-    createFile('src/middleware/01.logger.ts');
-    createFile('src/crons/sync.ts', 'export const cron = "0 * * * *"\nexport default () => {}');
-    createFile('src/queues/emails.ts', 'export default async () => {}');
-    createFile('src/pages/index.tsx', 'export default function Index() { return null; }');
+    await createFile('void.json', JSON.stringify({ sourceDir: 'src' }));
+    await createFile('routes/api/root.ts', 'export const GET = () => {}');
+    await createFile('src/routes/api/hello.ts', 'export const GET = () => {}');
+    await createFile('src/middleware/01.logger.ts');
+    await createFile(
+      'src/crons/sync.ts',
+      'export const cron = "0 * * * *"\nexport default () => {}',
+    );
+    await createFile('src/queues/emails.ts', 'export default async () => {}');
+    await createFile('src/pages/index.tsx', 'export default function Index() { return null; }');
 
     const result = await scanRoutes(TMP);
 
@@ -271,8 +280,8 @@ describe('scanRoutes', () => {
   });
 
   it('ignores files starting with _', async () => {
-    createFile('routes/api/hello.ts');
-    createFile('routes/api/_utils.ts');
+    await createFile('routes/api/hello.ts');
+    await createFile('routes/api/_utils.ts');
 
     const result = await scanRoutes(TMP);
     expect(result.routes).toHaveLength(1);
@@ -280,16 +289,16 @@ describe('scanRoutes', () => {
   });
 
   it('discovers routes under .well-known and ignores other dot paths', async () => {
-    createFile('routes/.well-known/security.txt.ts');
-    createFile('routes/.cache/hello.ts');
+    await createFile('routes/.well-known/security.txt.ts');
+    await createFile('routes/.cache/hello.ts');
 
     const result = await scanRoutes(TMP);
     expect(result.routes.map((route) => route.pattern)).toEqual(['/.well-known/security.txt']);
   });
 
   it('discovers and sorts middleware by numeric prefix', async () => {
-    createFile('middleware/02.auth.ts');
-    createFile('middleware/01.logger.ts');
+    await createFile('middleware/02.auth.ts');
+    await createFile('middleware/01.logger.ts');
 
     const result = await scanRoutes(TMP);
     expect(result.middleware).toHaveLength(2);
@@ -299,7 +308,7 @@ describe('scanRoutes', () => {
   });
 
   it('handles missing middleware directory', async () => {
-    createFile('routes/hello.ts');
+    await createFile('routes/hello.ts');
     // No middleware/ directory
 
     const result = await scanRoutes(TMP);
@@ -309,8 +318,8 @@ describe('scanRoutes', () => {
   });
 
   it('sorts catch-all routes last', async () => {
-    createFile('routes/[...].ts', 'export const GET = () => {}');
-    createFile('routes/api/hello.ts', 'export const GET = () => {}');
+    await createFile('routes/[...].ts', 'export const GET = () => {}');
+    await createFile('routes/api/hello.ts', 'export const GET = () => {}');
 
     const result = await scanRoutes(TMP);
     expect(result.routes[0].pattern).toBe('/api/hello');
@@ -319,16 +328,16 @@ describe('scanRoutes', () => {
 
   it('sorts a static route before a dynamic sibling', async () => {
     // Static '/users/new' must register before '/users/:id' (Hono resolves overlap by registration order).
-    createFile('routes/users/[id].ts', 'export const GET = () => {}');
-    createFile('routes/users/new.ts', 'export const GET = () => {}');
+    await createFile('routes/users/[id].ts', 'export const GET = () => {}');
+    await createFile('routes/users/new.ts', 'export const GET = () => {}');
 
     const result = await scanRoutes(TMP);
     expect(result.routes.map((route) => route.pattern)).toEqual(['/users/new', '/users/:id']);
   });
 
   it('prefers a static segment over a dynamic one at the same depth', async () => {
-    createFile('routes/posts/[slug]/edit.ts', 'export const GET = () => {}');
-    createFile('routes/posts/featured/edit.ts', 'export const GET = () => {}');
+    await createFile('routes/posts/[slug]/edit.ts', 'export const GET = () => {}');
+    await createFile('routes/posts/featured/edit.ts', 'export const GET = () => {}');
 
     const result = await scanRoutes(TMP);
     expect(result.routes.map((route) => route.pattern)).toEqual([
@@ -338,9 +347,9 @@ describe('scanRoutes', () => {
   });
 
   it('ranks routes by segment kind, not parameter names', async () => {
-    createFile('routes/[category]/[item].ts');
-    createFile('routes/[lang]/about.ts');
-    createFile('routes/[lang]/[slug].ts');
+    await createFile('routes/[category]/[item].ts');
+    await createFile('routes/[lang]/about.ts');
+    await createFile('routes/[lang]/[slug].ts');
 
     const result = await scanRoutes(TMP);
     expect(result.routes.map((route) => route.pattern)).toEqual([
@@ -351,9 +360,9 @@ describe('scanRoutes', () => {
   });
 
   it('discovers cron jobs from crons directory', async () => {
-    createFile('routes/api/hello.ts');
-    createFile('crons/sync.ts', 'export const cron = "0 * * * *"\nexport default () => {}');
-    createFile(
+    await createFile('routes/api/hello.ts');
+    await createFile('crons/sync.ts', 'export const cron = "0 * * * *"\nexport default () => {}');
+    await createFile(
       'crons/reports/daily.mjs',
       'export const cron = "0 0 * * *"\nexport default async () => {}',
     );
@@ -366,7 +375,7 @@ describe('scanRoutes', () => {
   });
 
   it('reads the exported cron rather than matching comments or string contents', async () => {
-    createFile(
+    await createFile(
       'crons/actual.ts',
       `// export const cron = "1 * * * *";
 const example = 'export const cron = "2 * * * *"';
@@ -380,17 +389,17 @@ export default () => {};`,
   });
 
   it('ignores underscored job files and directories', async () => {
-    createFile('routes/api/hello.ts');
-    createFile('crons/_internal.ts', 'export const cron = "0 * * * *"');
-    createFile('crons/_private/report.ts', 'export const cron = "0 0 * * *"');
+    await createFile('routes/api/hello.ts');
+    await createFile('crons/_internal.ts', 'export const cron = "0 * * * *"');
+    await createFile('crons/_private/report.ts', 'export const cron = "0 0 * * *"');
 
     const result = await scanRoutes(TMP);
     expect(result.jobs).toEqual([]);
   });
 
   it('throws when a job is missing cron export', async () => {
-    createFile('routes/api/hello.ts');
-    createFile('crons/sync.ts', 'export default () => {}');
+    await createFile('routes/api/hello.ts');
+    await createFile('crons/sync.ts', 'export default () => {}');
 
     await expect(scanRoutes(TMP)).rejects.toThrow(
       "cron: Invalid job file 'sync.ts'. Add `export const cron",
@@ -398,8 +407,8 @@ export default () => {};`,
   });
 
   it('discovers queue consumers from queues directory', async () => {
-    createFile('routes/api/hello.ts');
-    createFile('queues/emails.ts', 'export default async () => {}');
+    await createFile('routes/api/hello.ts');
+    await createFile('queues/emails.ts', 'export default async () => {}');
 
     const result = await scanRoutes(TMP);
     expect(result.queues).toEqual([
@@ -412,36 +421,36 @@ export default () => {};`,
   });
 
   it('ignores _-prefixed queue files', async () => {
-    createFile('routes/api/hello.ts');
-    createFile('queues/_helpers.ts', 'export const x = 1');
-    createFile('queues/_private/test.ts', 'export const x = 1');
+    await createFile('routes/api/hello.ts');
+    await createFile('queues/_helpers.ts', 'export const x = 1');
+    await createFile('queues/_private/test.ts', 'export const x = 1');
 
     const result = await scanRoutes(TMP);
     expect(result.queues).toEqual([]);
   });
 
   it('includes .dev routes and excludes .prod routes in dev', async () => {
-    createFile('routes/api/always.ts', 'export const GET = () => {}');
-    createFile('routes/api/hello.dev.ts', 'export const GET = () => {}');
-    createFile('routes/api/hello.prod.ts', 'export const GET = () => {}');
+    await createFile('routes/api/always.ts', 'export const GET = () => {}');
+    await createFile('routes/api/hello.dev.ts', 'export const GET = () => {}');
+    await createFile('routes/api/hello.prod.ts', 'export const GET = () => {}');
 
     const result = await scanRoutes(TMP, { environment: 'dev' });
     expect(result.routes.map((r) => r.filePath)).toEqual(['api/always.ts', 'api/hello.dev.ts']);
   });
 
   it('includes .prod routes and excludes .dev routes in prod', async () => {
-    createFile('routes/api/always.ts', 'export const GET = () => {}');
-    createFile('routes/api/hello.dev.ts', 'export const GET = () => {}');
-    createFile('routes/api/hello.prod.ts', 'export const GET = () => {}');
+    await createFile('routes/api/always.ts', 'export const GET = () => {}');
+    await createFile('routes/api/hello.dev.ts', 'export const GET = () => {}');
+    await createFile('routes/api/hello.prod.ts', 'export const GET = () => {}');
 
     const result = await scanRoutes(TMP, { environment: 'prod' });
     expect(result.routes.map((r) => r.filePath)).toEqual(['api/always.ts', 'api/hello.prod.ts']);
   });
 
   it('includes every route when no environment is specified', async () => {
-    createFile('routes/api/always.ts', 'export const GET = () => {}');
-    createFile('routes/api/hello.dev.ts', 'export const GET = () => {}');
-    createFile('routes/api/hello.prod.ts', 'export const GET = () => {}');
+    await createFile('routes/api/always.ts', 'export const GET = () => {}');
+    await createFile('routes/api/hello.dev.ts', 'export const GET = () => {}');
+    await createFile('routes/api/hello.prod.ts', 'export const GET = () => {}');
 
     const result = await scanRoutes(TMP);
     expect(result.routes.map((r) => r.filePath).sort()).toEqual([
@@ -452,8 +461,8 @@ export default () => {};`,
   });
 
   it('filters websocket routes by environment', async () => {
-    createFile('routes/chat.dev.ws.ts', 'export default defineWebSocket({})');
-    createFile('routes/chat.prod.ws.ts', 'export default defineWebSocket({})');
+    await createFile('routes/chat.dev.ws.ts', 'export default defineWebSocket({})');
+    await createFile('routes/chat.prod.ws.ts', 'export default defineWebSocket({})');
 
     const dev = await scanRoutes(TMP, { environment: 'dev' });
     const prod = await scanRoutes(TMP, { environment: 'prod' });
@@ -463,8 +472,8 @@ export default () => {};`,
   });
 
   it('follows an environment-active WebSocket-only guard in the native optimizer', async () => {
-    createFile('routes/chat/index.dev.ws.ts', 'export default defineWebSocket({})');
-    createFile('routes/chat/_middleware.ts', 'export default (_c, next) => next();');
+    await createFile('routes/chat/index.dev.ws.ts', 'export default defineWebSocket({})');
+    await createFile('routes/chat/_middleware.ts', 'export default (_c, next) => next();');
     const config = readConfig(TMP);
     const dev = await analyzeApplication(TMP, { config, environment: 'dev' });
     expect(dev.scan.directoryMiddleware?.chains).toEqual({
@@ -478,10 +487,10 @@ export default () => {};`,
   });
 
   it('discovers all WebSocket route extensions separately from HTTP handlers', async () => {
-    createFile('routes/tsx.tsx', 'export const GET = () => <p>TSX</p>;');
-    createFile('routes/jsx.jsx', 'export const GET = () => <p>JSX</p>;');
+    await createFile('routes/tsx.tsx', 'export const GET = () => <p>TSX</p>;');
+    await createFile('routes/jsx.jsx', 'export const GET = () => <p>JSX</p>;');
     for (const ext of ['ts', 'mts', 'js', 'mjs', 'tsx', 'jsx']) {
-      createFile(`routes/chat-${ext}.ws.${ext}`, 'export default defineWebSocket({});');
+      await createFile(`routes/chat-${ext}.ws.${ext}`, 'export default defineWebSocket({});');
     }
     const result = await scanRoutes(TMP);
     expect(result.websockets?.map((route) => route.filePath).sort()).toEqual([
@@ -497,18 +506,18 @@ export default () => {};`,
 });
 
 describe('sync scanners', () => {
-  beforeEach(() => {
-    mkdirSync(TMP, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(TMP, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
-  it('scanRoutePatternsSync filters routes by environment', () => {
-    createFile('routes/api/always.ts');
-    createFile('routes/api/hello.dev.ts');
-    createFile('routes/api/hello.prod.ts');
+  it('scanRoutePatternsSync filters routes by environment', async () => {
+    await createFile('routes/api/always.ts');
+    await createFile('routes/api/hello.dev.ts');
+    await createFile('routes/api/hello.prod.ts');
 
     expect(scanRoutePatternsSync(TMP, undefined, 'dev').map((r) => r.filePath)).toEqual([
       'api/always.ts',

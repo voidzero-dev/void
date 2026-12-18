@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -7,8 +7,8 @@ import { devTriggersHintPlugin } from '../../src/plugin-dev-triggers-hint.ts';
 
 const tempDirs: Array<string> = [];
 
-function createTempRoot(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-dev-hint-'));
+async function createTempRoot(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-dev-hint-'));
   tempDirs.push(root);
   return root;
 }
@@ -41,25 +41,25 @@ async function runConfigureServer(plugin: ReturnType<typeof devTriggersHintPlugi
 }
 
 describe('devTriggersHintPlugin', () => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
       const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
     vi.restoreAllMocks();
   });
 
   it('prints nothing when there are no crons or queues', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     await runConfigureServer(devTriggersHintPlugin(root, 'dev-token-test'));
     expect(log).not.toHaveBeenCalled();
   });
 
   it('prints a default-mode hint with curl examples when crons exist', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'crons'), { recursive: true });
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'crons'), { recursive: true });
+    await writeFile(
       join(root, 'crons', 'heartbeat.ts'),
       'export const cron = "0 * * * *";\nexport default async () => {};\n',
     );
@@ -75,18 +75,18 @@ describe('devTriggersHintPlugin', () => {
   });
 
   it('includes queues in the count and emits a queue curl example', async () => {
-    const root = createTempRoot();
-    mkdirSync(join(root, 'crons'), { recursive: true });
-    mkdirSync(join(root, 'queues'), { recursive: true });
-    writeFileSync(
+    const root = await createTempRoot();
+    await mkdir(join(root, 'crons'), { recursive: true });
+    await mkdir(join(root, 'queues'), { recursive: true });
+    await writeFile(
       join(root, 'crons', 'a.ts'),
       'export const cron = "* * * * *";\nexport default async () => {};\n',
     );
-    writeFileSync(
+    await writeFile(
       join(root, 'crons', 'b.ts'),
       'export const cron = "0 0 * * *";\nexport default async () => {};\n',
     );
-    writeFileSync(join(root, 'queues', 'emails.ts'), 'export default async () => {};\n');
+    await writeFile(join(root, 'queues', 'emails.ts'), 'export default async () => {};\n');
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
     await runConfigureServer(devTriggersHintPlugin(root, 'dev-token-test'));

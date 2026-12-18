@@ -1,5 +1,5 @@
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,7 @@ import { PGlite } from '@electric-sql/pglite';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { createServer } from 'pglite-server';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
 import { prepareProject } from '../../src/codegen/prepare.ts';
 import type { DatabaseCasing } from '../../src/config.ts';
@@ -40,10 +41,12 @@ const builtToSource = [
   JSON.stringify(new URL(source, import.meta.url).href),
 ]);
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 const SCHEMAS: Record<Dialect, (core: string) => string> = {
@@ -77,11 +80,11 @@ const CORES: Record<Dialect, string> = {
 };
 
 /** A project whose schema declares its columns without names, for drizzle's casing to name. */
-function createRoot(dialect: Dialect): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-db-casing-'));
+async function createRoot(dialect: Dialect): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-db-casing-'));
   roots.push(root);
-  mkdirSync(join(root, 'db'));
-  writeFileSync(
+  await mkdir(join(root, 'db'));
+  await writeFile(
     join(root, 'db', 'schema.ts'),
     SCHEMAS[dialect](JSON.stringify(import.meta.resolve(CORES[dialect]))),
   );
@@ -98,7 +101,7 @@ async function loadDb(root: string, dialect: Dialect, casing?: DatabaseCasing) {
   const code = loadSource(root, dialect, casing);
   const local = builtToSource.reduce((source, [built, own]) => source.replaceAll(built, own), code);
   expect(local).not.toBe(code);
-  writeFileSync(join(root, 'virtual-db.mjs'), local);
+  await writeFile(join(root, 'virtual-db.mjs'), local);
   const module = (await import(
     `${pathToFileURL(join(root, 'virtual-db.mjs')).href}?test=${crypto.randomUUID()}`
   )) as DbModule;
@@ -112,7 +115,7 @@ const ADA = { id: 1, firstName: 'Ada', createdAt: 1815 };
 
 describe('void/db with database.casing', () => {
   it('queries snake_case columns on D1', async () => {
-    const root = createRoot('sqlite');
+    const root = await createRoot('sqlite');
     const { db, createDb, users } = await loadDb(root, 'sqlite', 'snake_case');
     const miniflare = new Miniflare(
       convertV4MiniflareOptions({
@@ -150,7 +153,7 @@ describe('void/db with database.casing', () => {
   }, 30_000);
 
   it('queries snake_case columns on PostgreSQL', async () => {
-    const root = createRoot('postgresql');
+    const root = await createRoot('postgresql');
     const { db, createDb, users } = await loadDb(root, 'postgresql', 'snake_case');
     const pglite = new PGlite();
     await pglite.waitReady;
@@ -188,7 +191,7 @@ describe('void/db with database.casing', () => {
   }, 30_000);
 
   it('queries snake_case columns on MySQL', async () => {
-    const root = createRoot('mysql');
+    const root = await createRoot('mysql');
     const { db, createDb, users } = await loadDb(root, 'mysql', 'snake_case');
     const queries: Array<string> = [];
     const mysql = await startFakeMySqlServer((sql) => {
@@ -214,9 +217,9 @@ describe('void/db with database.casing', () => {
 
   // Better Auth's adapter queries through the app's `db`, so its tables get the same casing.
   it('keeps the column names that the Better Auth tables declare', async () => {
-    const root = createRoot('sqlite');
+    const root = await createRoot('sqlite');
     const { createDb, users } = await loadDb(root, 'sqlite', 'snake_case');
-    writeFileSync(
+    await writeFile(
       join(root, 'db', 'auth.ts'),
       generateVoidAuthDrizzleSchema({ dialect: 'sqlite', providers: ['email'] }).replace(
         '"void/schema-d1"',
@@ -236,17 +239,17 @@ describe('void/db with database.casing', () => {
 
   it.each(['sqlite', 'postgresql', 'mysql'] as const)(
     'passes no casing to the %s client without database.casing',
-    (dialect) => {
-      const code = loadSource(createRoot(dialect), dialect);
+    async (dialect) => {
+      const code = loadSource(await createRoot(dialect), dialect);
       expect(code).not.toContain('casing:');
-      expect(loadSource(createRoot(dialect), dialect, 'camelCase')).toContain(
+      expect(loadSource(await createRoot(dialect), dialect, 'camelCase')).toContain(
         'casing: "camelCase"',
       );
     },
   );
 
-  it('reads the casing from the config in bundles outside the Vite plugins', () => {
-    const root = createRoot('postgresql');
+  it('reads the casing from the config in bundles outside the Vite plugins', async () => {
+    const root = await createRoot('postgresql');
     const plugin = voidDbBundlerPlugin(root, {
       config: { database: { dialect: 'pg', casing: 'snake_case' } },
     });
@@ -261,8 +264,8 @@ describe('void/db with database.casing', () => {
     expect(code).toContain('drizzle(connectionString, { schema, casing: "snake_case" })');
   });
 
-  it('serves its own void/db for casing without a schema', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-casing-'));
+  it('serves its own void/db for casing without a schema', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-db-casing-'));
     roots.push(root);
     const plugin = voidDbBundlerPlugin(root, { config: { database: { casing: 'snake_case' } } });
     const resolveId = plugin.resolveId as (id: string, importer?: string) => Promise<unknown>;
@@ -270,15 +273,18 @@ describe('void/db with database.casing', () => {
   });
 
   it('keeps db.d.ts in void prepare for casing without a schema', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-casing-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-db-casing-'));
     roots.push(root);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { casing: 'snake_case' } }));
+    await writeFile(
+      join(root, 'void.json'),
+      JSON.stringify({ database: { casing: 'snake_case' } }),
+    );
     drizzlePlugin(root, false, 'sqlite', { casing: 'snake_case' });
-    expect(existsSync(join(root, '.void', 'db.d.ts'))).toBe(true);
+    expect(await pathExists(join(root, '.void', 'db.d.ts'))).toBe(true);
 
     const { removed } = await prepareProject(root);
 
     expect(removed).not.toContain('.void/db.d.ts');
-    expect(existsSync(join(root, '.void', 'db.d.ts'))).toBe(true);
+    expect(await pathExists(join(root, '.void', 'db.d.ts'))).toBe(true);
   });
 });

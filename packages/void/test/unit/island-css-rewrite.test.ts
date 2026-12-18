@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { normalizePath } from 'vite';
@@ -16,11 +16,11 @@ import type { PageDefinition } from '../../src/pages/types.ts';
 const p = (posix: string) => normalizePath(resolve(posix));
 
 describe('rewriteCssImportForVirtualModule', () => {
-  it('extracts only authored static CSS imports', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-island-css-'));
+  it('extracts only authored static CSS imports', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-island-css-'));
     try {
       const path = join(root, 'page.tsx');
-      writeFileSync(
+      await writeFile(
         path,
         `import './real.css';\nconst sample = \`example\nimport './fake.css'\`;\nawait import('./later.css');`,
       );
@@ -34,7 +34,7 @@ describe('rewriteCssImportForVirtualModule', () => {
       });
       expect(entry).toBe('import ' + JSON.stringify(normalizePath(join(root, 'real.css'))) + ';');
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
   it('rewrites relative CSS import to absolute path', () => {

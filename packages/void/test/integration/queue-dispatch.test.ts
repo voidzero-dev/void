@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -9,7 +9,7 @@ import type { ScanResult } from '../../src/router/scan.ts';
 
 const realRuntimeEnv = fileURLToPath(new URL('../../src/runtime/env/runtime.ts', import.meta.url));
 
-const temporary = mkdtempSync(join(tmpdir(), 'void-queue-dispatch-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-queue-dispatch-'));
 const output = join(temporary, 'dist');
 
 type QueueResult = {
@@ -61,17 +61,17 @@ describe('generated queue dispatch', () => {
     const routeTablePath = join(temporary, 'virtual-void-routes.ts');
     const workerPath = join(temporary, 'worker.ts');
     const runtimeEnvPath = join(temporary, 'runtime-env.ts');
-    mkdirSync(join(queuesDir, 'nested'), { recursive: true });
+    await mkdir(join(queuesDir, 'nested'), { recursive: true });
 
-    writeFileSync(join(queuesDir, 'emails.ts'), queueHandlerSource('emails'));
-    writeFileSync(join(queuesDir, 'order-emails.ts'), queueHandlerSource('order-emails'));
-    writeFileSync(join(queuesDir, 'nested/daily.ts'), queueHandlerSource('nested/daily'));
-    writeFileSync(
+    await writeFile(join(queuesDir, 'emails.ts'), queueHandlerSource('emails'));
+    await writeFile(join(queuesDir, 'order-emails.ts'), queueHandlerSource('order-emails'));
+    await writeFile(join(queuesDir, 'nested/daily.ts'), queueHandlerSource('nested/daily'));
+    await writeFile(
       join(queuesDir, 'nodefault.ts'),
       'export const handler = async () => {};\nexport const config = {};\n',
     );
     // The real one: it opens the request scope where the runtime's entry records credentials.
-    writeFileSync(
+    await writeFile(
       runtimeEnvPath,
       `export { withRuntimeEnv } from ${JSON.stringify(realRuntimeEnv)};\n`,
     );
@@ -97,7 +97,7 @@ describe('generated queue dispatch', () => {
       pages: { pages: [], layouts: [], namedLayouts: [] },
     };
 
-    writeFileSync(
+    await writeFile(
       routeTablePath,
       compileRouteTable(scan, temporary, temporary, temporary, queuesDir, null, {
         runtimeEnvPath,
@@ -107,7 +107,7 @@ describe('generated queue dispatch', () => {
         auth: null,
       }),
     );
-    writeFileSync(
+    await writeFile(
       workerPath,
       `${compileWorkerEntry({ hasQueues: true, runtimeEnvPath })}
 export { __processQueue } from "virtual:void-routes";\n`,
@@ -164,8 +164,8 @@ export { __processQueue } from "virtual:void-routes";\n`,
     };
   }, 30_000);
 
-  afterAll(() => {
-    rmSync(temporary, { force: true, recursive: true });
+  afterAll(async () => {
+    await rm(temporary, { force: true, recursive: true });
   });
 
   afterEach(() => {

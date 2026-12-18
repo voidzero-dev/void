@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -12,17 +12,17 @@ import { defineEnv } from '../../src/runtime/env/public.ts';
 
 const roots: Array<string> = [];
 
-function createTempProject(opts?: { withEnvTs?: boolean }): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-deploy-env-'));
+async function createTempProject(opts?: { withEnvTs?: boolean }): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-deploy-env-'));
   roots.push(root);
   if (opts?.withEnvTs !== false) {
-    writeFileSync(join(root, 'env.ts'), 'export default {};\n');
+    await writeFile(join(root, 'env.ts'), 'export default {};\n');
   }
   return root;
 }
 
-function writeDotenv(root: string, name: string, contents: string): void {
-  writeFileSync(join(root, name), contents);
+async function writeDotenv(root: string, name: string, contents: string): Promise<void> {
+  await writeFile(join(root, name), contents);
 }
 
 beforeEach(() => {
@@ -30,16 +30,18 @@ beforeEach(() => {
   defineEnv({});
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('validateProdEnv — deploy-time schema enforcement', () => {
   it('rejects schema-declared server keys in managed Worker vars even when a remote secret exists', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ ADMIN_TOKEN: string().optional() });
 
     await expect(
@@ -52,7 +54,7 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('permits public Worker vars outside the server schema', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ ADMIN_TOKEN: string() });
     const { report } = await validateProdEnv(root, {
       productionOnly: true,
@@ -63,14 +65,14 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('returns hasSchema=false when the project has no env.ts (skips validation)', async () => {
-    const root = createTempProject({ withEnvTs: false });
+    const root = await createTempProject({ withEnvTs: false });
     const result = await validateProdEnv(root, { productionOnly: true });
     expect(result.hasSchema).toBe(false);
     expect(result.report.valid).toBe(true);
   });
 
   it('reports missing required keys when no remote secrets supply them', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ STRIPE_KEY: string(), DATABASE_URL: string() });
 
     const { hasSchema, report } = await validateProdEnv(root, { productionOnly: true });
@@ -85,7 +87,7 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('treats remote secrets as "present" so a prod secret satisfies a required key', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ STRIPE_KEY: string(), PORT: number() });
 
     const { report } = await validateProdEnv(root, {
@@ -99,9 +101,9 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('never reads .env during production validation', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ STRIPE_KEY: string(), PORT: number() });
-    writeDotenv(root, '.env', 'STRIPE_KEY=base\nPORT=3000\n');
+    await writeDotenv(root, '.env', 'STRIPE_KEY=base\nPORT=3000\n');
 
     const { report } = await validateProdEnv(root, { productionOnly: true });
 
@@ -110,9 +112,9 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('reads only .env in local mode', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ STRIPE_KEY: string() });
-    writeDotenv(root, '.env', 'STRIPE_KEY=sk_dev\n');
+    await writeDotenv(root, '.env', 'STRIPE_KEY=sk_dev\n');
 
     const { report } = await validateProdEnv(root, { productionOnly: false });
 
@@ -120,7 +122,7 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('ignores server values from the production shell', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ STRIPE_KEY: string() });
     vi.stubEnv('STRIPE_KEY', 'sk_live');
 
@@ -131,7 +133,7 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('validates client-prefixed values from the production shell', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ VITE_PORT: number() });
     vi.stubEnv('VITE_PORT', 'not-a-number');
 
@@ -147,8 +149,8 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
 
   it('rejects reserved __VOID_ names in .env for a local check, with or without env.ts', async () => {
     for (const withEnvTs of [true, false]) {
-      const root = createTempProject({ withEnvTs });
-      writeDotenv(
+      const root = await createTempProject({ withEnvTs });
+      await writeDotenv(
         root,
         '.env',
         'API_URL=http://localhost\n__VOID_PROXY_TOKEN=x\n__VOID_EMAIL_FROM=y\n',
@@ -165,8 +167,8 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('rejects reserved names written as export K=v or K: v in .env', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    writeDotenv(
+    const root = await createTempProject({ withEnvTs: false });
+    await writeDotenv(
       root,
       '.env',
       'API_URL=http://localhost\nexport __VOID_PROXY_TOKEN=x\n__VOID_EMAIL_FROM: a@b.c\n',
@@ -178,8 +180,8 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('ignores __VOID_ in a .env comment or value', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    writeDotenv(root, '.env', '# __VOID_X=1\nAPI_URL=http://localhost/__VOID_X\n');
+    const root = await createTempProject({ withEnvTs: false });
+    await writeDotenv(root, '.env', '# __VOID_X=1\nAPI_URL=http://localhost/__VOID_X\n');
 
     await expect(validateProdEnv(root, { productionOnly: false })).resolves.toMatchObject({
       hasSchema: false,
@@ -187,8 +189,8 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('does not read .env names during production validation', async () => {
-    const root = createTempProject({ withEnvTs: false });
-    writeDotenv(root, '.env', '__VOID_PROXY_TOKEN=x\n');
+    const root = await createTempProject({ withEnvTs: false });
+    await writeDotenv(root, '.env', '__VOID_PROXY_TOKEN=x\n');
 
     await expect(validateProdEnv(root, { productionOnly: true })).resolves.toMatchObject({
       hasSchema: false,
@@ -196,9 +198,9 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   });
 
   it('ignores a reserved name set only in the shell', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ STRIPE_KEY: string() });
-    writeDotenv(root, '.env', 'STRIPE_KEY=sk_dev\n');
+    await writeDotenv(root, '.env', 'STRIPE_KEY=sk_dev\n');
     vi.stubEnv('__VOID_PROXY_TOKEN', 'shell');
 
     const { report } = await validateProdEnv(root, { productionOnly: false });
@@ -208,7 +210,7 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
   it.each([false, true])(
     'rejects reserved __VOID_ names declared in env.ts (productionOnly: %s)',
     async (productionOnly) => {
-      const root = createTempProject();
+      const root = await createTempProject();
       defineEnv({ STRIPE_KEY: string(), __VOID_TOKEN: string().optional() });
 
       await expect(validateProdEnv(root, { productionOnly })).rejects.toThrow(
@@ -220,7 +222,7 @@ describe('validateProdEnv — deploy-time schema enforcement', () => {
 
 describe('assertEnvSchemaValid', () => {
   it('surfaces a failed secrets read instead of reporting the secrets as missing', async () => {
-    const root = createTempProject();
+    const root = await createTempProject();
     defineEnv({ ADMIN_TOKEN: string() });
     const failure = new Error('Failed to list secrets: 503');
     const client = {

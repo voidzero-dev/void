@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
@@ -62,36 +62,42 @@ describe('otherTestFileExclusions', () => {
 
 describe('listIntegrationTestFiles', () => {
   const roots: Array<string> = [];
-  afterEach(() => {
-    for (const root of roots.splice(0)) {
-      rmSync(root, { recursive: true, force: true });
-    }
+  afterEach(async () => {
+    await Promise.all(
+      roots.splice(0).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
-  function workspace(): { root: string; tests: string; outside: string } {
-    const root = mkdtempSync(join(tmpdir(), 'void-integration-files-'));
+  async function workspace(): Promise<{ root: string; tests: string; outside: string }> {
+    const root = await mkdtemp(join(tmpdir(), 'void-integration-files-'));
     roots.push(root);
-    for (const dir of integrationTestDirs) {
-      mkdirSync(join(root, dir), { recursive: true });
-    }
+    await Promise.all(
+      integrationTestDirs.map(async (dir) => {
+        await mkdir(join(root, dir), { recursive: true });
+      }),
+    );
     const tests = join(root, 'packages/void/test/integration');
     const outside = join(root, 'outside');
-    for (const file of [
-      join(tests, 'a.test.ts'),
-      join(tests, 'helper.ts'),
-      join(tests, 'nested/b.test.ts'),
-      join(outside, 'linked/c.test.ts'),
-      join(outside, 'd.test.ts'),
-    ]) {
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, '');
-    }
+    await Promise.all(
+      [
+        join(tests, 'a.test.ts'),
+        join(tests, 'helper.ts'),
+        join(tests, 'nested/b.test.ts'),
+        join(outside, 'linked/c.test.ts'),
+        join(outside, 'd.test.ts'),
+      ].map(async (file) => {
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, '');
+      }),
+    );
     return { root, tests, outside };
   }
 
-  it('lists test files in nested and linked directories', () => {
-    const { root, tests, outside } = workspace();
-    symlinkSync(
+  it('lists test files in nested and linked directories', async () => {
+    const { root, tests, outside } = await workspace();
+    await symlink(
       join(outside, 'linked'),
       join(tests, 'linked'),
       process.platform === 'win32' ? 'junction' : 'dir',
@@ -103,9 +109,9 @@ describe('listIntegrationTestFiles', () => {
     ]);
   });
 
-  it.skipIf(process.platform === 'win32')('lists a linked test file', () => {
-    const { root, tests, outside } = workspace();
-    symlinkSync(join(outside, 'd.test.ts'), join(tests, 'd.test.ts'));
+  it.skipIf(process.platform === 'win32')('lists a linked test file', async () => {
+    const { root, tests, outside } = await workspace();
+    await symlink(join(outside, 'd.test.ts'), join(tests, 'd.test.ts'));
     expect([...listIntegrationTestFiles(root)].sort()).toEqual([
       'packages/void/test/integration/a.test.ts',
       'packages/void/test/integration/d.test.ts',

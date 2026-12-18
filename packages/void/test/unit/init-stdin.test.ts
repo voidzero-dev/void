@@ -1,18 +1,12 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, readFile, readdir, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PlatformDiscoveryDocument } from '@void/platform';
 import { expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 import { listen, systemEnv, temporaryDirectory } from '../helpers/local-fixtures.ts';
 import { platformDiscoveryResponse } from '../helpers/platform-discovery.ts';
@@ -20,9 +14,9 @@ import { platformDiscoveryResponse } from '../helpers/platform-discovery.ts';
 const sdk = fileURLToPath(new URL('../..', import.meta.url));
 const cli = join(sdk, 'dist/cli/cli.mjs');
 
-function project(): string {
-  const root = join(temporaryDirectory('void-init-stdin-'), 'app');
-  mkdirSync(root);
+async function project(): Promise<string> {
+  const root = join(await temporaryDirectory('void-init-stdin-'), 'app');
+  await mkdir(root);
   return root;
 }
 
@@ -50,10 +44,10 @@ async function init(root: string, args: Array<string>, overrides: NodeJS.Process
   return { status, output };
 }
 
-function existingProject(root: string): void {
-  mkdirSync(join(root, 'node_modules'));
-  symlinkSync(sdk, join(root, 'node_modules/void'), 'junction');
-  writeFileSync(
+async function existingProject(root: string): Promise<void> {
+  await mkdir(join(root, 'node_modules'));
+  await symlink(sdk, join(root, 'node_modules/void'), 'junction');
+  await writeFile(
     join(root, 'package.json'),
     JSON.stringify({
       name: 'init-stdin-test',
@@ -100,53 +94,53 @@ it.each([
   ['starter', starter.slice(0, 2)],
   ['deploy', starter],
 ] as const)('requires --%s before Git init when stdin is closed', async (flag, args) => {
-  const root = project();
+  const root = await project();
   const { status, output } = await init(root, ['--git', ...args]);
   expect(output).toContain(`Pass --${flag}`);
   expect(status).toBe(1);
-  expect(readdirSync(root)).toEqual([]);
+  expect(await readdir(root)).toEqual([]);
 });
 
 it('rejects an ambiguous project folder before writes when stdin is closed', async () => {
-  const root = project();
+  const root = await project();
   const notes = join(root, 'notes.txt');
-  writeFileSync(notes, 'Keep these notes.\n');
+  await writeFile(notes, 'Keep these notes.\n');
   const { status, output } = await init(root, ['--no-git', '--deploy', 'none']);
   expect(status, output).toBe(1);
   expect(output).toContain('empty directory');
-  expect(readdirSync(root)).toEqual(['notes.txt']);
-  expect(readFileSync(notes, 'utf8')).toBe('Keep these notes.\n');
+  expect(await readdir(root)).toEqual(['notes.txt']);
+  expect(await readFile(notes, 'utf8')).toBe('Keep these notes.\n');
 });
 
 it('requires a Void platform connection before scaffolding', async () => {
-  const root = project();
+  const root = await project();
   const { status, output } = await init(root, ['--no-git', ...starter, '--deploy', 'void']);
   expect(status, output).toBe(1);
   expect(output).toContain('void connect <url> --no-login');
   expect(output).toContain('--deploy none');
-  expect(readdirSync(root)).toEqual([]);
+  expect(await readdir(root)).toEqual([]);
 });
 
 it('reports an unreadable registry before scaffolding', async () => {
-  const root = project();
+  const root = await project();
   const registry = join(dirname(root), 'registry');
-  mkdirSync(registry);
-  writeFileSync(join(registry, 'registry.json'), '{');
+  await mkdir(registry);
+  await writeFile(join(registry, 'registry.json'), '{');
   const result = await init(root, ['--no-git', ...starter, '--deploy', 'void']);
   expect(result.status, result.output).toBe(1);
   expect(result.output).toContain('Could not read');
   expect(result.output).toContain('registry.json');
   expect(result.output).not.toContain('void connect');
-  expect(readdirSync(root)).toEqual([]);
+  expect(await readdir(root)).toEqual([]);
 });
 
 it.each([
   { workspace: false, message: 'HTTP 503' },
   { workspace: true, message: '--git/--no-git options are not available' },
 ])('leaves a D1 starter untouched when init reports "$message"', async ({ workspace, message }) => {
-  const root = project();
+  const root = await project();
   if (workspace) {
-    writeFileSync(join(dirname(root), 'package.json'), JSON.stringify({ workspaces: ['app'] }));
+    await writeFile(join(dirname(root), 'package.json'), JSON.stringify({ workspaces: ['app'] }));
   }
   const paths: Array<string | undefined> = [];
   const apiUrl = await listen(
@@ -161,83 +155,83 @@ it.each([
   savePlatform(apiUrl, registry);
   savePlatform('https://other.example.test', registry);
   const projectFile = JSON.stringify({ platform: 'void', platformUrl: apiUrl });
-  mkdirSync(join(root, '.void'));
-  writeFileSync(join(root, '.void/project.json'), projectFile);
-  const before = new Set(readdirSync(root, { encoding: 'utf8', recursive: true }));
+  await mkdir(join(root, '.void'));
+  await writeFile(join(root, '.void/project.json'), projectFile);
+  const before = new Set(await readdir(root, { encoding: 'utf8', recursive: true }));
   const result = await init(root, ['--no-git', ...starter, '--deploy', 'void']);
   expect(result.status, result.output).toBe(1);
   expect(result.output).toContain(message);
   expect(paths).toEqual(workspace ? [] : ['/.well-known/void-platform']);
-  expect(new Set(readdirSync(root, { encoding: 'utf8', recursive: true }))).toEqual(before);
-  expect(readFileSync(join(root, '.void/project.json'), 'utf8')).toBe(projectFile);
+  expect(new Set(await readdir(root, { encoding: 'utf8', recursive: true }))).toEqual(before);
+  expect(await readFile(join(root, '.void/project.json'), 'utf8')).toBe(projectFile);
 });
 
 it.each(['home', 'project'] as const)(
   'keeps the %s platform registry unchanged when local validation fails',
   async (location) => {
-    const root = project();
+    const root = await project();
     const registry = join(location === 'home' ? dirname(root) : root, '.void', 'platforms');
     const registryFile = join(registry, 'registry.json');
     const apiUrl = await servePlatform();
     savePlatform(apiUrl, registry);
     savePlatform('https://other.example.test', registry);
-    const before = readFileSync(registryFile);
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(
+    const before = await readFile(registryFile);
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(
       join(root, '.void/project.json'),
       JSON.stringify({ platform: 'void', platformUrl: apiUrl }),
     );
-    writeFileSync(join(root, 'package.json'), '{"name":"toml-app"}');
-    writeFileSync(join(root, 'wrangler.toml'), 'name = "toml-app"\n');
+    await writeFile(join(root, 'package.json'), '{"name":"toml-app"}');
+    await writeFile(join(root, 'wrangler.toml'), 'name = "toml-app"\n');
 
     const result = await init(root, ['--no-git', '--deploy', 'void'], {
       VOID_PLATFORM_REGISTRY_DIR: location === 'project' ? registry : undefined,
     });
     expect(result.status, result.output).toBe(1);
     expect(result.output).toContain('Cloudflare tooling TOML is not supported');
-    expect(readFileSync(registryFile)).toEqual(before);
+    expect(await readFile(registryFile)).toEqual(before);
   },
 );
 
 it('keeps the selected Void platform in the headless workflow follow-up', async () => {
-  const root = project();
-  existingProject(root);
+  const root = await project();
+  await existingProject(root);
   const alpha = await servePlatform();
   const beta = await servePlatform();
   const registry = join(dirname(root), 'registry');
   const selected = savePlatform(alpha, registry);
   savePlatform(beta, registry);
-  mkdirSync(join(root, '.void'));
+  await mkdir(join(root, '.void'));
   const projectFile = join(root, '.void/project.json');
-  writeFileSync(projectFile, JSON.stringify({ platform: 'void', platformUrl: beta }));
+  await writeFile(projectFile, JSON.stringify({ platform: 'void', platformUrl: beta }));
 
   const result = await init(root, ['--no-git', '--deploy', 'void'], { VOID_API_URL: alpha + '/' });
   expect(result.status, result.output).toBe(0);
   expect(result.output).toContain(`VOID_API_URL=${alpha} void init --github`);
   expect(result.output).toContain('void account login');
   expect(result.output).toContain('void project link <slug>');
-  expect(readFileSync(projectFile, 'utf8')).toContain(`"platformUrl": "${beta}"`);
+  expect(await readFile(projectFile, 'utf8')).toContain(`"platformUrl": "${beta}"`);
   const workflow = join(root, '.github/workflows/void-deploy.yml');
-  expect(existsSync(workflow)).toBe(false);
-  expect(readFileSync(join(registry, 'registry.json'), 'utf8')).toContain(
+  expect(await pathExists(workflow)).toBe(false);
+  expect(await readFile(join(registry, 'registry.json'), 'utf8')).toContain(
     `"activeConnectionId": "${selected.id}"`,
   );
 
   const followUp = await init(root, ['--github'], { VOID_API_URL: alpha });
   expect(followUp.status, followUp.output).toBe(0);
-  expect(readFileSync(workflow, 'utf8')).toContain(alpha);
+  expect(await readFile(workflow, 'utf8')).toContain(alpha);
 });
 
 it.each([false, true])(
   'continues with multiple Cloudflare accounts, workflow present: %s',
   async (hasWorkflow) => {
-    const root = project();
-    existingProject(root);
+    const root = await project();
+    await existingProject(root);
     const workflow = join(root, '.github/workflows/void-deploy.yml');
     const workflowText = 'name: Existing deployment\n';
     if (hasWorkflow) {
-      mkdirSync(dirname(workflow), { recursive: true });
-      writeFileSync(workflow, workflowText);
+      await mkdir(dirname(workflow), { recursive: true });
+      await writeFile(workflow, workflowText);
     }
     const id = '1'.repeat(32);
     const responses: Record<string, unknown> = {
@@ -283,7 +277,7 @@ it.each([false, true])(
     expect(result.output).toContain('CLOUDFLARE_ACCOUNT_ID');
     expect(result.output.includes('void init --github')).toBe(!hasWorkflow);
     if (hasWorkflow) {
-      expect(readFileSync(workflow, 'utf8')).toBe(workflowText);
+      expect(await readFile(workflow, 'utf8')).toBe(workflowText);
     }
   },
 );
@@ -294,20 +288,20 @@ it.each([
 ] as const)(
   'keeps authored SQLite configuration with %s and closed stdin',
   async (_, saved, args) => {
-    const root = project();
-    existingProject(root);
+    const root = await project();
+    await existingProject(root);
     const configPath = join(root, 'void.config.ts');
     const config =
       'export default { database: { dialect: "sqlite", casing: "camelCase" }, compatibilityDate: "2026-01-01" };\n';
-    writeFileSync(configPath, config);
-    mkdirSync(join(root, '.void'));
-    writeFileSync(join(root, '.void/project.json'), JSON.stringify({ platform: saved }));
+    await writeFile(configPath, config);
+    await mkdir(join(root, '.void'));
+    await writeFile(join(root, '.void/project.json'), JSON.stringify({ platform: saved }));
     const { status, output } = await init(root, ['--no-git', ...args]);
     expect(status, output).toBe(0);
-    expect(readFileSync(configPath, 'utf8')).toBe(config);
-    expect(readdirSync(root)).not.toContain('db');
+    expect(await readFile(configPath, 'utf8')).toBe(config);
+    expect(await readdir(root)).not.toContain('db');
     expect(output).toContain('in a terminal to scaffold demo code');
-    expect(JSON.parse(readFileSync(join(root, '.void/project.json'), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(join(root, '.void/project.json'), 'utf8'))).toEqual({
       platform: 'none',
     });
   },

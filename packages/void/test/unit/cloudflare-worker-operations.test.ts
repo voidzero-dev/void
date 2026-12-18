@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -507,10 +507,10 @@ describe('uploads', () => {
     const prepared = await output({ assets: { directory: '../client', binding: 'ASSETS' } }, true);
     try {
       const assets = getWorkerAssetsDir(prepared.directory);
-      writeFileSync(join(assets, '_redirects'), '/old /new 301\n');
-      writeFileSync(join(assets, '_headers'), '/*\n  X-Test: 1\n');
+      await writeFile(join(assets, '_redirects'), '/old /new 301\n');
+      await writeFile(join(assets, '_headers'), '/*\n  X-Test: 1\n');
       if (assetsIgnore !== undefined) {
-        writeFileSync(join(assets, '.assetsignore'), assetsIgnore);
+        await writeFile(join(assets, '.assetsignore'), assetsIgnore);
       }
       const { result, requests } = run(
         uploadRoute(),
@@ -594,10 +594,10 @@ describe('uploads', () => {
   });
 
   it('stages a prebuilt platform Worker from its config', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-worker-ops-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-worker-ops-'));
     roots.push(root);
-    writeFileSync(join(root, 'worker.js'), 'export default { fetch() {} };');
-    writeFileSync(
+    await writeFile(join(root, 'worker.js'), 'export default { fetch() {} };');
+    await writeFile(
       join(root, 'wrangler.json'),
       JSON.stringify({
         name: 'void-test',
@@ -836,16 +836,16 @@ describe('Containers', () => {
 });
 
 describe('triggers', () => {
-  function snapshot(config: Record<string, unknown>): string {
-    const root = mkdtempSync(join(tmpdir(), 'void-worker-triggers-'));
+  async function snapshot(config: Record<string, unknown>): Promise<string> {
+    const root = await mkdtemp(join(tmpdir(), 'void-worker-triggers-'));
     roots.push(root);
     const path = join(root, 'wrangler.json');
-    writeFileSync(path, JSON.stringify({ name: 'void-test', account_id: ACCOUNT, ...config }));
+    await writeFile(path, JSON.stringify({ name: 'void-test', account_id: ACCOUNT, ...config }));
     return path;
   }
 
   it('applies every trigger kind and the Worker settings, as cf triggers deploy did', async () => {
-    const configPath = snapshot({
+    const configPath = await snapshot({
       workers_dev: false,
       preview_urls: true,
       routes: [
@@ -920,7 +920,7 @@ describe('triggers', () => {
   });
 
   it('serves a new Worker without routes on workers.dev and keeps what the snapshot omits, as cf did', async () => {
-    const configPath = snapshot({});
+    const configPath = await snapshot({});
     const { result, requests } = run(
       ({ method, path }) =>
         method === 'GET' && path === WORKERS
@@ -936,7 +936,7 @@ describe('triggers', () => {
   });
 
   it('reports each failed trigger kind and keeps the ones that applied', async () => {
-    const configPath = snapshot({
+    const configPath = await snapshot({
       routes: [],
       triggers: { crons: [] },
       exports: { Nightly: { type: 'workflow', name: 'nightly', schedules: ['0 3 * * *'] } },
@@ -990,7 +990,7 @@ Successful trigger changes were not rolled back.`,
   }
 
   it('refuses routes another Worker serves, as cf did', async () => {
-    const configPath = snapshot({ workers_dev: false, routes: ['shop.example.com/*'] });
+    const configPath = await snapshot({ workers_dev: false, routes: ['shop.example.com/*'] });
     const { result, requests } = run(
       routedWorker([{ pattern: 'shop.example.com/*', script: 'legacy-shop' }]),
       { type: 'triggers.deploy', configPath, ...target },
@@ -1003,7 +1003,7 @@ Successful trigger changes were not rolled back.`,
   });
 
   it('adds routes zone by zone when the token lacks All Zones, as cf did', async () => {
-    const configPath = snapshot({
+    const configPath = await snapshot({
       workers_dev: false,
       routes: ['example.com/api/*', { pattern: 'example.com/new/*', zone_name: 'example.com' }],
     });
@@ -1028,7 +1028,7 @@ Successful trigger changes were not rolled back.`,
 
   it('refuses, zone by zone, a route another Worker serves', async () => {
     // workers.dev changes, so the account-wide ownership check does not run, as in cf.
-    const configPath = snapshot({ workers_dev: false, routes: ['example.com/api/*'] });
+    const configPath = await snapshot({ workers_dev: false, routes: ['example.com/api/*'] });
     const { result } = run(
       (request) => {
         if (request.method === 'GET' && request.path === WORKERS) {
@@ -1054,7 +1054,7 @@ Successful trigger changes were not rolled back.`,
 
   it('explains how to register a workers.dev subdomain on a fresh account, as cf did', async () => {
     // Without routes or `workers_dev`, the Worker is served on workers.dev.
-    const configPath = snapshot({});
+    const configPath = await snapshot({});
     const { result, requests } = run(
       ({ method, path }) => {
         if (method === 'GET' && path === WORKERS) {
@@ -1075,7 +1075,7 @@ Successful trigger changes were not rolled back.`,
   });
 
   it('refuses Workflows on an account without a workers.dev subdomain, as cf did', async () => {
-    const configPath = snapshot({
+    const configPath = await snapshot({
       workers_dev: false,
       routes: [{ pattern: 'app.example.com', custom_domain: true }],
       exports: { Nightly: { type: 'workflow', name: 'nightly' } },
@@ -1100,7 +1100,7 @@ Successful trigger changes were not rolled back.`,
   });
 
   it('refuses an Email Routing plan that deletes or takes over rules, naming each one', async () => {
-    const configPath = snapshot({ addresses: ['hello@example.com'] });
+    const configPath = await snapshot({ addresses: ['hello@example.com'] });
     const { result, requests } = run(
       ({ method, path }) => {
         if (method === 'GET' && path === WORKERS) {
@@ -1139,7 +1139,7 @@ Successful trigger changes were not rolled back.`,
   });
 
   it('plans Email Routing for the deployed Worker and applies the plan', async () => {
-    const configPath = snapshot({ addresses: ['hello@example.com', '*@example.com'] });
+    const configPath = await snapshot({ addresses: ['hello@example.com', '*@example.com'] });
     const { result, requests } = run(
       ({ method, path }) => {
         if (method === 'GET' && path === WORKERS) {
@@ -1194,16 +1194,16 @@ Successful trigger changes were not rolled back.`,
 
 describe('Previews', () => {
   it('creates a Preview and deploys the prepared output to it as multipart', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-worker-preview-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-worker-preview-'));
     roots.push(root);
-    mkdirSync(join(root, 'public'));
-    writeFileSync(join(root, 'public', 'index.html'), '<h1>Preview</h1>');
-    writeFileSync(
+    await mkdir(join(root, 'public'));
+    await writeFile(join(root, 'public', 'index.html'), '<h1>Preview</h1>');
+    await writeFile(
       join(root, 'index.js'),
       'export default { fetch() { return new Response("") } };',
     );
     const configPath = join(root, 'wrangler.json');
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         name: 'void-test',
@@ -1301,14 +1301,14 @@ describe('Previews', () => {
 it('keeps the Build Output config unchanged by an upload', async () => {
   const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
   try {
-    const before = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
+    const before = await readFile(getWorkerConfigPath(prepared.directory), 'utf8');
     const { result } = run(
       uploadRoute({ settings: [{ name: 'AUTH_SECRET', type: 'secret_text' }] }),
       { type: 'versions.upload', ...target, message: 'x'.repeat(5000) },
       prepared,
     );
     expect((await result).status).toBe(0);
-    expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(before);
+    expect(await readFile(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(before);
   } finally {
     await prepared.dispose();
   }

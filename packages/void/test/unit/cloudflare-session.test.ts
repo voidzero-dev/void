@@ -1,8 +1,9 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readUserPreferences, writeAuthConfigFile } from '@cloudflare/workers-auth/cf';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { runCloudflareCommand } from '../../src/cli/cloudflare-cmd.ts';
 import {
   cloudflareApiForProject,
@@ -60,8 +61,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const bindings = () =>
-  readFileSync(join(paths.home, 'cloudflare', 'profiles', 'directory-bindings.json'), 'utf8');
+const bindings = async () =>
+  await readFile(join(paths.home, 'cloudflare', 'profiles', 'directory-bindings.json'), 'utf8');
 
 describe('the cf profile Void uses for a project', () => {
   it.each([
@@ -115,8 +116,8 @@ describe('the cf profile Void uses for a project', () => {
     });
     const store = cfProfileAuth().getCredentialStore().path();
     expect(store).toMatch(/\.enc$/);
-    expect(readFileSync(store, 'utf8')).not.toContain('synthetic-legacy');
-    expect(existsSync(store.replace(/\.enc$/, '.json'))).toBe(false);
+    expect(await readFile(store, 'utf8')).not.toContain('synthetic-legacy');
+    expect(await pathExists(store.replace(/\.enc$/, '.json'))).toBe(false);
     // cf reads this preference, so its later logins stay in the encrypted store too.
     expect(readUserPreferences().keyring_enabled).toBe(true);
   });
@@ -261,7 +262,7 @@ describe('void cloudflare commands', () => {
     await startCloudflareStandIn(identities);
     saveCfSession('personal', { token: 'synthetic-personal' });
     bindCfProfile('personal', paths.project);
-    writeFileSync(
+    await writeFile(
       join(paths.project, 'wrangler.jsonc'),
       '{ "name": "app", "account_id": "personal-account" }',
     );
@@ -305,14 +306,14 @@ describe('void cloudflare commands', () => {
     saveCfSession('default', { token: 'synthetic-default' });
     saveCfSession('personal', { token: 'synthetic-personal' });
     bindCfProfile(bound ?? 'personal', bound ? paths.project : join(paths.home, 'elsewhere'));
-    const before = bindings();
+    const before = await bindings();
 
     await runCloudflareCommand(paths.project, { subcommand: 'logout' });
 
     const signedOut = bound ?? 'default';
     const kept = signedOut === 'default' ? 'personal' : 'default';
     expect(output).toEqual(['Signed out of Cloudflare.']);
-    expect(existsSync(cfProfileAuth(signedOut).getCredentialStore().path())).toBe(false);
+    expect(await pathExists(cfProfileAuth(signedOut).getCredentialStore().path())).toBe(false);
     expect(cfProfileAuth(kept).readAuthCredentials()?.oauth_token).toBe(`synthetic-${kept}`);
     expect(
       standIn.requests
@@ -320,7 +321,7 @@ describe('void cloudflare commands', () => {
         .map((request) => new URLSearchParams(request.body).get('token')),
     ).toEqual([`synthetic-${signedOut}-refresh`]);
     // The binding stays, so the next login signs the same profile in again.
-    expect(bindings()).toBe(before);
+    expect(await bindings()).toBe(before);
   });
 
   it('login refuses to run outside an interactive terminal', async () => {

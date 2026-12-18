@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { IncomingHttpHeaders, IncomingMessage } from 'node:http';
 import { connect } from 'node:net';
@@ -92,10 +92,12 @@ async function startApi(reply: (call: ApiCall) => ApiReply | undefined) {
 
 const ACCOUNT = '/accounts/test-account';
 
-function project(config: Record<string, unknown> = {}): { root: string; configPath: string } {
-  const root = temporaryDirectory('void-cf-executor-');
+async function project(
+  config: Record<string, unknown> = {},
+): Promise<{ root: string; configPath: string }> {
+  const root = await temporaryDirectory('void-cf-executor-');
   const configPath = join(root, 'wrangler.json');
-  writeFileSync(
+  await writeFile(
     configPath,
     JSON.stringify({ name: 'test-worker', account_id: 'test-account', ...config }),
   );
@@ -129,7 +131,7 @@ describe('dispatch', () => {
         ? ok({ deployments: [{ id: 'deployment', versions: [] }] })
         : undefined,
     );
-    const { configPath } = project();
+    const { configPath } = await project();
 
     const result = await execute({ type: 'deployments.list', configPath }, api);
 
@@ -141,7 +143,7 @@ describe('dispatch', () => {
     const api = await startApi(() =>
       refusal(404, 10_007, 'This Worker does not exist on your account.'),
     );
-    const { configPath } = project();
+    const { configPath } = await project();
 
     const result = await execute({ type: 'deployments.status', configPath }, api);
 
@@ -150,7 +152,7 @@ describe('dispatch', () => {
 
   it("uploads the deploy's prepared Build Output", async () => {
     const api = await startApi(() => undefined);
-    const { configPath } = project();
+    const { configPath } = await project();
     const prepared = await output();
     try {
       // The upload checks its target against the Build Output before sending anything.
@@ -191,7 +193,9 @@ describe('deadline', () => {
     const api = await startApi(({ path }) =>
       path.startsWith(`${ACCOUNT}/d1/database`) ? ok([]) : undefined,
     );
-    const { configPath } = project({ d1_databases: [{ binding: 'DB', database_id: 'db-id' }] });
+    const { configPath } = await project({
+      d1_databases: [{ binding: 'DB', database_id: 'db-id' }],
+    });
     const timers = vi.spyOn(globalThis, 'setTimeout');
 
     await execute({ type: 'd1.list' }, api);
@@ -366,7 +370,7 @@ describe('credentials and failures', () => {
   });
 
   it('reads the account from the config when the caller pins none', async () => {
-    const { root, configPath } = project({ account_id: 'config-account' });
+    const { root, configPath } = await project({ account_id: 'config-account' });
     const api = await startApi(() => ok([]));
     const result = await execute({ type: 'containers.list', configPath }, api, {
       root,
@@ -403,7 +407,7 @@ describe('account resources', () => {
   it.each([undefined, 'apac'] as const)(
     'creates an R2 bucket with location hint %s and records its binding',
     async (locationHint) => {
-      const { root, configPath } = project();
+      const { root, configPath } = await project();
       const api = await startApi(({ method, path }) =>
         method === 'POST' && path === `${ACCOUNT}/r2/buckets` ? ok({ name: 'assets' }) : undefined,
       );
@@ -424,14 +428,14 @@ describe('account resources', () => {
           },
         },
       ]);
-      expect(JSON.parse(readFileSync(configPath, 'utf8')).r2_buckets).toEqual([
+      expect(JSON.parse(await readFile(configPath, 'utf8')).r2_buckets).toEqual([
         { binding: 'BUCKET', bucket_name: 'assets' },
       ]);
     },
   );
 
   it('creates a D1 database and KV namespace and records their IDs', async () => {
-    const { root, configPath } = project({ kv_namespaces: [{ binding: 'KV', id: 'old' }] });
+    const { root, configPath } = await project({ kv_namespaces: [{ binding: 'KV', id: 'old' }] });
     const api = await startApi(({ method, path }) => {
       if (method === 'POST' && path === `${ACCOUNT}/d1/database`) {
         return ok({ uuid: 'database-id', name: 'db' });
@@ -455,7 +459,7 @@ describe('account resources', () => {
       { method: 'POST', path: `${ACCOUNT}/d1/database`, body: { name: 'db' } },
       { method: 'POST', path: `${ACCOUNT}/storage/kv/namespaces`, body: { title: 'cache' } },
     ]);
-    const config = JSON.parse(readFileSync(configPath, 'utf8'));
+    const config = JSON.parse(await readFile(configPath, 'utf8'));
     expect(config.d1_databases).toEqual([
       { binding: 'DB', database_name: 'db', database_id: 'database-id' },
     ]);
@@ -508,7 +512,7 @@ describe('account resources', () => {
   });
 
   it.each([true, false])('creates Hyperdrive through the API (accepted=%s)', async (accepted) => {
-    const { root, configPath } = project();
+    const { root, configPath } = await project();
     const password = 'synthetic-password';
     const api = await startApi(() =>
       accepted
@@ -542,13 +546,13 @@ describe('account resources', () => {
     ]);
     expect(result.status, result.stderr).toBe(accepted ? 0 : 1);
     expect(JSON.stringify(result)).not.toContain(password);
-    expect(JSON.parse(readFileSync(configPath, 'utf8')).hyperdrive).toEqual(
+    expect(JSON.parse(await readFile(configPath, 'utf8')).hyperdrive).toEqual(
       accepted ? [{ binding: 'DB', id: 'test-hyperdrive' }] : undefined,
     );
   });
 
   it('deletes a Preview and reads its error code', async () => {
-    const { root, configPath } = project();
+    const { root, configPath } = await project();
     const api = await startApi(() => refusal(404, 10_025, 'Preview not found'));
     const result = await execute(
       { type: 'previews.delete', configPath, workerName: 'test-worker', previewName: 'pr-64' },
@@ -670,7 +674,7 @@ describe('D1', () => {
   }
 
   it('returns D1 query rows for SQL that starts with a comment, with CRLF made LF', async () => {
-    const { root } = project(database);
+    const { root } = await project(database);
     const api = await startApi(() => ok([{ results: [{ answer: 42 }], success: true, meta: {} }]));
     const sql = "-- comment\r\nSELECT 42 AS answer, 'a\r\nb' AS text;";
     await expect(executeCloudflareD1Sql(d1Context(root, api), sql)).resolves.toEqual([
@@ -686,7 +690,7 @@ describe('D1', () => {
   });
 
   it('sends a large query in one request instead of a file', async () => {
-    const { root } = project(database);
+    const { root } = await project(database);
     const api = await startApi(() => ok([{ results: [{ answer: 42 }], success: true }]));
     const sql = '/*' + 'synthetic comment '.repeat(150_000) + '*/ SELECT 42 AS answer;';
     await expect(executeCloudflareD1Sql(d1Context(root, api), sql)).resolves.toEqual([
@@ -696,8 +700,8 @@ describe('D1', () => {
   });
 
   it('reads a D1 SQL file relative to the working directory', async () => {
-    const { root, configPath } = project(database);
-    writeFileSync(join(root, 'seed.sql'), 'SELECT 1;\r\n');
+    const { root, configPath } = await project(database);
+    await writeFile(join(root, 'seed.sql'), 'SELECT 1;\r\n');
     const api = await startApi(() => ok([{ results: [], success: true }]));
     const result = await execute(
       { type: 'd1.execute', database: 'DB', file: 'seed.sql', configPath },
@@ -709,7 +713,7 @@ describe('D1', () => {
   });
 
   it('reports a failed query with its code and treats a missing migration table as none applied', async () => {
-    const { root, configPath } = project(database);
+    const { root, configPath } = await project(database);
     const api = await startApi(() => refusal(400, 7500, 'no such table: d1_migrations'));
     const result = await execute(
       { type: 'd1.execute', database: 'DB', sql: 'SELECT name FROM d1_migrations', configPath },
@@ -727,7 +731,7 @@ describe('D1', () => {
   });
 
   it('lists and applies migrations from a custom directory, table and pattern', async () => {
-    const { root, configPath } = project({
+    const { root, configPath } = await project({
       d1_databases: [
         {
           binding: 'DB',
@@ -738,11 +742,10 @@ describe('D1', () => {
         },
       ],
     });
-    const { mkdirSync } = await import('node:fs');
-    mkdirSync(join(root, 'db', 'changes'), { recursive: true });
-    writeFileSync(join(root, 'db', 'changes', '0001_init.up.sql'), 'CREATE TABLE a (id);');
-    writeFileSync(join(root, 'db', 'changes', '0002_more.up.sql'), 'CREATE TABLE b (id);');
-    writeFileSync(join(root, 'db', 'changes', 'notes.sql'), 'not a migration');
+    await mkdir(join(root, 'db', 'changes'), { recursive: true });
+    await writeFile(join(root, 'db', 'changes', '0001_init.up.sql'), 'CREATE TABLE a (id);');
+    await writeFile(join(root, 'db', 'changes', '0002_more.up.sql'), 'CREATE TABLE b (id);');
+    await writeFile(join(root, 'db', 'changes', 'notes.sql'), 'not a migration');
     const api = await startApi(({ body }) =>
       ok([
         {
@@ -771,7 +774,7 @@ describe('D1', () => {
   });
 
   it('imports large D1 SQL through the import API without sending credentials to the upload', async () => {
-    const { root } = project(database);
+    const { root } = await project(database);
     const sql = "INSERT INTO messages (text) VALUES ('" + 'synthetic data '.repeat(40) + "');\n";
     const contents = sql.repeat(4096);
     const etag = createHash('md5').update(contents).digest('hex');
@@ -822,7 +825,7 @@ describe('D1', () => {
   const TIME_TRAVEL = `${ACCOUNT}/d1/database/test-database/time_travel`;
 
   it('takes a Time Travel bookmark and refuses a malformed one', async () => {
-    const { root, configPath } = project(database);
+    const { root, configPath } = await project(database);
     let reply = bookmark;
     const api = await startApi(() => ok({ bookmark: reply }));
     const operation = { type: 'd1.time-travel.bookmark', database: 'DB', configPath } as const;
@@ -843,7 +846,7 @@ describe('D1', () => {
     [{ timestamp: '2026-01-01T00:00:00Z' }, { previous_bookmark: 'a b;rm' }, {}],
     [{ timestamp: '2026-01-01T00:00:00Z' }, null, {}],
   ])('restores to %j and returns the bookmark that undoes it', async (target, reply, data) => {
-    const { root, configPath } = project(database);
+    const { root, configPath } = await project(database);
     const api = await startApi(() => ok(reply));
     const result = await execute(
       { type: 'd1.time-travel.restore', database: 'DB', target, configPath },
@@ -858,7 +861,7 @@ describe('D1', () => {
   });
 
   it('reports a failed restore with its reason and no data', async () => {
-    const { root, configPath } = project(database);
+    const { root, configPath } = await project(database);
     const api = await startApi(() => refusal(400, 7400, 'Bookmark is too old.'));
     const result = await execute(
       { type: 'd1.time-travel.restore', database: 'DB', target: { bookmark }, configPath },
@@ -978,14 +981,14 @@ describe('Worker secrets', () => {
     };
   }
 
-  function run(
+  async function run(
     operation: CloudflareOperation,
     api: { base: string },
     input: string | undefined,
     execution: Partial<CloudflareExecution> = {},
   ) {
-    const { root, configPath } = project({ name: 'my-worker' });
-    return execute({ ...operation, configPath }, api, {
+    const { root, configPath } = await project({ name: 'my-worker' });
+    return await execute({ ...operation, configPath }, api, {
       root,
       input,
       ...execution,
@@ -1136,7 +1139,7 @@ describe('trigger cleanup', () => {
   const SCRIPT = `${ACCOUNT}/workers/scripts/test-worker`;
 
   it('clears Cron Triggers and custom domains of the pinned Worker', async () => {
-    const { root, configPath } = project();
+    const { root, configPath } = await project();
     const api = await startApi(({ path }) =>
       path === `${SCRIPT}/schedules` ? ok({ schedules: [] }) : ok(null),
     );
@@ -1160,7 +1163,7 @@ describe('trigger cleanup', () => {
   });
 
   it('fails when Cloudflare keeps a Cron Trigger', async () => {
-    const { root, configPath } = project();
+    const { root, configPath } = await project();
     const api = await startApi(() => ok({ schedules: [{ cron: '* * * * *' }] }));
     const result = await execute(
       { type: 'triggers.clear-crons', workerName: 'test-worker', configPath },
@@ -1177,7 +1180,7 @@ describe('trigger cleanup', () => {
     [{ name: 'other-worker', account_id: 'test-account' }, 'Cloudflare Worker target changed.'],
     [{ name: 'test-worker', account_id: 'other-account' }, 'Cloudflare trigger target changed.'],
   ])('rejects a changed target %j before any request', async (config, message) => {
-    const { root, configPath } = project(config);
+    const { root, configPath } = await project(config);
     const api = await startApi(() => undefined);
     const result = await execute(
       { type: 'triggers.clear-domains', workerName: 'test-worker', configPath },
@@ -1205,7 +1208,7 @@ describe('trigger cleanup', () => {
   ] as const)(
     'clears schedules of a removed Workflow by its provider name: %s',
     async (_label, current, options, data, cleared) => {
-      const { root, configPath } = project();
+      const { root, configPath } = await project();
       const api = await startApi(({ method }) => (method === 'GET' ? current : ok(owned)));
       const result = await execute(
         {
@@ -1247,7 +1250,7 @@ describe('trigger cleanup', () => {
   );
 
   it('reports a denied Workflow schedule clear with the reason', async () => {
-    const { root, configPath } = project();
+    const { root, configPath } = await project();
     const api = await startApi(({ method }) =>
       method === 'GET' ? ok(owned) : refusal(403, 10_000, 'Authentication error'),
     );
@@ -1407,7 +1410,7 @@ describe('account entitlements and Flagship', () => {
 
 describe('tail', () => {
   it('rejects a changed tail target before any request', async () => {
-    const { root, configPath } = project({ name: 'changed-worker' });
+    const { root, configPath } = await project({ name: 'changed-worker' });
     const api = await startApi(() => undefined);
     const result = await execute({ type: 'tail', workerName: 'original-worker', configPath }, api, {
       root,
@@ -1417,7 +1420,7 @@ describe('tail', () => {
   });
 
   it('renders binary and text frames from a real WebSocket in order and deletes the tail', async () => {
-    const { root, configPath } = project();
+    const { root, configPath } = await project();
     const sockets = new Set<Duplex>();
     let initialization: string | undefined;
     let handshakeUserAgent: string | undefined;
@@ -1578,7 +1581,7 @@ async function runWithProxy(
   env: Record<string, string> = {},
 ): Promise<string> {
   const script = join(root, 'run.mjs');
-  writeFileSync(script, source);
+  await writeFile(script, source);
   return await new Promise<string>((resolve, reject) => {
     execFile(
       process.execPath,
@@ -1602,7 +1605,7 @@ async function runWithProxy(
 }
 
 it('sends API requests through the configured HTTP proxy', async () => {
-  const { root, configPath } = project({
+  const { root, configPath } = await project({
     d1_databases: [{ binding: 'DB', database_id: 'test-database' }],
   });
   const api = await startApi(() => ok([{ results: [], success: true }]));
@@ -1625,7 +1628,7 @@ process.stdout.write(JSON.stringify(result));
 }, 30_000);
 
 it('sends status requests through the configured HTTP proxy before any operation runs', async () => {
-  const { root } = project();
+  const { root } = await project();
   const api = await startApi(({ path }) => {
     if (path === '/user') {
       return ok({ email: 'operator@example.com' });

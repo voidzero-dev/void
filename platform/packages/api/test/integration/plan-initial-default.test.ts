@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { sql } from 'drizzle-orm';
@@ -10,7 +10,7 @@ import { getPlatformSetting, setPlatformSetting } from '../../src/platform-setti
 import { clearTables, setupEnv, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
-const MIGRATION = readFileSync(
+const MIGRATION = await readFile(
   resolve(import.meta.dirname, '../../drizzle/0075_keep_custom_initial_plan.sql'),
   'utf8',
 );

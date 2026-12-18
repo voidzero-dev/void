@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -10,6 +10,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { renderVoidConfig } from '../../src/config-write.ts';
 import { readConfig } from '../../src/config.ts';
 
@@ -20,8 +21,8 @@ describe.each(['node', 'cloudflare'] as const)('trailing-slash Pages on %s', (ta
   const children: Array<ReturnType<typeof spawn>> = [];
   const servers: Array<{ mode: string; base: string }> = [];
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(repository, 'playground/node-app');
-    writeFileSync(
+    fixture = await createIsolatedPlayground(repository, 'playground/node-app');
+    await writeFile(
       join(fixture.root, 'void.config.ts'),
       renderVoidConfig({
         ...readConfig(fixture.root),
@@ -30,36 +31,38 @@ describe.each(['node', 'cloudflare'] as const)('trailing-slash Pages on %s', (ta
         routing: { trailingSlash: true },
       }),
     );
-    for (const [directory, param, value] of [
-      ['posts', 'slug', 'hello'],
-      ['files', '...path', 'guides/intro'],
-    ]) {
-      mkdirSync(join(fixture.root, 'pages', directory), { recursive: true });
-      const name = param.replace('...', '');
-      const file = join(fixture.root, 'pages', directory, `[${param}]`);
-      writeFileSync(
-        `${file}.tsx`,
-        `export default function Page({ value }) { return <h1>{value}</h1>; }`,
-      );
-      writeFileSync(
-        `${file}.server.ts`,
-        `export const getPrerenderPaths = () => [{ ${name}: ${JSON.stringify(value)} }];
+    await Promise.all(
+      [
+        ['posts', 'slug', 'hello'],
+        ['files', '...path', 'guides/intro'],
+      ].map(async ([directory, param, value]) => {
+        await mkdir(join(fixture.root, 'pages', directory), { recursive: true });
+        const name = param.replace('...', '');
+        const file = join(fixture.root, 'pages', directory, `[${param}]`);
+        await writeFile(
+          `${file}.tsx`,
+          `export default function Page({ value }) { return <h1>{value}</h1>; }`,
+        );
+        await writeFile(
+          `${file}.server.ts`,
+          `export const getPrerenderPaths = () => [{ ${name}: ${JSON.stringify(value)} }];
 export const loader = (c) => ({ value: c.req.param(${JSON.stringify(name)}) });
 export const action = (c) => c.json({ value: c.req.param(${JSON.stringify(name)}) });`,
-      );
-    }
-    writeFileSync(
+        );
+      }),
+    );
+    await writeFile(
       join(fixture.root, 'pages/[...fallback].tsx'),
       'export default function Page() { return <h1>Fallback route</h1>; }',
     );
-    mkdirSync(join(fixture.root, 'pages/wild'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(fixture.root, 'pages/wild'), { recursive: true });
+    await writeFile(
       join(fixture.root, 'pages/wild/[...].tsx'),
       'export default function Page() { return <h1>Anonymous route</h1>; }',
     );
     // Reports what global middleware learned, on every response.
-    mkdirSync(join(fixture.root, 'middleware'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(fixture.root, 'middleware'), { recursive: true });
+    await writeFile(
       join(fixture.root, 'middleware/99.page-request.ts'),
       `import { defineMiddleware } from 'void';
 export default defineMiddleware(async (c, next) => {
@@ -68,11 +71,13 @@ export default defineMiddleware(async (c, next) => {
   c.header('X-Page-Request', String(page));
 });`,
     );
-    mkdirSync(join(fixture.root, 'public'), { recursive: true });
-    for (const file of ['asset.js', 'favicon.ico', 'terms.html', 'LICENSE']) {
-      writeFileSync(join(fixture.root, 'public', file), 'public file');
-    }
-    execFileSync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
+    await mkdir(join(fixture.root, 'public'), { recursive: true });
+    await Promise.all(
+      ['asset.js', 'favicon.ico', 'terms.html', 'LICENSE'].map(async (file) => {
+        await writeFile(join(fixture.root, 'public', file), 'public file');
+      }),
+    );
+    await execFileAsync('vp', ['build'], { cwd: fixture.root, stdio: 'pipe', timeout: 60_000 });
     for (const mode of ['dev', 'production']) {
       const server = await startServer((port) => {
         const nodeProduction = target === 'node' && mode === 'production';
@@ -103,7 +108,7 @@ export default defineMiddleware(async (c, next) => {
     for (const child of children) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
   it('tells global middleware a page renders only at its slash URL, for catch-all routes too', async () => {
     for (const { base, mode } of servers) {
@@ -119,18 +124,20 @@ export default defineMiddleware(async (c, next) => {
       }
     }
   });
-  it('builds directory HTML, page-data indexes and a 404 page', () => {
-    for (const path of [
-      'index.html',
-      'about/index.html',
-      '_void/pages/about/index.json',
-      'posts/hello/index.html',
-      'files/guides/intro/index.html',
-      '404.html',
-    ]) {
-      expect(existsSync(join(fixture.root, 'dist/client', path)), path).toBe(true);
-    }
-    expect(readFileSync(join(fixture.root, 'dist/client/about/index.html'), 'utf8')).toContain(
+  it('builds directory HTML, page-data indexes and a 404 page', async () => {
+    await Promise.all(
+      [
+        'index.html',
+        'about/index.html',
+        '_void/pages/about/index.json',
+        'posts/hello/index.html',
+        'files/guides/intro/index.html',
+        '404.html',
+      ].map(async (path) => {
+        expect(await pathExists(join(fixture.root, 'dist/client', path)), path).toBe(true);
+      }),
+    );
+    expect(await readFile(join(fixture.root, 'dist/client/about/index.html'), 'utf8')).toContain(
       'about-title',
     );
   });

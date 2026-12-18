@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createServer, connect as connectTcp } from 'node:net';
 import type { Server, Socket } from 'node:net';
 import { dirname, join } from 'node:path';
@@ -69,15 +69,15 @@ describe.each(['dev', 'preview'] as const)('realtime clients reconnecting in %s'
   const cleanups: Array<() => unknown> = [];
 
   beforeAll(async () => {
-    const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+    const fixture = await createIsolatedPlayground(repository, 'playground/ssr');
     cleanups.push(fixture.cleanup);
-    const write = (path: string, source: string) => {
+    const write = async (path: string, source: string) => {
       const file = join(fixture.root, path);
-      mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, source);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, source);
     };
-    write('routes/reconnect/[room].ws.ts', ROOM);
-    write('routes/api/reconnect.ts', STREAM);
+    await write('routes/reconnect/[room].ws.ts', ROOM);
+    await write('routes/api/reconnect.ts', STREAM);
     if (mode === 'preview') {
       const build = spawn.sync('vp', ['run', 'build'], {
         cwd: fixture.root,

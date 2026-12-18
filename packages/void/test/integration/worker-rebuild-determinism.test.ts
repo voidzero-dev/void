@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { readFile, readdir, rm } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import spawn from 'cross-spawn';
 import { toSlash } from 'pathslash';
@@ -11,16 +11,18 @@ import { CLOUDFLARE_DEPLOY_BUILD_ENV } from '../../src/shared/env.ts';
 
 const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
-function hashFiles(directory: string): Record<string, string> {
+async function hashFiles(directory: string): Promise<Record<string, string>> {
   const hashes: Record<string, string> = {};
-  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
-    if (entry.isFile()) {
-      const path = join(entry.parentPath, entry.name);
-      hashes[toSlash(relative(directory, path))] = createHash('sha256')
-        .update(readFileSync(path))
-        .digest('hex');
-    }
-  }
+  await Promise.all(
+    (await readdir(directory, { recursive: true, withFileTypes: true })).map(async (entry) => {
+      if (entry.isFile()) {
+        const path = join(entry.parentPath, entry.name);
+        hashes[toSlash(relative(directory, path))] = createHash('sha256')
+          .update(await readFile(path))
+          .digest('hex');
+      }
+    }),
+  );
   return hashes;
 }
 
@@ -52,25 +54,27 @@ describe('rebuilding an unchanged app', () => {
     ['managed', { VOID_DEPLOY_PROJECT_ID: 'test-project', ...MANAGED_DEPLOY_BUILD_ENV }],
     ['native Cloudflare', { [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' }],
   ])('emits identical Worker modules and source maps for a %s deploy', async (_, deployEnv) => {
-    const playground = createIsolatedPlayground(ROOT, 'playground/kitchen-sink');
+    const playground = await createIsolatedPlayground(ROOT, 'playground/kitchen-sink');
     onTestFinished(() => playground.cleanup());
     const build = async () => {
-      rmSync(join(playground.root, 'dist'), { recursive: true, force: true });
+      await rm(join(playground.root, 'dist'), { recursive: true, force: true });
       await viteBuild(playground.root, deployEnv);
-      return hashFiles(join(playground.root, 'dist/ssr'));
+      return await hashFiles(join(playground.root, 'dist/ssr'));
     };
 
     const first = await build();
     expect(Object.keys(first).some((file) => file.endsWith('.js.map'))).toBe(true);
     expect(await build()).toEqual(first);
 
-    for (const file of Object.keys(first)) {
-      if (!file.endsWith('.js')) {
-        continue;
-      }
-      expect(readFileSync(join(playground.root, 'dist/ssr', file), 'utf8'), file).not.toContain(
-        ISR_BUILD_ID_PLACEHOLDER,
-      );
-    }
+    await Promise.all(
+      Object.keys(first)
+        .filter((file) => file.endsWith('.js'))
+        .map(async (file) => {
+          expect(
+            await readFile(join(playground.root, 'dist/ssr', file), 'utf8'),
+            file,
+          ).not.toContain(ISR_BUILD_ID_PLACEHOLDER);
+        }),
+    );
   });
 });

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vite-plus/test';
@@ -134,9 +134,9 @@ async function recover(
   { failure, preserveTriggers }: (typeof recoveries)[number],
   rollback?: Parameters<typeof setup>[2],
 ) {
-  const directory = mkdtempSync(join(tmpdir(), 'void-rollback-checks-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-rollback-checks-'));
   const configPath = join(directory, 'wrangler.json');
-  writeFileSync(configPath, JSON.stringify({ name: 'site' }));
+  await writeFile(configPath, JSON.stringify({ name: 'site' }));
   try {
     const { calls, runWrangler } = setup(
       { versionId: next },
@@ -165,7 +165,7 @@ async function recover(
     );
     return { calls, result, rollbacks };
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }
 

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -23,7 +23,7 @@ type RecordedRequest = { authorization: string | undefined; body: string; reques
  * staged, so only the guarded create and the upload run.
  */
 async function deployNewPlatformWorker(input: { assets: 'none' | 'batch'; createStatus: number }) {
-  const directory = mkdtempSync(join(tmpdir(), 'void-worker-upload-contract-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-worker-upload-contract-'));
   const sessionJwt = unsignedJwt({ exp: Math.floor(Date.now() / 1000) + 3600 });
   const completionJwt = unsignedJwt({ exp: Math.floor(Date.now() / 1000) + 3600, done: true });
   const requests: Array<RecordedRequest> = [];
@@ -79,13 +79,13 @@ async function deployNewPlatformWorker(input: { assets: 'none' | 'batch'; create
   });
   const apiBaseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}/client/v4`;
   try {
-    writeFileSync(
+    await writeFile(
       join(directory, 'worker.mjs'),
       'export default { fetch() { return new Response("local test"); } };',
     );
     if (input.assets !== 'none') {
-      mkdirSync(join(directory, 'public'));
-      writeFileSync(join(directory, 'public', 'client.js'), 'console.log("admin");');
+      await mkdir(join(directory, 'public'));
+      await writeFile(join(directory, 'public', 'client.js'), 'console.log("admin");');
     }
     const config = {
       name: 'void-contract',
@@ -130,7 +130,7 @@ async function deployNewPlatformWorker(input: { assets: 'none' | 'batch'; create
       server.close((error) => (error ? reject(error) : resolve()));
       server.closeAllConnections();
     });
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }
 
