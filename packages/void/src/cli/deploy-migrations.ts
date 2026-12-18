@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { cloudflareCommandDiagnostic, readBindingFieldPresence } from '@void/deploy-cloudflare';
+import type { CloudflareCommandResult } from '@void/deploy-cloudflare';
 import { Minimatch } from 'minimatch';
 import { dirname, join, normalize, resolve } from 'pathslash';
 import type { VoidAuthMigrationSchema } from '../auth/drizzle.ts';
@@ -7,16 +8,11 @@ import type { DatabaseDialect } from '../config.ts';
 import { openMigrationValidationDatabase } from '../migrations/sqlite-validation.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
 import { hasDeploySchemaDrift, getDeploySchemaDriftMessage } from './deploy-drift.ts';
 import { log } from './deploy-helpers.ts';
 import { CLOUDFLARE_RESOURCE_LABELS } from './deploy-resources.ts';
-import type {
-  RequiredAuthTable,
-  TableInfoRow,
-  DeployWranglerRun,
-  DeployWranglerRunResult,
-} from './deploy-types.ts';
+import type { RequiredAuthTable, TableInfoRow, CloudflareDeployRun } from './deploy-types.ts';
 import { formatCount, getErrorMessage } from './output.ts';
 import type { ProvisionDriftEntry } from './provision.ts';
 import { sanitizeTerminalLogText } from './terminal-log-text.ts';
@@ -605,7 +601,7 @@ export async function checkWranglerMigrationApplySet(
   return { ok: true };
 }
 
-function cloudflareReason(result: DeployWranglerRunResult): string {
+function cloudflareReason(result: CloudflareCommandResult): string {
   // stdout can hold binding values, so only the error output is shown.
   const detail = cloudflareCommandDiagnostic({ ...result, stdout: '' });
   return detail ? `\nCloudflare: ${sanitizeTerminalLogText(detail)}` : '';
@@ -627,7 +623,7 @@ export function logD1RestoreAfterDeployFailure(restoreCommand: string): void {
 export async function applyAndVerifyRemoteD1Migrations(
   d1MigrateToken: string | undefined,
   configPath: string,
-  runWrangler: DeployWranglerRun,
+  runWrangler: CloudflareDeployRun,
   assertUploaderStillPinned: () => boolean,
   /** Set after a one-off `--platform cloudflare` deploy, which does not change the saved platform. */
   restorePlatformFlag = false,
@@ -657,7 +653,7 @@ export async function applyAndVerifyRemoteD1Migrations(
         `deploy: could not read the pending D1 migrations for "${d1MigrateToken}" before applying them ` +
           (isCleanCloudflareExit(listed)
             ? '(Cloudflare returned no pending migration list). '
-            : `(exit ${String(listed.status)}). `) +
+            : '(Cloudflare refused the request). ') +
           'Refusing to migrate without knowing whether a restore point is needed. Rerun once Cloudflare can be reached.' +
           cloudflareReason(listed),
       );
@@ -712,7 +708,7 @@ export async function applyAndVerifyRemoteD1Migrations(
     );
     if (!isCleanCloudflareExit(migrate)) {
       log.error(
-        `deploy: remote D1 migrations failed for "${d1MigrateToken}" (exit ${String(migrate.status)}). ` +
+        `deploy: remote D1 migrations failed for "${d1MigrateToken}". ` +
           'Fix the migration and rerun. Note: D1 always enforces foreign_keys=ON, so PRAGMA ' +
           'foreign_keys=OFF in a Drizzle table rebuild has no effect. PRAGMA defer_foreign_keys ' +
           'works only when no other table references the rebuilt table. If one does, dropping ' +

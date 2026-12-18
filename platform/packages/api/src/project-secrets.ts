@@ -1,3 +1,5 @@
+import { apiPath, isCloudflareNotFound } from '@void/deploy-cloudflare/api';
+import { platformCloudflareApi } from './cloudflare-client.ts';
 import type { ApiEnv } from './env.ts';
 import type { ProjectSecret } from './types.ts';
 
@@ -277,17 +279,15 @@ export async function decryptProjectSecret(
   return new TextDecoder().decode(plaintext);
 }
 
-function buildWorkerSecretUrl(
+function workerSecretsPath(
   env: Pick<WorkerSecretBindings, 'CF_ACCOUNT_ID'>,
   dispatchNamespace: string,
   workerName: string,
-  secretName?: string,
 ): string {
-  const base =
-    `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}` +
-    `/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}/secrets`;
-  return secretName ? `${base}/${encodeURIComponent(secretName)}` : base;
+  return apiPath`/accounts/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}/secrets`;
 }
+
+const WORKER_SECRET_DEADLINE_MS = 30_000;
 
 export async function putWorkerSecret(
   env: WorkerSecretBindings,
@@ -296,23 +296,21 @@ export async function putWorkerSecret(
   name: string,
   value: string,
 ): Promise<void> {
-  const cfRes = await fetch(buildWorkerSecretUrl(env, dispatchNamespace, workerName), {
-    signal: AbortSignal.timeout(30_000),
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${env.CF_API_TOKEN}`,
-      'Content-Type': 'application/json',
-    },
-    body: JSON.stringify({
-      name,
-      text: value,
-      type: 'secret_text',
-    }),
-  });
-
-  if (!cfRes.ok) {
-    const details = await cfRes.text();
-    throw new Error(`failed to set worker secret ${name}: ${details}`);
+  try {
+    const response = await platformCloudflareApi(env.CF_API_TOKEN).requestResponse(
+      'PUT',
+      workerSecretsPath(env, dispatchNamespace, workerName),
+      {
+        json: { name, text: value, type: 'secret_text' },
+        deadlineMs: WORKER_SECRET_DEADLINE_MS,
+      },
+    );
+    await response.body?.cancel();
+  } catch (error) {
+    throw new Error(
+      `failed to set worker secret ${name}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
   }
 }
 
@@ -322,19 +320,20 @@ export async function deleteWorkerSecret(
   workerName: string,
   name: string,
 ): Promise<void> {
-  const cfRes = await fetch(buildWorkerSecretUrl(env, dispatchNamespace, workerName, name), {
-    signal: AbortSignal.timeout(30_000),
-    method: 'DELETE',
-    headers: {
-      Authorization: `Bearer ${env.CF_API_TOKEN}`,
-    },
-  });
-
-  if (cfRes.status === 404) {
-    return;
-  }
-  if (!cfRes.ok) {
-    const details = await cfRes.text();
-    throw new Error(`failed to delete worker secret ${name}: ${details}`);
+  try {
+    const response = await platformCloudflareApi(env.CF_API_TOKEN).requestResponse(
+      'DELETE',
+      `${workerSecretsPath(env, dispatchNamespace, workerName)}/${encodeURIComponent(name)}`,
+      { deadlineMs: WORKER_SECRET_DEADLINE_MS },
+    );
+    await response.body?.cancel();
+  } catch (error) {
+    if (isCloudflareNotFound(error)) {
+      return;
+    }
+    throw new Error(
+      `failed to delete worker secret ${name}: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
   }
 }

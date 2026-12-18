@@ -114,10 +114,8 @@ function jsonResponse(status: number, body: unknown): Response {
 function fakeFetch(table: Record<string, () => Response>, calls: Array<FetchCall>): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-    const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries((init?.headers ?? {}) as Record<string, string>)) {
-      headers[k] = v;
-    }
+    // Read the headers as fetch does, whatever shape the caller passed.
+    const headers = Object.fromEntries(new Headers(init?.headers));
     const call: FetchCall = {
       url,
       method: init?.method ?? 'GET',
@@ -541,7 +539,7 @@ describe('void email setup --platform cloudflare', () => {
       `PATCH /zones/${ZONE_ID}/email/routing`,
     ]);
     for (const call of fetchCalls) {
-      expect(call.headers.Authorization).toBe(`Bearer ${BEARER}`);
+      expect(call.headers.authorization).toBe(`Bearer ${BEARER}`);
       expect(call.url).not.toContain(BEARER);
     }
 

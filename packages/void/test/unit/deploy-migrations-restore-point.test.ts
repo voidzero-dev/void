@@ -113,7 +113,9 @@ describe('the D1 restore point a deploy takes before migrating', () => {
 
     expect(applied).toBe(false);
     expect(runner.calls).toEqual(['d1.migrations.list']);
-    expect(errorText()).toContain(answer.status ? 'exit 1' : 'returned no pending migration list');
+    expect(errorText()).toContain(
+      answer.status ? 'Cloudflare refused the request' : 'returned no pending migration list',
+    );
   });
 
   it('checks the uploader again after the restore point, before applying', async () => {

@@ -6,9 +6,6 @@ vi.mock('../../src/cli/provision.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/provision.ts')>()),
   createDefaultRunWrangler: () => mocks.run,
 }));
-vi.mock('../../src/cli/preset.ts', () => ({
-  resolveCloudflareOperationArgv: () => ['unused-test-launcher'],
-}));
 
 afterEach(() => {
   vi.restoreAllMocks();

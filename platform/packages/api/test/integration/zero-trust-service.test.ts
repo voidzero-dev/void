@@ -234,7 +234,8 @@ describe('project Zero Trust reconciliation', () => {
     expect(cloudflare.applications.get(existing.id)).toEqual(existing);
     expect(
       cloudflare.fetcher.mock.calls.some(
-        ([input, init]) => init?.method && input.toString().includes(`/apps/${existing.id}`),
+        ([input, init]) =>
+          (init?.method ?? 'GET') !== 'GET' && input.toString().includes(`/apps/${existing.id}`),
       ),
     ).toBe(false);
     expect(cloudflare.applications.size).toBe(1);

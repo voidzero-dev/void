@@ -101,7 +101,7 @@ Commit `void.lock.json` after setup. Void derives routing addresses from your ha
 
 Existing rules owned by another Worker or forwarding service are left in place. If you manage `cloudflare.addresses` yourself, follow the checklist rather than combining it with automatic email setup.
 
-After deleting a handler, review the reported stale address and set the desired `cloudflare.addresses`. Deleting a routing rule requires confirmation in an interactive terminal.
+After deleting a handler, review the reported stale address and set the desired `cloudflare.addresses`. A deployment never deletes a routing rule or takes over an address another rule routes. It stops and lists those rules instead. Delete them in the Cloudflare dashboard under **Email** > **Email Routing** > **Routing rules**, or keep their addresses in `cloudflare.addresses`, then deploy again.
 
 To remove all email setup, remove `addresses`, `send_email`, and `vars.__VOID_EMAIL_FROM` from `resolved` in `void.lock.json`, remove corresponding overrides in `void.config.ts`, and delete the routing rules in Cloudflare.
 

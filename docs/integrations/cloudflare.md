@@ -208,7 +208,7 @@ Apps using email need `email.from` in `void.config.ts`. Void reviews the domain'
 
 Before building or creating anything, Void checks that its Cloudflare credentials can read Workers in the deployment account. A user can be a member of an account without Workers access, so seeing the account in `void cloudflare status` isn't enough. If Cloudflare refuses, the deploy stops with an error that names the account and the user Void is signed in as. Run `void cloudflare login` in the project folder and sign in as a user who can access Workers in that account.
 
-Void uses the first of these it finds, in the same order as the `cf` CLI:
+Void uses the first of these it finds:
 
 1. `CLOUDFLARE_API_KEY` with `CLOUDFLARE_EMAIL` (a Global API Key).
 2. `CLOUDFLARE_API_TOKEN`.
@@ -216,7 +216,7 @@ Void uses the first of these it finds, in the same order as the `cf` CLI:
 
 When one of the variables is set, replace it with credentials for the account, or unset it to use your login. A separate `wrangler login` doesn't change which user Void deploys as.
 
-If you use `cf` profiles, Void signs in to and deploys with the profile bound to the project folder, or `CLOUDFLARE_AUTH_PROFILE` when it's set, and the error names that profile. `void cloudflare login` and `logout` act on that profile, not your default one, and `void cloudflare status` shows which profile is in use.
+Void shares its sign-in with the `cf` CLI, so a `cf auth login` session works in Void too. If you use `cf` profiles, Void signs in to and deploys with the profile bound to the project folder, or `CLOUDFLARE_AUTH_PROFILE` when it's set, and the error names that profile. `void cloudflare login` and `logout` act on that profile, not your default one, and `void cloudflare status` shows which profile is in use.
 
 ### Deploying from CI
 
@@ -361,6 +361,8 @@ void deploy --platform cloudflare --atomic
 ```
 
 To use this on every deploy, set `deploy: { cloudflare: { mode: 'atomic' } }`. Atomic deployment sends traffic to the new version before its readiness check. Durable Object class migrations cannot be rolled back across their migration boundary.
+
+Void sends a publish to Cloudflare once. If Cloudflare answers with a server error, times out or drops the connection, the publish may or may not have gone live, so Void stops without retrying it or changing routes and triggers. Check `void project status` to see which version serves traffic, then run the deploy again.
 
 A new Worker may need an active first deployment before readiness can be checked. Keep `.void/cloudflare-candidate.json` if a staged upload fails so you can retry from the same checkout.
 

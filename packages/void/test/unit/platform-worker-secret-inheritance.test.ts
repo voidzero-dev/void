@@ -1,19 +1,17 @@
-import { execFile } from 'node:child_process';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vite-plus/test';
-import { encodeCloudflareOperation } from '../../src/cli/cloudflare-process.ts';
+import { executeCloudflareOperation } from '../../src/cli/cloudflare-executor.ts';
 import { inheritOnlyPlatformWorkerSecrets } from '../../src/cli/platform-installer-workers.ts';
-import { resolveCloudflareOperationArgv } from '../../src/cli/preset.ts';
 
 const VERSION_ID = '11111111-2222-4333-8444-555555555555';
 
 /**
- * Upload a version through the bundled Cloudflare CLI against a local fake API whose Worker holds
- * `CF_API_TOKEN` and the retired `JWT_SECRET`, and return the upload metadata it sent.
+ * Upload a version through Void's Cloudflare executor against a local fake API whose Worker holds
+ * `CF_API_TOKEN` and the retired `JWT_SECRET`, and return the version metadata it sent.
  */
 async function uploadMetadata(
   config: Record<string, unknown>,
@@ -35,11 +33,12 @@ async function uploadMetadata(
       if (request.method === 'POST' && url.includes('/versions')) {
         uploads.push({ url, body });
         answer({ id: VERSION_ID, number: 2, metadata: { has_preview: false }, resources: {} });
-      } else if (url.endsWith('/secrets')) {
-        answer([
+      } else if (url.endsWith('/secrets') || url.endsWith('/settings')) {
+        const bindings = [
           { name: 'CF_API_TOKEN', type: 'secret_text' },
           { name: 'JWT_SECRET', type: 'secret_text' },
-        ]);
+        ];
+        answer(url.endsWith('/secrets') ? bindings : { bindings });
       } else if (url.includes('/workers/services/')) {
         answer({
           id: 'void-proxy',
@@ -78,42 +77,23 @@ async function uploadMetadata(
     );
     const secretsFilePath = join(directory, 'secrets.json');
     await writeFile(secretsFilePath, JSON.stringify(secrets));
-    const [command, ...prefix] = resolveCloudflareOperationArgv();
-    const output = await new Promise<string>((resolve) => {
-      const child = execFile(
-        command,
-        [
-          ...prefix,
-          ...encodeCloudflareOperation({ type: 'versions.upload', configPath, secretsFilePath }),
-        ],
-        {
-          cwd: directory,
-          encoding: 'utf8',
-          timeout: 20_000,
-          maxBuffer: 1024 * 1024,
-          env: {
-            PATH: process.env.PATH,
-            SYSTEMROOT: process.env.SYSTEMROOT,
-            WINDIR: process.env.WINDIR,
-            TMP: process.env.TMP,
-            TEMP: process.env.TEMP,
-            CI: 'true',
-            CLOUDFLARE_ACCOUNT_ID: 'account',
-            CLOUDFLARE_API_TOKEN: 'synthetic-token',
-            CLOUDFLARE_API_BASE_URL: origin,
-            WRANGLER_SEND_METRICS: 'false',
-            WRANGLER_LOG_PATH: join(directory, 'logs'),
-          },
-        },
-        (_error, stdout, stderr) => resolve(stdout + stderr),
-      );
-      child.stdin?.end();
-    });
+    const result = await executeCloudflareOperation(
+      { type: 'versions.upload', configPath, secretsFilePath },
+      {
+        root: directory,
+        accountId: 'account',
+        apiBaseUrl: origin,
+        apiToken: 'synthetic-token',
+        capture: true,
+      },
+    );
+    const output = result.stderr;
     expect(uploads, output).toHaveLength(1);
-    // Inherited bindings must exist on the active version, or Cloudflare refuses the upload.
-    expect(uploads[0].url).toContain('bindings_inherit=strict');
-    const metadata = /name="metadata"\r?\n\r?\n(.+)\r?\n/.exec(uploads[0].body)?.[1];
-    return JSON.parse(metadata ?? 'null') as Record<string, unknown>;
+    const metadata = JSON.parse(uploads[0].body) as Record<string, unknown>;
+    // Nothing is kept implicitly: each inherited binding is named, and Cloudflare refuses the
+    // upload (10057) when the version it inherits from has no such binding.
+    expect(metadata).not.toHaveProperty('keep_bindings');
+    return metadata;
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((error) => (error ? reject(error) : resolve()));
@@ -125,16 +105,19 @@ async function uploadMetadata(
 
 it('keeps every secret by type in a plain upload, including a retired root', async () => {
   const metadata = await uploadMetadata({}, { PLATFORM_PROXY_KEY: 'v1.key' });
-  expect(metadata.keep_bindings).toEqual(['secret_text', 'secret_key']);
+  expect(metadata.bindings).toEqual([
+    { name: 'PLATFORM_PROXY_KEY', type: 'secret_text', text: 'v1.key' },
+    { name: 'CF_API_TOKEN', type: 'inherit' },
+    { name: 'JWT_SECRET', type: 'inherit' },
+  ]);
 }, 30_000);
 
 it('inherits only the named secrets, so the upload leaves the retired root behind', async () => {
   const metadata = await uploadMetadata(inheritOnlyPlatformWorkerSecrets({}, ['CF_API_TOKEN']), {
     PLATFORM_PROXY_KEY: 'v1.key',
   });
-  expect(metadata.keep_bindings).toEqual([]);
   expect(metadata.bindings).toEqual([
-    { name: 'CF_API_TOKEN', type: 'inherit' },
     { name: 'PLATFORM_PROXY_KEY', type: 'secret_text', text: 'v1.key' },
+    { name: 'CF_API_TOKEN', type: 'inherit' },
   ]);
 }, 30_000);

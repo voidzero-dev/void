@@ -43,8 +43,6 @@ export class CloudflareWorkerInspectionError extends Error {
 
 export type CloudflareWorkerMigrationTagOptions = {
   runWrangler: CloudflareCommandRunner;
-  accountId: string;
-  apiBaseUrl: string;
   workerName: string;
 };
 
@@ -177,34 +175,13 @@ export function readCloudflareVersionMigrationTag(version: unknown): string | nu
 export async function readCloudflareWorkerMigrationTag(
   options: CloudflareWorkerMigrationTagOptions,
 ): Promise<string | null> {
-  const auth = await readCloudflareApiAuthentication(options.runWrangler);
-  const endpoint = `${options.apiBaseUrl.replace(/\/+$/, '')}/accounts/${encodeURIComponent(options.accountId)}/workers/scripts`;
-  let response: Response;
-  try {
-    response = await fetch(endpoint, {
-      headers: auth,
-      redirect: 'error',
-      signal: AbortSignal.timeout(30_000),
-    });
-  } catch {
+  const result = await options.runWrangler({ type: 'workers.list' }, { capture: true });
+  if (!isCleanCommandExit(result) || !Array.isArray(result.data)) {
     throw new Error(
       `Could not verify Durable Object migration state for Cloudflare Worker "${options.workerName}".`,
     );
   }
-  let body: unknown;
-  try {
-    body = await response.json();
-  } catch {
-    throw new Error(
-      `Cloudflare returned an invalid Durable Object migration response for Worker "${options.workerName}".`,
-    );
-  }
-  if (!response.ok || !isRecord(body) || body.success !== true || !Array.isArray(body.result)) {
-    throw new Error(
-      `Could not verify Durable Object migration state for Cloudflare Worker "${options.workerName}".`,
-    );
-  }
-  const worker = (body.result as Array<unknown>).find(
+  const worker = (result.data as Array<unknown>).find(
     (candidate) => isRecord(candidate) && candidate.id === options.workerName,
   );
   if (!isRecord(worker)) {
@@ -223,36 +200,6 @@ export async function readCloudflareWorkerMigrationTag(
   return worker.migration_tag;
 }
 
-async function readCloudflareApiAuthentication(
-  runWrangler: CloudflareCommandRunner,
-): Promise<Record<string, string>> {
-  const result = await runWrangler({ type: 'auth.token' }, { capture: true });
-  if (!isCleanCommandExit(result)) {
-    throw new Error('Could not read the authenticated Cloudflare session.');
-  }
-  const value = result.data;
-  if (!isRecord(value)) {
-    throw new Error('Cloudflare returned an invalid authentication response.');
-  }
-  if (
-    (value.type === 'oauth' || value.type === 'api_token') &&
-    typeof value.token === 'string' &&
-    value.token.length > 0
-  ) {
-    return { Authorization: `Bearer ${value.token}` };
-  }
-  if (
-    value.type === 'api_key' &&
-    typeof value.key === 'string' &&
-    value.key.length > 0 &&
-    typeof value.email === 'string' &&
-    value.email.length > 0
-  ) {
-    return { 'X-Auth-Key': value.key, 'X-Auth-Email': value.email };
-  }
-  throw new Error('Cloudflare returned an invalid authentication response.');
-}
-
 /**
  * The Versions upload endpoint cannot safely apply a new Durable Object class migration to an
  * existing Worker in the native beta. Reject that pending lifecycle change before the caller
@@ -263,8 +210,8 @@ export async function assertCloudflareDurableObjectLifecycleSupported(options: {
   runWrangler: CloudflareCommandRunner;
   configPath: string;
   workerName: string;
+  /** Names the account in staging pair guidance. */
   accountId: string;
-  apiBaseUrl: string;
   readMigrationTag?: (options: CloudflareWorkerMigrationTagOptions) => Promise<string | null>;
   allowPendingAtomicMigration?: boolean;
 }): Promise<void> {
@@ -279,12 +226,7 @@ export async function assertCloudflareDurableObjectLifecycleSupported(options: {
     return;
   }
   const readMigrationTag = options.readMigrationTag ?? readCloudflareWorkerMigrationTag;
-  const migrationOptions = {
-    runWrangler: options.runWrangler,
-    accountId: options.accountId,
-    apiBaseUrl: options.apiBaseUrl,
-    workerName: options.workerName,
-  };
+  const migrationOptions = { runWrangler: options.runWrangler, workerName: options.workerName };
   const activeTag = await readMigrationTag(migrationOptions);
   const after = await readCloudflareWorker(options, false, true);
   const afterTag = await readMigrationTag(migrationOptions);

@@ -1,3 +1,4 @@
+import type { CloudflareApiMethod } from '@void/deploy-cloudflare/api';
 import { FlagVariationRequiredError, setFlagValue } from '@void/deploy-cloudflare/flags';
 import {
   FLAGS_BINDING,
@@ -224,7 +225,12 @@ const app = new Hono<ApiEnv>()
         const base = flagshipAppUrl(context.env.CF_ACCOUNT_ID, resource.cf_id);
         try {
           await setFlagValue(
-            (path, init) => cfFetch(base + path, context.env.CF_API_TOKEN, init),
+            // setFlagValue sends only a method and a JSON string body.
+            (path, init) =>
+              cfFetch(base + path, context.env.CF_API_TOKEN, {
+                ...(init?.method ? { method: init.method as CloudflareApiMethod } : {}),
+                ...(typeof init?.body === 'string' ? { body: init.body } : {}),
+              }),
             key,
             value,
             { replaceDefinition },

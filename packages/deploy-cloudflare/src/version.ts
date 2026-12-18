@@ -1147,12 +1147,8 @@ function resolvePreservedTraffic(
   };
 }
 
-function isCandidatePreviewUrl(
-  value: string,
-  workerName: string,
-  versionId: string,
-  alias: string,
-): boolean {
+/** The version Preview URL Cloudflare names for this version: `<id prefix>-<worker>`. */
+function isCandidatePreviewUrl(value: string, workerName: string, versionId: string): boolean {
   try {
     const url = new URL(value);
     const label = url.hostname.split('.')[0];
@@ -1161,7 +1157,7 @@ function isCandidatePreviewUrl(
       !url.username &&
       !url.password &&
       extractWorkersDevSubdomain(value) !== undefined &&
-      (label === `${versionId.slice(0, 8)}-${workerName}` || label === `${alias}-${workerName}`)
+      label === `${versionId.slice(0, 8)}-${workerName}`
     );
   } catch {
     return false;
@@ -1578,7 +1574,6 @@ async function activateCloudflareVersionWithSecretsFile(
     options.queueConsumerCleanup,
   );
 
-  const alias = `void-ready-${Date.now().toString(36)}`;
   const bootstrapVoidDraft =
     !options.preserveTriggers &&
     !options.requirePreviewForReadiness &&
@@ -1706,7 +1701,6 @@ async function activateCloudflareVersionWithSecretsFile(
       message,
       secretsFilePath: options.candidateSecretsFilePath,
       assetsDirectory: options.assetsDirectoryOverride,
-      previewAlias: alias,
     },
     { capture: true },
   );
@@ -1901,7 +1895,7 @@ async function activateCloudflareVersionWithSecretsFile(
   if (
     options.requirePreviewForReadiness &&
     (!reportedPreviewUrl ||
-      !isCandidatePreviewUrl(reportedPreviewUrl, options.workerName, versionId, alias))
+      !isCandidatePreviewUrl(reportedPreviewUrl, options.workerName, versionId))
   ) {
     return {
       ok: false,
@@ -2002,7 +1996,7 @@ async function activateCloudflareVersionWithSecretsFile(
     options.onProgress?.('Waiting for the Worker to become ready...');
     let ready = await probe(readinessUrl);
 
-    // Account-wide Access default-deny commonly blocks Wrangler's generated preview alias even
+    // Account-wide Access default-deny commonly blocks the generated version Preview URL even
     // when the stable `<worker>.<account>.workers.dev` destination has an application admitting the
     // operator or a service token. The preview response gives us the account subdomain, so preserve
     // the same no-traffic readiness invariant by staging the uploaded version at 0% and selecting it
@@ -2848,9 +2842,6 @@ async function bootstrapFirstDeployment(
       configPath: options.configPath,
       workerName: options.workerName,
       message: options.message,
-      ...(desiredTriggerConfig.deferredWorkflowSchedules?.length && {
-        deferWorkflowSchedules: desiredTriggerConfig.deferredWorkflowSchedules,
-      }),
       secretsFilePath: options.candidateSecretsFilePath,
       assetsDirectory: options.assetsDirectoryOverride,
     },

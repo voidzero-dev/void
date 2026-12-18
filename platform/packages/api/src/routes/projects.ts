@@ -1,5 +1,5 @@
 import { isDestructiveSql, tokenizeSql } from '@void/deploy-core';
-import { retry, sleep } from '@void/deploy-core/async';
+import { readTextPrefix, retry, sleep } from '@void/deploy-core/async';
 import type { ProjectZeroTrustRouting } from '@void/edge';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -161,19 +161,54 @@ import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview }
 async function cappedAnalyticsQuery(
   context: Context<ApiEnv>,
   query: string,
-): Promise<{ response: Response } | { busy: Response }> {
+): Promise<
+  | { text: string; status: number; contentType: string | null }
+  | { busy: Response }
+  | { failed: AnalyticsQueryFailure }
+> {
   const budget = readBudgetFor(context);
+  let status = 0;
+  let contentType: string | null = null;
   try {
     await budget.spend(1);
-    const response = await budget.checkAnalyticsResponse(
-      await queryAnalyticsEngine(context.env.CF_ACCOUNT_ID, context.env.CF_API_TOKEN, query),
+    const text = await queryAnalyticsEngine(
+      context.env.CF_ACCOUNT_ID,
+      context.env.CF_API_TOKEN,
+      query,
+      {
+        inspectResponse: async (answer, signal) => {
+          const response = await budget.checkAnalyticsResponse(answer);
+          if (!response.ok) {
+            // The start of the error, read within the request's deadline, for the project's
+            // own query error such as a SQL compilation failure.
+            const detail = await readTextPrefix(response, { limit: 500, signal });
+            throw new AnalyticsQueryFailure(response.status, detail);
+          }
+          status = response.status;
+          contentType = response.headers.get('content-type');
+          return response;
+        },
+      },
     );
-    return { response };
+    return { text, status, contentType };
   } catch (error) {
     if (error instanceof PlatformBusyError) {
       return { busy: busyResponse(context, error.retryAfterSeconds) };
     }
+    if (error instanceof AnalyticsQueryFailure) {
+      return { failed: error };
+    }
     throw error;
+  }
+}
+
+/** Analytics Engine answered a user's log or request query with an error status. */
+class AnalyticsQueryFailure extends Error {
+  constructor(
+    readonly status: number,
+    readonly detail: string,
+  ) {
+    super(`Analytics Engine answered HTTP ${status}`);
   }
 }
 
@@ -2616,18 +2651,15 @@ const app = new Hono<ApiEnv>()
     if ('busy' in read) {
       return read.busy;
     }
-    const { response } = read;
-
-    const responseText = await response.text();
-    if (!response.ok) {
-      console.error(
-        `[logs] query failed for project ${project.id} (${response.status}): ${responseText.slice(0, 500)}`,
-      );
+    if ('failed' in read) {
+      const { status, detail } = read.failed;
+      console.error(`[logs] query failed for project ${project.id} (${status}): ${detail}`);
       return apiError(context, 502, 'log_query_failed', 'The log query failed. Try again.', {
-        status: response.status,
-        detail: responseText.slice(0, 500),
+        status,
+        detail,
       });
     }
+    const { text: responseText, status, contentType } = read;
 
     // CF's Analytics Engine API normally returns JSON, but a 2xx response can
     // carry an HTML error page during edge incidents (status pages, DDoS
@@ -2648,14 +2680,14 @@ const app = new Hono<ApiEnv>()
       result = JSON.parse(responseText) as typeof result;
     } catch {
       console.error(
-        `[logs] non-JSON response for project ${project.id} (${response.status} ${response.headers.get('content-type') ?? 'unknown'}): ${responseText.slice(0, 500)}`,
+        `[logs] non-JSON response for project ${project.id} (${status} ${contentType ?? 'unknown'}): ${responseText.slice(0, 500)}`,
       );
       return apiError(
         context,
         502,
         'log_query_failed',
         'The log query returned a response that is not JSON. Try again.',
-        { status: response.status, detail: responseText.slice(0, 500) },
+        { status, detail: responseText.slice(0, 500) },
       );
     }
 
@@ -2748,24 +2780,21 @@ const app = new Hono<ApiEnv>()
     if ('busy' in read) {
       return read.busy;
     }
-    const { response } = read;
-
-    const responseText = await response.text();
-    if (!response.ok) {
-      console.error(
-        `[requests] query failed for project ${project.id} (${response.status}): ${responseText.slice(0, 500)}`,
-      );
+    if ('failed' in read) {
+      const { status, detail } = read.failed;
+      console.error(`[requests] query failed for project ${project.id} (${status}): ${detail}`);
       return apiError(
         context,
         502,
         'request_query_failed',
         'The request query failed. Try again.',
         {
-          status: response.status,
-          detail: responseText.slice(0, 500),
+          status,
+          detail,
         },
       );
     }
+    const { text: responseText, status, contentType } = read;
 
     let result: {
       data: ReadonlyArray<{
@@ -2784,14 +2813,14 @@ const app = new Hono<ApiEnv>()
       result = JSON.parse(responseText) as typeof result;
     } catch {
       console.error(
-        `[requests] non-JSON response for project ${project.id} (${response.status} ${response.headers.get('content-type') ?? 'unknown'}): ${responseText.slice(0, 500)}`,
+        `[requests] non-JSON response for project ${project.id} (${status} ${contentType ?? 'unknown'}): ${responseText.slice(0, 500)}`,
       );
       return apiError(
         context,
         502,
         'request_query_failed',
         'The request query returned a response that is not JSON. Try again.',
-        { status: response.status, detail: responseText.slice(0, 500) },
+        { status, detail: responseText.slice(0, 500) },
       );
     }
 

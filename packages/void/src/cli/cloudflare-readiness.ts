@@ -6,8 +6,8 @@ import {
 } from '@void/deploy-cloudflare';
 import type { CloudflareWorkersDevSubdomainLookup } from '@void/deploy-cloudflare';
 import { dirname, join } from 'pathslash';
-import { isCleanCloudflareExit } from './cloudflare-process.ts';
-import type { DeployWranglerRun } from './deploy-types.ts';
+import { isCleanCloudflareExit } from './cloudflare-child-report.ts';
+import type { CloudflareDeployRun } from './deploy-types.ts';
 import type { ComplianceRegion } from './provision.ts';
 
 const STATE_FILE = join('.void', 'cloudflare.json');
@@ -80,7 +80,7 @@ export function resolveCloudflareReadinessAccessOrigin(
 export async function readCloudflareWorkersDevSubdomain(options: {
   configPath: string;
   complianceRegion: ComplianceRegion;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
   verifyUploader: () => boolean;
 }): Promise<CloudflareWorkersDevSubdomainLookup> {
   // The authenticated read runs in the pinned transport, keeping credentials in its process.

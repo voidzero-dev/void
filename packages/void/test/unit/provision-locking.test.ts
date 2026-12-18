@@ -1,8 +1,8 @@
-import { mkdir, readFile, realpath, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, realpath, symlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { acquireProvisionLock, WranglerQuarantineError } from '../../src/cli/provision.ts';
+import { acquireProvisionLock } from '../../src/cli/provision.ts';
 import type { RunWrangler } from '../../src/cli/provision.ts';
 import {
   emptyDesired,
@@ -25,15 +25,13 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
   // proper-lockfile uses a synthetic adjacent identity without creating that pathname;
   // the actual mutex is a `${target}.lock` DIRECTORY and is removed on release.
   const lockTarget = `${wranglerPath}.void-provision.lock`;
-  const recoveryTarget = `${lockTarget}.recovery`;
   const lockMutex = `${lockTarget}.lock`;
-  const recoveryMutex = `${recoveryTarget}.lock`;
   const delay = (ms: number): Promise<void> =>
     new Promise((resolve) => {
       setTimeout(resolve, ms);
     });
 
-  it('a SECOND in-process provision fails fast with a clear hard error (at most one per process)', async () => {
+  it('a SECOND in-process provision of the same config waits for the first, then reuses its resource', async () => {
     await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
@@ -53,27 +51,23 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     const opts = {
       runWrangler: run,
       log: silentLog,
-      // Keep the first provision ACTIVE long enough that the second demonstrably starts
-      // while it runs (the guard is taken synchronously at entry regardless).
+      // Keep the first provision ACTIVE long enough that the second starts while it runs.
       listHyperdriveConfigs: async (): Promise<Array<never>> => {
         await delay(60);
         return [];
       },
     };
-    const first = provisionCloudflareResources(tmpDir, wranglerPath, desired, opts);
-    // The second provision starts while the first is active → the process-wide guard
-    // rejects it OUTRIGHT (no lock contention, no wrangler work, no config read).
-    await expect(provisionCloudflareResources(tmpDir, wranglerPath, desired, opts)).rejects.toThrow(
-      /a provision is already active in this process.*run provisions sequentially/s,
-    );
-    const result = await first;
-    expect(result.resources.find((r) => r.kind === 'hyperdrive')?.action).toBe('created');
+    const [first, second] = await Promise.all([
+      provisionCloudflareResources(tmpDir, wranglerPath, desired, opts),
+      provisionCloudflareResources(tmpDir, wranglerPath, desired, opts),
+    ]);
+    expect(
+      [first, second].map(
+        (result) => result.resources.find((r) => r.kind === 'hyperdrive')?.action,
+      ),
+    ).toEqual(['created', 'reused']);
     expect(createCalls).toBe(1);
-    // Mutex always released — no leak; and the slot freed: a THIRD (sequential) run works.
     expect(await pathExists(lockMutex)).toBe(false);
-    const third = await provisionCloudflareResources(tmpDir, wranglerPath, desired, opts);
-    expect(third.resources.find((r) => r.kind === 'hyperdrive')?.action).toBe('reused');
-    expect(createCalls).toBe(1);
   });
 
   it('leaves no persistent marker files and lets different app configs lock concurrently', async () => {
@@ -81,7 +75,6 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     const otherDir = join(tmpDir, 'other-app');
     const otherConfig = join(otherDir, 'wrangler.jsonc');
     const otherLockTarget = `${otherConfig}.void-provision.lock`;
-    const otherRecoveryTarget = `${otherLockTarget}.recovery`;
     await mkdir(otherDir, { recursive: true });
     await writeFile(otherConfig, JSON.stringify({ name: 'app-b' }));
 
@@ -93,21 +86,17 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
       expect(await pathExists(`${otherLockTarget}.lock`)).toBe(true);
       // Synthetic identities never materialize as empty files in either project.
       expect(await pathExists(lockTarget)).toBe(false);
-      expect(await pathExists(recoveryTarget)).toBe(false);
       expect(await pathExists(otherLockTarget)).toBe(false);
-      expect(await pathExists(otherRecoveryTarget)).toBe(false);
     } finally {
       await Promise.all([first.release(), second.release()]);
     }
 
     expect(await pathExists(lockMutex)).toBe(false);
-    expect(await pathExists(recoveryMutex)).toBe(false);
     expect(await pathExists(`${otherLockTarget}.lock`)).toBe(false);
-    expect(await pathExists(`${otherRecoveryTarget}.lock`)).toBe(false);
   });
 
   it('two concurrent provisions in SEPARATE processes race — exactly ONE create, the other reuses, mutex released', async () => {
-    // One provision runs per process, so a race needs two real processes.
+    // Two real processes, so only the on-disk lock can serialize them.
     await setup(
       JSON.stringify({ account_id: 'acct', hyperdrive: [{ binding: 'HYPERDRIVE', id: 'local' }] }),
     );
@@ -380,44 +369,6 @@ describe('provisionCloudflareResources — whole-provision cross-process lock (p
     expect(messages).toMatch(/failed to release the cross-process provision lock/);
     // The primary body error is also preserved as `cause` for cause-walking loggers.
     expect((agg.cause as Error).message).toMatch(/hyperdrive create/);
-  });
-});
-
-describe('provisionCloudflareResources — quarantine retains the whole-provision lock', () => {
-  const lockMutex = `${wranglerPath}.void-provision.lock.lock`;
-
-  it('a quarantine rejection RETAINS the mutex (not released) and surfaces the quarantine error', async () => {
-    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
-    // A runner whose child could not be confirmed dead — the default runner rejects
-    // with a quarantine error in that state; injecting the same rejection exercises the
-    // provision-level contract: NO release, mutex retained, error surfaced verbatim.
-    const quarantineError = new WranglerQuarantineError(43_210, 'test: child unconfirmed');
-    const run: RunWrangler = provisionOperationFixture(() => Promise.reject(quarantineError));
-    let thrown: unknown;
-    try {
-      await provisionCloudflareResources(
-        tmpDir,
-        wranglerPath,
-        { ...emptyDesired, d1: { binding: 'DB', name: 'myapp-db' } },
-        { runWrangler: run, log: silentLog },
-      );
-    } catch (error) {
-      thrown = error;
-    }
-    expect(thrown).toBe(quarantineError);
-    expect((thrown as Error).message).toMatch(/pid 43210/);
-    expect((thrown as Error).message).toMatch(/intentionally RETAINED/);
-    // The lock is not released while the wrangler child may still be alive.
-    expect(await pathExists(lockMutex)).toBe(true);
-    // Later acquisitions gate on the recorded group instead of stealing the lock by age.
-    const sidecar = `${wranglerPath}.void-provision.lock.quarantine.json`;
-    expect(await pathExists(sidecar)).toBe(true);
-    const recorded = JSON.parse(await readFile(sidecar, 'utf8')) as Record<string, unknown>;
-    expect(recorded.pid).toBe(43_210);
-    expect(String(recorded.reason)).toMatch(/pid 43210/);
-    // quarantine() detached the lock from proper-lockfile, so removing it fires no callback.
-    await rm(lockMutex, { recursive: true, force: true });
-    await rm(sidecar, { force: true });
   });
 });
 

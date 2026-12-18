@@ -36,11 +36,14 @@ import {
   bindingIdentityKey,
   deployPointerPath,
 } from './deploy-binding-snapshot.ts';
-import { buildOrExit, runDeployBuild } from './deploy-build.ts';
-import { activeWorkflowVersionForRemoval } from './deploy-cloudflare-helpers.ts';
+import { buildOrExit } from './deploy-build.ts';
+import {
+  activeWorkflowVersionForRemoval,
+  createCloudflareProvisionRunner,
+} from './deploy-cloudflare-helpers.ts';
 import type { CloudflareDeploySource, CloudflarePreflight } from './deploy-cloudflare-preflight.ts';
 import { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
-import { log, resolveFullDeployBuildCommand } from './deploy-helpers.ts';
+import { log } from './deploy-helpers.ts';
 import {
   validateAuthMigrationSchema,
   assertRemoteMigrationsDeployable,
@@ -53,7 +56,7 @@ import {
   scrubWranglerAuthCredentials,
   deployChildEnv,
 } from './deploy-transport.ts';
-import type { CloudflareDeployDeps } from './deploy-types.ts';
+import type { ResolvedCloudflareDeployDeps } from './deploy-types.ts';
 import { readGeneratedWranglerConfigFile } from './generated-wrangler-config.ts';
 import type { CliLogger } from './log-file.ts';
 import { getErrorMessage } from './output.ts';
@@ -98,7 +101,7 @@ async function reportBuildSize(directory: string) {
 export async function buildCloudflareWorker(input: {
   readonly root: string;
   readonly voidConfig: VoidConfig;
-  readonly deps: CloudflareDeployDeps;
+  readonly deps: ResolvedCloudflareDeployDeps;
   readonly exit: (code: number) => never;
   readonly atomic: boolean;
   readonly retainOutput: (output: CfBuildOutput) => void;
@@ -132,7 +135,7 @@ export async function buildCloudflareWorker(input: {
   const {
     accountId,
     apiBaseUrl,
-    usesCf,
+    stagesBuildOutput,
     existingWorker,
     workerName,
     schemaFacts,
@@ -165,29 +168,11 @@ export async function buildCloudflareWorker(input: {
   // pin it here too.
   deleteEnvVarCaseAware(buildChildEnv, 'NODE_ENV');
   buildChildEnv.NODE_ENV = 'production';
-  const runBuild =
-    deps.runBuild ??
-    ((env: NodeJS.ProcessEnv) => {
-      const { command, label } = resolveFullDeployBuildCommand(
-        root,
-        voidConfig.inference?.build,
-        frameworkPreset?.buildCommand,
-      );
-      return runDeployBuild({
-        command,
-        label,
-        cwd: root,
-        env,
-        cliLog: input.cliLog,
-        usualMs: input.progress?.usual('build'),
-        step: input.progress?.step(),
-      });
-    });
   // The build runs project code without credentials, but it can edit files, including the
   // pinned uploader. The uploader is re-checked after it and before every credentialed run.
-  const nativeBuild = usesCf && frameworkPreset?.cloudflareArtifact !== 'worker-output';
+  const nativeBuild = stagesBuildOutput && frameworkPreset?.cloudflareArtifact !== 'worker-output';
   const astroConfigPath =
-    usesCf && detectedFramework?.name === 'astro' && frameworkPreset
+    stagesBuildOutput && detectedFramework?.name === 'astro' && frameworkPreset
       ? join(root, frameworkPreset.workerDir, 'wrangler.json')
       : undefined;
   const astroComplianceRegion = astroConfigPath
@@ -201,7 +186,7 @@ export async function buildCloudflareWorker(input: {
       await cleanBuildOutputDir(root);
     }
     input.progress?.start('build');
-    await runBuild(buildChildEnv);
+    await deps.runBuild(buildChildEnv, input.progress);
   }, exit);
   input.progress?.start('prepare');
   log.step(withDeployStep(input.progress, 'Preparing deployment...'));
@@ -215,9 +200,9 @@ export async function buildCloudflareWorker(input: {
       : undefined;
   let native: Awaited<ReturnType<typeof prepareNativeWorkerDeploy>> | undefined;
   if (nativeBuild && existsSync(join(root, '.cloudflare/output'))) {
-    const path = (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
+    const path = resolveGeneratedDeployConfigPathDefault(root);
     if (
-      !verifyCloudflareDeployArtifact(root, deps, {
+      !verifyCloudflareDeployArtifact(root, {
         ...input.preflight.verification,
         preparedConfigPath: path,
         requiredSecretNames: schemaFacts.requiredKeys,
@@ -235,7 +220,7 @@ export async function buildCloudflareWorker(input: {
   }
   if (detectedFramework && frameworkPreset) {
     try {
-      await (deps.prepareFrameworkArtifact ?? prepareCloudflareFrameworkArtifact)({
+      await prepareCloudflareFrameworkArtifact({
         root,
         configPath,
         accountId,
@@ -287,32 +272,29 @@ export async function buildCloudflareWorker(input: {
   }
 
   // Worker Versions cannot apply a new Durable Object class migration to an existing Worker.
-  // Check the active migration tag before any remote database or secret change.
-  const lifecycleConfigPath =
-    native?.configPath ??
-    (
-      deps.resolveGeneratedConfigPath ??
-      ((projectRoot) => readGeneratedDeployConfig(projectRoot).path)
-    )(root);
+  // Check the active migration tag before any remote database or secret change. A build that
+  // left no deploy pointer fails here too.
   let previousWorkflowVersionId: string | undefined;
   try {
+    const lifecycleConfigPath = native?.configPath ?? readGeneratedDeployConfig(root).path;
     if (
       atomic &&
       !Array.isArray(parseRootWranglerConfig(lifecycleConfigPath).migrations) &&
       !input.preflight.hasLocalWorkflows
     ) {
-      previousWorkflowVersionId = await activeWorkflowVersionForRemoval(
-        { runWrangler, configPath, workerName, accountId },
-        deps.readExistingWorker,
-      );
+      previousWorkflowVersionId = await activeWorkflowVersionForRemoval({
+        runWrangler,
+        configPath,
+        workerName,
+        accountId,
+      });
     }
     deduplicateGeneratedCompatibilityFlags(lifecycleConfigPath, configPath);
-    await (deps.assertDurableObjectLifecycle ?? assertCloudflareDurableObjectLifecycleSupported)({
+    await assertCloudflareDurableObjectLifecycleSupported({
       runWrangler,
       configPath: lifecycleConfigPath,
       workerName,
       accountId,
-      apiBaseUrl,
       allowPendingAtomicMigration: atomic,
     });
   } catch (error) {
@@ -344,7 +326,7 @@ export async function buildCloudflareWorker(input: {
   // migrations must produce the schema the build generated.
   if (authEnabled && dialect === 'sqlite') {
     try {
-      await (deps.validateAuthMigrations ?? validateAuthMigrationSchema)(root, migrations);
+      await validateAuthMigrationSchema(root, migrations);
     } catch (err) {
       log.error(
         [
@@ -375,12 +357,7 @@ export async function buildCloudflareWorker(input: {
     // The managed deploy's gates (schema drift, journal coherence, destructive SQL) run even with
     // no migrations, since a schema without migrations is drift too.
     try {
-      (deps.assertMigrationsDeployable ?? assertRemoteMigrationsDeployable)(
-        root,
-        dialect,
-        migrationsDir,
-        migrations,
-      );
+      assertRemoteMigrationsDeployable(root, dialect, migrationsDir, migrations);
     } catch (err) {
       log.error(getErrorMessage(err));
       return exit(1);
@@ -450,7 +427,7 @@ export async function buildCloudflareWorker(input: {
 
       // The files the apply will read must equal the validated set; a stray `seed.sql` matches
       // its `*.sql` glob but not the gates.
-      const applyCheck = await (deps.checkMigrationApplySet ?? checkWranglerMigrationApplySet)(
+      const applyCheck = await checkWranglerMigrationApplySet(
         configPath,
         migrateConfig,
         desired.d1.binding,
@@ -466,9 +443,7 @@ export async function buildCloudflareWorker(input: {
     }
   }
 
-  const generatedConfigPath =
-    native?.configPath ??
-    (deps.resolveGeneratedConfigPath ?? resolveGeneratedDeployConfigPathDefault)(root);
+  const generatedConfigPath = native?.configPath ?? resolveGeneratedDeployConfigPathDefault(root);
   if (!native) {
     // Wrangler uploads the build's asset folder with only its .assetsignore to go by. cf uploads
     // a staged copy that already leaves these files out.
@@ -523,7 +498,7 @@ export async function buildCloudflareWorker(input: {
         throw new Error(`Astro session and Images bindings both use the name ${session}.`);
       }
       if (
-        !verifyCloudflareDeployArtifact(root, deps, {
+        !verifyCloudflareDeployArtifact(root, {
           ...input.preflight.verification,
           requiredSecretNames: schemaFacts.requiredKeys,
         }) ||
@@ -531,12 +506,13 @@ export async function buildCloudflareWorker(input: {
       ) {
         return exit(1);
       }
-      await (deps.provision ?? provisionCloudflareResources)(
+      await provisionCloudflareResources(
         root,
         configPath,
         { kvNamespaces: [{ binding: session, title: `${workerName}-astro-session` }], queues: [] },
         {
           accountId,
+          runWrangler: createCloudflareProvisionRunner(deps),
           log: { info: (message) => log.info(message), warn: (message) => log.warn(message) },
         },
       );
@@ -578,11 +554,11 @@ export async function buildCloudflareWorker(input: {
   await native?.output.verifySettings?.();
   if (native) {
     await reportBuildSize(native.output.directory);
-  } else if (usesCf) {
+  } else if (stagesBuildOutput) {
     // Validate the exact upload format before changing a remote database or secret.
     const preflight = await prepareBuildOutput();
     if (!preflight) {
-      log.error('deploy: cf could not prepare the built Worker for deployment.');
+      log.error('deploy: Void could not prepare the built Worker for deployment.');
       return exit(1);
     }
     try {

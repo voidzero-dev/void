@@ -21,6 +21,10 @@
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
     },
+    "./api": {
+      "types": "./dist/api.d.mts",
+      "import": "./dist/api.mjs"
+    },
     "./flags": {
       "types": "./dist/flags.d.mts",
       "import": "./dist/flags.mjs"
@@ -32,6 +36,7 @@
   "scripts": {
     "build": "vp pack",
     "dev": "vp pack --watch",
+    "generate:api-types": "node scripts/generate-api-types.mjs",
     "typecheck": "tsrs --noEmit"
   },
   "dependencies": {
@@ -41,6 +46,7 @@
   "devDependencies": {
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
+    "openapi-typescript": "catalog:",
     "pathslash": "catalog:",
     "tsrs": "catalog:",
     "typescript": "catalog:",

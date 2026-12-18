@@ -10,6 +10,7 @@ import { sql as drizzleSql } from 'drizzle-orm';
 import type { Context } from 'hono';
 import type { AssetManifestEntry } from '../assets.ts';
 import { deleteDispatchScript } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { clearCronScheduler, syncCronScheduler } from '../cron-scheduler-client.ts';
 import {
   getActiveDeployment,
@@ -723,8 +724,8 @@ export async function publishWorkerDeployment(input: {
       try {
         const oldWorkerName = `user-${project.slug}-${old.id}`;
         await deleteDispatchScript(
+          platformCloudflareApi(context.env.CF_API_TOKEN),
           context.env.CF_ACCOUNT_ID,
-          context.env.CF_API_TOKEN,
           dispatchNamespace,
           oldWorkerName,
         ).catch((e: unknown) => {
