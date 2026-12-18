@@ -519,22 +519,21 @@ export async function segmentAssetLocations(
  */
 export async function unboundSegmentKeys(tx: DbOrTx, projectId: string): Promise<Array<string>> {
   const result = await tx.execute<{ key: string }>(sql`
-    WITH protected AS (
-      SELECT d.id, d.asset_hashes, d.asset_index FROM deployments d
-      JOIN projects p ON p.id = d.project_id
-      WHERE d.project_id = ${projectId} AND ${PROTECTED_DEPLOYMENT}
-    ),
-    listed AS (
+    WITH listed AS (
       SELECT ${legacyAssetKey(projectId, '')} || (entry.value->>'hash') AS key
-      FROM protected d, jsonb_each(d.asset_hashes::jsonb) AS entry
-      WHERE d.asset_index IS NULL AND d.asset_hashes IS NOT NULL
+      FROM deployments d JOIN projects p ON p.id = d.project_id,
+        jsonb_each(d.asset_hashes::jsonb) AS entry
+      WHERE d.project_id = ${projectId} AND d.asset_index IS NULL AND d.asset_hashes IS NOT NULL
+        AND ${PROTECTED_DEPLOYMENT}
     )
     SELECT s.key FROM asset_segments s
     WHERE s.project_id = ${projectId}
       AND (s.state = 'stored' OR s.expires_at <= now())
       AND NOT EXISTS (
-        SELECT 1 FROM deployment_segments ds JOIN protected d ON d.id = ds.deployment_id
-        WHERE ds.segment_id = s.id
+        SELECT 1 FROM deployment_segments ds
+        JOIN deployments d ON d.id = ds.deployment_id
+        JOIN projects p ON p.id = d.project_id
+        WHERE ds.segment_id = s.id AND ${PROTECTED_DEPLOYMENT}
       )
       AND NOT EXISTS (SELECT 1 FROM listed WHERE listed.key = s.key)
   `);
