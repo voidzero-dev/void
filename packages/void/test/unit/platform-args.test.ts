@@ -3,6 +3,26 @@ import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { assertNoninteractivePlatformMutationAcknowledged } from '../../src/cli/platform-lifecycle.ts';
 
 describe('platform args', () => {
+  // As before the command table, show takes the change options; its runner ignores them.
+  it('accepts the change options on protection show', () => {
+    expect(
+      parsePlatformArgs([
+        'config',
+        'auth',
+        'protection',
+        'show',
+        '--installation',
+        'i',
+        '--file',
+        'f.json',
+        '--yes',
+      ]),
+    ).toMatchObject({ action: 'protection', target: 'show' });
+    expect(parsePlatformArgs(['config', 'auth', 'protection', 'show', '--plan'])).toMatchObject({
+      action: 'protection',
+      target: 'show',
+    });
+  });
   it('accepts a first API hostname during upgrade', () => {
     expect(
       parsePlatformArgs(['upgrade', 'example', '--control-plane-domain', 'API.example.com.']),

@@ -6,7 +6,12 @@ export const deployCommand: CliCommand = defineCommand({
   summary:
     'Build and deploy. Offers to link an existing Cloudflare Worker when no destination is configured.',
   options: {
-    project: { type: 'string', value: '<name>', description: 'Deploy target project name' },
+    project: {
+      type: 'string',
+      value: '<name>',
+      once: true,
+      description: 'Deploy target project name',
+    },
     dir: {
       type: 'string',
       value: '<path>',
@@ -24,6 +29,7 @@ export const deployCommand: CliCommand = defineCommand({
     platform: {
       type: 'string',
       choices: ['cloudflare', 'void'],
+      once: true,
       description: 'Override the platform saved by void init',
     },
     'require-email': {
@@ -44,12 +50,14 @@ export const deployCommand: CliCommand = defineCommand({
     'readiness-attempts': {
       type: 'string',
       value: '<count>',
+      once: true,
       description:
         'Maximum /__void/ready probe attempts before failing or rolling back (Cloudflare only)',
     },
     preview: {
       type: 'string',
       value: '<name>',
+      once: true,
       description:
         'Deploy a static site or SPA to a Cloudflare Preview with its own URL; production is unchanged (needs --platform cloudflare)',
     },

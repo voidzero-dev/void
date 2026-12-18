@@ -70,6 +70,10 @@ it.each([
   expect(() => parseFlagArgs(args)).toThrow(/^flags: /);
 });
 
+it('takes a string value that starts with a dash', () => {
+  expect(parseFlagArgs(['set', 'beta', '-off'])).toEqual({ key: 'beta', value: '-off' });
+});
+
 it('accepts exact Boolean arguments and exposes a picker entry', () => {
   expect(parseFlagArgs(['set', 'checkout', 'false'])).toEqual(input);
   expect(parseFlagArgs(['set', 'checkout', 'true'])).toEqual({ ...input, value: true });

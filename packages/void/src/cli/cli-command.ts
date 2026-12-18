@@ -10,8 +10,12 @@ export type CliOption = {
   /** The value's placeholder in help, such as `<path>`. Defaults to the choices or `<value>`. */
   readonly value?: string;
   readonly short?: string;
-  /** Repeatable; the values arrive as an array. Otherwise a repeat is an error. */
+  /** Repeatable; the values arrive as an array. Otherwise the last value wins. */
   readonly multiple?: boolean;
+  /** A repeat is an error, for options where one is likely a mistake, such as `--project`. */
+  readonly once?: boolean;
+  /** Free text that may start with `-`, as in `--reason "-scanner down"`. */
+  readonly dashValue?: boolean;
   /** The only values accepted. */
   readonly choices?: ReadonlyArray<string>;
   /** Accept an empty string, which otherwise counts as a missing value. */
@@ -40,6 +44,8 @@ type CliCommandFields<Options extends CliOptions, Args extends ReadonlyArray<str
   readonly summary?: string;
   /** Positional arguments: `<name>` required, `[name]` optional, `...` for the rest. */
   readonly args?: Args;
+  /** Arguments that are free text and may start with `-`, such as a flag value. */
+  readonly dashArgs?: ReadonlyArray<ArgName<Args[number]>>;
   readonly options?: Options;
   /** Usage lines, when one synopsis built from the arguments doesn't describe the command. */
   readonly usage?: ReadonlyArray<string>;
@@ -56,7 +62,11 @@ type CliCommandFields<Options extends CliOptions, Args extends ReadonlyArray<str
   };
 };
 
-export type CliCommand = Omit<CliCommandFields<CliOptions, ReadonlyArray<string>>, 'run'> & {
+export type CliCommand = Omit<
+  CliCommandFields<CliOptions, ReadonlyArray<string>>,
+  'run' | 'dashArgs'
+> & {
+  readonly dashArgs?: ReadonlyArray<string>;
   run?(input: CliInput): Promise<void>;
 };
 
@@ -80,7 +90,6 @@ type ArgValue<Spec extends string> = Spec extends `${string}...${string}`
     ? string
     : string | undefined;
 
-/** A parsed command line. Shared converters read values and arguments by name. */
 /**
  * A refusal whose `--json` report keeps a machine-readable code, the HTTP status and
  * details such as blockers, instead of the generic `invalid_command`.
@@ -102,6 +111,7 @@ export class CliCommandError extends Error {
   }
 }
 
+/** A parsed command line. Shared converters read values and arguments by name. */
 export type CliInput = {
   /** The project directory: where the command runs. */
   readonly root: string;
@@ -142,11 +152,11 @@ export type CliResolution =
     };
 
 const HELP_FLAGS = new Set(['--help', '-h']);
-/** Marks a negative number while parseArgs runs, which would read it as short options. */
-const NEGATIVE_NUMBER = '\u0000negative:';
+/** Marks a value that starts with `-` while parseArgs runs, which would read it as an option. */
+const DASH_VALUE = '\u0000dash:';
 
 function restore(value: string): string {
-  return value.startsWith(NEGATIVE_NUMBER) ? value.slice(NEGATIVE_NUMBER.length) : value;
+  return value.startsWith(DASH_VALUE) ? value.slice(DASH_VALUE.length) : value;
 }
 
 /** Finds the command an argument list names, or the help page it asks for. */
@@ -286,8 +296,7 @@ export function parseCliInput(
   };
   try {
     parsed = parseArgs({
-      // parseArgs reads `-2.7` as short options; a negative number is a value.
-      args: input.map((arg) => (/^-\d/.test(arg) ? `${NEGATIVE_NUMBER}${arg}` : arg)),
+      args: markDashValues(input, command),
       options: Object.fromEntries(
         Object.entries(options).map(([name, option]) => [
           name,
@@ -303,7 +312,7 @@ export function parseCliInput(
       tokens: true,
     }) as typeof parsed;
   } catch (error) {
-    throw new Error(`${prefix}: ${parseErrorMessage(error, options)}`, { cause: error });
+    throw new Error(`${prefix}: ${parseErrorMessage(error, options, input)}`, { cause: error });
   }
 
   const tokens = (parsed.tokens ?? []).flatMap((token) =>
@@ -313,7 +322,7 @@ export function parseCliInput(
   );
   const seen = new Set<string>();
   for (const token of tokens) {
-    if (seen.has(token.name) && !options[token.name].multiple) {
+    if (seen.has(token.name) && options[token.name].once) {
       throw new Error(`${prefix}: --${token.name} can only be specified once.`);
     }
     seen.add(token.name);
@@ -367,17 +376,94 @@ export function parseCliInput(
   };
 }
 
-function parseErrorMessage(error: unknown, options: CliOptions): string {
+/**
+ * Marks the arguments parseArgs would read as options but that are values: negative numbers,
+ * and text starting with `-` where the command takes free text (`dashValue`, `dashArgs`).
+ */
+function markDashValues(args: ReadonlyArray<string>, command: CliCommand): Array<string> {
+  const options = command.options ?? {};
+  const specs = (command.args ?? []).map((spec) => ({
+    name: spec.replaceAll(/^[<[]|(?:\.\.\.)?[>\]]$/g, ''),
+    rest: spec.includes('...'),
+  }));
+  const marked: Array<string> = [];
+  let positional = 0;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === '--') {
+      marked.push(...args.slice(index));
+      break;
+    }
+    const option = arg.includes('=') ? undefined : optionNamed(options, arg);
+    if (option?.type === 'string') {
+      marked.push(arg);
+      const value = args[index + 1];
+      if (value !== undefined && value !== '--') {
+        // A refused dash value stays as it is, for parseArgs to report as missing.
+        const mark = value.startsWith('-') && (option.dashValue || /^-\d/.test(value));
+        marked.push(mark ? `${DASH_VALUE}${value}` : value);
+        index++;
+      }
+    } else if (arg.startsWith('-') && arg !== '-') {
+      const last = specs.at(-1);
+      const spec = specs[positional] ?? (last?.rest ? last : undefined);
+      const freeText = spec !== undefined && command.dashArgs?.includes(spec.name) === true;
+      if (/^-\d/.test(arg) || (freeText && !option && !arg.startsWith('--'))) {
+        marked.push(`${DASH_VALUE}${arg}`);
+        positional++;
+      } else {
+        marked.push(arg);
+      }
+    } else {
+      marked.push(arg);
+      positional++;
+    }
+  }
+  return marked;
+}
+
+/** The option a `--name` or `-n` argument names. */
+function optionNamed(options: CliOptions, arg: string): CliOption | undefined {
+  if (arg.startsWith('--')) {
+    return Object.hasOwn(options, arg.slice(2)) ? options[arg.slice(2)] : undefined;
+  }
+  return Object.values(options).find(
+    (option) => option.short !== undefined && arg === `-${option.short}`,
+  );
+}
+
+function parseErrorMessage(
+  error: unknown,
+  options: CliOptions,
+  args: ReadonlyArray<string>,
+): string {
   const code = (error as { code?: unknown }).code;
   const message = error instanceof Error ? error.message : String(error);
   if (code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION') {
-    return `Unknown option '${/'([^']+)'/.exec(message)?.[1]}'.`;
+    const token = /'([^']+)'/.exec(message)?.[1] ?? '';
+    // A single-dash word is more likely a value than a mistyped option.
+    return token.startsWith('--')
+      ? `Unknown option '${token}'.`
+      : `Unknown option '${token}'. To pass an argument that starts with '-', put it after --.`;
   }
   if (code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE') {
-    // "Option '-o, --output <value>' argument missing"
+    // "Option '-o, --output <value>' argument missing", or "... argument is ambiguous" when
+    // the next argument starts with a dash.
     const name = /--([\w-]+)/.exec(message)?.[1] ?? '';
-    return options[name]?.type === 'boolean'
-      ? `--${name} does not take a value.`
+    if (options[name]?.type === 'boolean') {
+      return `--${name} does not take a value.`;
+    }
+    // A following option, as in `--output --force`, means the value is missing; any other
+    // dash word was probably meant as the value.
+    const dashWord = args.some(
+      (arg, index) =>
+        optionNamed(options, arg) === options[name] &&
+        args[index + 1]?.startsWith('-') === true &&
+        !args[index + 1].startsWith('--') &&
+        optionNamed(options, args[index + 1]) === undefined,
+    );
+    return dashWord
+      ? `--${name} requires a value; write one that starts with '-' as --${name}=<value>.`
       : `--${name} requires a value.`;
   }
   return `${message}.`;

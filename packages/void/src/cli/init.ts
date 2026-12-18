@@ -144,8 +144,12 @@ export function toInitArgs(input: CliInput): InitArgs {
   if (values.toolchain !== undefined && values.toolchain !== 'vite-plus') {
     throw new Error('init: --toolchain is no longer supported. New apps use Vite+.');
   }
-  // Like `vp create`, the last of --git and --no-git wins.
-  const gitFlag = [...input.argv].reverse().find((arg) => arg === '--git' || arg === '--no-git');
+  // Like `vp create`, the last of --git and --no-git wins. Only options count, not what follows `--`.
+  const end = input.argv.includes('--') ? input.argv.indexOf('--') : input.argv.length;
+  const gitFlag = input.argv
+    .slice(0, end)
+    .reverse()
+    .find((arg) => arg === '--git' || arg === '--no-git');
   return {
     tsconfig: values.tsconfig === true,
     github: values.github === true,

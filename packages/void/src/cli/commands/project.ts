@@ -4,7 +4,7 @@ import { defineCommand } from '../cli-command.ts';
 import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
 
 const projectOption = {
-  project: { type: 'string', value: '<name>', description: 'Project name override' },
+  project: { type: 'string', value: '<name>', once: true, description: 'Project name override' },
 } as const satisfies Record<string, CliOption>;
 
 const jsonOption = {
@@ -22,6 +22,7 @@ const commentOption = {
   comment: {
     type: 'string',
     value: '<text>',
+    dashValue: true,
     description: 'Why (required, up to 4,000 characters)',
   },
 } as const satisfies Record<string, CliOption>;
@@ -193,6 +194,7 @@ const zeroTrustCommand = defineCommand({
         reason: {
           type: 'string',
           value: '<text>',
+          dashValue: true,
           description: 'Why the scan is skipped (required)',
         },
         yes: { type: 'boolean', description: 'Skip the confirmation prompt (needed in CI)' },
@@ -253,6 +255,7 @@ const securityCommand = defineCommand({
     comment: defineCommand({
       description: 'Add a comment (collaborator or higher)',
       args: ['<F-id>', '<text>'],
+      dashArgs: ['text'],
       options: projectJsonOptions,
       run: runProject,
     }),
@@ -368,33 +371,39 @@ const analyticsCommand = defineCommand({
     range: {
       type: 'string',
       value: '<range>',
+      once: true,
       choices: ['24h', '7d', '30d', '90d'] satisfies ReadonlyArray<VisitRangeId>,
       description: 'Time range: 24h|7d|30d|90d (default: 7d; 90d is Void hosting only)',
     },
     host: {
       type: 'string',
       value: '<host>',
+      once: true,
       description: 'Only count views of one of the project hosts',
     },
     path: {
       type: 'string',
       value: '<path>',
+      once: true,
       description: 'Only count views of one page, such as /pricing',
     },
     traffic: {
       type: 'string',
       value: '<kind>',
+      once: true,
       choices: ['human', 'bots', 'all'] satisfies ReadonlyArray<VisitTraffic>,
       description: 'Top lists count human|bots|all (default: human); totals show both',
     },
     by: {
       type: 'string',
       value: '<columns>',
+      once: true,
       description: 'List views per path|ua|path,ua instead of the report',
     },
     limit: {
       type: 'string',
       value: '<n>',
+      once: true,
       description: 'Rows of the --by list, 1-1000 (default: 100)',
     },
     ...projectJsonOptions,

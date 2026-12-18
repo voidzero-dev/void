@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { defineCommand, helpOptions, resolveCliCommand } from '../../src/cli/cli-command.ts';
 import { menuChoiceArgs, parseCliArgs, subcommandMenu } from '../../src/cli/cli-run.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 
 const tool = defineCommand({
   description: 'A test tool',
@@ -8,12 +9,15 @@ const tool = defineCommand({
     copy: defineCommand({
       description: 'Copy files',
       args: ['<from>', '[to]'],
+      dashArgs: ['to'],
       options: {
         mode: { type: 'string', choices: ['fast', 'safe'], description: 'Copy mode' },
         output: { type: 'string', short: 'o', value: '<file>', description: 'Write a log' },
         force: { type: 'boolean', short: 'f', prompt: true, description: 'Overwrite' },
         tag: { type: 'string', multiple: true, description: 'Tag the copy' },
         note: { type: 'string', allowEmpty: true, description: 'A note' },
+        target: { type: 'string', once: true, description: 'Where to copy' },
+        message: { type: 'string', dashValue: true, description: 'Free text' },
       },
       run: async () => {},
     }),
@@ -74,11 +78,29 @@ describe('parseCliArgs', () => {
     expect(parse('copy', 'a', '--', '--json').args).toEqual({ from: 'a', to: '--json' });
   });
 
-  it('refuses a repeated option unless it is repeatable', () => {
-    expect(() => parse('copy', 'a', '--mode', 'slow', '--mode', 'fast')).toThrow(
-      'copy: --mode can only be specified once.',
-    );
+  it('keeps the last of a repeated option unless it is repeatable or once', () => {
+    expect(parse('copy', 'a', '--mode', 'safe', '--mode', 'fast').values.mode).toBe('fast');
+    expect(parse('copy', 'a', '-f', '--force').values.force).toBe(true);
     expect(parse('copy', 'a', '--tag', 'x', '--tag', 'y').values.tag).toEqual(['x', 'y']);
+    expect(() => parse('copy', 'a', '--target', 'x', '--target', 'y')).toThrow(
+      'copy: --target can only be specified once.',
+    );
+  });
+
+  it('takes a value that starts with a dash only where the table allows it', () => {
+    expect(parse('copy', 'a', '--message', '-scanner down').values.message).toBe('-scanner down');
+    expect(parse('copy', 'a', '-off').args).toEqual({ from: 'a', to: '-off' });
+    expect(parse('copy', 'a', '--message=-x', '--output=-y').values).toMatchObject({
+      message: '-x',
+      output: '-y',
+    });
+    expect(() => parse('copy', 'a', '--output', '-y')).toThrow(
+      "copy: --output requires a value; write one that starts with '-' as --output=<value>.",
+    );
+    expect(() => parse('copy', '-x')).toThrow(
+      "copy: Unknown option '-x'. To pass an argument that starts with '-', put it after --.",
+    );
+    expect(parse('copy', '--', '-x').args).toEqual({ from: '-x', to: undefined });
   });
 
   it('accepts an empty value only where the option allows it', () => {
@@ -161,6 +183,18 @@ describe('the interactive menu', () => {
       },
       { name: 'group', description: 'A nested group', hint: 'add' },
     ]);
+  });
+
+  it('hints every command of a nested group', () => {
+    const project = subcommandMenu(voidCommand.subcommands?.project ?? voidCommand);
+    expect(project.find((entry) => entry.name === 'security')?.hint).toBe(
+      Object.keys(voidCommand.subcommands?.project.subcommands?.security.subcommands ?? {}).join(
+        ' | ',
+      ),
+    );
+    expect(project.find((entry) => entry.name === 'security')?.hint).toMatch(
+      /severity.*scans \| scan \| check/,
+    );
   });
 
   it('splits one typed line across the positionals', () => {

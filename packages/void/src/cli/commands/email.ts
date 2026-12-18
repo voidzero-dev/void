@@ -3,12 +3,13 @@ import type { CliCommand, CliInput, CliOption } from '../cli-command.ts';
 
 /** Options of the commands that act on a Void platform project. */
 const voidProjectOptions = {
-  project: { type: 'string', value: '<name>', description: 'Project name override' },
+  project: { type: 'string', value: '<name>', once: true, description: 'Project name override' },
   // `--platform void` names the default. `--platform cloudflare` is accepted only to explain
   // that the command is for the Void platform; see `toEmailArgs`.
   platform: {
     type: 'string',
     choices: ['cloudflare', 'void'],
+    once: true,
     hidden: true,
     description: 'Deployment destination',
   },
@@ -129,6 +130,7 @@ export const emailCommand: CliCommand = defineCommand({
         platform: {
           type: 'string',
           choices: ['cloudflare', 'void'],
+          once: true,
           prompt: true,
           description:
             'Your own Cloudflare account (required; on the Void platform use `void email usage`)',
@@ -145,6 +147,7 @@ export const emailCommand: CliCommand = defineCommand({
         platform: {
           type: 'string',
           choices: ['cloudflare', 'void'],
+          once: true,
           prompt: true,
           description: 'Your own Cloudflare account (required; the Void platform needs no setup)',
         },

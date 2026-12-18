@@ -30,6 +30,14 @@ export const initCommand: CliCommand = defineCommand({
       type: 'boolean',
       description: 'Create the GitHub Actions deploy workflow and set up coding agents',
     },
+    // The defaults, accepted without effect as before the command table.
+    install: { type: 'boolean', hidden: true, description: 'Install dependencies (the default)' },
+    'no-tsconfig': {
+      type: 'boolean',
+      hidden: true,
+      description: 'Leave tsconfig.json (the default)',
+    },
+    'no-github': { type: 'boolean', hidden: true, description: 'Skip the workflow (the default)' },
     // Retired; the converter accepts `vite-plus` without effect and explains any other value.
     toolchain: { type: 'string', hidden: true, description: 'Retired' },
   },

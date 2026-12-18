@@ -4,6 +4,7 @@ import type { CliCommand, CliInput } from '../cli-command.ts';
 const platform = {
   type: 'string',
   choices: ['cloudflare', 'void'],
+  once: true,
   description: 'Choose the destination explicitly',
 } as const;
 

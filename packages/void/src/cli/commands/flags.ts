@@ -8,6 +8,7 @@ export const flagsCommand: CliCommand = defineCommand({
     set: defineCommand({
       description: 'Set a boolean, string, number, or JSON flag default',
       args: ['<key>', '<value>'],
+      dashArgs: ['value'],
       options: {
         'replace-definition': {
           type: 'boolean',

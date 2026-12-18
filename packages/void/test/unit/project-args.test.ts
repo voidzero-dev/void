@@ -464,7 +464,18 @@ describe('security', () => {
     );
   });
 
-  it('takes text that starts with a dash after -- or =', () => {
+  it('takes free text that starts with a dash', () => {
+    expect(parseProjectArgs(['security', 'comment', 'F-4', '- fixed'])).toMatchObject({
+      action: 'comment',
+      id: 'F-4',
+      text: '- fixed',
+    });
+    expect(
+      parseProjectArgs(['security', 'reopen', 'F-4', '--comment', '- not fixed']),
+    ).toMatchObject({ action: 'reopen', comment: '- not fixed' });
+    expect(
+      parseProjectArgs(['zero-trust', 'bypass', '--reason', '-scanner down', '--yes']),
+    ).toMatchObject({ reason: '-scanner down' });
     expect(parseProjectArgs(['security', 'comment', 'F-4', '--', '-1 was wrong'])).toMatchObject({
       action: 'comment',
       id: 'F-4',

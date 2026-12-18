@@ -124,7 +124,7 @@ A group run without a command, such as `void db`, opens a menu of its commands i
 
 ## Options and Errors {#errors}
 
-Options take a value as `--name value` or `--name=value`. A value that starts with `-` needs the `=` form, as in `--comment=-x`; negative numbers work either way. Put `--` before an argument that starts with `-`.
+Options take a value as `--name value` or `--name=value`. If an option is repeated, the last value wins, except for options such as `void deploy --project` where a repeat is an error. Free text may start with `-`, as in `--reason "-scanner down"` or `void flags set beta -off`, and so may negative numbers. Any other value that starts with `-` needs the `=` form, as in `--output=-x`; put `--` before such an argument.
 
 `void` prints errors on stderr and exits with status 1. With `--json` anywhere on the command line, the error is one JSON object, so scripts can read it:
 

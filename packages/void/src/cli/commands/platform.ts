@@ -385,7 +385,16 @@ const authCommand = defineCommand({
         }),
         show: defineCommand({
           description: 'Print the live protection settings as JSON',
-          options: { connection, json },
+          // Accepted and ignored, as before the command table, so scripts that pass the
+          // enable options to every protection command keep working.
+          options: {
+            connection,
+            json,
+            installation: { ...authInstallation, hidden: true },
+            file: { ...authFile, hidden: true },
+            plan: { ...authChangeOptions.plan, hidden: true },
+            yes: { ...configYes, hidden: true },
+          },
           run: runPlatform,
         }),
       },

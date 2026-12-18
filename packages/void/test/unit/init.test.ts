@@ -176,6 +176,10 @@ describe('init Git arguments', () => {
     expect(() => parseInitArgs(['--agents'])).toThrow('Unknown option');
   });
 
+  it('accepts the default flags without effect', () => {
+    expect(parseInitArgs(['--install', '--no-tsconfig', '--no-github'])).toEqual(parseInitArgs([]));
+  });
+
   it.each(['--git', '--no-git'])('keeps the full starter flow with %s', async (flag) => {
     const root = mkdtempSync(join(tmpdir(), 'void-init-git-flow-'));
     try {
