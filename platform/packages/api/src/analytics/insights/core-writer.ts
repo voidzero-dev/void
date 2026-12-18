@@ -64,6 +64,14 @@ export function shardBounds(range: ShardRange, column: SQL): SQL {
     ${range.hi === null ? sql`` : sql`AND ${column} COLLATE "C" < ${range.hi}`}`;
 }
 
+/** Whether 2 or more projects have IDs inside `range`; splitting a shard of one helps nothing. */
+export async function shardHoldsSeveralProjects(db: DbOrTx, range: ShardRange): Promise<boolean> {
+  const result = await db.execute<{ id: string }>(
+    sql`SELECT id FROM projects WHERE true ${shardBounds(range, sql`id`)} LIMIT 2`,
+  );
+  return result.rows.length >= 2;
+}
+
 function coreUpsertTail(): SQL {
   const updates = [...COMPARED_COLUMNS, 'updated_at'].map(
     (name) => `"${name}" = excluded."${name}"`,

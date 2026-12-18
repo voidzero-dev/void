@@ -931,8 +931,10 @@ describe('Tier 2 lane in the scheduler', () => {
     expect((await reportRow(report.id)).next_run_at).toBe('2026-12-14 10:05:00+00');
   });
 
-  it('pauses a report after 5 failed runs in a row', async () => {
-    const fake = fakeAnalytics(() => new Response('bad', { status: 500 }));
+  it('pauses a report after 5 runs in a row whose SQL Analytics Engine refuses', async () => {
+    const fake = fakeAnalytics(
+      () => new Response('Input was invalid: unknown column', { status: 422 }),
+    );
     const h = harness();
     const { project } = await owner('pro');
     const report = await seedReport(env.db, project.id, { tier: '5m', nextRunAt: HOUR });
@@ -965,6 +967,130 @@ describe('Tier 2 lane in the scheduler', () => {
     expect(fake.tier2[0]).toContain('_sample_interval ) AS c2 FROM');
     expect((await runsOf(report.id)).map((run) => run.kind)).toEqual(['estimate']);
     expect(await reportRow(report.id)).toMatchObject({ paused_reason: 'admin' });
+  });
+
+  it('Analytics Engine 5xx, timeouts and queue answers never pause a report', async () => {
+    const answers = [
+      () => new Response('internal error', { status: 500 }),
+      () => new Response('bad gateway', { status: 502 }),
+      () =>
+        new Response(
+          'Resource limit: Too many queries queued for this account. Please try again later.',
+          { status: 429 },
+        ),
+      () =>
+        new Response(
+          'Resource limit: Your query timed out. Try simplifying the query or narrowing the time range.',
+          { status: 429 },
+        ),
+      () => new Response('{"data":', { status: 200 }),
+      () => new Response('unavailable', { status: 503 }),
+    ];
+    const fake = fakeAnalytics(() => answers[fake.tier2.length - 1]());
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = harness();
+    const { project } = await owner('pro');
+    const report = await seedReport(env.db, project.id, { tier: '5m', nextRunAt: HOUR });
+    await h.poke();
+    for (let index = 0; index < 6; index++) {
+      await h.tick(HOUR + (2 + 5 * index) * MINUTE_MS);
+    }
+    expect(fake.tier2).toHaveLength(6);
+    expect(await reportRow(report.id)).toMatchObject({
+      paused_reason: null,
+      state: 'active',
+      consecutive_failures: 0,
+    });
+    expect((await runsOf(report.id)).map((run) => run.status)).toEqual(Array(6).fill('failed'));
+  });
+
+  it('a run whose answer breaks off is a failed run; the next owner still runs', async () => {
+    const owners = [await owner('pro'), await owner('pro')].sort((a, b) =>
+      a.user.id < b.user.id ? -1 : 1,
+    );
+    // The round-robin serves the first owner first.
+    const [bad, good] = owners;
+    const fake = fakeAnalytics((query) =>
+      query.includes(bad.project.id)
+        ? new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(new Error('connection reset'));
+              },
+            }),
+          )
+        : Response.json({ data: [{ c1: '200', c2: '5' }] }),
+    );
+    const h = harness();
+    const badReport = await seedReport(env.db, bad.project.id, { tier: '1h', nextRunAt: HOUR });
+    const goodReport = await seedReport(env.db, good.project.id, { tier: '1h', nextRunAt: HOUR });
+    await h.poke();
+    for (let index = 0; index < 4; index++) {
+      await h.tick(HOUR + (2 + 5 * index) * MINUTE_MS);
+    }
+
+    expect(fake.tier2).toHaveLength(2);
+    expect((await runsOf(badReport.id)).map((run) => run.status)).toEqual(['failed']);
+    expect((await runsOf(goodReport.id)).map((run) => run.status)).toEqual(['ok']);
+    const badRow = await reportRow(badReport.id);
+    expect(Date.parse(badRow.next_run_at ?? '')).toBeGreaterThan(HOUR);
+    // A broken answer is platform trouble, so it does not count toward the pause.
+    expect(badRow.consecutive_failures).toBe(0);
+    expect(h.state().tier2).toMatchObject({
+      cursor: good.user.id,
+      calls: [[HOUR + 2 * MINUTE_MS, 2]],
+    });
+  });
+
+  it('retries an estimate that met Analytics Engine trouble, then auto-approves it', async () => {
+    let calls = 0;
+    const fake = fakeAnalytics(() =>
+      ++calls === 1
+        ? new Response('internal error', { status: 500 })
+        : Response.json({ data: [{ c1: '1200', c2: '2400' }] }),
+    );
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = harness();
+    const { project } = await owner('pro');
+    const report = await seedReport(env.db, project.id, { state: 'pending' });
+    await env.db
+      .update(customReports)
+      .set({ state: 'estimating' })
+      .where(eq(customReports.id, report.id));
+    await h.poke();
+
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    expect(fake.tier2).toHaveLength(1);
+    expect((await reportRow(report.id)).state).toBe('estimating');
+
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    expect(fake.tier2).toHaveLength(2);
+    expect(await reportRow(report.id)).toMatchObject({
+      state: 'active',
+      approved_revision_id: report.revisionId,
+    });
+    expect((await runsOf(report.id)).map((run) => [run.kind, run.status])).toEqual([
+      ['estimate', 'failed'],
+      ['estimate', 'ok'],
+    ]);
+  });
+
+  it('sends an estimate for review after 6 calls that all met Analytics Engine trouble', async () => {
+    const fake = fakeAnalytics(() => new Response('internal error', { status: 500 }));
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = harness();
+    const { project } = await owner('pro');
+    const report = await seedReport(env.db, project.id, { state: 'pending' });
+    await env.db
+      .update(customReports)
+      .set({ state: 'estimating' })
+      .where(eq(customReports.id, report.id));
+    await h.poke();
+    for (let index = 0; index < 7; index++) {
+      await h.tick(HOUR + (2 + 5 * index) * MINUTE_MS);
+    }
+    expect(fake.tier2).toHaveLength(6);
+    expect((await reportRow(report.id)).state).toBe('pending');
   });
 
   it('a quiet tick without a poke or a due run opens no Tier 2 work', async () => {

@@ -9,8 +9,8 @@
  *   degrade ladder on the planned peak ─▶ mark missed spans ─▶ lanes:
  *     CORE > bundle (SETTLE + D1-D5, shard slot) > daily pass (hour 0 UTC)
  *     > fast provisional passes > new projects > deploy boost > catch-up/backfill
- *   each call: 1 `scheduled` unit ─▶ AE (25 s) ─▶ one Postgres transaction
- *   ─▶ watermark moves only after the commit
+ *   each call: 1 `scheduled` unit ─▶ AE (25 s over headers and body) ─▶ one Postgres
+ *   transaction ─▶ watermark moves only after the commit
  *   then Postgres only: 30d/90d list rebuilds, daily prune
  *   minimal mode, every alarm until done (paused or not): strip stored path
  *   data and Tier 2 sensitive results
@@ -19,8 +19,9 @@
  * with the hourly poke, so a quiet tick touches only Durable Object storage,
  * the platform-disabled KV flag and Analytics Engine.
  */
+import { BodyTooLarge, deadline, readText } from '@void/deploy-core/async';
 import { DurableObject } from 'cloudflare:workers';
-import { PlatformBusyError, readBoundedText, readBudget } from '../../cloudflare-read-budget.ts';
+import { PlatformBusyError, readBudget } from '../../cloudflare-read-budget.ts';
 import type { ReadBudget } from '../../cloudflare-read-budget.ts';
 import { createDb } from '../../db.ts';
 import type { Db } from '../../db.ts';
@@ -48,7 +49,13 @@ import {
 import type { InsightsCapacity } from './capacity.ts';
 import { buildCoreQuery, parseCoreRows } from './core-query.ts';
 import type { CoreRow, ShardRange } from './core-query.ts';
-import { compactCoreDay, compactCoreRows, sumCoreRequests, writeCoreRows } from './core-writer.ts';
+import {
+  compactCoreDay,
+  compactCoreRows,
+  shardHoldsSeveralProjects,
+  sumCoreRequests,
+  writeCoreRows,
+} from './core-writer.ts';
 import { DIMS_FAMILIES, MAX_IN_LIST, buildDimsQuery, parseDimsRows } from './dims-query.ts';
 import type { DimsFamily } from './dims-query.ts';
 import {
@@ -101,8 +108,10 @@ import type { FastGroup, ShardState, Span } from './plan.ts';
 
 /** An answer this large is not parsed; the shard splits (Phase 0 check 8: memory is the limit). */
 const MAX_ANSWER_BYTES = 16 * 1024 * 1024;
-/** Per Analytics Engine call. */
-const QUERY_TIMEOUT_MS = 25_000;
+/** Per Analytics Engine call, over the headers and the body together. */
+export const QUERY_TIMEOUT_MS = 25_000;
+/** A shard of 2+ projects whose calls run out of time this many times in a row splits. */
+const SLOW_SPLIT_AFTER = 2;
 const CONCURRENCY = 3;
 /** While the platform is disabled or staged, the alarm looks again this often. */
 const PAUSED_RECHECK_MS = 10 * 60_000;
@@ -267,7 +276,10 @@ type InsightsAnswer = { ratelimit: string | null } & (
   | { kind: 'split'; reason: string }
   /** Analytics Engine's own per-account queue is full. */
   | { kind: 'queue' }
-  | { kind: 'failed'; reason: string }
+  /** No whole answer within the call's deadline. */
+  | { kind: 'slow' }
+  /** `status`: the HTTP status Analytics Engine answered with, if it answered. */
+  | { kind: 'failed'; reason: string; status?: number }
 );
 
 type InsightsTickDeps = Readonly<{
@@ -611,6 +623,9 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     if (!halves) {
       return [];
     }
+    for (const half of halves) {
+      half.slowCalls = 0;
+    }
     state.shards.splice(index, 1, ...halves);
     report.splits++;
     return halves.map(rangeOf);
@@ -749,6 +764,24 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     );
   };
 
+  /**
+   * A call that ran out of time. The second in a row splits a shard of 2+ projects for the
+   * next tick, like a too-large answer; a shard of one project would be as slow split.
+   */
+  const noteSlow = async (range: ShardRange) => {
+    const shard = shardAt(range);
+    if (!shard || ++shard.slowCalls < SLOW_SPLIT_AFTER) {
+      return;
+    }
+    try {
+      if (await shardHoldsSeveralProjects(openDb(), range)) {
+        split(range);
+      }
+    } catch (error) {
+      console.error('[insights] reading the projects of a slow shard failed', { error });
+    }
+  };
+
   /** Runs one call (and its split halves); `onCommit` hears every committed range. */
   const execute = async (job: Job, onCommit: (range: ShardRange | null) => void): Promise<void> => {
     if (stopped()) {
@@ -781,7 +814,8 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
         report[job.lane].failed++;
         return;
       }
-      throw error;
+      // Any other error fails this call alone; the tick keeps what the others committed.
+      answer = { kind: 'failed', reason: String(error), ratelimit: null };
     }
     if (answer.kind === 'split') {
       console.warn('[insights] an answer was too big', {
@@ -820,8 +854,11 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
       console.warn('[insights] an Analytics Engine call failed', {
         family: job.family,
         shard: where(job),
-        reason: answer.kind === 'queue' ? 'queue' : answer.reason,
+        reason: answer.kind === 'failed' ? answer.reason : answer.kind,
       });
+      if (answer.kind === 'slow' && job.range) {
+        await noteSlow(job.range);
+      }
       return fail(job.lane);
     }
     try {
@@ -837,6 +874,10 @@ export async function runInsightsTick(deps: InsightsTickDeps): Promise<InsightsT
     // Committed: only now may a watermark move.
     onCommit(job.range);
     report[job.lane].ok++;
+    const shard = job.range ? shardAt(job.range) : undefined;
+    if (shard) {
+      shard.slowCalls = 0;
+    }
     if (
       job.range &&
       answer.abrMultiplier !== null &&
@@ -1327,56 +1368,65 @@ const QUEUE_MESSAGE = 'Too many queries queued';
 /**
  * One scheduled Analytics Engine call. A token 429 records the block for
  * every capped read and throws `PlatformBusyError`; the documented one-query
- * 429s come back as `split` (memory, time, too large) or `queue`.
+ * 429s come back as `split` (memory, time, too large) or `queue`. One
+ * deadline covers the headers and the body: a call past it is `slow`, and a
+ * broken body is `failed`, so neither throws out of the tick.
  */
 async function queryInsightsAnalytics(
   env: Pick<ApiEnv['Bindings'], 'CF_ACCOUNT_ID' | 'CF_API_TOKEN'>,
   budget: Pick<ReadBudget, 'checkAnalyticsResponse'>,
   sql: string,
 ): Promise<InsightsAnswer> {
-  let response: Response;
+  using signal = deadline(QUERY_TIMEOUT_MS);
+  let ratelimit: string | null = null;
   try {
-    response = await queryAnalyticsEngine(
-      env.CF_ACCOUNT_ID,
-      env.CF_API_TOKEN,
-      sql,
-      AbortSignal.timeout(QUERY_TIMEOUT_MS),
+    const response = await budget.checkAnalyticsResponse(
+      await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, signal),
     );
+    ratelimit = response.headers.get('ratelimit');
+    if (response.status === 429) {
+      const message = await readText(response, { limit: 16 * 1024, signal });
+      return message.includes(QUEUE_MESSAGE)
+        ? { kind: 'queue', ratelimit }
+        : { kind: 'split', reason: message, ratelimit };
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => {});
+      return {
+        kind: 'failed',
+        reason: `http_${response.status}`,
+        status: response.status,
+        ratelimit,
+      };
+    }
+    const text = await readText(response, { limit: MAX_ANSWER_BYTES, signal });
+    let data: unknown;
+    try {
+      data = (JSON.parse(text) as { data?: unknown }).data;
+    } catch {
+      return { kind: 'failed', reason: 'invalid JSON', ratelimit };
+    }
+    if (!Array.isArray(data)) {
+      return { kind: 'failed', reason: 'no data array', ratelimit };
+    }
+    const multiplier = Number(response.headers.get('x-abr-multiplier'));
+    return {
+      kind: 'ok',
+      data,
+      ratelimit,
+      abrMultiplier: Number.isFinite(multiplier) && multiplier > 0 ? multiplier : null,
+    };
   } catch (error) {
-    return { kind: 'failed', reason: String(error), ratelimit: null };
+    if (error instanceof PlatformBusyError) {
+      throw error;
+    }
+    if (error instanceof BodyTooLarge) {
+      return { kind: 'split', reason: 'answer over 16 MiB', ratelimit };
+    }
+    return signal.aborted
+      ? { kind: 'slow', ratelimit }
+      : { kind: 'failed', reason: String(error), ratelimit };
   }
-  response = await budget.checkAnalyticsResponse(response);
-  const ratelimit = response.headers.get('ratelimit');
-  if (response.status === 429) {
-    const message = (await readBoundedText(response, 16 * 1024)) ?? '';
-    return message.includes(QUEUE_MESSAGE)
-      ? { kind: 'queue', ratelimit }
-      : { kind: 'split', reason: message, ratelimit };
-  }
-  if (!response.ok) {
-    void response.body?.cancel().catch(() => {});
-    return { kind: 'failed', reason: `http_${response.status}`, ratelimit };
-  }
-  const text = await readBoundedText(response, MAX_ANSWER_BYTES, QUERY_TIMEOUT_MS);
-  if (text === undefined) {
-    return { kind: 'split', reason: 'answer over 16 MiB or too slow', ratelimit };
-  }
-  let data: unknown;
-  try {
-    data = (JSON.parse(text) as { data?: unknown }).data;
-  } catch {
-    return { kind: 'failed', reason: 'invalid JSON', ratelimit };
-  }
-  if (!Array.isArray(data)) {
-    return { kind: 'failed', reason: 'no data array', ratelimit };
-  }
-  const multiplier = Number(response.headers.get('x-abr-multiplier'));
-  return {
-    kind: 'ok',
-    data,
-    ratelimit,
-    abrMultiplier: Number.isFinite(multiplier) && multiplier > 0 ? multiplier : null,
-  };
 }
 
 /** The singleton stub. */

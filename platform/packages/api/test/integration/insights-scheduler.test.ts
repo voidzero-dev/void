@@ -12,6 +12,7 @@ import {
 import { INSIGHTS_CAPACITY_SETTING } from '../../src/analytics/insights/capacity.ts';
 import { writeCoreRows } from '../../src/analytics/insights/core-writer.ts';
 import { DAY_MS, HOUR_MS, MINUTE_MS, TICK_MS } from '../../src/analytics/insights/plan.ts';
+import { QUERY_TIMEOUT_MS } from '../../src/analytics/insights/scheduler.ts';
 import { customReportRevisions, customReports } from '../../src/analytics/schema.ts';
 import { readBudget } from '../../src/cloudflare-read-budget.ts';
 import { scheduled } from '../../src/index.ts';
@@ -48,6 +49,30 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
+
+/** An answer whose headers arrive and whose body breaks off. */
+const brokenBody = () =>
+  new Response(
+    new ReadableStream({
+      start(controller) {
+        controller.error(new Error('connection reset'));
+      },
+    }),
+  );
+
+/** An answer whose headers arrive and whose body never ends. */
+const stalledBody = () =>
+  new Response(new ReadableStream({ pull: () => new Promise<void>(() => {}) }));
+
+/** Makes the Analytics Engine call deadline fire after 20 ms, so a stalled body ends fast. */
+function fastQueryDeadline(): void {
+  const real = globalThis.setTimeout;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+    run: () => void,
+    ms?: number,
+    ...args: Array<unknown>
+  ) => real(run, ms === QUERY_TIMEOUT_MS ? 20 : ms, ...args)) as typeof setTimeout);
+}
 
 const QUERY_LIMIT_TOO_LARGE =
   'Resource limit: Your query result is too large. Try adding a LIMIT clause or narrowing your query.';
@@ -532,5 +557,73 @@ describe('InsightsScheduler', () => {
     // CORE 3 per tick; a bundle tick adds SETTLE + D1-D5 (6); the 30m D5
     // provisional pass adds 1 at :37, :42 and :52. Busiest: :32 (9) + :37 (4).
     expect(peak).toBe(13);
+  });
+
+  it('a body that breaks off fails its call alone and the tick keeps the others', async () => {
+    const fake = fakeAnalytics();
+    fake.queued.push(brokenBody);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = harness();
+    const now = HOUR + 2 * MINUTE_MS;
+    await h.tick(now);
+
+    // CORE failed; the bundle (SETTLE + D1-D5) committed and its watermarks were saved.
+    expect(fake.queries).toHaveLength(7);
+    expect(h.state().lastTick).toMatchObject({
+      at: now,
+      core: { ok: 0, failed: 1 },
+      settle: { ok: 1, failed: 0 },
+      dims: { ok: 5, failed: 0 },
+    });
+    expect(h.state().shards[0]).toMatchObject({
+      coreThrough: null,
+      settleThrough: HOUR,
+      dimsThrough: HOUR,
+    });
+    // One retry 30 s later for the failed call.
+    expect(h.alarm.at).toBe(now + 30_000);
+  });
+
+  it('a call past its deadline fails; the second in a row splits a shard of 2+ projects', async () => {
+    await twoProjects();
+    const fake = fakeAnalytics();
+    fastQueryDeadline();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = harness();
+
+    fake.queued.push(stalledBody);
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    // A slow answer is no too-large answer: no split and no retry yet.
+    expect(fake.queries).toHaveLength(1);
+    expect(h.state().shards).toHaveLength(1);
+    expect(h.state().lastTick).toMatchObject({ core: { ok: 0, failed: 1 }, splits: 0 });
+
+    fake.queued.push(stalledBody);
+    await h.tick(HOUR + 12 * MINUTE_MS);
+    expect(fake.queries).toHaveLength(2);
+    expect(h.state().shards.map((shard) => [shard.lo, shard.hi])).toEqual([
+      [null, 'proj_i000'],
+      ['proj_i000', null],
+    ]);
+    expect(h.state().shards.map((shard) => shard.slowCalls)).toEqual([0, 0]);
+
+    // The halves read the next window.
+    await h.tick(HOUR + 17 * MINUTE_MS);
+    expect(h.state().lastTick).toMatchObject({ core: { ok: 2, failed: 0 } });
+  });
+
+  it('a shard of one project stays whole however often its calls run out of time', async () => {
+    const owner = await createTestUser(env.db, `owner-${crypto.randomUUID()}`);
+    await createTestProject(env.db, owner.id);
+    const fake = fakeAnalytics();
+    fastQueryDeadline();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const h = harness();
+    for (let tick = 0; tick < 3; tick++) {
+      fake.queued.push(stalledBody);
+      await h.tick(HOUR + (7 + 5 * tick) * MINUTE_MS);
+    }
+    expect(h.state().shards).toHaveLength(1);
+    expect(h.state().shards[0].slowCalls).toBe(3);
   });
 });

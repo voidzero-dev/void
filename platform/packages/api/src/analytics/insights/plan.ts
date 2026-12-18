@@ -70,6 +70,8 @@ export type ShardState = {
    * split further, keyed `<family>:<hourly|daily>`.
    */
   floors: Record<string, number>;
+  /** Calls in a row that ran out of time; the second splits a shard of 2+ projects. */
+  slowCalls: number;
 };
 
 export function newShard(range: ShardRange): ShardState {
@@ -86,6 +88,7 @@ export function newShard(range: ShardRange): ShardState {
     missingDays: [],
     provisional: { d1d4: 0, d5: 0 },
     floors: {},
+    slowCalls: 0,
   };
 }
 

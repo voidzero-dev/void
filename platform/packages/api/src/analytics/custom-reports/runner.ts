@@ -11,6 +11,13 @@
  *      1 `scheduled` unit each, through the same Analytics Engine path
  *   ─▶ one Postgres write per job; then the next due time
  *
+ * Only a failure of the report's own query counts toward its 5-failure pause:
+ * Analytics Engine refusing the SQL (400, 422) or its answer being too large or
+ * too heavy. A 5xx, a timeout or a full queue is platform trouble: the run is
+ * recorded as failed and the schedule moves on, but the count stays. An
+ * estimate that meets such trouble stays `estimating` and is tried again on the
+ * next tick, up to 6 times.
+ *
  * The share is `min(tier2Per5Min, window − Insights peak − boost − 10)`, so
  * Tier 2 never takes Insights' share. A quiet tick (not poked, nothing due)
  * opens no Postgres connection.
@@ -51,13 +58,16 @@ import type { EstimateRecord } from './store.ts';
 const MAX_DUE_ROWS = 1000;
 /** Skipped run rows written per tick at most; further missed slots move without a row. */
 const MAX_SKIPPED_PER_TICK = 500;
+/** Estimate calls of a revision that may meet Analytics Engine trouble before it goes to review. */
+const MAX_ESTIMATE_TRIES = 6;
 
 /** One Analytics Engine answer, as the scheduler's query function returns it. */
 type Tier2Answer =
   | { kind: 'ok'; data: ReadonlyArray<unknown> }
   | { kind: 'split'; reason: string }
   | { kind: 'queue' }
-  | { kind: 'failed'; reason: string };
+  | { kind: 'slow' }
+  | { kind: 'failed'; reason: string; status?: number };
 
 export type Tier2State = {
   /** The next due run (epoch ms), or null when nothing is planned. */
@@ -244,28 +254,38 @@ async function insertRun(db: DbOrTx, record: RunRecord): Promise<boolean> {
   }
 }
 
-/** Writes a scheduled run and moves the report's schedule; 5 failures in a row pause it. */
+/**
+ * Writes a scheduled run and moves the report's schedule. `counted`: a failure of the
+ * report's own query; 5 of those in a row pause it, and other failures keep the count.
+ */
 async function recordScheduled(
   db: Db,
   record: RunRecord,
   tier: InsightTier,
   slot: number,
+  counted: boolean,
 ): Promise<'paused' | 'ok' | 'gone'> {
   return db.transaction(async (tx) => {
     if (!(await insertRun(tx, record))) {
       return 'gone';
     }
     const ok = record.status === 'ok' || record.status === 'truncated';
+    const counts = !ok && counted;
+    const failures = ok
+      ? sql`0`
+      : counts
+        ? sql`consecutive_failures + 1`
+        : sql`consecutive_failures`;
     // At least one period after this run, so an early first run adds no run to the day.
     const after = slot + tierPeriodMs(tier) - TICK_MS;
     const next = new Date(nextRunAt(record.row.id, tier, after)).toISOString();
     const result = await tx.execute<{ paused_reason: string | null }>(sql`
       UPDATE custom_reports SET
         next_run_at = ${next},
-        consecutive_failures = ${ok ? sql`0` : sql`consecutive_failures + 1`},
-        paused_reason = CASE WHEN ${!ok} AND consecutive_failures + 1 >= ${MAX_CONSECUTIVE_FAILURES}
+        consecutive_failures = ${failures},
+        paused_reason = CASE WHEN ${counts} AND consecutive_failures + 1 >= ${MAX_CONSECUTIVE_FAILURES}
           THEN 'failing' ELSE paused_reason END,
-        state = CASE WHEN ${!ok} AND consecutive_failures + 1 >= ${MAX_CONSECUTIVE_FAILURES}
+        state = CASE WHEN ${counts} AND consecutive_failures + 1 >= ${MAX_CONSECUTIVE_FAILURES}
           AND state = 'active' THEN 'paused' ELSE state END,
         updated_at = now()
       WHERE id = ${record.row.id} AND approved_revision_id = ${record.revisionId}
@@ -320,9 +340,35 @@ function failureMessage(answer: Exclude<Tier2Answer, { kind: 'ok' }>): string {
       return 'The result is too large or the query used too much memory or time. Add a LIMIT or narrow the WHERE.';
     case 'queue':
       return 'Analytics Engine was busy. The next run tries again.';
+    case 'slow':
+      return 'Analytics Engine did not answer in time. The next run tries again.';
     default:
       return `Analytics Engine could not run the query (${answer.reason}).`;
   }
+}
+
+/**
+ * Whether a failed answer is the report's own doing: Analytics Engine refused the SQL
+ * (400, 422), or the answer was too large or used too much memory. Its own "timed out"
+ * 429, a 5xx, a timeout, a full queue or a transport error is platform trouble.
+ */
+function ownFailure(answer: Exclude<Tier2Answer, { kind: 'ok' }>): boolean {
+  switch (answer.kind) {
+    case 'split':
+      return !answer.reason.includes('timed out');
+    case 'failed':
+      return answer.status === 400 || answer.status === 422;
+    default:
+      return false;
+  }
+}
+
+/** Failed estimate runs of a revision so far. */
+async function failedEstimates(db: DbOrTx, revisionId: string): Promise<number> {
+  const result = await db.execute<{ count: string }>(sql`
+    SELECT count(*) AS count FROM custom_report_runs
+    WHERE revision_id = ${revisionId} AND kind = 'estimate' AND status = 'failed'`);
+  return Number(result.rows[0]?.count ?? 0);
 }
 
 /** Orders jobs one per owner per round, starting after the last served owner. */
@@ -496,7 +542,9 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
           blockedSeconds = error.retryAfterSeconds;
           break;
         }
-        throw error;
+        // Any other error fails this run like an Analytics Engine error: the run is
+        // recorded and the schedule and the round-robin move on.
+        answer = { kind: 'failed', reason: String(error) };
       }
       elapsedMs = Math.max(0, Date.now() - started);
     }
@@ -548,6 +596,16 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
           estimated: built !== null,
         });
       }
+      if (
+        answer !== null &&
+        answer.kind !== 'ok' &&
+        !ownFailure(answer) &&
+        (await failedEstimates(db, revisionId)) < MAX_ESTIMATE_TRIES
+      ) {
+        // Analytics Engine trouble says nothing about the report: it stays estimating and
+        // the next tick tries again, so a hosted report still auto-approves.
+        continue;
+      }
       const ownerCaps = await capsOf(row.owner_id);
       await finishEstimate(db, {
         reportId: row.id,
@@ -583,7 +641,8 @@ export async function runTier2Lane(deps: Tier2LaneDeps): Promise<Tier2LaneResult
       sensitive: compiled.ok && compiled.sensitive,
       estimated: compiled.ok && built !== null && compiled.aggregated,
     };
-    const outcome = await recordScheduled(db, record, job.tier, job.slot);
+    const counted = !compiled.ok || (answer !== null && answer.kind !== 'ok' && ownFailure(answer));
+    const outcome = await recordScheduled(db, record, job.tier, job.slot, counted);
     if (record.status === 'failed') {
       counts.failed++;
     } else {
