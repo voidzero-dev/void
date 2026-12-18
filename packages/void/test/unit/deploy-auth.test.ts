@@ -163,6 +163,15 @@ describe('runDeploy auth failures', () => {
     expect(mockExchangeOidc).not.toHaveBeenCalled();
     expect(mockClientCtor).not.toHaveBeenCalled();
   });
+  it('fails with a login instruction, printed by the caller, when no token is found', async () => {
+    mockGetToken.mockReturnValue(null);
+    await expect(
+      runDeploy(process.cwd(), { platform: 'void', projectSlug: 'my-app' }),
+    ).rejects.toThrow('No auth token found. Run `void account login` first.');
+    expect(mockError).not.toHaveBeenCalled();
+    expect(mockClientCtor).not.toHaveBeenCalled();
+  });
+
   it('shows a re-login instruction for expired local auth tokens in non-interactive mode', async () => {
     await expect(runDeploy(process.cwd(), { projectSlug: 'my-app' })).rejects.toThrow(
       'Auth token expired. Run `void account login` and try again.',

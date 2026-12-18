@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { multiselect, select } from '../../src/cli/interactive-prompts.ts';
 import { OperatorClient } from '../../src/cli/operator-client.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import {
   runPlatformAuthConfig,
   waitForPlatformLoginTest,
 } from '../../src/cli/platform-auth-config.ts';
-import { parsePlatformConfigArgs } from '../../src/cli/platform-config-args.ts';
+import { parsePlatformConfigArgs } from '../helpers/cli-args.ts';
 
 vi.mock('../../src/cli/operator-auth.ts', () => ({
   resolveOperatorOrigin: () => 'https://api.example.com',
@@ -72,11 +72,6 @@ describe('platform config auth arguments', () => {
       subcommand: 'config',
       action: '',
     });
-    expect(parsePlatformArgs(['auth', 'login'])).toMatchObject({
-      subcommand: 'operator',
-      group: 'auth',
-      action: 'login',
-    });
     expect(
       parsePlatformArgs([
         'config',
@@ -121,6 +116,15 @@ describe('platform config auth arguments', () => {
     ].map((args) => ({ args })),
   )('rejects invalid or unsafe arguments %j', ({ args }) => {
     expect(() => parsePlatformConfigArgs(args)).toThrow();
+  });
+  it.each([
+    [['auth', 'disable', 'company', '--yes', '--yes'], 'yes'],
+    [['auth', 'list', '--connection', 'a', '--connection', 'b'], 'connection'],
+    [['auth', 'session', '--lifetime', '7d', '--lifetime', '14d'], 'lifetime'],
+  ])('refuses a repeated option %j', (args, flag) => {
+    expect(() => parsePlatformConfigArgs(args)).toThrow(
+      `platform: --${flag} can only be specified once.`,
+    );
   });
 });
 

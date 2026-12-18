@@ -7,7 +7,7 @@ import {
 describe('Cloudflare user output', () => {
   it('styles an error after rewriting the commands it names', () => {
     const chunks: Array<string> = [];
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
+    const write = vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
       chunks.push(String(chunk));
       return true;
     });

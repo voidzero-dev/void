@@ -70,7 +70,7 @@ describe('runInstall', () => {
     expect(exitSpy).not.toHaveBeenCalled();
   });
 
-  it('exits(1) with actionable guidance when the retry still fails after linking', async () => {
+  it('fails with actionable guidance when the retry still fails after linking', async () => {
     const getGithubInstallUrl = vi
       .fn()
       .mockRejectedValueOnce(identityRequired())
@@ -78,12 +78,13 @@ describe('runInstall', () => {
     const client = { getGithubInstallUrl } as unknown as PlatformClient;
     const linkIdentity = vi.fn(async () => {});
 
-    await expect(runInstall(client, linkIdentity)).rejects.toThrow('process.exit(1)');
+    await expect(runInstall(client, linkIdentity)).rejects.toThrow(
+      'Could not start the GitHub App install after linking. Try `void github link`, then `void github install` again.',
+    );
 
     expect(linkIdentity).toHaveBeenCalledTimes(1);
     expect(getGithubInstallUrl).toHaveBeenCalledTimes(2);
     expect(mockExecFile).not.toHaveBeenCalled();
-    expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
   it('rethrows a non-identity error from the post-link retry', async () => {

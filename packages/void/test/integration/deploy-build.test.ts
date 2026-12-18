@@ -150,7 +150,7 @@ describe('buildOrExit', () => {
     await expect(
       buildOrExit(() => Promise.reject(new Error('spawn sh ENOENT')), exit),
     ).rejects.toThrow('exit 1');
-    expect(stripVTControlCharacters(output.output())).toContain(
+    expect(stripVTControlCharacters(output.errors())).toContain(
       'deploy: build failed — spawn sh ENOENT',
     );
   });

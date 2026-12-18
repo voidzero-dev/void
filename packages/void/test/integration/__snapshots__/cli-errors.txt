@@ -1,0 +1,1724 @@
+=== void auth --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"auth: Usage: void auth <login|status|logout>."}
+
+=== void auth bogus-command (exit 1)
+--- stderr
+■ auth: Usage: void auth <login|status|logout>.
+
+=== void auth bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"auth: Usage: void auth <login|status|logout>."}
+
+=== void account --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Usage: void account <login|link|logout|whoami|token>."}
+
+=== void account bogus-command (exit 1)
+--- stderr
+■ account: Usage: void account <login|link|logout|whoami|token>.
+
+=== void account bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Usage: void account <login|link|logout|whoami|token>."}
+
+=== void platform --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+
+=== void platform bogus-command (exit 1)
+--- stderr
+■ platform: Usage: void platform 
+  <auth|user|project|zero-trust|security|deployment|build|signup|invitation|syst
+  em|custom-domains|email|worker|config|list|use|status|discover|domain|install|
+  upgrade|rollback|repair|disable|enable|uninstall>.
+
+=== void platform bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform <auth|user|project|zero-trust|security|deployment|build|signup|invitation|system|custom-domains|email|worker|config|list|use|status|discover|domain|install|upgrade|rollback|repair|disable|enable|uninstall>."}
+
+=== void cloudflare --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"cloudflare: Usage: void cloudflare <login|status|logout>."}
+
+=== void cloudflare bogus-command (exit 1)
+--- stderr
+■ cloudflare: Usage: void cloudflare <login|status|logout>.
+
+=== void cloudflare bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"cloudflare: Usage: void cloudflare <login|status|logout>."}
+
+=== void project --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
+
+=== void project bogus-command (exit 1)
+--- stderr
+■ project: Usage: void project <status|link|list|token|team|zero-trust|security|
+  logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>.
+
+=== void project bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
+
+=== void secret --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Usage: void secret <list|put|delete|sync>."}
+
+=== void secret bogus-command (exit 1)
+--- stderr
+■ secret: Usage: void secret <list|put|delete|sync>.
+
+=== void secret bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Usage: void secret <list|put|delete|sync>."}
+
+=== void flags --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Usage: void flags <set>."}
+
+=== void flags bogus-command (exit 1)
+--- stderr
+■ flags: Usage: void flags <set>.
+
+=== void flags bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Usage: void flags <set>."}
+
+=== void domain --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Usage: void domain <add|delete|list|status>."}
+
+=== void domain bogus-command (exit 1)
+--- stderr
+■ domain: Usage: void domain <add|delete|list|status>.
+
+=== void domain bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Usage: void domain <add|delete|list|status>."}
+
+=== void email --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Usage: void email <usage|logs|destinations|allow|disallow|alias|domain|status|setup>."}
+
+=== void email bogus-command (exit 1)
+--- stderr
+■ email: Usage: void email 
+  <usage|logs|destinations|allow|disallow|alias|domain|status|setup>.
+
+=== void email bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Usage: void email <usage|logs|destinations|allow|disallow|alias|domain|status|setup>."}
+
+=== void github --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Usage: void github <install|installations|connect|update|status|disconnect|link|join>."}
+
+=== void github bogus-command (exit 1)
+--- stderr
+■ github: Usage: void github 
+  <install|installations|connect|update|status|disconnect|link|join>.
+
+=== void github bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Usage: void github <install|installations|connect|update|status|disconnect|link|join>."}
+
+=== void build --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"build: Usage: void build <logs>."}
+
+=== void build bogus-command (exit 1)
+--- stderr
+■ build: Usage: void build <logs>.
+
+=== void build bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"build: Usage: void build <logs>."}
+
+=== void db --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore|rename-migrations>."}
+
+=== void db bogus-command (exit 1)
+--- stderr
+■ db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|exp
+  ort|connect|set-url|restore|rename-migrations>.
+
+=== void db bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Usage: void db <push|generate|status|reset|seed|execute|migrate|studio|export|connect|set-url|restore|rename-migrations>."}
+
+=== void env --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"env: Usage: void env <check|types>."}
+
+=== void env bogus-command (exit 1)
+--- stderr
+■ env: Usage: void env <check|types>.
+
+=== void env bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"env: Usage: void env <check|types>."}
+
+=== void gen --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>."}
+
+=== void gen bogus-command (exit 1)
+--- stderr
+■ gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>.
+
+=== void gen bogus-command --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Usage: void gen <model|migration|route|middleware|ssr|cron|queue>."}
+
+=== void init --bogus-option (exit 1)
+--- stderr
+■ init: Unknown option '--bogus-option'.
+
+=== void init --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"init: Unknown option '--bogus-option'."}
+
+=== void migrate --bogus-option (exit 1)
+--- stderr
+■ migrate: Unknown option '--bogus-option'.
+
+=== void migrate --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"migrate: Unknown option '--bogus-option'."}
+
+=== void info --bogus-option (exit 1)
+--- stderr
+■ info: Unknown option '--bogus-option'.
+
+=== void info --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"info: Unknown option '--bogus-option'."}
+
+=== void connect --bogus-option (exit 1)
+--- stderr
+■ connect: Unknown option '--bogus-option'.
+
+=== void connect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"connect: Unknown option '--bogus-option'."}
+
+=== void deploy --bogus-option (exit 1)
+--- stderr
+■ deploy: Unknown option '--bogus-option'.
+
+=== void deploy --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"deploy: Unknown option '--bogus-option'."}
+
+=== void auth login --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"auth: Unknown option '--bogus-option'."}
+
+=== void auth status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"auth: Unknown option '--bogus-option'."}
+
+=== void auth logout --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"auth: Unknown option '--bogus-option'."}
+
+=== void account login --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
+
+=== void account link --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
+
+=== void account logout --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
+
+=== void account whoami --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
+
+=== void account token --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unknown option '--bogus-option'."}
+
+=== void platform auth login --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform auth logout --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform auth status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform auth token --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user role --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user plan --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user suspend --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user sign-out --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user restore --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform user delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project audit-log --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project normalize --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project ai-logging --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project browser-rate --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform project owner --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust requests --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust configure --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust reconcile --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust disable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust project-status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust project-protect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust project-public --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform zero-trust project-reconcile --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security probe --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security policy --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security models --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security limits --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security budget --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security findings --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security reopen --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security comment --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security model --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security scans --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security rescan --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security backfill --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security sweeps --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security fallback --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security digest --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security webhook --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security cancel --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security public-gate --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security public-requests --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security bypass --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform security bypasses --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform deployment list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform deployment show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform deployment cancel --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform deployment migrate-assets --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform deployment logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform build show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform build logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform signup show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform signup restrict --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform signup open --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform signup allow --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform signup disallow --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform signup remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform invitation list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform invitation send --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform invitation revoke --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system overview --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system health --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system cli-versions --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system asset-migrations --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system events --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system backfill-queue-tokens --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system materialize-durable-snapshots --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system sandbox-drain --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform system rotate-proxy-tokens --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform custom-domains verified-zones --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform custom-domains verified-zones-set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform custom-domains approve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email policy --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email policy-set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email settings --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email settings-set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email limit --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email attempts --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email attempt-resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email operation-resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email shared-recipients --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email shared-recipient-resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email domains --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email domain-add --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email domain-status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email domain-sync --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email domain-rotate-secret --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform email domain-remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform worker list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform worker show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform worker rollback --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform worker rollback-all --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform worker events --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth initialize --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth add --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth configure --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth test --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth enable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth disable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth link --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth admission --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth session --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth protection enable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth protection disable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth protection show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config auth recover --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans add --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans reset --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans archive --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans restore --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans default --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform config plans sync --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform use --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform discover --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform domain set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform install --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform upgrade --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform rollback --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform repair --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform disable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform enable --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void platform uninstall --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--bogus-option'."}
+
+=== void cloudflare login --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"cloudflare: Unknown option '--bogus-option'."}
+
+=== void cloudflare status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"cloudflare: Unknown option '--bogus-option'."}
+
+=== void cloudflare logout --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"cloudflare: Unknown option '--bogus-option'."}
+
+=== void project status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project link --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project token create --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project token list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project token renew --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project token revoke --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team invite --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team invitations --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team role --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team revoke --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team leave --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team pending --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team accept --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project team decline --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project zero-trust status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project zero-trust protect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project zero-trust public --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project zero-trust bypass --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project zero-trust reconcile --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security comment --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security resolve --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security reopen --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security severity --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security scans --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security scan --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security check --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security model --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security budget --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project security open --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project analytics on --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project analytics off --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project requests --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project rollback --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project preview delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project cancel --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project purge-cache --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void secret list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
+
+=== void secret put --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
+
+=== void secret delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
+
+=== void secret sync --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Unknown option '--bogus-option'."}
+
+=== void flags set --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Unknown option '--bogus-option'."}
+
+=== void domain add --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
+
+=== void domain delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
+
+=== void domain list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
+
+=== void domain status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Unknown option '--bogus-option'."}
+
+=== void email usage --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email destinations --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email allow --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email disallow --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email alias --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email domain add --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email domain status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email domain list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email domain sync --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email domain rotate-secret --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email domain remove --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void email setup --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--bogus-option'."}
+
+=== void github install --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void github installations --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void github connect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void github update --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void github status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void github disconnect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void github link --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void github join --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: Unknown option '--bogus-option'."}
+
+=== void build logs --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"build: Unknown option '--bogus-option'."}
+
+=== void db push --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db generate --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db status --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db reset --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db seed --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db execute --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db migrate --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db studio --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db export --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db connect --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db set-url --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db restore --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void db rename-migrations --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--bogus-option'."}
+
+=== void env check --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"env: Unknown option '--bogus-option'."}
+
+=== void env types --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"env: Unknown option '--bogus-option'."}
+
+=== void gen model --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Unknown option '--bogus-option'."}
+
+=== void gen migration --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Unknown option '--bogus-option'."}
+
+=== void gen route --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Unknown option '--bogus-option'."}
+
+=== void gen middleware --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Unknown option '--bogus-option'."}
+
+=== void gen ssr --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Unknown option '--bogus-option'."}
+
+=== void gen cron --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Unknown option '--bogus-option'."}
+
+=== void gen queue --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Unknown option '--bogus-option'."}
+
+=== void prepare --bogus-option (exit 1)
+--- stderr
+■ prepare: Unknown option '--bogus-option'.
+
+=== void prepare --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"prepare: Unknown option '--bogus-option'."}
+
+=== void deploy --dir (exit 1)
+--- stderr
+■ deploy: --dir requires a value.
+
+=== void deploy --dir --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"deploy: --dir requires a value."}
+
+=== void deploy --platform nope (exit 1)
+--- stderr
+■ deploy: --platform must be cloudflare or void.
+
+=== void deploy --platform nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"deploy: --platform must be cloudflare or void."}
+
+=== void deploy --project a --project b (exit 1)
+--- stderr
+■ deploy: --project can only be specified once.
+
+=== void deploy --project a --project b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"deploy: --project can only be specified once."}
+
+=== void deploy extra (exit 1)
+--- stderr
+■ deploy: Unexpected argument 'extra'.
+
+=== void deploy extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"deploy: Unexpected argument 'extra'."}
+
+=== void deploy --preview pr-1 (exit 1)
+--- stderr
+■ deploy: --preview requires --platform cloudflare.
+
+=== void deploy --preview pr-1 --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"deploy: --preview requires --platform cloudflare."}
+
+=== void deploy --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"deploy: --json is available only with --preview."}
+
+=== void connect --platform nope (exit 1)
+--- stderr
+■ connect: --platform must be cloudflare or void.
+
+=== void connect --platform nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"connect: --platform must be cloudflare or void."}
+
+=== void connect a b (exit 1)
+--- stderr
+■ connect: Unexpected argument 'b'.
+
+=== void connect a b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"connect: Unexpected argument 'b'."}
+
+=== void auth login --platform (exit 1)
+--- stderr
+■ auth: --platform requires a value.
+
+=== void auth login --platform --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"auth: --platform requires a value."}
+
+=== void auth login --platform void --platform void (exit 1)
+--- stderr
+■ auth: --platform can only be specified once.
+
+=== void auth login --platform void --platform void --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"auth: --platform can only be specified once."}
+
+=== void account link Bad! (exit 1)
+--- stderr
+■ account: Usage: void account link [connection-id].
+
+=== void account link Bad! --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unknown option '--json'."}
+
+=== void account logout --nope (exit 1)
+--- stderr
+■ account: Unknown option '--nope'.
+
+=== void account logout --nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unknown option '--nope'."}
+
+=== void account whoami extra (exit 1)
+--- stderr
+■ account: Unexpected argument 'extra'.
+
+=== void account whoami extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"account: Unexpected argument 'extra'."}
+
+=== void build logs -o (exit 1)
+--- stderr
+■ build: --output requires a value.
+
+=== void build logs -o --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"build: --output requires a value."}
+
+=== void build logs a b (exit 1)
+--- stderr
+■ build: Unexpected argument 'b'.
+
+=== void build logs a b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"build: Unexpected argument 'b'."}
+
+=== void secret put (exit 1)
+--- stderr
+■ secret: Usage: void secret put <name> [--project <name>].
+
+=== void secret put --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Usage: void secret put <name> [--project <name>]."}
+
+=== void secret put NAME= (exit 1)
+--- stderr
+■ secret: Usage: void secret put <name> [--project <name>].
+
+=== void secret put NAME= --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Unknown option '--json'."}
+
+=== void secret list --yes (exit 1)
+--- stderr
+■ secret: Unknown option '--yes'.
+
+=== void secret list --yes --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: Unknown option '--yes'."}
+
+=== void secret list --project a --project b (exit 1)
+--- stderr
+■ secret: --project can only be specified once.
+
+=== void secret list --project a --project b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"secret: --project can only be specified once."}
+
+=== void flags set (exit 1)
+--- stderr
+■ flags: Usage: void flags set <key> <value> [--replace-definition].
+
+=== void flags set --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Usage: void flags set <key> <value> [--replace-definition]."}
+
+=== void flags set key (exit 1)
+--- stderr
+■ flags: Usage: void flags set <key> <value> [--replace-definition].
+
+=== void flags set key --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Usage: void flags set <key> <value> [--replace-definition]."}
+
+=== void flags set key value extra (exit 1)
+--- stderr
+■ flags: Unexpected argument 'extra'.
+
+=== void flags set key value extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Unexpected argument 'extra'."}
+
+=== void flags set bad key! value (exit 1)
+--- stderr
+■ flags: A flag key is 1–64 letters, digits, underscores or hyphens.
+
+=== void flags set bad key! value --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Unknown option '--json'."}
+
+=== void flags set key {nope (exit 1)
+--- stderr
+■ flags: Expected a valid JSON flag value.
+
+=== void flags set key {nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"flags: Unknown option '--json'."}
+
+=== void domain add (exit 1)
+--- stderr
+■ domain: Usage: void domain add <hostname> [--project <name>].
+
+=== void domain add --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Usage: void domain add <hostname> [--project <name>]."}
+
+=== void domain add --project (exit 1)
+--- stderr
+■ domain: --project requires a value.
+
+=== void domain add --project --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: --project requires a value."}
+
+=== void domain add x.com --verbose (exit 1)
+--- stderr
+■ domain: Unknown option '--verbose'.
+
+=== void domain add x.com --verbose --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Unknown option '--verbose'."}
+
+=== void domain add a.com b.com (exit 1)
+--- stderr
+■ domain: Unexpected argument 'b.com'.
+
+=== void domain add a.com b.com --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"domain: Unexpected argument 'b.com'."}
+
+=== void env check extra (exit 1)
+--- stderr
+■ env: Unexpected argument 'extra'.
+
+=== void env check extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"env: Unexpected argument 'extra'."}
+
+=== void env types extra (exit 1)
+--- stderr
+■ env: Unexpected argument 'extra'.
+
+=== void env types extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"env: Unexpected argument 'extra'."}
+
+=== void info extra (exit 1)
+--- stderr
+■ info: Unexpected argument 'extra'.
+
+=== void info extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"info: Unexpected argument 'extra'."}
+
+=== void info extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"info: Unexpected argument 'extra'."}
+
+=== void prepare extra (exit 1)
+--- stderr
+■ prepare: Unexpected argument 'extra'.
+
+=== void prepare extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"prepare: Unexpected argument 'extra'."}
+
+=== void migrate extra (exit 1)
+--- stderr
+■ migrate: Unexpected argument 'extra'.
+
+=== void migrate extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"migrate: Unexpected argument 'extra'."}
+
+=== void init --framework nope (exit 1)
+--- stderr
+■ init: --framework must be react, vue, svelte, or solid.
+
+=== void init --framework nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"init: --framework must be react, vue, svelte, or solid."}
+
+=== void init --deploy nope (exit 1)
+--- stderr
+■ init: --deploy must be cloudflare, void, or none.
+
+=== void init --deploy nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"init: --deploy must be cloudflare, void, or none."}
+
+=== void platform install --app-access nope (exit 1)
+--- stderr
+■ platform: --app-access must be public, platform, or custom.
+
+=== void platform install --app-access nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --app-access must be public, platform, or custom."}
+
+=== void platform install --dedicated-zone --no-dedicated-zone (exit 1)
+--- stderr
+■ platform: Choose either --dedicated-zone or --no-dedicated-zone.
+
+=== void platform install --dedicated-zone --no-dedicated-zone --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--json'."}
+
+=== void platform upgrade --outbound maybe (exit 1)
+--- stderr
+■ platform: --outbound must be on or off.
+
+=== void platform upgrade --outbound maybe --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --outbound must be on or off."}
+
+=== void platform rollback (exit 1)
+--- stderr
+■ platform: rollback requires --runtime <earlier-runtime-directory>.
+
+=== void platform rollback --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--json'."}
+
+=== void platform domain set (exit 1)
+--- stderr
+■ platform: Usage: void platform domain set <domain> [options].
+
+=== void platform domain set --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform domain set <domain> [options]."}
+
+=== void platform domain set example.com --plan --yes (exit 1)
+--- stderr
+■ platform: Use either --plan or --yes.
+
+=== void platform domain set example.com --plan --yes --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--json'."}
+
+=== void platform discover extra (exit 1)
+--- stderr
+■ platform: Unexpected argument 'extra'.
+
+=== void platform discover extra --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument 'extra'."}
+
+=== void platform use a b (exit 1)
+--- stderr
+■ platform: Unexpected argument 'b'.
+
+=== void platform use a b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unexpected argument 'b'."}
+
+=== void platform status --plan (exit 1)
+--- stderr
+■ platform: Unknown option '--plan'.
+
+=== void platform status --plan --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--plan'."}
+
+=== void platform user list --limit 0 --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --limit must be an integer from 1 to 100."}
+
+=== void email usage --project a --project b (exit 1)
+--- stderr
+■ email: --project can only be specified once.
+
+=== void email usage --project a --project b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: --project can only be specified once."}
+
+=== void platform user show --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform user show <id> [--connection <slug-or-url>] [--json]."}
+
+=== void platform config plans set --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform config plans set <id> [options]."}
+
+=== void platform config auth show --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform config auth show <id> [--connection <slug-or-url>] [--json]."}
+
+=== void platform config auth protection disable --file f (exit 1)
+--- stderr
+■ platform: Unknown option '--file'.
+
+=== void platform config auth protection disable --file f --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Unknown option '--file'."}
+
+=== void platform security model --default (exit 1)
+--- stderr
+■ platform: Usage: void platform security model <project-id> 
+  <model-id|--default> [options].
+
+=== void platform security model --default --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: Usage: void platform security model <project-id> <model-id|--default> [options]."}
+
+=== void project status a b (exit 1)
+--- stderr
+■ project: Unexpected argument 'b'.
+
+=== void project status a b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unexpected argument 'b'."}
+
+=== void project team invite --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Usage: void project team invite <email> --role <role> [--project <name>]."}
+
+=== void project token create --expires-in 0 --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: --expires-in must be an integer from 1 to 90 days."}
+
+=== void project security list --state bad --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: --state must be open, resolved, or all."}
+
+=== void project zero-trust bypass --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: A reason is required. Say why, for example: --reason \"Launch today; scanner is down. Will re-check.\""}
+
+=== void project zero-trust bypass --reason a --reason b (exit 1)
+--- stderr
+■ project: --reason can only be specified once.
+
+=== void project zero-trust bypass --reason a --reason b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: --reason can only be specified once."}
+
+=== void platform user list --limit 1 --limit 2 --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"platform: --limit can only be specified once."}
+
+=== void project logs --level loud (exit 1)
+--- stderr
+■ project: --level must be error, warn, info, log, debug, or all.
+
+=== void project logs --level loud --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: --level must be error, warn, info, log, debug, or all."}
+
+=== void project analytics --range 1y (exit 1)
+--- stderr
+■ project: --range must be 24h, 7d, 30d, or 90d.
+
+=== void project analytics --range 1y --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: --range must be 24h, 7d, 30d, or 90d."}
+
+=== void db execute (exit 1)
+--- stderr
+■ db: Usage: void db execute <sql> or void db execute --file <path>.
+
+=== void db execute --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Usage: void db execute <sql> or void db execute --file <path>."}
+
+=== void db restore (exit 1)
+--- stderr
+■ db: Usage: void db restore --bookmark <bookmark> or void db restore 
+  --timestamp <iso-time>.
+
+=== void db restore --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: Unknown option '--json'."}
+
+=== void db export --table (exit 1)
+--- stderr
+■ db: --table requires a value.
+
+=== void db export --table --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"db: --table requires a value."}
+
+=== void email domain add (exit 1)
+--- stderr
+■ email: Usage: void email domain add <domain> [--project <name>].
+
+=== void email domain add --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Usage: void email domain add <domain> [--project <name>]."}
+
+=== void email logs --limit x (exit 1)
+--- stderr
+■ email: --limit must be a positive integer (got 'x').
+
+=== void email logs --limit x --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"email: Unknown option '--json'."}
+
+=== void gen model (exit 1)
+--- stderr
+■ gen: Usage: void gen model <name> [columns...].
+
+=== void gen model --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: Usage: void gen model <name> [columns...]."}
+
+=== void gen route x --methods (exit 1)
+--- stderr
+■ gen: --methods requires a value.
+
+=== void gen route x --methods --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"gen: --methods requires a value."}
+
+=== void github connect --executor nope (exit 1)
+--- stderr
+■ github: --executor must be container or github_actions.
+
+=== void github connect --executor nope --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"github: --executor must be container or github_actions."}

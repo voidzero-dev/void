@@ -241,13 +241,12 @@ describe('project team target selection', () => {
     );
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', withPlatformDiscovery(fetchMock));
-    vi.spyOn(process, 'exit').mockImplementation(() => {
-      throw new Error('missing login');
-    });
 
     await expect(
       runProjectCommand(root, { subcommand: 'team', action: 'pending' }),
-    ).rejects.toThrow('missing login');
+    ).rejects.toThrow(
+      `Not logged in to ${platformB}. Run \`void connect ${platformB}\` to sign in.`,
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

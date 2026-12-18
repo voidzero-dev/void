@@ -121,8 +121,7 @@ async function runBuildLogsCommand(
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -134,17 +133,15 @@ async function runBuildLogsCommand(
     const projects = await client.listProjects();
     const resolved = resolveProjectBySlug(projects, requestedSlug);
     if (!resolved) {
-      log.error(`build: No project found with slug '${requestedSlug}'.`);
-      process.exit(1);
+      throw new Error(`build: No project found with slug '${requestedSlug}'.`);
     }
     projectId = resolved.projectId;
   } else {
     const linked = readProjectConfig(root);
     if (!linked) {
-      log.error(
+      throw new Error(
         'build: No project specified. Pass a project with --project <slug>, set VOID_PROJECT, or link one with `void project link`.',
       );
-      process.exit(1);
     }
     projectId = linked.projectId;
   }
@@ -180,15 +177,12 @@ async function runBuildLogsCommand(
     } catch (err) {
       if (isFatalFollowError(err)) {
         if (err instanceof PlatformApiError && err.status === 404) {
-          log.error(`build: Build '${buildId}' not found for this project.`);
-        } else {
-          log.error(err instanceof Error ? err.message : String(err));
+          throw new Error(`build: Build '${buildId}' not found for this project.`, { cause: err });
         }
-        process.exit(1);
+        throw err;
       }
       if (!args.follow) {
-        log.error(err instanceof Error ? err.message : String(err));
-        process.exit(1);
+        throw err;
       }
       onRetry(err);
       await sleep(POLL_MS);

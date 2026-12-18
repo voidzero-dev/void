@@ -1,12 +1,4 @@
-import type { SubcommandDef } from './subcommand-prompt.ts';
-
-export const buildSubcommands: Array<SubcommandDef> = [
-  {
-    name: 'logs',
-    arg: '[build]',
-    description: 'Stream, tail, or download logs for a build',
-  },
-];
+import type { CliInput } from './cli-command.ts';
 
 export type BuildArgs = {
   subcommand: 'logs';
@@ -16,51 +8,17 @@ export type BuildArgs = {
   projectName?: string;
 };
 
-export function parseBuildArgs(args: Array<string>): BuildArgs {
-  const subcommand = args[0];
-  const rest = args.slice(1);
-
-  if (subcommand !== 'logs') {
-    throw new Error(
-      'build: Usage: void build logs [build] [--follow] [--output <file>] [--project <slug>].',
-    );
-  }
-
-  let buildId: string | undefined;
-  let follow = false;
-  let output: string | undefined;
-  let projectName: string | undefined;
-
-  for (let i = 0; i < rest.length; i++) {
-    const arg = rest[i];
-    if (arg === '-f' || arg === '--follow') {
-      follow = true;
-    } else if (arg === '-o' || arg === '--output') {
-      if (i + 1 >= rest.length) {
-        throw new Error('build: --output requires a value.');
-      }
-      const value = rest[++i];
-      if (value.trim() === '' || (value.startsWith('-') && value !== '-')) {
-        throw new Error('build: --output requires a value.');
-      }
-      output = value;
-    } else if (arg === '-p' || arg === '--project') {
-      if (i + 1 >= rest.length) {
-        throw new Error('build: --project requires a value.');
-      }
-      const value = rest[++i];
-      if (value.trim() === '' || (value.startsWith('-') && value !== '-')) {
-        throw new Error('build: --project requires a value.');
-      }
-      projectName = value;
-    } else if (arg.startsWith('-')) {
-      throw new Error(`build: Unexpected argument '${arg}'.`);
-    } else if (buildId) {
-      throw new Error(`build: Unexpected argument '${arg}'.`);
-    } else {
-      buildId = arg;
+export function toBuildArgs(input: CliInput): BuildArgs {
+  for (const name of ['output', 'project']) {
+    if ((input.values[name] as string | undefined)?.trim() === '') {
+      throw new Error(`build: --${name} requires a value.`);
     }
   }
-
-  return { subcommand, buildId, follow, output, projectName };
+  return {
+    subcommand: 'logs',
+    buildId: input.args.build as string | undefined,
+    follow: input.values.follow === true,
+    output: input.values.output as string | undefined,
+    projectName: input.values.project as string | undefined,
+  };
 }

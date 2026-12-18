@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { dbSubcommands, parseDbArgs } from '../../src/cli/db-args.ts';
+import { subcommandMenu } from '../../src/cli/cli-run.ts';
+import { dbCommand } from '../../src/cli/commands/db.ts';
+import { parseDbArgs } from '../../src/cli/db-args.ts';
 
 describe('parseDbArgs', () => {
   it('parses status', () => {
@@ -75,14 +77,12 @@ describe('parseDbArgs', () => {
 
   it('leaves --json out of the interactive menu', () => {
     // The menu draws on stdout, which --json keeps for its result.
-    const execute = dbSubcommands.find(({ name }) => name === 'execute');
+    const execute = subcommandMenu(dbCommand).find(({ name }) => name === 'execute');
     expect(execute?.flags?.map(({ name }) => name)).toEqual(['--remote', '--yes']);
   });
 
   it('rejects --json outside execute', () => {
-    expect(() => parseDbArgs(['migrate', '--json'])).toThrow(
-      'db: `void db migrate` does not support --json.',
-    );
+    expect(() => parseDbArgs(['migrate', '--json'])).toThrow("db: Unknown option '--json'.");
   });
 
   it('errors on execute with no SQL and no --file', () => {
@@ -164,21 +164,13 @@ describe('parseDbArgs', () => {
   });
 
   it('rejects flags the action does not use', () => {
-    expect(() => parseDbArgs(['reset', '--remote'])).toThrow(
-      'db: `void db reset` does not support --remote.',
-    );
-    expect(() => parseDbArgs(['seed', '--remote'])).toThrow(
-      'db: `void db seed` does not support --remote.',
-    );
-    expect(() => parseDbArgs(['push', '--remote'])).toThrow(
-      'db: `void db push` does not support --remote.',
-    );
+    expect(() => parseDbArgs(['reset', '--remote'])).toThrow("db: Unknown option '--remote'.");
+    expect(() => parseDbArgs(['seed', '--remote'])).toThrow("db: Unknown option '--remote'.");
+    expect(() => parseDbArgs(['push', '--remote'])).toThrow("db: Unknown option '--remote'.");
     expect(() => parseDbArgs(['migrate', '--file', 'x.sql'])).toThrow(
-      'db: `void db migrate` does not support --file.',
+      "db: Unknown option '--file'.",
     );
-    expect(() => parseDbArgs(['status', '--yes'])).toThrow(
-      'db: `void db status` does not support --yes.',
-    );
+    expect(() => parseDbArgs(['status', '--yes'])).toThrow("db: Unknown option '--yes'.");
   });
 
   it('parses studio', () => {
@@ -272,10 +264,10 @@ describe('parseDbArgs', () => {
     [['--timestamp', '2026-10-16T24:00:00Z'], 'must be a valid ISO 8601 time'],
     // `new Date` would truncate this to .123, an earlier instant than the user wrote.
     [['--timestamp', '2026-10-16T09:30:00.123456Z'], 'at most millisecond precision'],
-    [['--platform', 'void', '--bookmark', '00000085-0000024c'], "accepts only 'cloudflare'"],
+    [['--platform', 'void', '--bookmark', '00000085-0000024c'], '--platform must be cloudflare'],
     [['--bookmark=--dry-run'], '--bookmark must be a D1 restore point'],
     [['--bookmark', 'not-hex'], '--bookmark must be a D1 restore point'],
-    [['--remote', '--bookmark', '00000085-0000024c'], 'does not support --remote'],
+    [['--remote', '--bookmark', '00000085-0000024c'], "Unknown option '--remote'"],
   ])('rejects restore %j', (args, message) => {
     expect(() => parseDbArgs(['restore', ...args])).toThrow(message);
   });

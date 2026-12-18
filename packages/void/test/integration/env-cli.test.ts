@@ -94,23 +94,24 @@ describe('void env check (subprocess)', () => {
     expect(stdout).toContain('<redacted>');
   });
 
+  // Errors go to stderr, like every `void` error, so stdout stays clean for scripts.
   it('rejects legacy .env.local files', async () => {
     const root = await createProject('{ STRIPE_KEY: string() }');
     await writeFile(join(root, '.env.local'), 'STRIPE_KEY=sk_dev\n');
-    const { stdout, status } = await runVoid(root, ['env', 'check']);
+    const { stderr, status } = await runVoid(root, ['env', 'check']);
     expect(status).toBe(1);
-    expect(stdout).toContain('only .env is supported');
-    expect(stdout).toContain('.env.local');
-    expect(stdout).not.toContain('env.ts lists the keys');
+    expect(stderr).toContain('only .env is supported');
+    expect(stderr).toContain('.env.local');
+    expect(stderr).not.toContain('env.ts lists the keys');
   });
 
   it('points .env.example users at env.ts', async () => {
     const root = await createProject('{ STRIPE_KEY: string() }');
     await writeFile(join(root, '.env.example'), 'STRIPE_KEY=\n');
-    const { stdout, status } = await runVoid(root, ['env', 'check']);
+    const { stderr, status } = await runVoid(root, ['env', 'check']);
     expect(status).toBe(1);
-    expect(stdout).toContain('Remove .env.example');
-    expect(stdout).toContain('env.ts lists the keys');
+    expect(stderr).toContain('Remove .env.example');
+    expect(stderr).toContain('env.ts lists the keys');
   });
 });
 

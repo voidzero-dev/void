@@ -5,9 +5,25 @@ import { onTestFinished, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { savePlatformConnection } from '../../src/cli/platform-registry.ts';
 
-/** Collects stdout writes and `console.log` lines until `restore()` is called; `clear()` starts over. */
-export function captureOutput(): { output: () => string; clear: () => void; restore: () => void } {
+/**
+ * Collects stdout writes and `console.log` lines, and separately stderr writes, where errors go,
+ * until `restore()` is called; `clear()` starts over.
+ */
+export function captureOutput(): {
+  output: () => string;
+  errors: () => string;
+  clear: () => void;
+  restore: () => void;
+} {
   const chunks: Array<string> = [];
+  const errorChunks: Array<string> = [];
+  const errorMock = vi
+    .spyOn(process.stderr, 'write')
+    .mockImplementation((...args: Array<unknown>) => {
+      const chunk = args[0];
+      errorChunks.push(Buffer.isBuffer(chunk) ? chunk.toString() : String(chunk));
+      return true;
+    });
   const writeMock = vi
     .spyOn(process.stdout, 'write')
     .mockImplementation((...args: Array<unknown>) => {
@@ -24,10 +40,13 @@ export function captureOutput(): { output: () => string; clear: () => void; rest
   });
   return {
     output: () => chunks.join(''),
+    errors: () => errorChunks.join(''),
     clear: () => {
       chunks.length = 0;
+      errorChunks.length = 0;
     },
     restore: () => {
+      errorMock.mockRestore();
       writeMock.mockRestore();
       logMock.mockRestore();
     },

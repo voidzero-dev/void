@@ -44,41 +44,23 @@ describe('runListCommand', () => {
     }
   });
 
-  it('exits with error when not logged in', async () => {
+  it('fails when not logged in', async () => {
     await setIsolatedHome();
-
-    const capture = captureOutput();
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as never);
 
     const runListCommand = await importRunListCommand();
     const root = await mkdtemp(join(tmpdir(), 'void-list-'));
     tempHomes.push(root);
-    await expect(runListCommand(root)).rejects.toThrow('process.exit:1');
-    const out = capture.output();
-    capture.restore();
-
-    expect(out).toContain('Not logged in');
+    await expect(runListCommand(root)).rejects.toThrow('Not logged in');
   });
 
-  it('exits with error when no linked project and no slug', async () => {
+  it('fails when no linked project and no slug', async () => {
     await setIsolatedHome();
     mockGetToken.mockReturnValue('test-token');
 
-    const capture = captureOutput();
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as never);
-
     const runListCommand = await importRunListCommand();
     const root = await mkdtemp(join(tmpdir(), 'void-list-'));
     tempHomes.push(root);
-    await expect(runListCommand(root)).rejects.toThrow('process.exit:1');
-    const out = capture.output();
-    capture.restore();
-
-    expect(out).toContain('No linked project found');
+    await expect(runListCommand(root)).rejects.toThrow('No linked project found');
   });
 
   it('summarizes per-path revalidation rules in the isr column', async () => {

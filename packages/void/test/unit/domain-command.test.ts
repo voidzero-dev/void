@@ -1,25 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { DomainStatusResponse } from '../../src/cli/client.ts';
-import type { DomainArgs } from '../../src/cli/domain-args.ts';
 import { computeRollup, runDomainCommand } from '../../src/cli/domain.ts';
 
-const mockLogError = vi.fn<(...args: Array<unknown>) => void>();
 const mockLogSuccess = vi.fn<(...args: Array<unknown>) => void>();
 const mockLogInfo = vi.fn<(...args: Array<unknown>) => void>();
 const mockNote = vi.fn<(...args: Array<unknown>) => void>();
-class ProcessExitError extends Error {
-  constructor(public code: number | undefined) {
-    super(`process.exit(${code})`);
-  }
-}
-const mockExit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-  throw new ProcessExitError(code);
-}) as never);
-
-async function runExpectingExit(rt: string, a: DomainArgs): Promise<void> {
-  await expect(runDomainCommand(rt, a)).rejects.toBeInstanceOf(ProcessExitError);
-}
-
 const mockGetToken = vi.fn<typeof import('../../src/cli/auth.ts').getToken>();
 const mockReadProjectConfig = vi.fn<(root: string) => { projectId: string; slug: string } | null>();
 const mockReadDeploymentPlatform =
@@ -49,7 +34,6 @@ const mockRemoveDomain = vi.fn<import('../../src/cli/client.ts').PlatformClient[
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   outro: vi.fn(),
   log: {
-    error: (...args: Parameters<typeof mockLogError>) => mockLogError(...args),
     success: (...args: Parameters<typeof mockLogSuccess>) => mockLogSuccess(...args),
     info: (...args: Parameters<typeof mockLogInfo>) => mockLogInfo(...args),
   },
@@ -90,11 +74,9 @@ vi.mock('../../src/cli/client', () => ({
 const root = '/project';
 
 beforeEach(() => {
-  mockLogError.mockReset();
   mockLogSuccess.mockReset();
   mockLogInfo.mockReset();
   mockNote.mockReset();
-  mockExit.mockClear();
 
   mockGetToken.mockReset();
   mockReadProjectConfig.mockReset();
@@ -117,10 +99,9 @@ describe('runDomainCommand top-level guards', () => {
   it('fails when no token is found', async () => {
     mockGetToken.mockReturnValue(null);
 
-    await runExpectingExit(root, { subcommand: 'list' });
-
-    expect(mockLogError).toHaveBeenCalledWith('Not logged in. Run `void account login` first.');
-    expect(mockExit).toHaveBeenCalledWith(1);
+    await expect(runDomainCommand(root, { subcommand: 'list' })).rejects.toThrow(
+      'Not logged in. Run `void account login` first.',
+    );
   });
 
   it('resolves project from --project <slug> flag', async () => {
@@ -144,12 +125,10 @@ describe('runDomainCommand top-level guards', () => {
   it('errors when no project resolvable', async () => {
     mockReadProjectConfig.mockReturnValue(null);
 
-    await runExpectingExit(root, { subcommand: 'list' });
-
-    expect(mockLogError).toHaveBeenCalledWith(
+    await expect(runDomainCommand(root, { subcommand: 'list' })).rejects.toThrow(
       'No linked project. Run `void project link` or pass --project <name>.',
     );
-    expect(mockExit).toHaveBeenCalledWith(1);
+    expect(mockListDomains).not.toHaveBeenCalled();
   });
 });
 
@@ -219,12 +198,9 @@ describe('domainStatus rollup', () => {
   it('errors when hostname not found on project', async () => {
     mockListDomains.mockResolvedValue([]);
 
-    await runExpectingExit(root, { subcommand: 'status', hostname: 'foo.example.com' });
-
-    expect(mockLogError).toHaveBeenCalledWith(
-      "domain: Domain 'foo.example.com' not found on this project.",
-    );
-    expect(mockExit).toHaveBeenCalledWith(1);
+    await expect(
+      runDomainCommand(root, { subcommand: 'status', hostname: 'foo.example.com' }),
+    ).rejects.toThrow("domain: Domain 'foo.example.com' not found on this project.");
   });
 
   it('renders error state when verification_errors present', async () => {
@@ -497,11 +473,8 @@ describe('domainRemove', () => {
   it('errors with not-found message when hostname not in list', async () => {
     mockListDomains.mockResolvedValue([]);
 
-    await runExpectingExit(root, { subcommand: 'delete', hostname: 'foo.example.com' });
-
-    expect(mockLogError).toHaveBeenCalledWith(
-      "domain: Domain 'foo.example.com' not found on this project.",
-    );
-    expect(mockExit).toHaveBeenCalledWith(1);
+    await expect(
+      runDomainCommand(root, { subcommand: 'delete', hostname: 'foo.example.com' }),
+    ).rejects.toThrow("domain: Domain 'foo.example.com' not found on this project.");
   });
 });

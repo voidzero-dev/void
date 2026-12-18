@@ -339,7 +339,7 @@ export const messages = sqliteTable("messages", {
     await runDbCommand(root, { action: 'seed' });
 
     await expect(runDbCommand(root, { action: 'seed', file: 'db/missing.sql' })).rejects.toThrow(
-      'process.exit:1',
+      'not found',
     );
     await expect(runDbCommand(root, { action: 'seed', file: 'db/no-export.ts' })).rejects.toThrow(
       'must export a default function',
@@ -367,7 +367,7 @@ export default async function seed() {}
     const stdinTty = process.stdin.isTTY;
     try {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
-      await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:1');
+      await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('Re-run with --yes');
       expect(await pathExists(marker)).toBe(false);
 
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
@@ -400,8 +400,7 @@ export default async function seed() {}
       },
     });
 
-    await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow('process.exit:1');
-    expect(mockLog.error).toHaveBeenCalledWith(
+    await expect(runDbCommand(root, { action: 'seed' })).rejects.toThrow(
       'db: Multiple default seed files found: db/seed.ts, db/seed.sql. Use --file <path> to choose one.',
     );
   });

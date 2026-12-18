@@ -1,36 +1,20 @@
-import type { SubcommandDef } from './subcommand-prompt.ts';
-
-export const accountSubcommands: Array<SubcommandDef> = [
-  { name: 'login', description: 'Log in with an enabled platform login method' },
-  { name: 'link', description: 'Link another login method to your account' },
-  { name: 'logout', description: 'Log out and remove credentials' },
-  { name: 'whoami', description: 'Show the logged-in username' },
-  { name: 'token', description: 'Copy auth token to clipboard' },
-];
+import type { CliInput } from './cli-command.ts';
 
 export type AccountArgs =
   | { subcommand: 'login' | 'logout' | 'whoami' | 'token'; everywhere?: boolean }
   | { subcommand: 'link'; connectionId?: string };
 
-export function parseAccountArgs(args: Array<string>): AccountArgs {
-  const [subcommand, extra, trailing] = args;
+export function toAccountArgs(input: CliInput): AccountArgs {
+  const subcommand = input.path[1] as AccountArgs['subcommand'];
   if (subcommand === 'link') {
-    if (trailing || (extra !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(extra))) {
+    const connectionId = input.args['connection-id'] as string | undefined;
+    if (connectionId !== undefined && !/^[a-z][a-z0-9_-]{0,63}$/.test(connectionId)) {
       throw new Error('account: Usage: void account link [connection-id].');
     }
-    return { subcommand, ...(extra ? { connectionId: extra } : {}) };
+    return { subcommand, ...(connectionId ? { connectionId } : {}) };
   }
   if (subcommand === 'logout') {
-    if (trailing || (extra !== undefined && extra !== '--everywhere')) {
-      throw new Error('account: Usage: void account logout [--everywhere].');
-    }
-    return { subcommand, everywhere: extra === '--everywhere' };
+    return { subcommand, everywhere: input.values.everywhere === true };
   }
-  if (!subcommand || !['login', 'whoami', 'token'].includes(subcommand)) {
-    throw new Error('account: Usage: void account <login|link|logout|whoami|token>.');
-  }
-  if (extra) {
-    throw new Error(`account: Unexpected argument '${extra}'.`);
-  }
-  return { subcommand: subcommand as 'login' | 'whoami' | 'token' };
+  return { subcommand };
 }

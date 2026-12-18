@@ -22,7 +22,7 @@ import type {
 import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
-import { getErrorMessage, pc } from './output.ts';
+import { pc } from './output.ts';
 import {
   isStaticAppType,
   defaultViteClientDir,
@@ -454,21 +454,11 @@ export function validateDeployMigrations(
   dialect: DatabaseDialect,
   sourceRelative?: (path: string) => string,
 ): Array<MigrationFile> | undefined {
-  try {
-    assertJournalCoherence(migrationsDir, rawMigrations, sourceRelative);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
+  assertJournalCoherence(migrationsDir, rawMigrations, sourceRelative);
   if (rawMigrations.length === 0) {
     return undefined;
   }
-  try {
-    return validateMigrations(rawMigrations, dialect);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
+  return validateMigrations(rawMigrations, dialect);
 }
 
 /**
