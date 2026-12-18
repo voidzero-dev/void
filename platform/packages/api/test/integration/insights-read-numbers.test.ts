@@ -10,10 +10,12 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { rebuildProjectLists } from '../../src/analytics/insights/dims-writer.ts';
 import { clearInsightsFreshnessCache } from '../../src/analytics/insights/freshness.ts';
-import { HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
+import { DAY_MS, HOUR_MS, MINUTE_MS } from '../../src/analytics/insights/plan.ts';
 import { clearInsightListCache } from '../../src/analytics/insights/read.ts';
 import type {
+  BotsReportBody,
   ErrorsReportBody,
   PagesReportBody,
   SourcesReportBody,
@@ -29,7 +31,14 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
-import { HOUR, fakeAnalytics, schedulerHarness, seedCore, seedDims } from './insights-harness.ts';
+import {
+  HOUR,
+  TODAY,
+  fakeAnalytics,
+  schedulerHarness,
+  seedCore,
+  seedDims,
+} from './insights-harness.ts';
 import type { Event } from './insights-harness.ts';
 
 let env: TestEnv;
@@ -192,5 +201,55 @@ describe('sources', () => {
       views: 700,
     });
     expect(overview.referrers?.find((entry) => entry.host === '')).toMatchObject({ views: 700 });
+  });
+});
+
+describe('bots', () => {
+  it('totals every crawler in a prebuilt 30d list, as the merge of its days does', async () => {
+    const { id, jwt } = await project();
+    // 3,000 crawler keys in one day: their 30d list is far over the 96 KiB list cap.
+    await seedDims(
+      env.db,
+      id,
+      'd4',
+      Array.from({ length: 3000 }, (_, index) => ({
+        key: ['shop.void.app', `Crawler-${index}`, index % 2 ? 'ai' : 'search', '/', 1, '2'],
+        measures: [5, 1, 100, Math.floor(TODAY / 1000) - DAY_MS / 1000],
+      })),
+      { grain: '1d', bucketStart: TODAY - 2 * DAY_MS },
+    );
+    const totals = (body: BotsReportBody) => ({
+      crawlers: body.crawlers.length,
+      requests: body.crawlers.reduce((sum, entry) => sum + entry.requests, 0),
+      groups: [...body.groups].sort((left, right) => (left.group < right.group ? -1 : 1)),
+      series: body.series.reduce(
+        (sum, point) => sum + Object.values(point.byGroup).reduce((a, b) => a + b, 0),
+        0,
+      ),
+    });
+
+    const merged = await get<BotsReportBody>(id, jwt, '?range=30d&report=bots');
+    await rebuildProjectLists(env.db, {
+      range: { lo: null, hi: null },
+      dayEnd: TODAY,
+      after: null,
+      limit: 25,
+      minimal: false,
+      tier: '1d',
+    });
+    const prebuilt = await get<BotsReportBody>(id, jwt, '?range=30d&report=bots');
+
+    expect(merged.lists?.prebuilt).toBe(false);
+    expect(prebuilt.lists?.prebuilt).toBe(true);
+    expect(totals(merged)).toEqual({
+      crawlers: 3000,
+      requests: 15_000,
+      groups: [
+        { group: 'ai', requests: 7500, views: 1500 },
+        { group: 'search', requests: 7500, views: 1500 },
+      ],
+      series: 15_000,
+    });
+    expect(totals(prebuilt)).toEqual(totals(merged));
   });
 });

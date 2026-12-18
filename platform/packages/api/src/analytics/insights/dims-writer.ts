@@ -306,7 +306,12 @@ export async function rebuildProjectLists(
           const fold = folds.get(`${range}:${name}`);
           if (fold) {
             const body = finishFold(spec, fold, { limit: spec.daily });
-            bodies.set(`${range}:${name}`, fitListBody(spec, body, CACHE_MAX_BODY_BYTES));
+            // A list kept whole (crawlers) is never cut, as in a fold: the Bots report
+            // totals every row, and its keys (labels, groups, classes, statuses) are bounded.
+            bodies.set(
+              `${range}:${name}`,
+              spec.daily.kind === 'all' ? body : fitListBody(spec, body, CACHE_MAX_BODY_BYTES),
+            );
           }
         }
       }

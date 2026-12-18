@@ -430,7 +430,8 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   the cut in its bound: a top or whole list to its top 5,000; agent files to their own
   per-host allowance (2,000 pages and 200 assets per host), so assets cannot crowd out pages.
   Crawlers are never cut (their keys are labels, classes and statuses), because the Bots
-  report totals every row. A stored list keeps
+  report totals every row; the 96 KiB cap every other 30d/90d body gets does not apply to
+  them either, so prebuilt and merged 30d totals are equal. A stored list keeps
   the top of the closed days only, so a page that today's hours lift from below that cut
   shows today's views alone, within the list's bound.
 
