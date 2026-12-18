@@ -104,8 +104,8 @@ export function lexReportSql(source: string): Array<ReportToken> {
       continue;
     }
     if (char === '-' && next === '-') {
-      // Line comment: dropped up to the end of the line.
-      while (index < source.length && source[index] !== '\n') {
+      // Line comment: dropped up to the end of the line (\n, \r or \r\n).
+      while (index < source.length && source[index] !== '\n' && source[index] !== '\r') {
         assertCommentChar(source, index);
         index++;
       }

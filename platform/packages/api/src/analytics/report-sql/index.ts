@@ -1,7 +1,7 @@
 // Tier 2 custom reports: compiles the Void SQL dialect over the fixed
 // `requests` table into one Analytics Engine SQL query.
 //
-//   source (≤ 8 KiB) → lexer → parser (AST) → checker (typed IR) → emitter
+//   source (≤ 8 KiB) → lexer → parser (AST) → checker (typed IR) → emitter (≤ 64 KiB)
 //
 // The compiler is the security boundary; approval is only a cost gate. The
 // emitted query always has this shape:
@@ -34,6 +34,14 @@ export { CACHE_STATUS_NAMES, CONTENT_CLASS_NAMES } from './columns.ts';
 export { REPORT_SQL_MAX_LIMIT } from './check.ts';
 export type { ReportColumnInfo } from './check.ts';
 export { REPORT_SQL_MAX_BYTES } from './lexer.ts';
+
+/**
+ * The longest SQL one report may compile to. HAVING writes the whole
+ * expression of an alias at each use (AE is not known to take aliases there),
+ * so a short source that reuses a long alias can grow about 300 times. Without
+ * that reuse, the largest reports compile to about 15 KB.
+ */
+export const REPORT_SQL_MAX_COMPILED_BYTES = 64 * 1024;
 
 /** The longest window one run may read (AE keeps about 90 days). */
 const REPORT_SQL_MAX_WINDOW_MS = 90 * 24 * 60 * 60 * 1000;
@@ -200,6 +208,13 @@ export function compileReport(source: string, options: CompileReportOptions): Co
     const limit = estimate ? 1 : checked.limit;
     tokens.push('LIMIT', String(limit), 'FORMAT', 'JSON');
     const sql = tokens.join(' ');
+    // The SQL is printable ASCII (asserted next), so its length is its size in bytes.
+    if (sql.length > REPORT_SQL_MAX_COMPILED_BYTES) {
+      throw new ReportSqlError(
+        `The compiled query is longer than ${REPORT_SQL_MAX_COMPILED_BYTES} bytes. HAVING writes out the expression of a name from AS each time it is used; use long ones fewer times.`,
+        0,
+      );
+    }
     assertEmittedSql(tokens, sql);
     return {
       ok: true,

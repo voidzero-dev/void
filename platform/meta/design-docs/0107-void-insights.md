@@ -616,6 +616,11 @@ and AE ran all of them; the other 9 are refused by the check on purpose.
 | `position` needs the `IN` form ("must include IN keyword")                                                | `position(h, n)` is written `position ( n IN h )`.                                                                                                                        |
 | Both `if()` branches need one type: `if(c, _sample_interval * double2, 0)` is Double and Integer          | `sumIf` and `avgIf` gate the weight: `SUM ( ( if ( c , _sample_interval , 0 ) * x ) )`. D3's nav views do the same, and the test fake refuses mixed `if()` branches.      |
 
+No live check has shown that AE takes a SELECT alias in `HAVING` (the DIMS queries write the
+aggregate there too), so `HAVING` writes the whole expression of an alias at each use. A short
+source can reuse a long alias many times, so the compiled SQL is capped at 64 KiB, a check error.
+Without that reuse, the largest reports compile to about 15 KB.
+
 ## Phase 6 and the Phase 8 UI as built
 
 ```

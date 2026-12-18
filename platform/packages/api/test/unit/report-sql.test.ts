@@ -3,6 +3,8 @@ import { SCALAR_SIGNATURES } from '../../src/analytics/report-sql/columns.ts';
 import {
   CACHE_STATUS_NAMES,
   CONTENT_CLASS_NAMES,
+  REPORT_SQL_MAX_BYTES,
+  REPORT_SQL_MAX_COMPILED_BYTES,
   REPORT_SQL_MAX_LIMIT,
   compileReport,
 } from '../../src/analytics/report-sql/index.ts';
@@ -147,6 +149,8 @@ describe('compileReport golden SQL', () => {
     ['SELECT 1 - -1 AS x FROM requests', 'SELECT ( 1 - ( -1 ) ) AS c1', ''],
     ['SELECT bytes / -1 AS x FROM requests', 'SELECT ( double2 / ( -1 ) ) AS c1', ''],
     ['SELECT bytes--y\nFROM requests', 'SELECT double2 AS c1', ''],
+    ['SELECT bytes--y\rFROM requests', 'SELECT double2 AS c1', ''],
+    ['SELECT bytes--y\r\nFROM requests', 'SELECT double2 AS c1', ''],
     [
       'SELECT count() AS n FROM requests WHERE status = 200--1',
       'SELECT SUM ( _sample_interval ) AS c1',
@@ -624,6 +628,25 @@ describe('compileReport escape suite', () => {
     expect(result.sql).toContain(
       `${FORCED}${NO_PREVIEW} GROUP BY c1 HAVING ( ( ( 1 = 1 ) OR ( SUM ( _sample_interval ) > 0 ) ) )`,
     );
+  });
+
+  it.each(['\n', '\r', '\r\n'])('ends a -- comment at %j, not later in the text', (end) => {
+    expect(ok(`SELECT count() AS n FROM requests WHERE host = 'a' --x${end} OR 1=1`).sql).toBe(
+      `SELECT SUM ( _sample_interval ) AS c1${FORCED}${NO_PREVIEW}` +
+        " AND ( ( ( blob18 = 'a' ) OR ( 1 = 1 ) ) ) LIMIT 100 FORMAT JSON",
+    );
+  });
+
+  it('caps the compiled SQL when HAVING reuses a long alias', () => {
+    const views = Array.from({ length: 250 }, () => 'is_view').join(' OR ');
+    const select = `SELECT host, countIf(${views}) AS a FROM requests GROUP BY host HAVING `;
+    // HAVING writes the alias out at each use: 240 uses would compile to over 1 MB.
+    const reused = `${select}${Array.from({ length: 120 }, () => 'a = a').join(' OR ')}`;
+    expect(new TextEncoder().encode(reused).length).toBeLessThan(REPORT_SQL_MAX_BYTES);
+    fails(reused, `The compiled query is longer than ${REPORT_SQL_MAX_COMPILED_BYTES} bytes.`);
+    const few = ok(`${select}a > 10 AND a < 1000`);
+    expect(few.sql.length).toBeLessThan(REPORT_SQL_MAX_COMPILED_BYTES);
+    expect(count(few.sql, 'SUM ( if (')).toBe(3);
   });
 
   it('limits nesting depth', () => {
