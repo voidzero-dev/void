@@ -17,19 +17,17 @@ describe('readLegacyBearer', () => {
     });
   });
 
-  it('reads a CI credential bearer, including the secrets audience', async () => {
-    for (const aud of ['deploy', 'project-secrets']) {
-      const token = await signLegacyJwt(
-        { sub: 'user_1', aud, project: 'proj_1', credential: 'cred_1' },
-        ROOT,
-      );
-      expect(await readLegacyBearer(token, ROOT)).toEqual({
-        kind: 'credential',
-        sub: 'user_1',
-        project: 'proj_1',
-        credential: 'cred_1',
-      });
-    }
+  it('reads a CI credential bearer', async () => {
+    const token = await signLegacyJwt(
+      { sub: 'user_1', aud: 'deploy', project: 'proj_1', credential: 'cred_1' },
+      ROOT,
+    );
+    expect(await readLegacyBearer(token, ROOT)).toEqual({
+      kind: 'credential',
+      sub: 'user_1',
+      project: 'proj_1',
+      credential: 'cred_1',
+    });
   });
 
   it('refuses sign-ins without a session id', async () => {
@@ -45,6 +43,7 @@ describe('readLegacyBearer', () => {
       { sub: 'user_1', aud: 'prerender', project: 'proj_1' },
       { sub: 'user_1', aud: 'operator', jti: 'op_1' },
       { sub: 'user_1', aud: 'oauth-deploy', project: 'proj_1' },
+      { sub: 'user_1', aud: 'project-secrets', project: 'proj_1', credential: 'cred_1' },
     ]) {
       expect(await readLegacyBearer(await signLegacyJwt(claims, ROOT), ROOT)).toBeNull();
     }

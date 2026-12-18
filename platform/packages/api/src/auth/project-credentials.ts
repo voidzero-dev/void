@@ -45,7 +45,6 @@ export async function issueProjectCredential(
     issuedBy: string;
     binding: ProjectCredentialBinding;
     expiresAt: Date;
-    scopes?: ReadonlyArray<ProjectCredentialScope>;
     id?: string;
   }>,
 ): Promise<{ token: string; credential: ProjectCredential }> {
@@ -57,7 +56,7 @@ export async function issueProjectCredential(
       id: input.id ?? crypto.randomUUID(),
       project_id: input.projectId,
       kind: binding.kind,
-      scopes: [...(input.scopes ?? KIND_SCOPES[binding.kind])],
+      scopes: [...KIND_SCOPES[binding.kind]],
       issued_by: input.issuedBy,
       name: binding.kind === 'ci' ? binding.name : null,
       token_hash: hash,

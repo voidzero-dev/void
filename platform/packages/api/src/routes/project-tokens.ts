@@ -217,12 +217,11 @@ app.post('/:projectId/tokens/:credentialId/renew', async (context) => {
       .update(projectCredentials)
       .set({ revoked_at: new Date().toISOString() })
       .where(eq(projectCredentials.id, current.id));
-    // A renewal keeps the credential's name and scopes.
+    // A renewal keeps the credential's name.
     const issued = await issueProjectCredential(transaction, {
       projectId: project.id,
       issuedBy: user.id,
       binding: { kind: 'ci', name: current.name ?? 'CI deploy' },
-      scopes: current.scopes,
       expiresAt,
     });
     token = issued.token;

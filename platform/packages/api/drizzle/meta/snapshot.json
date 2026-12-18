@@ -4547,7 +4547,7 @@
         },
         "project_credentials_scopes": {
           "name": "project_credentials_scopes",
-          "value": "cardinality(\"project_credentials\".\"scopes\") > 0 AND \"project_credentials\".\"scopes\" <@ ARRAY['deploy', 'secrets', 'bindings', 'publish']::text[]"
+          "value": "cardinality(\"project_credentials\".\"scopes\") > 0 AND \"project_credentials\".\"scopes\" <@ ARRAY['deploy', 'bindings', 'publish']::text[]"
         },
         "project_credentials_name": {
           "name": "project_credentials_name",

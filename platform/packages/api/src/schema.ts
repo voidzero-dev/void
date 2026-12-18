@@ -496,8 +496,8 @@ export const previewTickets = pgTable('preview_tickets', {
   expires_at: timestamp('expires_at', { mode: 'string', withTimezone: true }).notNull(),
 });
 
-// Superseded by `project_credentials`. Kept, unread, so the previous runtime keeps working while an
-// upgrade rolls out; dropped in the next release.
+// Superseded by `project_credentials`. Kept so the previous runtime keeps working while an upgrade
+// rolls out, and read only for revocations it records in that window; dropped in the next release.
 export const projectDeployCredentials = pgTable(
   'project_deploy_credentials',
   {
@@ -524,7 +524,7 @@ export const projectDeployCredentials = pgTable(
 
 export type ProjectCredentialKind = 'ci' | 'build' | 'prerender' | 'approval';
 /** What a credential may reach. Route allowlists in `middleware/auth.ts` are keyed by scope. */
-export type ProjectCredentialScope = 'deploy' | 'secrets' | 'bindings' | 'publish';
+export type ProjectCredentialScope = 'deploy' | 'bindings' | 'publish';
 
 // Every machine credential for one project. The bearer is `void_p_` and 32 random bytes; only the
 // SHA-256 hash is stored. Each kind has one binding, and the credential ends with it:
@@ -572,7 +572,7 @@ export const projectCredentials = pgTable(
     ),
     check(
       'project_credentials_scopes',
-      sql`cardinality(${table.scopes}) > 0 AND ${table.scopes} <@ ARRAY['deploy', 'secrets', 'bindings', 'publish']::text[]`,
+      sql`cardinality(${table.scopes}) > 0 AND ${table.scopes} <@ ARRAY['deploy', 'bindings', 'publish']::text[]`,
     ),
     check(
       'project_credentials_name',

@@ -116,8 +116,7 @@ export async function readLegacyBearer(
       adminSessionGeneration: claims.adminSessionGeneration || null,
     };
   }
-  // `project-secrets` is the audience of scoped CI credentials on platforms that had them.
-  if ((claims.aud === 'deploy' || claims.aud === 'project-secrets') && project && credential) {
+  if (claims.aud === 'deploy' && project && credential) {
     return { kind: 'credential', sub, project, credential };
   }
   return null;

@@ -14,7 +14,7 @@ CREATE TABLE "project_credentials" (
 	"revoked_at" timestamp with time zone,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	CONSTRAINT "project_credentials_kind" CHECK ("project_credentials"."kind" IN ('ci', 'build', 'prerender', 'approval')),
-	CONSTRAINT "project_credentials_scopes" CHECK (cardinality("project_credentials"."scopes") > 0 AND "project_credentials"."scopes" <@ ARRAY['deploy', 'secrets', 'bindings', 'publish']::text[]),
+	CONSTRAINT "project_credentials_scopes" CHECK (cardinality("project_credentials"."scopes") > 0 AND "project_credentials"."scopes" <@ ARRAY['deploy', 'bindings', 'publish']::text[]),
 	CONSTRAINT "project_credentials_name" CHECK (("project_credentials"."kind" = 'ci') = ("project_credentials"."name" IS NOT NULL) AND ("project_credentials"."name" IS NULL OR length("project_credentials"."name") BETWEEN 1 AND 80)),
 	CONSTRAINT "project_credentials_binding" CHECK (CASE "project_credentials"."kind"
         WHEN 'ci' THEN num_nonnulls("project_credentials"."parent_credential_id", "project_credentials"."build_id", "project_credentials"."session_id", "project_credentials"."approval_id") = 0
@@ -49,24 +49,8 @@ CREATE UNIQUE INDEX "platform_human_sessions_token" ON "platform_human_sessions"
 ALTER TABLE "platform_human_sessions" ADD CONSTRAINT "platform_human_sessions_parent" CHECK (("platform_human_sessions"."parent_id" IS NOT NULL) = ("platform_human_sessions"."audience" IN ('operator', 'link')));--> statement-breakpoint
 ALTER TABLE "platform_human_sessions" ADD CONSTRAINT "platform_human_sessions_audience" CHECK ("platform_human_sessions"."audience" IN ('api', 'admin', 'operator', 'link'));--> statement-breakpoint
 -- Existing CI tokens are signed bearers. Their rows move here and keep working until they expire.
--- A platform that already has project-token scopes keeps them; an empty list meant deploy.
-DO $$
-BEGIN
-  IF EXISTS (
-    SELECT 1 FROM information_schema.columns
-    WHERE table_schema = current_schema() AND table_name = 'project_deploy_credentials' AND column_name = 'scopes'
-  ) THEN
-    EXECUTE $copy$
-      INSERT INTO "project_credentials" ("id", "project_id", "kind", "scopes", "issued_by", "name", "expires_at", "revoked_at", "created_at")
-      SELECT "id", "project_id", 'ci', CASE WHEN cardinality("scopes") = 0 THEN ARRAY['deploy']::text[] ELSE "scopes" END,
-        "issued_by", "name", "expires_at", "revoked_at", "created_at"
-      FROM "project_deploy_credentials"
-    $copy$;
-  ELSE
-    INSERT INTO "project_credentials" ("id", "project_id", "kind", "scopes", "issued_by", "name", "expires_at", "revoked_at", "created_at")
-    SELECT "id", "project_id", 'ci', ARRAY['deploy']::text[], "issued_by", "name", "expires_at", "revoked_at", "created_at"
-    FROM "project_deploy_credentials";
-  END IF;
-END $$;--> statement-breakpoint
+INSERT INTO "project_credentials" ("id", "project_id", "kind", "scopes", "issued_by", "name", "expires_at", "revoked_at", "created_at")
+SELECT "id", "project_id", 'ci', ARRAY['deploy']::text[], "issued_by", "name", "expires_at", "revoked_at", "created_at"
+FROM "project_deploy_credentials";--> statement-breakpoint
 -- Sign-ins without a session are no longer accepted anywhere.
 UPDATE "platform_auth_settings" SET "sessions_required" = true;

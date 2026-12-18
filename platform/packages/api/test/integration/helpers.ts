@@ -9,10 +9,7 @@ import { vi } from 'vite-plus/test';
 // oxlint-disable-next-line import/no-namespace -- Tests replace the asset upload retry delay.
 import * as assets from '../../src/assets.ts';
 import { issueProjectCredential } from '../../src/auth/project-credentials.ts';
-import type {
-  ProjectCredential,
-  ProjectCredentialScope,
-} from '../../src/auth/project-credentials.ts';
+import type { ProjectCredential } from '../../src/auth/project-credentials.ts';
 import { hashLoginProof } from '../../src/auth/proofs.ts';
 import {
   createChildSession,
@@ -1029,7 +1026,6 @@ export async function createTestCiCredential(
     userId: string;
     name?: string;
     expiresAt?: Date;
-    scopes?: ReadonlyArray<ProjectCredentialScope>;
     id?: string;
   }>,
 ): Promise<{ token: string; credential: ProjectCredential }> {
@@ -1038,7 +1034,6 @@ export async function createTestCiCredential(
     issuedBy: input.userId,
     binding: { kind: 'ci', name: input.name ?? 'ci' },
     expiresAt: input.expiresAt ?? new Date(Date.now() + 7 * 24 * 3_600_000),
-    ...(input.scopes ? { scopes: input.scopes } : {}),
     ...(input.id ? { id: input.id } : {}),
   });
 }
