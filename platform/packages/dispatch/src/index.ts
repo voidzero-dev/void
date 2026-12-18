@@ -9,7 +9,9 @@ import {
   PAGES_BUILD_HEADER,
   PAGES_PROTOCOL_VERSION,
   redirectToHttps,
+  VoidHeader,
 } from '@void/edge';
+import type { AppCallBindingProps } from '@void/edge/app-call';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import {
   checkVoidCredential,
@@ -42,6 +44,7 @@ import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getPath } from 'hono/utils/url';
 import { forwardProjectAccess, projectAccessVerifier } from './access.ts';
 import { readAnalyticsSetting } from './analytics-setting.ts';
+import { deliverAppCall, issuePersonGrant } from './app-call.ts';
 import type { Env } from './env.ts';
 import { createErrorResponse, createMaintenanceResponse } from './error-page.ts';
 import { applyHeaderRules } from './headers.ts';
@@ -76,6 +79,9 @@ import { classifyPageView, isHtmlResponse } from './page-view.ts';
 import type { PageView } from './page-view.ts';
 import { applicationEdgeCache, resolveProjectHostname } from './project-hostname.ts';
 import { classifyDynamicRequestType, hasExtension, isApiPath } from './request-type.ts';
+import { getWorker, rebuildRequest } from './user-worker.ts';
+
+export { rebuildRequest };
 import { applyRoutingRules, mergeQueryIntoLocation } from './routing-rules.ts';
 import { resolveStaticPath, resolveAssetContentType, safeDecodePathname } from './static.ts';
 import type { AssetConfig } from './static.ts';
@@ -777,46 +783,6 @@ async function maybeServeWfpAssetFallback(opts: {
   return fallback;
 }
 
-/**
- * Rebuild a `Request` with mutated headers, optionally under a new URL.
- * Handles the body-preservation cases we hit at three points in the fetch
- * handler (ingress header-strip, rewrite URL swap, post-ISR dispatch):
- *
- * - Body already consumed/locked: drop body and any stale framing headers
- *   (`content-length` / `transfer-encoding`) — some runtimes reject bodiless
- *   frames that still advertise a framing size.
- * - GET / HEAD: no body to forward; skip the body + duplex dance.
- * - Everything else: forward the streaming body with `duplex: 'half'`.
- */
-export function rebuildRequest(
-  request: Request,
-  url: string,
-  mutateHeaders: (headers: Headers) => void,
-): Request {
-  const headers = new Headers(request.headers);
-  mutateHeaders(headers);
-  // `cf` (country, colo, botManagement, tlsClientAuth, …) is populated by
-  // the CF edge and read by user workers. A plain `new Request(url, init)`
-  // does not propagate it; we have to thread it through init.cf explicitly.
-  const cfProperties = request.cf;
-  if (request.bodyUsed || request.body?.locked) {
-    headers.delete('content-length');
-    headers.delete('transfer-encoding');
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
-  }
-  if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
-  }
-  return new Request(url, {
-    method: request.method,
-    headers,
-    body: request.body,
-    cf: cfProperties,
-    // @ts-expect-error -- duplex required for streaming bodies in CF Workers
-    duplex: 'half',
-  });
-}
-
 const dispatcher = {
   async fetch(
     request: Request,
@@ -1018,8 +984,18 @@ const dispatcher = {
     }
 
     if (accessIdentity) {
+      // A project that calls other apps gets a person grant, so its calls during this request
+      // carry this person (record 0105). Never on a preview: preview code could otherwise act
+      // for whoever opened it at production callees.
+      const personGrant =
+        routing.callsApps && !previewRoute && !privatePreview
+          ? await issuePersonGrant(env, routing.projectId, accessIdentity)
+          : null;
       request = rebuildRequest(request, request.url, (headers) => {
         forwardProjectAccess(headers, accessIdentity, routing.projectId);
+        if (personGrant) {
+          headers.set(VoidHeader.PersonAuth.name, personGrant);
+        }
       });
     }
     let pathname = url.pathname;
@@ -2460,6 +2436,18 @@ const dispatcher = {
 export default dispatcher;
 
 /** Only the platform API is bound to this entrypoint; public HTTP uses dispatcher. */
+/**
+ * The target of every caller's `__VOID_APP_*` binding (record 0105). Like `PreviewDispatcher`, it
+ * is a named entrypoint with no route, so only a binding the API injects can reach it, and the
+ * binding's props name the calling project.
+ */
+export class AppCallDispatcher extends WorkerEntrypoint<Env, AppCallBindingProps> {
+  async fetch(request: Request): Promise<Response> {
+    const env = await resolvePlatformApplicationEnvironment(this.env);
+    return deliverAppCall(request, env, this.ctx, this.ctx.props);
+  }
+}
+
 export class PreviewDispatcher extends WorkerEntrypoint<Env> {
   fetch(request: Request): Promise<Response> {
     return dispatcher.fetch(request, this.env, this.ctx, true);
@@ -2633,15 +2621,6 @@ async function fetchStaticAssetOnce(
 }
 
 /** Get a dispatch worker, applying custom limits if configured. */
-function getWorker(env: Env, routing: Pick<RoutingEntry, 'workerName' | 'limits'>): Fetcher {
-  if (routing.workerName === undefined) {
-    throw new Error('Worker routing entry is missing a Worker name');
-  }
-  if (routing.limits) {
-    return env.DISPATCH.get(routing.workerName, {}, { limits: routing.limits });
-  }
-  return env.DISPATCH.get(routing.workerName);
-}
 
 /**
  * Revalidate an ISR page in the background.
