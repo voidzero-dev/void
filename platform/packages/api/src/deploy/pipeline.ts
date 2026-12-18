@@ -480,8 +480,10 @@ export async function runDeploymentPipeline(input: {
       // this deploy get one HEAD each (design doc 0107).
       // An app's declared digest is a commitment, not proof of the uploaded
       // bytes, so admission checks BLAKE3 before it stores what the app sent.
-      const approvedCheck = context.get('oauthApproval')
+      const approvalId = context.get('oauthApproval');
+      const approvedCheck = approvalId
         ? approvedSegmentContentCheck({
+            approvalId,
             bucket: context.env.STATIC_ASSETS_R2,
             manifest: incomingAssetManifest,
             budget: execution?.budget.uploads,
@@ -493,7 +495,7 @@ export async function runDeploymentPipeline(input: {
         projectId,
         preDeployment.id,
         incomingAssetManifest,
-        approvedCheck?.check,
+        approvedCheck,
       );
       if (admission.differs) {
         emit({
@@ -520,10 +522,10 @@ export async function runDeploymentPipeline(input: {
       admittedAssetLocations = admission.locations;
 
       if (approvedCheck) {
-        // Assets the project had already stored were not checked at
-        // admission. Verify BLAKE3 rather than trusting MD5 or object
-        // metadata. Signed PUTs are conditional, so the app cannot change
-        // verified bytes.
+        // Assets the project had already stored were not read at admission.
+        // Verify BLAKE3 rather than trusting MD5 or object metadata. A key's
+        // bytes (signed SHA-256, conditional PUT) and layout are fixed once
+        // declared, so a segment read at admission needs no second read.
         const unchecked = Object.fromEntries(
           Object.entries(incomingAssetManifest).filter(
             ([, entry]) =>

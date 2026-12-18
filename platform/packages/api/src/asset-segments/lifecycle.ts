@@ -166,6 +166,9 @@ export type SegmentContentCheck = (
   segments: ReadonlyMap<string, ReadonlyMap<string, AssetLocation>>,
 ) => Promise<ReadonlySet<string>>;
 
+/** A publish approval's deploy: its id, and how to read the uploads it declared. */
+export type ApprovalAdmission = Readonly<{ id: string; check: SegmentContentCheck }>;
+
 /**
  * Check that every declared asset is stored, and bind the segments holding
  * them to the deployment. Segments presigned for this deploy are checked in R2
@@ -173,6 +176,11 @@ export type SegmentContentCheck = (
  * per-asset objects past one wave of HEADs, a listing of the legacy prefix as
  * before. The binding is made under the project lock that GC also takes, so a
  * collected segment is never bound and a bound one is never collected.
+ *
+ * An approval's deploy admits only the uploads under its own prefix, and only
+ * after `check` has read every asset in them; any that differ are discarded.
+ * Other deploys never admit an approval's uploads, so nothing an approval
+ * declared is stored unread, and no approval touches anyone else's uploads.
  */
 export async function admitDeploymentAssets(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
@@ -180,11 +188,11 @@ export async function admitDeploymentAssets(
   projectId: string,
   deploymentId: string,
   manifest: Readonly<Record<string, Readonly<{ hash: string; size: number }>>>,
-  checkContents?: SegmentContentCheck,
+  approval?: ApprovalAdmission,
 ): Promise<AssetAdmission> {
   await ensureAssetLocationsBackfilled(env, db, projectId);
   const sizes = declaredAssetSizes(manifest);
-  const pending = await findPendingSegments(db, projectId, sizes.keys());
+  const pending = await findPendingSegments(db, projectId, sizes.keys(), approval?.id);
   const verified: Array<string> = [];
   const legacyPrefix = legacyAssetKey(projectId, '');
   const legacy = new Map<string, Readonly<{ id: string; size: number }>>();
@@ -212,9 +220,8 @@ export async function admitDeploymentAssets(
     },
     { concurrency: R2_CALLS_AWAITING_HEADERS },
   );
-  // Bytes nobody trusted yet are checked before anything can store them.
-  if (checkContents && verified.length > 0) {
-    const differs = await checkContents(await segmentAssetLocations(db, verified));
+  if (approval && verified.length > 0) {
+    const differs = await approval.check(await segmentAssetLocations(db, verified));
     if (differs.size > 0) {
       await discardSegments(env, db, projectId, [...differs]);
       return { differs: [...differs] };

@@ -815,7 +815,7 @@ describe('durable execution claim and revocation', () => {
       const blake3 = computeAssetHash(content.buffer, path);
       assetManifest[path] = { blake3, md5: 'b'.repeat(32), size: content.byteLength };
       const stored = index === tampered ? new TextEncoder().encode('<h1>page xxx</h1>') : content;
-      await stageUploadedAsset(env, project.id, blake3, stored);
+      await stageUploadedAsset(env, project.id, blake3, stored, 'approval_test');
     }
     const response = await post(crypto.randomUUID(), { ...payload(), assetManifest });
     expect(response.status).toBe(200);

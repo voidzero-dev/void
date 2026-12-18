@@ -22,13 +22,37 @@ export const DEPLOYMENT_SEGMENT_LIMIT = 256;
  */
 export const PENDING_SEGMENT_SECONDS = PENDING_UPLOAD_PROTECTION_SECONDS;
 
-export function assetSegmentKey(projectId: string, sha256: string): string {
-  return `asset-segments/${projectId}/${sha256}`;
+/**
+ * Where a segment is uploaded: named by the SHA-256 R2 checks its bytes
+ * against, so equal keys hold equal bytes. A publish approval uploads under its
+ * own prefix (see `approvalUploadPrefix`).
+ */
+export function assetSegmentKey(projectId: string, sha256: string, approvalId?: string): string {
+  return approvalId === undefined
+    ? `asset-segments/${projectId}/${sha256}`
+    : `${approvalUploadPrefix(projectId, approvalId)}${sha256}`;
 }
 
-/** Where older CLIs put each asset, registered as a segment holding only it. */
-export function legacyAssetKey(projectId: string, hash: string): string {
-  return `assets/${projectId}/${hash}`;
+/**
+ * Where a publish approval's uploads go. Its declarations stay its own: owner
+ * deploys never admit a pending segment under it, and the approval's deploy
+ * admits only these, after reading every asset in them. Once stored, a segment
+ * here is an ordinary one any deploy may reuse.
+ */
+export function approvalUploadPrefix(projectId: string, approvalId: string): string {
+  return `${approvalUploadsPrefix(projectId)}${approvalId}/`;
+}
+
+const approvalUploadsPrefix = (projectId: string) => `asset-segments/${projectId}/approvals/`;
+
+/**
+ * Where older CLIs put each asset, registered as a segment holding only it. R2
+ * cannot check BLAKE3, so a publish approval's objects go under its own prefix.
+ */
+export function legacyAssetKey(projectId: string, hash: string, approvalId?: string): string {
+  return approvalId === undefined
+    ? `assets/${projectId}/${hash}`
+    : `${approvalUploadPrefix(projectId, approvalId)}assets/${hash}`;
 }
 
 /** A location with the row it comes from. */
@@ -84,12 +108,14 @@ export async function findAssetLocations(
  * Every unexpired pending segment holding a hash that no stored segment holds.
  * Two deploys may pack the same asset into different segments, and either may
  * never finish its upload, so admission checks them all rather than the
- * newest.
+ * newest. With `approvalId`, only that approval's uploads; without, none of
+ * any approval's.
  */
 export async function findPendingSegments(
   db: DbOrTx,
   projectId: string,
   hashes: Iterable<string>,
+  approvalId?: string,
 ): Promise<Map<string, Readonly<{ id: string; size: number }>>> {
   const list = [...new Set(hashes)];
   const found = new Map<string, Readonly<{ id: string; size: number }>>();
@@ -104,6 +130,11 @@ export async function findPendingSegments(
       AND l.hash = ANY(string_to_array(${list.join(',')}, ','))
       AND s.state = 'pending'
       AND s.expires_at > now()
+      AND ${
+        approvalId === undefined
+          ? sql`NOT starts_with(s.key, ${approvalUploadsPrefix(projectId)})`
+          : sql`starts_with(s.key, ${approvalUploadPrefix(projectId, approvalId)})`
+      }
       AND NOT EXISTS (
         SELECT 1
         FROM asset_locations held
@@ -200,11 +231,25 @@ export type AssetSegmentDeclaration = Readonly<{
   assets: ReadonlyArray<Readonly<{ hash: string; size: number }>>;
 }>;
 
+/** A presign declared a key with other assets, offsets or size than it already holds. */
+export class SegmentLayoutConflictError extends Error {
+  constructor(key: string) {
+    super(
+      `Segment ${key.slice(key.lastIndexOf('/') + 1)} was already declared with different assets. Equal bytes hold equal assets, so declare it as before or upload these assets in another segment.`,
+    );
+    this.name = 'SegmentLayoutConflictError';
+  }
+}
+
 /**
  * Record segments about to be uploaded, and return the keys already stored,
- * which need no upload. A pending row gets a new expiry; its locations stay.
- * Two statements whatever the batch size, since this runs under the project
- * lock for up to `DEPLOY_UPLOAD_URLS_BATCH_LIMIT` legacy assets.
+ * which need no upload. A pending row gets a new expiry. A key's layout is
+ * fixed once declared: one that already has locations must be declared with
+ * the same assets at the same offsets, or this throws
+ * `SegmentLayoutConflictError`, so bytes checked as one layout are never read
+ * as another. A revoked row has none, and takes the new layout. Three
+ * statements whatever the batch size, since this runs under the project lock
+ * for up to `DEPLOY_UPLOAD_URLS_BATCH_LIMIT` legacy assets.
  */
 export async function registerPendingSegments(
   tx: DbOrTx,
@@ -225,9 +270,40 @@ export async function registerPendingSegments(
   // One statement may not update a row twice, and equal keys hold equal bytes.
   const unique = new Map<string, AssetSegmentDeclaration>();
   for (const segment of segments) {
+    const before = unique.get(segment.key);
+    if (before && !sameLayout(segmentLayout(before), before.size, segment)) {
+      throw new SegmentLayoutConflictError(segment.key);
+    }
     unique.set(segment.key, segment);
   }
+  const existing = await tx.execute<{
+    key: string;
+    segment_size: number | string;
+    hash: string | null;
+    offset: number | string | null;
+    size: number | string | null;
+  }>(sql`
+    SELECT s.key, s.size AS segment_size, l.hash, l."offset", l.size
+    FROM asset_segments s LEFT JOIN asset_locations l ON l.segment_id = s.id
+    WHERE s.project_id = ${projectId}
+      AND s.key = ANY(string_to_array(${[...unique.keys()].join(',')}, ','))
+  `);
+  const held = new Map<string, Readonly<{ size: number; layout: Map<string, string> }>>();
+  for (const row of existing.rows) {
+    let segment = held.get(row.key);
+    if (!segment) {
+      segment = { size: Number(row.segment_size), layout: new Map() };
+      held.set(row.key, segment);
+    }
+    if (row.hash !== null) {
+      segment.layout.set(row.hash, `${Number(row.offset)}:${Number(row.size)}`);
+    }
+  }
   for (const segment of unique.values()) {
+    const before = held.get(segment.key);
+    if (before && !sameLayout(before.layout, before.size, segment)) {
+      throw new SegmentLayoutConflictError(segment.key);
+    }
     ids.push(generateId('seg'));
     keys.push(segment.key);
     segmentSizes.push(segment.size);
@@ -273,6 +349,44 @@ export async function registerPendingSegments(
     ON CONFLICT (segment_id, hash) DO NOTHING
   `);
   return stored;
+}
+
+/** Each asset of a declaration, by hash, as `offset:size`. */
+function segmentLayout(segment: AssetSegmentDeclaration): Map<string, string> {
+  const layout = new Map<string, string>();
+  let offset = 0;
+  for (const asset of segment.assets) {
+    layout.set(asset.hash, `${offset}:${asset.size}`);
+    offset += asset.size;
+  }
+  return layout;
+}
+
+/**
+ * Whether a declaration matches a key's size and locations. A key without
+ * locations (revoked, or not yet given any) takes any layout of its size.
+ */
+function sameLayout(
+  layout: ReadonlyMap<string, string>,
+  size: number,
+  segment: AssetSegmentDeclaration,
+): boolean {
+  if (size !== segment.size) {
+    return false;
+  }
+  if (layout.size === 0) {
+    return true;
+  }
+  const declared = segmentLayout(segment);
+  if (declared.size !== layout.size) {
+    return false;
+  }
+  for (const [hash, place] of declared) {
+    if (layout.get(hash) !== place) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Mark verified pending segments stored. */

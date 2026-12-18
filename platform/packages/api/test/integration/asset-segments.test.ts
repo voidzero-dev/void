@@ -22,6 +22,7 @@ import {
   it,
   vi,
 } from 'vite-plus/test';
+import { collectAssetSegments } from '../../src/asset-segments/lifecycle.ts';
 import { DEPLOYMENT_SEGMENT_LIMIT } from '../../src/asset-segments/store.ts';
 import { computeAssetHash } from '../../src/assets.ts';
 import { getDeployment } from '../../src/db.ts';
@@ -33,8 +34,10 @@ import {
   createTestProject,
   createTestUser,
   mockCfApi,
+  putPresigned,
   setupEnv,
   teardownEnv,
+  withTestTransaction,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
@@ -71,6 +74,30 @@ function makeAssets(count: number, prefix: string): Array<TestAsset> {
     };
   });
 }
+
+/** The assets in one segment, as a current CLI packs them. */
+function segmentOf(list: ReadonlyArray<TestAsset>): Readonly<{
+  segment: DeployAssetSegment;
+  bytes: Uint8Array;
+}> {
+  const bytes = new Uint8Array(list.reduce((total, asset) => total + asset.bytes.length, 0));
+  let offset = 0;
+  for (const asset of list) {
+    bytes.set(asset.bytes, offset);
+    offset += asset.bytes.length;
+  }
+  return {
+    bytes,
+    segment: {
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      md5: createHash('md5').update(bytes).digest('hex'),
+      size: bytes.length,
+      assets: list.map((asset) => ({ hash: asset.hash, size: asset.bytes.length })),
+    },
+  };
+}
+
+type PresignedUpload = Readonly<{ url: string; headers: Record<string, string> }>;
 
 /** Cloudflare's asset upload session: asks for every hash a script has not received. */
 function cloudflareAssets() {
@@ -160,27 +187,22 @@ function deployClient(project: Readonly<{ id: string }>, jwt: string) {
         }
       }
     },
+    async segmentUrls(segments: ReadonlyArray<DeployAssetSegment>): Promise<Response> {
+      return await post('/deploy/asset-segment-urls', { segments });
+    },
     /** What a current CLI does: the assets in one segment, PUT to the URL it was given. */
     async uploadSegment(list: ReadonlyArray<TestAsset>, put = true): Promise<string> {
-      const bytes = new Uint8Array(list.reduce((total, asset) => total + asset.bytes.length, 0));
-      let offset = 0;
-      for (const asset of list) {
-        bytes.set(asset.bytes, offset);
-        offset += asset.bytes.length;
-      }
-      const segment: DeployAssetSegment = {
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-        md5: createHash('md5').update(bytes).digest('hex'),
-        size: bytes.length,
-        assets: list.map((asset) => ({ hash: asset.hash, size: asset.bytes.length })),
-      };
-      const response = await post('/deploy/asset-segment-urls', { segments: [segment] });
+      const { segment, bytes } = segmentOf(list);
+      const response = await client.segmentUrls([segment]);
       expect(response.status).toBe(200);
-      const { uploads } = await response.json<{ uploads: Record<string, { url: string }> }>();
+      const { uploads } = await response.json<{ uploads: Record<string, PresignedUpload> }>();
       const key = `asset-segments/${project.id}/${segment.sha256}`;
       expect(uploads[segment.sha256]?.url).toContain(key);
       if (put) {
-        await env.STATIC_ASSETS_R2.put(key, bytes.buffer);
+        expect(await putPresigned(env.STATIC_ASSETS_R2, uploads[segment.sha256], bytes)).toEqual({
+          status: 200,
+          key,
+        });
       }
       return key;
     },
@@ -315,6 +337,15 @@ describe('asset segment collection', () => {
 
     expect(failed).toBe(true);
     expect(evicted.filter((asset) => hasObject(`assets/${project.id}/${asset.hash}`))).toEqual([]);
+    // The rows stay revoked, without locations, for the next run to finish.
+    const evictedKeys = evicted.map((asset) => `assets/${project.id}/${asset.hash}`);
+    const revoked = await env.db.execute<{ state: string; locations: number }>(sql`
+      SELECT s.state,
+        (SELECT count(*)::int FROM asset_locations l WHERE l.segment_id = s.id) AS locations
+      FROM asset_segments s
+      WHERE s.key = ANY(string_to_array(${evictedKeys.join(',')}, ','))
+    `);
+    expect(revoked.rows).toEqual(evicted.map(() => ({ state: 'pending', locations: 0 })));
     expect((await client.preflight(evicted)).size).toBe(evicted.length);
     failing.mockRestore();
     await client.deployObjects(kept);
@@ -359,6 +390,35 @@ describe('asset segment collection', () => {
     expect((await getDeployment(env.db, live))?.status).toBe('live');
     expect([...evictedKeys].filter((key) => !hasObject(key))).toEqual([]);
   }, 60_000);
+
+  it('keeps the object of a segment registered again between revoking and deleting it', async () => {
+    mockCfApi(cloudflareAssets());
+    const user = await createTestUser(env.db, 'between-owner');
+    const project = await createTestProject(env.db, user.id, 'between-phases');
+    const client = deployClient(project, user.jwt);
+    await client.deployObjects(makeAssets(2, 'live'));
+    const abandoned = makeAssets(3, 'abandoned');
+    await client.uploadObjects(abandoned);
+    await expirePendingUploads();
+    let transactions = 0;
+    const db = withTestTransaction(env.db, async (work, config) => {
+      transactions += 1;
+      if (transactions === 2) {
+        // A deploy asks for the same assets after GC revoked them and before
+        // it takes the lock again to delete them.
+        await client.uploadObjects(abandoned);
+      }
+      return await env.db.transaction(work, config);
+    });
+
+    expect(await collectAssetSegments(env, db, project.id)).toBe(0);
+
+    expect(transactions).toBe(2);
+    expect(abandoned.filter((asset) => !hasObject(`assets/${project.id}/${asset.hash}`))).toEqual(
+      [],
+    );
+    expect((await getDeployment(env.db, await client.deploy(abandoned)))?.status).toBe('live');
+  });
 
   it('keeps an upload whose protection has not expired', async () => {
     mockCfApi(cloudflareAssets());
@@ -448,6 +508,55 @@ describe('asset segment uploads', () => {
     // deployment within the limit.
     expect(needed.size).toBeGreaterThanOrEqual(21);
     expect(needed.size).toBeLessThan(list.length);
+  });
+
+  it('stores only bytes that hash to the segment key', async () => {
+    const user = await createTestUser(env.db, 'checksum-owner');
+    const project = await createTestProject(env.db, user.id, 'segment-checksum');
+    const client = deployClient(project, user.jwt);
+    const { segment, bytes } = segmentOf(makeAssets(2, 'site'));
+    // Other bytes of the same length, declared with their own MD5, so only the
+    // SHA-256 the key is named by can refuse them.
+    const other = bytes.slice().reverse();
+    const response = await client.segmentUrls([
+      { ...segment, md5: createHash('md5').update(other).digest('hex') },
+    ]);
+    expect(response.status).toBe(200);
+    const upload = (await response.json<{ uploads: Record<string, PresignedUpload> }>()).uploads[
+      segment.sha256
+    ];
+
+    expect(new URL(upload.url).searchParams.get('X-Amz-SignedHeaders')).toContain(
+      'x-amz-checksum-sha256',
+    );
+    expect(upload.headers['x-amz-checksum-sha256']).toBe(
+      createHash('sha256').update(bytes).digest('base64'),
+    );
+    const put = await putPresigned(env.STATIC_ASSETS_R2, upload, other);
+    expect(put.status).toBe(400);
+    expect(hasObject(put.key)).toBe(false);
+  });
+
+  it('refuses to declare a segment again with other assets', async () => {
+    const user = await createTestUser(env.db, 'layout-owner');
+    mockCfApi(cloudflareAssets());
+    const project = await createTestProject(env.db, user.id, 'segment-layout');
+    const client = deployClient(project, user.jwt);
+    const list = makeAssets(2, 'pair');
+    const { segment } = segmentOf(list);
+    expect((await client.segmentUrls([segment])).status).toBe(200);
+
+    // The same bytes read as the same assets at other offsets.
+    const swapped = { ...segment, assets: [segment.assets[1], segment.assets[0]] };
+    const response = await client.segmentUrls([swapped]);
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({
+      error: expect.stringContaining('already declared with different assets'),
+    });
+    expect((await client.segmentUrls([segment])).status).toBe(200);
+    await client.uploadSegment(list);
+    await client.deploy(list);
   });
 
   /** A request for `count` segments of `assets` one-byte assets each, with distinct hashes. */

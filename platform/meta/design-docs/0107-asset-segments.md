@@ -34,9 +34,15 @@ PostgreSQL, and gives each deployment one immutable index. It replaces asset pac
 
 A segment is the plain concatenation of its assets' bytes, with no header. The CLI fills a segment
 up to `ASSET_SEGMENT_TARGET_BYTES` (8 MiB); a larger asset is a segment on its own. The key is the
-SHA-256 of the bytes, so the same files packed the same way produce the same key, and the PUT
-carries `If-None-Match: *` and the segment's MD5, so a stored segment never changes. A 412 answer
-means the segment is already stored.
+SHA-256 of the bytes, so the same files packed the same way produce the same key. The presigned
+PUT signs that SHA-256 as `x-amz-checksum-sha256`, so R2 refuses bytes that don't hash to the key
+(400 BadDigest), and carries `If-None-Match: *` and the segment's MD5, so a stored segment never
+changes. The key is a content address, not a claim. A 412 answer means the segment is already
+stored.
+
+A key's layout is fixed once declared: presigning a key that already has locations with other
+assets, offsets or size is refused with 409. So bytes read as one layout are never read as another.
+A revoked row has no locations and takes a new layout.
 
 `asset_segments` has one row per R2 object: its key, size, state and, while pending, when the
 presign expires. Presigning a segment creates the row as `pending` with an expiry of twice the
@@ -63,8 +69,14 @@ with a HEAD of its segment. When an older CLI uploaded more than six per-asset o
 lists `assets/{projectId}/` instead, as before, so a large upload stays within the subrequest
 budget. That is the slow path older CLIs keep.
 
-OAuth-approved deploys still re-hash every asset against the approved artifact, through the
-segment reader.
+A connected app's publish approval uploads under its own prefix,
+`asset-segments/{projectId}/approvals/{approvalId}/`: segments by SHA-256, and per-asset objects
+from `upload-urls` under `assets/{blake3}`, since R2 cannot check BLAKE3. The layout is the app's
+claim, so the prefix keeps it the app's own. An owner deploy never admits a pending segment under an
+approval prefix, and an approval's deploy admits only those under its own, after reading every asset
+in them and checking BLAKE3 against the approved artifact. One that differs is discarded. Once
+stored, a segment there is an ordinary one any deploy may reuse. The approval's deploy also reads
+the already stored assets it reuses, and skips the segments it read at admission.
 
 ## The segment reader
 
@@ -108,8 +120,10 @@ the index, checks the digest, and reads the bytes through the segment reader.
 
 GC is one statement under the project lock: delete the project's segments that are stored, or
 pending past their expiry, and that no protected deployment reads. Protected deployments are the
-same as before: retained, holding a stored bundle, active, or not yet terminal. It returns the keys,
-which are deleted from R2 in batches of 1,000. There is no budget, no listing and no JSON. Evicted
+same as before: retained, holding a stored bundle, active, or not yet terminal. It revokes them
+first, removing their locations; then, one R2 delete batch of 1,000 per transaction, it takes the
+lock again, deletes the rows still revoked and their objects. A deploy that registered a key again
+in between keeps it, and a failed batch leaves its rows revoked for the next run. There is no budget, no listing and no JSON. Evicted
 deployments' index objects and KV keys are deleted with their bundle.
 
 An object R2 holds that no row names is never deleted, except by project teardown.

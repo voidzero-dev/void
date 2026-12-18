@@ -1121,21 +1121,67 @@ export async function createTestDeployment(
 /**
  * What a CLI upload leaves behind: `POST /deploy/upload-urls` registers the
  * asset as a pending one-asset segment, then the CLI PUTs its bytes to
- * `assets/{projectId}/{hash}`. Admission only accepts assets the database
- * knows about, so an object put straight into R2 is reported missing.
+ * `assets/{projectId}/{hash}`, or under the approval's prefix for a publish
+ * approval. Admission only accepts assets the database knows about, so an
+ * object put straight into R2 is reported missing.
  */
 export async function stageUploadedAsset(
   env: Pick<TestEnv, 'db' | 'STATIC_ASSETS_R2'>,
   projectId: string,
   hash: string,
   bytes: string | Uint8Array | ArrayBuffer,
+  approvalId?: string,
 ): Promise<void> {
   const body = typeof bytes === 'string' ? new TextEncoder().encode(bytes) : bytes;
   const size = body.byteLength;
-  await registerPendingSegments(env.db, projectId, [
-    { key: legacyAssetKey(projectId, hash), size, assets: [{ hash, size }] },
-  ]);
-  await env.STATIC_ASSETS_R2.put(legacyAssetKey(projectId, hash), body);
+  const key = legacyAssetKey(projectId, hash, approvalId);
+  await registerPendingSegments(env.db, projectId, [{ key, size, assets: [{ hash, size }] }]);
+  await env.STATIC_ASSETS_R2.put(key, body);
+}
+
+/** The object key a presigned R2 URL writes: its path after the bucket. */
+export function presignedKey(url: string): string {
+  return decodeURI(new URL(url).pathname).split('/').slice(2).join('/');
+}
+
+/**
+ * PUT bytes to a presigned upload URL the way R2 answers it: the key comes from
+ * the URL, every header the client must send is signed, a body that does not
+ * match its `Content-MD5`, `x-amz-checksum-sha256` or `Content-Length` is
+ * refused with 400 (BadDigest), and `If-None-Match: *` refuses an existing
+ * key with 412. Returns the status and the key.
+ */
+export async function putPresigned(
+  bucket: R2Bucket,
+  upload: Readonly<{ url: string; headers: Readonly<Record<string, string>> }>,
+  body: Uint8Array,
+): Promise<Readonly<{ status: number; key: string }>> {
+  const url = new URL(upload.url);
+  const key = presignedKey(upload.url);
+  const signed = new Set(url.searchParams.get('X-Amz-SignedHeaders')?.split(';'));
+  const headers = new Map<string, string>();
+  for (const [name, value] of Object.entries(upload.headers)) {
+    if (!signed.has(name.toLowerCase())) {
+      throw new Error(`${name} is not signed into ${upload.url}`);
+    }
+    headers.set(name.toLowerCase(), value);
+  }
+  const digest = (algorithm: string) => createHash(algorithm).update(body).digest('base64');
+  const md5 = headers.get('content-md5');
+  const sha256 = headers.get('x-amz-checksum-sha256');
+  const length = headers.get('content-length');
+  if (
+    (md5 !== undefined && md5 !== digest('md5')) ||
+    (sha256 !== undefined && sha256 !== digest('sha256')) ||
+    (length !== undefined && Number(length) !== body.byteLength)
+  ) {
+    return { status: 400, key };
+  }
+  if (headers.get('if-none-match') === '*' && (await bucket.head(key))) {
+    return { status: 412, key };
+  }
+  await bucket.put(key, body);
+  return { status: 200, key };
 }
 
 export async function createTestProjectSecret(

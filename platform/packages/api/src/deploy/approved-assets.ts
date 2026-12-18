@@ -1,5 +1,5 @@
 import { mapPool } from '@void/deploy-core/async';
-import type { SegmentContentCheck } from '../asset-segments/lifecycle.ts';
+import type { ApprovalAdmission, SegmentContentCheck } from '../asset-segments/lifecycle.ts';
 import { readAssetBytes } from '../asset-segments/reader.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import { computeAssetStreamHashes } from '../assets.ts';
@@ -92,21 +92,22 @@ export async function verifyApprovedAssets(input: {
 }
 
 /** The admission check for an approval deploy, and the segments it verified. */
-export type ApprovedSegmentCheck = Readonly<{
-  check: SegmentContentCheck;
-  /** Keys of the segments `check` found matching, which need no second read. */
-  verified: ReadonlySet<string>;
-}>;
+export type ApprovedSegmentCheck = ApprovalAdmission &
+  Readonly<{
+    /** Keys of the segments `check` found matching, which need no second read. */
+    verified: ReadonlySet<string>;
+  }>;
 
 /**
  * The admission check for a deploy a connected app's approval makes: every
- * uploaded segment must hold only assets the approved artifact declares, with
- * bytes whose BLAKE3 matches. Admission runs it before storing anything, so
+ * segment the approval uploaded must hold only assets the approved artifact
+ * declares, with bytes whose BLAKE3 matches. Admission runs it before storing anything, so
  * bytes that fail never become a stored asset another deploy could reuse.
  * Segments are checked as concurrently as other R2 reads, holding at most a
  * verification batch of bytes beyond the segment in hand.
  */
 export function approvedSegmentContentCheck(input: {
+  readonly approvalId: string;
   readonly bucket: R2Bucket;
   readonly manifest: Readonly<Record<string, AssetManifestEntry>>;
   readonly budget: InvocationBudget | undefined;
@@ -161,5 +162,5 @@ export function approvedSegmentContentCheck(input: {
     );
     return differs;
   };
-  return { check, verified };
+  return { id: input.approvalId, check, verified };
 }

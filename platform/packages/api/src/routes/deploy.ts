@@ -29,6 +29,7 @@ import { ensureAssetLocationsBackfilled } from '../asset-segments/lifecycle.ts';
 import {
   assetSegmentKey,
   legacyAssetKey,
+  SegmentLayoutConflictError,
   planAssetUpload,
   registerPendingSegments,
 } from '../asset-segments/store.ts';
@@ -242,12 +243,14 @@ app.post('/:id/deploy/upload-urls', async (context) => {
         }
       }
       // Each object is a segment holding one asset, so admission finds it and
-      // GC collects it if no deployment ever reads it.
+      // GC collects it if no deployment ever reads it. R2 cannot check BLAKE3,
+      // so an approval's objects go under its own prefix, where only its
+      // deploy admits them, after reading them.
       await registerPendingSegments(
         tx,
         projectId,
         assets.map((asset) => ({
-          key: legacyAssetKey(projectId, asset.blake3),
+          key: legacyAssetKey(projectId, asset.blake3, oauthApproval),
           size: asset.size,
           assets: [{ hash: asset.blake3, size: asset.size }],
         })),
@@ -261,7 +264,7 @@ app.post('/:id/deploy/upload-urls', async (context) => {
               accessKeyId: context.env.R2_ACCESS_KEY_ID,
               secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
               bucket: context.env.R2_STATIC_ASSETS_BUCKET,
-              key: `assets/${projectId}/${asset.blake3}`,
+              key: legacyAssetKey(projectId, asset.blake3, oauthApproval),
               md5: asset.md5,
               contentType: asset.contentType,
               ttlSeconds:
@@ -310,6 +313,10 @@ const AssetSegmentUpload = pipe(
       ),
       minLength(1, `must hold 1 to ${ASSET_SEGMENT_MAX_ASSETS} assets`),
       maxLength(ASSET_SEGMENT_MAX_ASSETS, `must hold 1 to ${ASSET_SEGMENT_MAX_ASSETS} assets`),
+      check(
+        (assets) => new Set(assets.map((asset) => asset.hash)).size === assets.length,
+        'must hold each asset once',
+      ),
     ),
   }),
   check(
@@ -346,7 +353,9 @@ function requestBodyProblem(issues: ReadonlyArray<BaseIssue<unknown>>): string {
  * that see `assetSegments` in discovery. Each segment is recorded as pending
  * with its assets' locations before its URL exists, so admission can find it
  * and GC collects it if no deployment ever reads it. Stored segments get no
- * URL. PUTs are conditional and carry the segment's MD5 and length.
+ * URL. PUTs are conditional and carry the segment's MD5, length and SHA-256,
+ * which names the key, so R2 stores only bytes that hash to it. A publish
+ * approval's segments go under its own prefix (`approvalUploadPrefix`).
  */
 app.post('/:id/deploy/asset-segment-urls', async (context) => {
   const request = await beginUploadUrlsRequest(context);
@@ -408,7 +417,7 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
         tx,
         projectId,
         segments.map((segment) => ({
-          key: assetSegmentKey(projectId, segment.sha256),
+          key: assetSegmentKey(projectId, segment.sha256, oauthApproval),
           size: segment.size,
           assets: segment.assets,
         })),
@@ -420,7 +429,7 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
       await mapPool(
         segments,
         async (segment) => {
-          const key = assetSegmentKey(projectId, segment.sha256);
+          const key = assetSegmentKey(projectId, segment.sha256, oauthApproval);
           if (stored.has(key)) {
             return;
           }
@@ -432,6 +441,7 @@ app.post('/:id/deploy/asset-segment-urls', async (context) => {
               bucket: context.env.R2_STATIC_ASSETS_BUCKET,
               key,
               md5: segment.md5,
+              sha256: segment.sha256,
               contentType: 'application/octet-stream',
               ttlSeconds,
               ifNoneMatch: '*',
@@ -864,6 +874,9 @@ async function presignUnderProjectLock(
     }
     if (err instanceof ProjectRequiresNormalizationError) {
       return context.json({ error: err.code, message: err.message }, 409);
+    }
+    if (err instanceof SegmentLayoutConflictError) {
+      return context.json({ error: err.message }, 409);
     }
     if (err instanceof Error && err.message === UPLOAD_URLS_PROJECT_DELETING) {
       return context.json({ error: 'project is being deleted' }, 410);
