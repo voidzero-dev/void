@@ -130,18 +130,21 @@ function succeeded(data: unknown): CloudflareCommandResult {
 }
 
 /**
- * A refused request as `cf` reported it: each of Cloudflare's reasons with its code, the first
- * code, and not-found for a missing Worker or deployment. Shared with the operation executor.
+ * A refused request as `cf` reported it: each of Cloudflare's reasons with its code, then the
+ * request and its HTTP status, the first code, and not-found for a missing Worker or
+ * deployment. Shared with the operation executor.
  */
 export function cloudflareApiFailure(error: CloudflareApiError): CloudflareCommandResult {
-  const stderr =
+  const reasons =
     error.messages.length === 0
       ? error.message
       : error.messages
           .map(({ code, message }) => (code ? `${message} [code: ${code}]` : message))
           .join('\n');
+  const stderr = error.request ? `${reasons}\n${error.request} -> HTTP ${error.status}` : reasons;
   const errorCode = error.code;
   return failed(stderr, {
+    errors: [{ ...(errorCode === undefined ? {} : { code: errorCode }), message: reasons }],
     ...(errorCode === undefined ? {} : { errorCode }),
     ...(errorCode !== undefined && NOT_FOUND_CODES.has(errorCode)
       ? { failure: 'not-found' as const }

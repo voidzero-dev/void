@@ -10,6 +10,7 @@ import {
 } from '@cloudflare/build-output-utils';
 import { BuildOutputContainerConfigSchema } from '@cloudflare/config';
 import { cloudflareAssetHash } from '@void/deploy-cloudflare/api';
+import type { CloudflareApiRetryPolicy } from '@void/deploy-cloudflare/api';
 import { createHasher } from 'blake3-jit';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { prepareCfStaticBuildOutput } from '../../src/cli/cf-build-output.ts';
@@ -39,9 +40,13 @@ function run(
   route: (request: FakeCloudflareRequest) => unknown,
   operation: CloudflareWorkerOperation,
   buildOutput?: CfBuildOutput,
-  extra: { root?: string; save?: (reference: string) => Promise<Uint8Array<ArrayBuffer>> } = {},
+  extra: {
+    root?: string;
+    save?: (reference: string) => Promise<Uint8Array<ArrayBuffer>>;
+    retry?: CloudflareApiRetryPolicy;
+  } = {},
 ) {
-  const { api, requests } = fakeCloudflareApi(route);
+  const { api, requests } = fakeCloudflareApi(route, extra.retry);
   const result = runCloudflareWorkerOperation(
     {
       api,
@@ -91,7 +96,9 @@ describe('deployments', () => {
     });
     expect(await result).toMatchObject({
       status: 1,
-      stderr: 'This Worker does not exist [code: 10007]',
+      stderr: expect.stringMatching(
+        /^This Worker does not exist \[code: 10007\]\nGET \S+\/deployments -> HTTP 404$/,
+      ),
       errorCode: 10_007,
       failure: 'not-found',
       errors: [{ code: 10_007, message: 'This Worker does not exist [code: 10007]' }],
@@ -408,6 +415,34 @@ describe('uploads', () => {
         { name: 'KEY', type: 'inherit', version_id: ACTIVE },
         { name: 'DASHBOARD_VAR', type: 'inherit', version_id: ACTIVE },
       ]);
+    } finally {
+      await prepared.dispose();
+    }
+  });
+
+  it('retries a version upload that a gateway refused, as cf did', async () => {
+    const prepared = await output({});
+    try {
+      const route = uploadRoute();
+      let refused = 0;
+      const { result, requests } = run(
+        (request) => {
+          if (request.method === 'POST' && request.path === `${WORKERS}/versions` && refused < 2) {
+            refused++;
+            return new Response('<html><head><title>502 Bad Gateway</title></head></html>', {
+              status: 502,
+            });
+          }
+          return route(request);
+        },
+        { type: 'versions.upload', ...target },
+        prepared,
+        { retry: { attempts: 3, baseDelayMs: 1, maxDelayMs: 1 } },
+      );
+      expect(await result).toMatchObject({ status: 0, data: { versionId: UPLOADED } });
+      expect(
+        requests.filter(({ method, path }) => method === 'POST' && path === `${WORKERS}/versions`),
+      ).toHaveLength(3);
     } finally {
       await prepared.dispose();
     }

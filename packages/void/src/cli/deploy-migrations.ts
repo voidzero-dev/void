@@ -657,7 +657,7 @@ export async function applyAndVerifyRemoteD1Migrations(
         `deploy: could not read the pending D1 migrations for "${d1MigrateToken}" before applying them ` +
           (isCleanCloudflareExit(listed)
             ? '(Cloudflare returned no pending migration list). '
-            : `(exit ${String(listed.status)}). `) +
+            : '(Cloudflare refused the request). ') +
           'Refusing to migrate without knowing whether a restore point is needed. Rerun once Cloudflare can be reached.' +
           cloudflareReason(listed),
       );
@@ -712,7 +712,7 @@ export async function applyAndVerifyRemoteD1Migrations(
     );
     if (!isCleanCloudflareExit(migrate)) {
       log.error(
-        `deploy: remote D1 migrations failed for "${d1MigrateToken}" (exit ${String(migrate.status)}). ` +
+        `deploy: remote D1 migrations failed for "${d1MigrateToken}". ` +
           'Fix the migration and rerun. Note: D1 always enforces foreign_keys=ON, so PRAGMA ' +
           'foreign_keys=OFF in a Drizzle table rebuild has no effect. PRAGMA defer_foreign_keys ' +
           'works only when no other table references the rebuilt table. If one does, dropping ' +

@@ -477,7 +477,7 @@ describe('Cloudflare activation diagnostics', () => {
       ),
     ).toBe(
       [
-        'deploy: could not snapshot the current Cloudflare deployment (exit 1); no version was uploaded. Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses. Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123, or set a CLOUDFLARE_API_TOKEN for that account, then retry.',
+        'deploy: could not snapshot the current Cloudflare deployment; no version was uploaded. Cloudflare refused access to Workers in account Example Account (acc123). Void is signed in to Cloudflare as developer@example.com through the cf profile "personal", which this project uses. Run `void cloudflare login` in this project and sign in to the "personal" profile as a user who can access Workers in account acc123, or set a CLOUDFLARE_API_TOKEN for that account, then retry.',
         '',
         '[10000] Authentication error',
       ].join('\n'),

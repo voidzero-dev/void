@@ -1275,6 +1275,9 @@ export async function uploadCloudflareWorkerVersion(
       {
         ...(deploy ? { query: { deploy: true } } : {}),
         json: body,
+        // A gateway error may follow an applied upload. Repeating it at most adds an identical
+        // version, and with `deploy` deploys the same code again, so retry it as cf did.
+        idempotent: true,
         // Match cf's schema negotiation for Workflow exports and execution settings.
         ...(Object.values(worker.exports ?? {}).some((entry) => entry.type === 'workflow')
           ? { headers: { 'Cloudflare-Workers-Script-Api-Date': '2026-11-09' } }

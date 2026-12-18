@@ -105,7 +105,9 @@ export function cloudflareResponseError(
       { status: response.status, codes, messages, request, retryAfterMs },
     );
   }
-  const snippet = text.replaceAll(/\s+/g, ' ').trim();
+  // An HTML error page from a proxy says what happened in its title.
+  const title = /<title>([^<]*)<\/title>/i.exec(text)?.[1];
+  const snippet = (title ?? text).replaceAll(/\s+/g, ' ').trim();
   const shortened =
     snippet.length > BODY_SNIPPET_LENGTH ? `${snippet.slice(0, BODY_SNIPPET_LENGTH)}…` : snippet;
   return new CloudflareApiError(

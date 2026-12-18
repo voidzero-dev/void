@@ -1,5 +1,5 @@
 import { cloudflareBearerAuth, createCloudflareApi } from '@void/deploy-cloudflare/api';
-import type { CloudflareApi } from '@void/deploy-cloudflare/api';
+import type { CloudflareApi, CloudflareApiRetryPolicy } from '@void/deploy-cloudflare/api';
 
 /** One request the fake Cloudflare API received. */
 export type FakeCloudflareRequest = {
@@ -26,7 +26,11 @@ export function cloudflareApiFailure(status: number, code: number, message: stri
  * A Cloudflare API client whose requests go to `route`. A route returns the envelope's `result`,
  * or a `Response` to send as is; `undefined` fails the request as unexpected.
  */
-export function fakeCloudflareApi(route: (request: FakeCloudflareRequest) => unknown): {
+export function fakeCloudflareApi(
+  route: (request: FakeCloudflareRequest) => unknown,
+  /** The client's retry policy. Requests are tried once unless a test asks for retries. */
+  retry: CloudflareApiRetryPolicy = { attempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+): {
   api: CloudflareApi;
   requests: Array<FakeCloudflareRequest>;
 } {
@@ -62,7 +66,7 @@ export function fakeCloudflareApi(route: (request: FakeCloudflareRequest) => unk
       auth: cloudflareBearerAuth('test-token'),
       fetch,
       baseUrl: 'https://api.example.test/client/v4',
-      retry: { attempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
+      retry,
     }),
     requests,
   };

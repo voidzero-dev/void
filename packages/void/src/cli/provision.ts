@@ -883,7 +883,7 @@ function readRootConfig(configPath: string): Record<string, unknown> {
 function assertDiscoverySucceeded(result: RunWranglerResult, label: string): void {
   if (!isCleanSuccess(result)) {
     throw new Error(
-      `provision: ${label} failed (exit ${String(result.status)}): ` +
+      `provision: ${label} failed: ` +
         `${result.stderr || result.stdout || 'no output'}. Cannot verify existing resources; ` +
         `refusing to create a possible duplicate.`,
     );

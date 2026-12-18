@@ -102,6 +102,27 @@ describe('createCloudflareApi', () => {
     expect(isDefinitiveCloudflareRefusal(error)).toBe(false);
   });
 
+  it('names a proxy error page by its title rather than printing the page', async () => {
+    const page = [
+      '<html>',
+      '<head><title>502 Bad Gateway</title></head>',
+      '<body>',
+      '<center><h1>502 Bad Gateway</h1></center>',
+      '<hr><center>cloudflare</center>',
+      '</body>',
+      '</html>',
+    ].join('\n');
+    const cloudflare = fakeCloudflare([new Response(page, { status: 502 })]);
+    const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
+    const error = await api
+      .request('POST', '/accounts/a/workers/workers/w/versions', { json: {} })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({
+      status: 502,
+      message: 'Cloudflare API error: HTTP 502: 502 Bad Gateway',
+    });
+  });
+
   it('keeps envelope codes and classifies already-exists and not-found', async () => {
     const cloudflare = fakeCloudflare([
       failure(400, [{ code: 7502, message: 'A database with that name already exists' }]),

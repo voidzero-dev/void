@@ -321,7 +321,7 @@ describe('credentials and failures', () => {
     expect(result).toEqual({
       status: 1,
       stdout: '',
-      stderr: `The resource is unavailable. [code: ${code}]`,
+      stderr: `The resource is unavailable. [code: ${code}]\nGET /client/v4/accounts/test-account/r2/buckets/assets -> HTTP 404`,
       errorCode: code,
       ...(failure ? { failure } : {}),
       errors: [{ code, message: `The resource is unavailable. [code: ${code}]` }],
@@ -338,7 +338,9 @@ describe('credentials and failures', () => {
     await execute({ type: 'r2.bucket.info', name: 'assets' }, api);
     expect(written).toEqual([]);
     await execute({ type: 'r2.bucket.info', name: 'assets' }, api, { capture: false });
-    expect(written).toEqual(['Authentication error [code: 10000]\n']);
+    expect(written).toEqual([
+      'Authentication error [code: 10000]\nGET /client/v4/accounts/test-account/r2/buckets/assets -> HTTP 403\n',
+    ]);
   });
 
   it('reads the account from the config when the caller pins none', async () => {
@@ -695,7 +697,9 @@ describe('D1', () => {
     expect(result).toMatchObject({
       status: 1,
       errorCode: 7500,
-      stderr: 'no such table: d1_migrations [code: 7500]',
+      stderr: expect.stringMatching(
+        /^no such table: d1_migrations \[code: 7500\]\nPOST \S+\/query -> HTTP 400$/,
+      ),
     });
     await expect(readCloudflareD1Migrations(d1Context(root, api))).resolves.toEqual([]);
   });
@@ -839,7 +843,12 @@ describe('D1', () => {
       api,
       { root },
     );
-    expect(result).toMatchObject({ status: 1, stderr: 'Bookmark is too old. [code: 7400]' });
+    expect(result).toMatchObject({
+      status: 1,
+      stderr: expect.stringMatching(
+        /^Bookmark is too old\. \[code: 7400\]\nPOST \S+\/restore -> HTTP 400$/,
+      ),
+    });
     expect(result.data).toBeUndefined();
   });
 });

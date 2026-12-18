@@ -668,7 +668,6 @@ function formatCloudflareActivationFailure(
   accountId: string,
   session?: CloudflareAuthSession | null,
 ): string {
-  const status = result.status === undefined ? '' : ` (exit ${String(result.status)})`;
   // The diagnostic usually quotes the code already; print it once.
   const cloudflareCode =
     result.cloudflareErrorCode === undefined ||
@@ -701,11 +700,11 @@ function formatCloudflareActivationFailure(
     case 'status-failed':
       if (result.versionId) {
         if (result.beforeActivation || result.rollback === 'not-needed') {
-          return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation${status}.${stagingCleanup} Inspect \`void project status\` before retrying.${cloudflareCode}${accessDenied}${diagnostic}`;
+          return `deploy: Worker version ${result.versionId} was uploaded, but Cloudflare deployment status could not be verified before activation.${stagingCleanup} Inspect \`void project status\` before retrying.${cloudflareCode}${accessDenied}${diagnostic}`;
         }
-        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified${status}. Inspect \`void project status\` before retrying.${cloudflareCode}${accessDenied}${diagnostic}`;
+        return `deploy: Worker version ${result.versionId} was published, but current deployment status could not be verified. Inspect \`void project status\` before retrying.${cloudflareCode}${accessDenied}${diagnostic}`;
       }
-      return `deploy: could not snapshot the current Cloudflare deployment${status}; no version was uploaded.${cloudflareCode}${accessDenied}${diagnostic}`;
+      return `deploy: could not snapshot the current Cloudflare deployment; no version was uploaded.${cloudflareCode}${accessDenied}${diagnostic}`;
     case 'deployment-changed':
       if (result.beforeActivation) {
         const active =
@@ -751,7 +750,7 @@ function formatCloudflareActivationFailure(
           : 'in Cloudflare, then retry; no version was uploaded.',
       ].join('\n');
     case 'upload-failed':
-      return `deploy: Cloudflare Worker Version upload failed${status}; production traffic is unchanged.${cloudflareCode}${diagnostic}`;
+      return `deploy: Cloudflare Worker Version upload failed; production traffic is unchanged.${cloudflareCode}${diagnostic}`;
     case 'upload-output-invalid':
       return 'deploy: Wrangler uploaded a version but did not report its version id; production traffic is unchanged.';
     case 'preview-unavailable':
@@ -778,10 +777,10 @@ function formatCloudflareActivationFailure(
           : result.cloudflareErrorCode === 100_405
             ? '\n\nThe new version declares different exports from the live version (for example a Durable Object or Workflow class), so Cloudflare cannot split traffic between them. Run `void deploy --platform cloudflare --atomic` once to publish it at 100% directly; it receives traffic before readiness is checked.'
             : '';
-      return `deploy: Cloudflare could not stage the uploaded Worker Version at zero-percent traffic${status}; production traffic is unchanged.${cloudflareCode}${diagnostic}${hint}`;
+      return `deploy: Cloudflare could not stage the uploaded Worker Version at zero-percent traffic; production traffic is unchanged.${cloudflareCode}${diagnostic}${hint}`;
     }
     case 'atomic-failed':
-      return `deploy: Cloudflare could not publish the Worker atomically${status}; inspect production status before retrying.${cloudflareCode}${diagnostic}`;
+      return `deploy: Cloudflare could not publish the Worker atomically; inspect production status before retrying.${cloudflareCode}${diagnostic}`;
     case 'atomic-output-invalid':
       if (result.versionId) {
         // An atomic retry publishes through the same bootstrap, which then
@@ -823,7 +822,7 @@ function formatCloudflareActivationFailure(
         `Then retry. ${formatCloudflareReadinessRestoration(result)}`,
       ].join('\n');
     case 'bootstrap-failed':
-      return `deploy: Cloudflare could not bootstrap the first Worker deployment${status}.${cloudflareCode}${diagnostic}`;
+      return `deploy: Cloudflare could not bootstrap the first Worker deployment.${cloudflareCode}${diagnostic}`;
     case 'bootstrap-output-invalid':
       if (result.versionId) {
         // A non-atomic retry stages the next version behind the workers.dev
@@ -864,10 +863,10 @@ function formatCloudflareActivationFailure(
         'Worker is already active behind Access.',
       ].join('\n');
     case 'activation-failed':
-      return `deploy: the ready Worker Version could not be activated${status}; production traffic is unchanged.`;
+      return `deploy: the ready Worker Version could not be activated; production traffic is unchanged.`;
     case 'triggers-failed':
       return [
-        `deploy: the Worker activated, but Cloudflare trigger synchronization failed${status}.${cloudflareCode}`,
+        `deploy: the Worker activated, but Cloudflare trigger synchronization failed.${cloudflareCode}`,
         ...formatCloudflareTriggerRecovery(result),
       ].join('\n');
   }
