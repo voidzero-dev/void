@@ -110,6 +110,23 @@ export const POST = defineHandler((c) => c.json({ submitted: true }));
 `,
     // Better Auth answers /api/auth/* ahead of every route file, so this allowApps opens nothing.
     'routes/api/auth/[...rest].ts': `export const allowApps = ['dashboard'];\n${report}`,
+    // A password sign-up or sign-in through Better Auth's server API, which the Access plugin's
+    // 404 for its other endpoints doesn't cover, as an app with its own sign-in form would call it.
+    'routes/api/password.ts': `import { defineHandler } from 'void';
+import { getAuth } from 'void/auth';
+export const POST = defineHandler(async (c) => {
+  const { action, email, password } = await c.req.json();
+  const api = getAuth(c).api;
+  try {
+    const result = action === 'sign-up'
+      ? await api.signUpEmail({ body: { email, password, name: email.split('@')[0] } })
+      : await api.signInEmail({ body: { email, password } });
+    return c.json({ token: result.token });
+  } catch (error) {
+    return c.json({ token: null, error: String(error?.message ?? error) });
+  }
+});
+`,
     'routes/api/rewrite-target.ts': `import { defineHandler } from 'void';
 export const GET = defineHandler((c) => c.json({ target: true }));
 `,
@@ -347,6 +364,36 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
   });
 });
 
+const PASSWORD = 'password-123456';
+
+/** Signs up or in with `PASSWORD` through the app's password route: the session token, or `null`. */
+async function password(app: TestApp, action: 'sign-up' | 'sign-in', email: string) {
+  const response = await app.fetch('/api/password', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ action, email, password: PASSWORD }),
+  });
+  const text = await response.text();
+  expect(response.status, text).toBe(200);
+  return (JSON.parse(text) as { token: string | null }).token;
+}
+
+/** Which of `tokens` still have a session row. */
+async function savedSessions(app: TestApp, tokens: Array<string | null>) {
+  const database = app.env.DB as D1Database;
+  const saved: Array<string> = [];
+  for (const token of tokens) {
+    const row = await database
+      .prepare('select token from "session" where token = ?')
+      .bind(token)
+      .first<{ token: string }>();
+    if (row) {
+      saved.push(row.token);
+    }
+  }
+  return saved;
+}
+
 describe('appCallUsers on a built Worker', () => {
   it('gives app calls no local user when omitted, even when one exists', async () => {
     await using app = await start('omitted');
@@ -415,6 +462,32 @@ describe('appCallUsers on a built Worker', () => {
 
       const after = await app.fetch('/api/notifications', { caller: dashboard(UNVERIFIED) });
       expect((await reportFrom(after, app)).user).toBe(UNVERIFIED);
+    },
+  );
+
+  it.each(['existing', 'create'] as const)(
+    "%s: the person's own visit ends the password login and sessions a stranger could have set up",
+    async (appCallUsers) => {
+      await using app = await start(appCallUsers);
+      // Anyone could sign up with the email before its owner proved it.
+      const signUp = await password(app, 'sign-up', UNVERIFIED);
+      const signIn = await password(app, 'sign-in', UNVERIFIED);
+      expect(signUp).toEqual(expect.any(String));
+      expect(signIn).toEqual(expect.any(String));
+      expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: false }]);
+      expect(await savedSessions(app, [signUp, signIn])).toEqual([signUp, signIn]);
+
+      const visit = await app.fetch('/api/private', {
+        headers: { 'cf-access-jwt-assertion': await accessToken(UNVERIFIED) },
+      });
+      expect(await reportFrom(visit, app)).toMatchObject({ caller: null, user: UNVERIFIED });
+      expect(await usersWithEmail(app, UNVERIFIED)).toEqual([{ verified: true }]);
+
+      // Calls now reach the account, so nothing from before the proof may still get into it.
+      expect(await savedSessions(app, [signUp, signIn])).toEqual([]);
+      expect(await password(app, 'sign-in', UNVERIFIED)).toBeNull();
+      const call = await app.fetch('/api/notifications', { caller: dashboard(UNVERIFIED) });
+      expect((await reportFrom(call, app)).user).toBe(UNVERIFIED);
     },
   );
 });

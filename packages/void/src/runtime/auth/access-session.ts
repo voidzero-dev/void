@@ -226,16 +226,22 @@ export async function activeTakeover(
  * Takes over an account whose email nobody verified, for the person Access verified. Anyone could
  * have signed up with that email while the project was public, so Better Auth's
  * `revokeUnprovenAccountAccess`, which email proofs such as magic links use for the same case,
- * deletes its linked accounts and sessions, then marks the email verified. A marker written first
- * lets platform Workers refuse, and clean up after, any other request that touches the account for
- * a minute (see `repeatTakeoverWipe`), which covers sign-ins already under way.
+ * deletes its linked accounts and sessions, then marks the email verified. With `guard`, a marker
+ * written first lets platform Workers refuse, and clean up after, any other request that touches
+ * the account for a minute (see `repeatTakeoverWipe`), which covers sign-ins already under way.
  */
-async function adoptUnverifiedUser(ctx: AuthMiddlewareContext, user: User): Promise<User | null> {
-  await writeVerification(ctx.context, {
-    identifier: takeoverMarker(user.id),
-    value: user.id,
-    expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
-  });
+async function adoptUnverifiedUser(
+  ctx: AuthMiddlewareContext,
+  user: User,
+  guard: boolean,
+): Promise<User | null> {
+  if (guard) {
+    await writeVerification(ctx.context, {
+      identifier: takeoverMarker(user.id),
+      value: user.id,
+      expiresAt: new Date(Date.now() + TAKEOVER_GUARD_MS),
+    });
+  }
   return await revokeUnprovenAccountAccess(ctx, user.id);
 }
 
@@ -287,8 +293,8 @@ type AccessAccount = { user: User; sessionsEnded: boolean };
  * request already has a session for that email. `sessionUser` is that session's user, when it
  * has one, and saves a query: an account with nothing to change costs none.
  *
- * - With `takeOver`, an existing user whose email isn't verified is taken over (see
- *   `adoptUnverifiedUser`), which ends its sessions.
+ * - An existing user whose email isn't verified is taken over (see `adoptUnverifiedUser`), which
+ *   ends its sessions. `guardTakeover` adds the platform's guard.
  * - A user still named after their email takes the token's name. Void names a user that way only
  *   when Access gave no name; any other name is one the person chose, and stays.
  *
@@ -298,7 +304,7 @@ async function accessAccount(
   ctx: AuthMiddlewareContext,
   identity: CloudflareAccessIdentity,
   sessionUser: User | null,
-  takeOver: boolean,
+  guardTakeover: boolean,
 ): Promise<AccessAccount | null> {
   const adapter = ctx.context.internalAdapter;
   const fallbackName = emailLocalPart(identity.email);
@@ -319,13 +325,11 @@ async function accessAccount(
     }
   }
   let sessionsEnded = false;
-  if (!takeOver && !user.emailVerified) {
-    // Access verified the email, so app calls may match this account from now on.
-    user = await adapter.updateUser(user.id, { emailVerified: true });
-  }
-  if (takeOver && !user.emailVerified) {
+  // Access verified the email, so app calls may match this account from now on, and nothing a
+  // stranger could have added before then may still get into it.
+  if (!user.emailVerified) {
     try {
-      const adopted = await adoptUnverifiedUser(ctx, user);
+      const adopted = await adoptUnverifiedUser(ctx, user, guardTakeover);
       if (!adopted) {
         return null;
       }
@@ -396,20 +400,20 @@ function connectionSession(ctx: AuthMiddlewareContext, user: User): Session {
 /**
  * A plugin that signs visitors in from `source`. It serves only the session lookup and sign-out
  * under the auth base path, and each session lookup keeps, replaces or ends the session to match
- * the request's identity. `devIdentity` stands in when a request presents none. `takeOver` is
- * for Void's own sign-in on a platform, where the app has no auth of its own: an unverified
- * account with the visitor's email loses what a stranger could have added. `cloudflareAccess()`
- * signs people in to an existing account as it always has.
+ * the request's identity. `devIdentity` stands in when a request presents none. An unverified
+ * account with the visitor's email loses what a stranger could have added before Access verified
+ * it. `guardTakeover` is for Void's own sign-in on a platform, whose Workers also refuse other
+ * requests that touch the account for a minute after.
  */
 export function accessSessionPlugin(options: {
   id: string;
   source: AccessIdentitySource;
   devIdentity: CloudflareAccessIdentity | null;
   bound: VoidAuthRequest | null;
-  takeOver: boolean;
+  guardTakeover: boolean;
   appCallUsers: AppCallUsers;
 }): BetterAuthPlugin {
-  const { source, devIdentity, bound, takeOver, appCallUsers } = options;
+  const { source, devIdentity, bound, guardTakeover, appCallUsers } = options;
   // Void looks the session up in its middleware and again in the `/api/auth` handler, with
   // the same request's cookies. One request starts at most one session, so the second lookup
   // reuses it instead of leaving an orphaned row behind. The plugin serves many requests.
@@ -473,7 +477,7 @@ export function accessSessionPlugin(options: {
                     ctx,
                     identity,
                     current?.user.email.toLowerCase() === identity.email ? current.user : null,
-                    takeOver,
+                    guardTakeover,
                   );
             const action = decideSession({ access, identity, account, session: current, start });
             if (action.kind === 'keep') {
@@ -499,7 +503,7 @@ export function accessSessionPlugin(options: {
                   const session = user
                     ? await ctx.context.internalAdapter.createSession(user.id)
                     : null;
-                  if (session && takeOver) {
+                  if (session && guardTakeover) {
                     await recordAccessSession(ctx.context, session);
                   }
                   if (bound && user && session) {

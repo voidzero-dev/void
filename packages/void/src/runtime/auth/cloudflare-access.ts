@@ -32,7 +32,8 @@ export type CloudflareAccessOptions = {
    * - `'create'`: the same, and a new user when nobody has that email.
    *
    * An app call never saves a session, sets a cookie or changes an account. A user whose email
-   * isn't verified is matched only after their own visit through Access verifies it.
+   * isn't verified is matched only after their own visit through Access verifies it, which first
+   * deletes the account's logins and sessions, since anyone could have signed up with that email.
    */
   appCallUsers?: 'existing' | 'create' | undefined;
 };
@@ -53,7 +54,7 @@ function createPlugin(
     source,
     devIdentity,
     bound,
-    takeOver: false,
+    guardTakeover: false,
     appCallUsers: options.appCallUsers ?? null,
   });
 }

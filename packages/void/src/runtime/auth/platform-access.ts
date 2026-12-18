@@ -51,7 +51,7 @@ function platformAccessPlugin(
       },
       devIdentity: null,
       bound,
-      takeOver: true,
+      guardTakeover: true,
       appCallUsers: null,
     });
   }
@@ -62,7 +62,7 @@ function platformAccessPlugin(
       source: async () => MISSING,
       devIdentity,
       bound,
-      takeOver: true,
+      guardTakeover: true,
       appCallUsers: null,
     });
   }
