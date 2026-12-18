@@ -20,10 +20,12 @@ export type { AppCallErrorCode, AppName };
  * as from crons, queues and Durable Objects. Throws `AppCallError` when the call was refused or
  * couldn't be delivered.
  *
- * Without a `signal` in `init`, the call aborts if the callee's headers take over 5 seconds; the
- * body may take as long as it needs. A `signal`, or a `Request` input's own signal, replaces that
- * default and covers the whole call, body included. Pass a shorter `AbortSignal.timeout()` for a
- * call on a page's critical path.
+ * Without a `signal` in `init`, the call aborts if the callee's headers take over 5 seconds; a
+ * response body may then stream for as long as it needs. A callee that reads an upload before it
+ * answers must do so within those 5 seconds, so pass a longer `signal` for a large upload. A
+ * `signal` in `init` replaces the default and covers the whole call, body included. A `Request`
+ * input's own signal aborts the call too. Pass a shorter `AbortSignal.timeout()` for a call on a
+ * page's critical path.
  */
 export function callApp(
   name: AppName,

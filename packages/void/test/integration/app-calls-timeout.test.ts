@@ -27,20 +27,40 @@ type CallReport =
   | { error: string; code: string | null; ms: number };
 
 /**
- * Calls the inbox and reads the whole body. `?path=` picks the inbox route; `&request=<ms>` sends
- * a `Request` input carrying its own `AbortSignal.timeout(ms)` instead of a path.
+ * Calls the inbox and reads the whole body, or with `pass` returns the inbox's response as its
+ * own. `path` picks the inbox route. `request` sends a `Request` input instead of the path:
+ * `plain`, or carrying its own `AbortSignal.timeout(<ms>)`. `signal=<ms>` passes
+ * `AbortSignal.timeout(<ms>)` in `init`. `upload` sends a body that trickles out over 6 seconds.
  */
 const callRoute = `import { defineHandler } from 'void';
 import { callApp } from 'void/apps';
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function trickle() {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    async start(controller) {
+      for (let chunk = 0; chunk < 7; chunk++) {
+        controller.enqueue(encoder.encode(String(chunk)));
+        await wait(1000);
+      }
+      controller.close();
+    },
+  });
+}
 export const GET = defineHandler(async (c) => {
-  const url = new URL(c.req.url);
-  const path = url.searchParams.get('path');
-  const requestTimeout = url.searchParams.get('request');
+  const query = new URL(c.req.url).searchParams;
+  const path = query.get('path');
+  const request = query.get('request');
+  const init = {};
+  if (query.has('signal')) init.signal = AbortSignal.timeout(Number(query.get('signal')));
+  if (query.has('upload')) Object.assign(init, { method: 'POST', body: trickle(), duplex: 'half' });
+  const input = request === null
+    ? path
+    : new Request('https://inbox.invalid' + path, request === 'plain' ? {} : { signal: AbortSignal.timeout(Number(request)) });
   const started = Date.now();
   try {
-    const response = requestTimeout
-      ? await callApp('inbox', new Request('https://inbox.invalid' + path, { signal: AbortSignal.timeout(Number(requestTimeout)) }))
-      : await callApp('inbox', path);
+    const response = await callApp('inbox', input, init);
+    if (query.has('pass')) return response;
     const body = await response.text();
     return c.json({ status: response.status, body, ms: Date.now() - started });
   } catch (error) {
@@ -49,7 +69,7 @@ export const GET = defineHandler(async (c) => {
 });
 `;
 
-/** The inbox: headers at once and a body that trickles in past 5 seconds, or late headers. */
+/** The inbox: a body that trickles out past 5 seconds, late headers, or an upload it reads first. */
 const inboxWorker = {
   name: INBOX,
   compatibilityDate: '2026-03-24',
@@ -75,6 +95,11 @@ export class VoidAppCall extends WorkerEntrypoint {
         },
       });
       return new Response(body);
+    }
+    if (url.pathname === '/upload') {
+      // Reads the whole upload before it answers, as most routes do.
+      const body = await request.text();
+      return new Response('got ' + body);
     }
     const delay = Number(url.searchParams.get('headers-after') ?? '0');
     await wait(delay);
@@ -168,5 +193,36 @@ describe("callApp()'s timeout on a built Worker", () => {
     const report = await call(`path=${encodeURIComponent('/late?headers-after=2000')}&request=200`);
     expect(report).toMatchObject({ error: 'AppCallError', code: 'timeout' });
     expect(report.ms).toBeLessThan(2000);
+  }, 20_000);
+
+  it('gives a Request input without its own timeout the default on the headers', async () => {
+    const report = await call(
+      `path=${encodeURIComponent('/late?headers-after=6500')}&request=plain`,
+    );
+    expect(report).toMatchObject({ error: 'AppCallError', code: 'timeout' });
+    expect(report.ms).toBeGreaterThanOrEqual(4900);
+    expect(report.ms).toBeLessThan(6500);
+  }, 20_000);
+
+  it('lets a signal in init outlast the default for a Request input', async () => {
+    const report = await call(
+      `path=${encodeURIComponent('/late?headers-after=6500')}&request=plain&signal=20000`,
+    );
+    expect(report).toMatchObject({ status: 200, body: 'late' });
+  }, 20_000);
+
+  it('passes a body that streams past 5 seconds straight through as the response', async () => {
+    const response = await fetch(new URL('/api/call?path=/slow-body&pass=1', dashboardUrl));
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe('0123456');
+  }, 20_000);
+
+  it('times out an upload the inbox reads for over 5 seconds before answering, unless init has a longer signal', async () => {
+    const [unsignaled, signaled] = await Promise.all([
+      call('path=/upload&upload=1'),
+      call('path=/upload&upload=1&signal=20000'),
+    ]);
+    expect(unsignaled).toMatchObject({ error: 'AppCallError', code: 'timeout' });
+    expect(signaled).toMatchObject({ status: 200, body: 'got 0123456' });
   }, 20_000);
 });
