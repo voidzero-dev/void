@@ -211,9 +211,12 @@ export type PlanLimitGroup = (typeof PLAN_LIMIT_GROUPS)[number];
 export type PlanLimitField = Readonly<
   { label: string; group: PlanLimitGroup; runtimeProtocol?: PlanLimitRuntimeProtocol } & (
     | { capability?: never }
-    | { capability: keyof PlatformCapabilities; capabilityOff: string }
+    | { capability: PlanLimitCapability; capabilityOff: string }
   )
 >;
+
+/** Capabilities that gate a plan limit. */
+export type PlanLimitCapability = Extract<keyof PlatformCapabilities, 'images'>;
 
 /** Runtime protocols that introduced plan limits. */
 export type PlanLimitRuntimeProtocol = Extract<

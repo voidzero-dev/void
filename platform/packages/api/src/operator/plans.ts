@@ -103,7 +103,7 @@ function assertPlanLimitsEditable(
       Object.hasOwn(limits, key) &&
       (limits as Record<string, unknown>)[key] !== current?.[key]
     ) {
-      throw new OperatorError(400, field.capabilityOff, field.capability + '_disabled');
+      throw new OperatorError(400, field.capabilityOff, `${field.capability}_disabled`);
     }
   }
 }
