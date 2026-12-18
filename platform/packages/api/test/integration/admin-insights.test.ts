@@ -30,6 +30,7 @@ import {
   teardownEnv,
 } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
+import { stubNamespace } from './insights-harness.ts';
 
 let env: TestEnv;
 let cookie: string;
@@ -226,6 +227,43 @@ describe('/admin/insights', () => {
     // The poke handed the capacity to the scheduler, so its meter uses the new window.
     expect(html).toContain('against the 120-call scheduled window');
     expect(html).toContain('fixed cap of 60 calls per tick');
+  });
+
+  it('saves the capacity and warns when the scheduler did not get it', async () => {
+    const fields = {
+      scheduledWindow: '120',
+      insightsSoftCap: '60',
+      boostCap: '10',
+      tier2Per5Min: '30',
+      tier2PerDay: '5000',
+      catchupPer5Min: '10',
+      bundleSlots: '10',
+      coreDailyRetentionDays: '91',
+      coreTier: '15m',
+      d1d4Tier: '1h',
+      d5Tier: '1h',
+    };
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const answers = [
+      async () => new Response('down', { status: 500 }),
+      async (): Promise<Response> => {
+        throw new Error('connection reset');
+      },
+    ];
+    for (const answer of answers) {
+      const bindings = { ...env, INSIGHTS_SCHEDULER: stubNamespace(answer) };
+      const response = await post('/admin/insights/settings', fields, bindings);
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe('/admin/insights?notice=scheduler-not-told');
+    }
+    expect(await getPlatformSetting(env.db, INSIGHTS_CAPACITY_SETTING)).toMatchObject({
+      scheduledWindow: 120,
+    });
+    const bindings = scheduler(stateWithTick());
+    const warned = await page('/admin/insights?notice=scheduler-not-told', bindings);
+    expect(warned).toContain('The scheduler did not get the new settings');
+    expect(warned).toContain('up to 60 minutes');
+    expect(await page('/admin/insights', bindings)).not.toContain('did not get the new settings');
   });
 });
 

@@ -259,6 +259,10 @@ Code lives in [analytics/schema.ts](../../packages/api/src/analytics/schema.ts) 
 - `insights:capacity` in `platform_settings` is read leniently field by field. It reaches the
   DO through the hourly cron poke and the poke an admin save sends, and is cached in DO
   storage, so a quiet tick opens no Postgres connection.
+  The admin save bounds its poke at 2 s. When the poke fails, answers non-2xx or times out,
+  the save still stands and the Insights page shows a warning (`?notice=scheduler-not-told`):
+  a warm scheduler keeps the old capacity until the hourly poke (PR #1270 review: the admin saw
+  no error).
 - Per-tick cap is fixed at scheduled window / 2. A Ratelimit `r=` under 200 skips every low
   lane: new projects, boost, Tier 2, catch-up and backfill.
 - `InsightsScheduler` alarms at boundary + 2 min (+5 min after three SETTLE drifts over 1%).

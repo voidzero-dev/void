@@ -126,7 +126,11 @@ export function InsightsPage({ path, platformName, username }: AdminPageProps) {
         </SectionStack>
         <Tabs section={data.section} />
         {data.section === 'status' && data.capacity && (
-          <StatusSection data={data} capacity={data.capacity} />
+          <StatusSection
+            data={data}
+            capacity={data.capacity}
+            notice={new URL(path, 'https://admin.invalid').searchParams.get('notice')}
+          />
         )}
         {data.section === 'reports' && data.queue && data.active && (
           <ReportsSection
@@ -141,10 +145,25 @@ export function InsightsPage({ path, platformName, username }: AdminPageProps) {
   );
 }
 
-function StatusSection({ data, capacity }: { data: InsightsData; capacity: Capacity }) {
+function StatusSection({
+  data,
+  capacity,
+  notice,
+}: {
+  data: InsightsData;
+  capacity: Capacity;
+  notice: string | null;
+}) {
   const { status, now, tz } = data;
   return (
     <>
+      {notice === 'scheduler-not-told' && (
+        <Banner
+          status="warning"
+          title="The scheduler did not get the new settings"
+          description="They are saved. The scheduler keeps its old settings until its hourly check, up to 60 minutes. Save again to retry now."
+        />
+      )}
       {!data.bound && (
         <Banner
           status="info"

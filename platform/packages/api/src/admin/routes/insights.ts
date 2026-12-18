@@ -28,7 +28,10 @@ import {
   tier2CapsFor,
   writeTier2Caps,
 } from '../../analytics/custom-reports/caps.ts';
-import { pokeTier2 } from '../../analytics/custom-reports/scheduler-client.ts';
+import {
+  boundedSchedulerCall,
+  pokeTier2,
+} from '../../analytics/custom-reports/scheduler-client.ts';
 import {
   CustomReportError,
   approveRevision,
@@ -55,6 +58,8 @@ import { renderFateListPage } from '../fate/render.ts';
 import { renderOperationError } from '../operation-error.tsx';
 
 const INSIGHTS_HOME = '/admin/insights';
+/** The notice of a saved capacity the scheduler did not get (the Insights page warns). */
+const SCHEDULER_NOT_TOLD = 'scheduler-not-told';
 const INSIGHTS_REPORTS = '/admin/insights/reports';
 
 type Form = Record<string, string | File | Array<string | File>>;
@@ -278,11 +283,23 @@ app.post('/settings', async (context) => {
   ) {
     throw invalid('CORE runs every 5m, 15m, 30m or 1h; lists every 15m, 30m or 1h.');
   }
-  return audited(context, 'insights/settings', { ...body, d1d4, d5 }, INSIGHTS_HOME, async () => {
+  // A warm scheduler that misses the poke keeps its old capacity until the hourly poke,
+  // so the page warns instead of saying nothing.
+  let told = true;
+  const back = () => (told ? INSIGHTS_HOME : `${INSIGHTS_HOME}?notice=${SCHEDULER_NOT_TOLD}`);
+  return audited(context, 'insights/settings', { ...body, d1d4, d5 }, back, async () => {
     await setPlatformSetting(context.get('db'), INSIGHTS_CAPACITY_SETTING, capacity);
-    await pokeInsightsScheduler(context.env, capacity).catch((error: unknown) =>
-      console.warn('[insights] scheduler poke after a settings change failed', error),
-    );
+    const answer = await boundedSchedulerCall(async (signal) => {
+      await pokeInsightsScheduler(context.env, capacity, signal);
+      return true;
+    }).catch((error: unknown) => {
+      console.warn('[insights] scheduler poke after a settings change failed', error);
+      return false;
+    });
+    if (answer === null) {
+      console.warn('[insights] scheduler poke after a settings change timed out');
+    }
+    told = answer === true;
   });
 });
 

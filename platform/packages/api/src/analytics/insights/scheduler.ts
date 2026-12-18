@@ -1590,11 +1590,13 @@ export function insightsScheduler(
 
 /**
  * Hands the capacity to the scheduler and makes sure its alarm is armed. The
- * hourly cron calls it as the backstop for a killed alarm. Best effort.
+ * hourly cron calls it as the backstop for a killed alarm. Throws when the
+ * scheduler did not take it (an error or a non-2xx answer); no binding is a no-op.
  */
 export async function pokeInsightsScheduler(
   env: Pick<ApiEnv['Bindings'], 'INSIGHTS_SCHEDULER'>,
   capacity?: InsightsCapacity,
+  signal?: AbortSignal,
 ): Promise<void> {
   const stub = insightsScheduler(env);
   if (!stub) {
@@ -1604,8 +1606,12 @@ export async function pokeInsightsScheduler(
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(capacity ? { capacity } : {}),
+    signal,
   });
   await response.body?.cancel();
+  if (!response.ok) {
+    throw new Error(`the Insights scheduler answered ${response.status}`);
+  }
 }
 
 /**
