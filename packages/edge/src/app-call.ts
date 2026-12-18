@@ -9,6 +9,8 @@ export {
   appCallDevUrlVariable,
   PROJECT_SLUG_PATTERN,
 } from '@void/deploy-core';
+import type { AppCallRoute } from '@void/deploy-core';
+export type { AppCallRoute } from '@void/deploy-core';
 import { VoidHeader } from './void-headers.ts';
 
 /** Why an app call failed, as `AppCallError.code` and the `Void-App-Error` header report it. */
@@ -45,22 +47,27 @@ export function appCallErrorResponse(code: AppCallErrorCode): Response {
 /** How long a person grant lasts: the request and the `waitUntil()` work after it. */
 export const PERSON_GRANT_TTL_SECONDS = 60;
 
-/**
- * Route-file patterns, in Void's route syntax (`/api/notifications/:id`, `/files/:path{.+}`), of
- * the files whose `allowApps` names a caller.
- */
-export type AppCallRoutes = ReadonlyArray<string>;
-
-/** The callee's routing entry field: each project allowed to call, by project ID. */
-export type AppCallers = Readonly<Record<string, Readonly<{ app: string; routes: AppCallRoutes }>>>;
+/** An app's routes in the order its router tries them, from `appCallRoutes` in its manifest. */
+export type AppCallRoutes = ReadonlyArray<Readonly<AppCallRoute>>;
 
 /**
- * The pattern in `routes` that `pathname` matches, or `null`. `pathname` must be decoded the way
- * the callee's router decodes it (Hono's `getPath`), so the route that's checked is the route
- * that runs.
+ * The pattern of the route that runs `request`, when that route grants `app`, or `null`. The
+ * first route that answers the method and matches the path is the one the router runs, so a
+ * static route without `allowApps` refuses calls that a dynamic route beside it would take.
+ * `pathname` must be decoded the way the callee's router decodes it (Hono's `getPath`).
  */
-export function matchAppCallRoute(routes: AppCallRoutes, pathname: string): string | null {
-  return routes.find((pattern) => matchSegmentPattern(pattern, pathname)) ?? null;
+export function matchAppCallRoute(
+  routes: AppCallRoutes,
+  request: Readonly<{ method: string; pathname: string }>,
+  app: string,
+): string | null {
+  const method = request.method === 'HEAD' ? 'GET' : request.method;
+  const route = routes.find(
+    ({ pattern, methods }) =>
+      (methods === undefined || methods.includes(method)) &&
+      matchSegmentPattern(pattern, request.pathname),
+  );
+  return route?.apps.includes(app) ? route.pattern : null;
 }
 
 /** The props the platform sets on a caller's `__VOID_APP_*` binding to dispatch. */

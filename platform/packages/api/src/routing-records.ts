@@ -1,7 +1,7 @@
 import { isRecord } from '@void/deploy-core';
 import type { AssetConfig, HeaderRule, RedirectRule } from '@void/deploy-core';
 import type { ProjectZeroTrustRouting } from '@void/edge';
-import type { AppCallers } from '@void/edge/app-call';
+import type { AppCallRoutes } from '@void/edge/app-call';
 import type { QueryAllowlist } from '@void/isr/core';
 import type { PlatformApplicationProject } from '@void/platform';
 import { getProjectQueueName } from './naming.ts';
@@ -58,8 +58,10 @@ export type RoutingEntry = Readonly<{
    * that Access verified (record 0105).
    */
   callsApps?: boolean;
-  /** The projects allowed to call this one, by project ID, with their routes (record 0105). */
-  appCallers?: AppCallers;
+  /** The projects allowed to call this one, by project ID, with their names in `callers` (record 0105). */
+  appCallers?: Readonly<Record<string, string>>;
+  /** The deployment's routes in router order, with the `callers` names each grants (record 0105). */
+  appCallRoutes?: AppCallRoutes;
 }>;
 
 export type QueueRoutingEntry = Readonly<{
@@ -168,6 +170,7 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     assetConfig,
     zeroTrust,
     appCallers,
+    appCallRoutes,
   } = value;
   return (
     typeof value.projectId === 'string' &&
@@ -204,12 +207,20 @@ function isRoutingEntry(value: Record<string, unknown>): value is RoutingEntry {
     (assetConfig === undefined || isAssetConfig(assetConfig)) &&
     (zeroTrust === undefined || isZeroTrust(zeroTrust)) &&
     (appCallers === undefined ||
-      (isRecord(appCallers) && Object.values(appCallers).every(isAppCaller)))
+      (isRecord(appCallers) &&
+        Object.values(appCallers).every((app) => typeof app === 'string'))) &&
+    (appCallRoutes === undefined ||
+      (Array.isArray(appCallRoutes) && appCallRoutes.every(isAppCallRoute)))
   );
 }
 
-function isAppCaller(value: unknown): boolean {
-  return isRecord(value) && typeof value.app === 'string' && isStringArray(value.routes);
+function isAppCallRoute(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    typeof value.pattern === 'string' &&
+    (value.methods === undefined || isStringArray(value.methods)) &&
+    isStringArray(value.apps)
+  );
 }
 
 export function readRoutingEntry(raw: string): RoutingEntry | null {

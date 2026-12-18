@@ -1,8 +1,8 @@
+import type { AppCallGate } from '@void/deploy-core';
 import { redirectToHttps, safeDecodePathname } from '@void/edge';
 import type { ExecutionContext } from 'hono';
 import { getPath } from 'hono/utils/url';
 import { enterAppCall } from '../app-call/entry.ts';
-import type { AppCallGate } from '../app-call/entry.ts';
 import { recordAppCallScope } from '../app-call/state.ts';
 import type { AppCallScope } from '../app-call/state.ts';
 import type { AssetBinding } from '../env/bindings.ts';

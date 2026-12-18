@@ -34,7 +34,7 @@ import { findStaticOutputProblem } from './cli/static-output.ts';
 import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
-import { appCallRoutes, appCallTargets } from './router/app-callers.ts';
+import { appCallGate, appCallTargets } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
@@ -232,7 +232,7 @@ export async function prepareDeployArtifact(
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
       apps: appCallTargets(config),
-      callers: appCallRoutes(config, scan.routes),
+      appCallGate: appCallGate(config, scan.routes, { auth: authEnabled }),
       ssr:
         ssr ||
         scan.routes.length > 0 ||

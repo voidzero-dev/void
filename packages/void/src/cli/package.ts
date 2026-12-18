@@ -7,7 +7,7 @@ import {
   WORKFLOWS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
 } from '@void/deploy-core';
-import type { StorageConfig, WorkflowDefinition } from '@void/deploy-core';
+import type { AppCallGate, StorageConfig, WorkflowDefinition } from '@void/deploy-core';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
@@ -518,8 +518,8 @@ export function buildVoidManifest(opts: {
   cloudflareSettings?: ReadonlyArray<ResolvedManagedCloudflareSetting>;
   /** The apps this Worker calls, from `appCallTargets`. */
   apps?: DeployManifest['apps'];
-  /** The projects allowed to call this Worker and their routes, from `appCallRoutes`. */
-  callers?: DeployManifest['callers'];
+  /** The projects allowed to call this Worker and its routes in router order, from `appCallGate`. */
+  appCallGate?: AppCallGate | undefined;
 }): DeployManifest {
   const {
     bindings,
@@ -569,9 +569,10 @@ export function buildVoidManifest(opts: {
     requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
     manifest.apps = opts.apps;
   }
-  if (opts.callers && Object.keys(opts.callers).length > 0) {
+  if (opts.appCallGate) {
     requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
-    manifest.callers = opts.callers;
+    manifest.callers = opts.appCallGate.callers;
+    manifest.appCallRoutes = opts.appCallGate.appCallRoutes;
   }
   if (bindings.needsAuth) {
     manifest.auth = true;

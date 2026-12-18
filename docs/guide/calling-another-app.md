@@ -41,6 +41,8 @@ export const GET = defineHandler(async (c) => {
 
 A project with no `callers`, and a route file with no `allowApps`, accept no calls. The platform refuses a call from anyone else before the inbox's code runs.
 
+A call is checked against the route file that would answer it, for that path and method. `allowApps` in `routes/api/items/[id].ts` doesn't open `routes/api/items/archived.ts`, which answers `/api/items/archived` first, and a page never takes calls, even where a route file with `allowApps` answers other methods on the same path.
+
 `getAccessIdentity()` returns the person the call is for, verified by Void exactly as on that person's own visit, or `null` on a call made by the app alone. Annotating `allowApps` with `AllowApps` makes a name that isn't in `callers` a type error, because `void prepare` and the dev server generate the names from your config.
 
 ## Call the Inbox From the Dashboard

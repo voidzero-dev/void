@@ -171,12 +171,16 @@ export async function deliverAppCall(
   if (routing.suspended) {
     return refuse('unavailable', 'target_suspended');
   }
-  const allowed = routing.appCallers?.[props.caller];
-  const pathname = getPath(request);
-  const route = allowed ? matchAppCallRoute(allowed.routes, pathname) : null;
-  if (!allowed) {
+  const app = routing.appCallers?.[props.caller];
+  if (!app) {
     return refuse('refused', 'caller_not_listed');
   }
+  const pathname = getPath(request);
+  const route = matchAppCallRoute(
+    routing.appCallRoutes ?? [],
+    { method: request.method, pathname },
+    app,
+  );
   if (!route) {
     return refuse('refused', 'route_not_listed');
   }
@@ -208,7 +212,7 @@ export async function deliverAppCall(
     for (const name of access) {
       headers.delete(name);
     }
-    setAppCallHeaders(headers, { target: routing.projectId, app: allowed.app, depth, person });
+    setAppCallHeaders(headers, { target: routing.projectId, app, depth, person });
   });
 
   let response: Response;

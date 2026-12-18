@@ -1,4 +1,4 @@
-import type { DeployManifest } from '@void/deploy-core';
+import type { AppCallGate, AppCallRoute, DeployManifest } from '@void/deploy-core';
 import type { VoidConfig } from '../config.ts';
 import { voidWarn } from '../log.ts';
 import type { RouteDefinition } from './parse-filename.ts';
@@ -22,30 +22,42 @@ export function appCallTargets(
   return targets;
 }
 
+// The generated app registers Better Auth's handlers ahead of every route file (`compileRouteTable`).
+const AUTH_ROUTES: ReadonlyArray<AppCallRoute> = [
+  { pattern: '/api/auth', apps: [] },
+  { pattern: '/api/auth/', apps: [] },
+  { pattern: '/api/auth/:path{.+}', apps: [] },
+];
+
 /**
- * The projects allowed to call this app, by their `callers` name, each with the patterns of the
- * route files whose `allowApps` lists that name. The deploy manifest, the native entrypoint, the
- * dev server and the test harness all check calls against this one map.
+ * The projects allowed to call this app, by their `callers` name, and the app's routes in the
+ * order the generated app registers them, each with the names its `allowApps` grants. A call is
+ * checked against the first route that answers its method and path, which is the route that runs
+ * it, so a dynamic route's `allowApps` never opens the static route beside it. Pages come after
+ * every route file and take no calls, so they are left off, as are routes past the last one that
+ * grants a name: either way the call is refused. `undefined` without `callers`.
  *
  * A name in `allowApps` that `callers` gives no project is ignored with a warning, so removing a
  * project from `callers` revokes it in every route file at once. The config loader drops unset
  * values, so a caller whose project comes from an unset variable reads as removed.
  */
-export function appCallRoutes(
+export function appCallGate(
   config: Pick<VoidConfig, 'callers'>,
-  routes: ReadonlyArray<Pick<RouteDefinition, 'pattern' | 'filePath' | 'allowApps'>>,
-): NonNullable<DeployManifest['callers']> {
-  const granted = new Map<string, { project: string; patterns: Set<string> }>();
+  routes: ReadonlyArray<Pick<RouteDefinition, 'pattern' | 'methods' | 'filePath' | 'allowApps'>>,
+  options: Readonly<{ auth: boolean }>,
+): AppCallGate | undefined {
+  const callers: AppCallGate['callers'] = {};
   for (const [name, project] of Object.entries(config.callers ?? {})) {
     if (project !== undefined) {
-      granted.set(name, { project, patterns: new Set() });
+      callers[name] = { project };
     }
   }
-  for (const { pattern, filePath, allowApps } of routes) {
+  const ordered: Array<AppCallRoute> = options.auth ? [...AUTH_ROUTES] : [];
+  for (const { pattern, methods, filePath, allowApps } of routes) {
+    const apps = new Set<string>();
     for (const name of allowApps ?? []) {
-      const grant = granted.get(name);
-      if (grant) {
-        grant.patterns.add(pattern);
+      if (Object.hasOwn(callers, name)) {
+        apps.add(name);
         continue;
       }
       const warning = `routes: allowApps in '${filePath}' lists '${name}', which callers in void.config.ts gives no project, so that app can't call it. Add '${name}' to callers to accept its calls, or remove it from allowApps.`;
@@ -54,10 +66,18 @@ export function appCallRoutes(
         voidWarn(warning);
       }
     }
+    // A file with no method exports answers every method through its default export.
+    ordered.push({
+      pattern,
+      ...(methods.length > 0 && { methods: [...methods] }),
+      apps: [...apps],
+    });
   }
-  const grants: NonNullable<DeployManifest['callers']> = {};
-  for (const [name, { project, patterns }] of granted) {
-    grants[name] = { project, routes: [...patterns] };
+  if (Object.keys(callers).length === 0) {
+    return undefined;
   }
-  return grants;
+  while (ordered.at(-1)?.apps.length === 0) {
+    ordered.pop();
+  }
+  return { callers, appCallRoutes: ordered };
 }

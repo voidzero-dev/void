@@ -881,22 +881,32 @@ function isClassName(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z_$][\w$]*$/.test(value);
 }
 
-// One app's routes: one pattern per route file, like `pages`.
-const MAX_APP_CALL_ROUTES = MAX_PAGES;
+// One entry per route file, plus the auth routes in front of them.
+const MAX_APP_CALL_ROUTES = MAX_PAGES + 3;
 const MAX_APP_CALL_NAMES = 100;
+const APP_CALL_METHODS: ReadonlySet<unknown> = new Set([
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'OPTIONS',
+]);
 
-/** `apps` and `callers` (record 0105): names, project slugs and route patterns. */
+/** `apps`, `callers` and `appCallRoutes` (record 0105): names, project slugs and routes. */
 function validateAppCalls(
-  manifest: Readonly<{ apps?: unknown; callers?: unknown }>,
+  manifest: Readonly<{ apps?: unknown; callers?: unknown; appCallRoutes?: unknown }>,
   version: number,
 ): string | null {
+  for (const key of ['apps', 'callers', 'appCallRoutes'] as const) {
+    if (manifest[key] !== undefined && version < APP_CALLS_MANIFEST_VERSION) {
+      return `invalid manifest shape: ${key} requires manifest version ${APP_CALLS_MANIFEST_VERSION} or later`;
+    }
+  }
   for (const key of ['apps', 'callers'] as const) {
     const declared = manifest[key];
     if (declared === undefined) {
       continue;
-    }
-    if (version < APP_CALLS_MANIFEST_VERSION) {
-      return `invalid manifest shape: ${key} requires manifest version ${APP_CALLS_MANIFEST_VERSION} or later`;
     }
     if (!isRecord(declared) || Object.keys(declared).length > MAX_APP_CALL_NAMES) {
       return `invalid manifest shape: ${key} must be an object with at most ${MAX_APP_CALL_NAMES} entries`;
@@ -911,23 +921,39 @@ function validateAppCalls(
         return `invalid manifest shape: ${key} names must differ by more than case and "-" versus "_"`;
       }
       bindings.add(binding);
-      const allowed = key === 'apps' ? ['project'] : ['project', 'routes'];
       if (
         !isRecord(entry) ||
-        Object.keys(entry).some((field) => !allowed.includes(field)) ||
+        Object.keys(entry).some((field) => field !== 'project') ||
         typeof entry.project !== 'string' ||
         !PROJECT_SLUG_PATTERN.test(entry.project)
       ) {
         return `invalid manifest shape: ${key}.${name}.project must be a project slug`;
       }
-      if (
-        key === 'callers' &&
-        (!Array.isArray(entry.routes) ||
-          entry.routes.length > MAX_APP_CALL_ROUTES ||
-          !entry.routes.every((route) => typeof route === 'string' && route.startsWith('/')))
-      ) {
-        return `invalid manifest shape: callers.${name}.routes must be an array of route patterns`;
-      }
+    }
+  }
+  const { callers, appCallRoutes } = manifest;
+  if (appCallRoutes === undefined) {
+    return null;
+  }
+  if (!isRecord(callers)) {
+    return 'invalid manifest shape: appCallRoutes requires callers';
+  }
+  if (!Array.isArray(appCallRoutes) || appCallRoutes.length > MAX_APP_CALL_ROUTES) {
+    return `invalid manifest shape: appCallRoutes must be an array of at most ${MAX_APP_CALL_ROUTES} routes`;
+  }
+  for (const route of appCallRoutes) {
+    if (
+      !isRecord(route) ||
+      Object.keys(route).some((field) => !['pattern', 'methods', 'apps'].includes(field)) ||
+      typeof route.pattern !== 'string' ||
+      !route.pattern.startsWith('/') ||
+      (route.methods !== undefined &&
+        (!Array.isArray(route.methods) ||
+          !route.methods.every((method) => APP_CALL_METHODS.has(method)))) ||
+      !Array.isArray(route.apps) ||
+      !route.apps.every((app) => typeof app === 'string' && Object.hasOwn(callers, app))
+    ) {
+      return 'invalid manifest shape: appCallRoutes entries must have a route pattern, HTTP methods, and apps named in callers';
     }
   }
   return null;

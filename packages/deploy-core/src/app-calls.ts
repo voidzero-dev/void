@@ -22,3 +22,29 @@ export function appCallBindingName(app: string): string {
 export function appCallDevUrlVariable(app: string): string {
   return `VOID_APP_${appVariableSuffix(app)}_URL`;
 }
+
+/** A project allowed to call an app: the platform project's slug. */
+export type AppCaller = { project: string };
+
+/**
+ * One route an app's router can run for an app call, in the order the router tries them, so the
+ * first entry that matches a request is the route that runs it.
+ */
+export type AppCallRoute = {
+  /** Void route syntax: `/api/items/:id`, `/files/:path{.+}`. */
+  pattern: string;
+  /** The methods it answers, where `GET` answers `HEAD` too. Unset when it answers every method. */
+  methods?: Array<string>;
+  /** The `callers` names its route file's `allowApps` grants. Empty when it grants none. */
+  apps: Array<string>;
+};
+
+/**
+ * Who may call an app, and through which routes: `callers` and `appCallRoutes` in its deploy
+ * manifest. Dispatch reads them from the routing entry; the native `VoidAppCall` entrypoint and
+ * the dev server from `__voidAppCallGate` in the route module.
+ */
+export type AppCallGate = {
+  callers: Record<string, AppCaller>;
+  appCallRoutes: Array<AppCallRoute>;
+};

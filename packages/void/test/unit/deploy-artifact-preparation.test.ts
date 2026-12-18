@@ -503,7 +503,7 @@ it('refuses a Sandbox whose image only exists as a local Dockerfile', async () =
   );
 });
 
-it('declares apps, and callers with the routes whose allowApps lists them', async () => {
+it('declares apps, callers, and the routes in router order with the callers each grants', async () => {
   const log = vi.spyOn(console, 'log').mockImplementation(() => {});
   await writeFile(
     join(root, 'void.config.ts'),
@@ -529,13 +529,19 @@ it('declares apps, and callers with the routes whose allowApps lists them', asyn
   expect(manifest.version).toBe(12);
   expect(manifest.apps).toEqual({ inbox: { project: 'inbox-prod' } });
   expect(manifest.callers).toEqual({
-    dashboard: {
-      project: 'dashboard-prod',
-      routes: expect.arrayContaining(['/api/notifications/:id', '/api/presence']),
-    },
-    feeds: { project: 'feed-importer', routes: ['/api/notifications/:id'] },
+    dashboard: { project: 'dashboard-prod' },
+    feeds: { project: 'feed-importer' },
   });
-  expect(manifest.callers?.dashboard.routes).toHaveLength(2);
+  // The catch-all grants only an unset caller, so it can only refuse and is left off.
+  expect(manifest.appCallRoutes).toEqual([
+    { pattern: '/api/presence', methods: ['GET', 'POST'], apps: ['dashboard'] },
+    { pattern: '/api/private', methods: ['GET'], apps: [] },
+    {
+      pattern: '/api/notifications/:id',
+      methods: ['GET', 'POST'],
+      apps: ['dashboard', 'feeds'],
+    },
+  ]);
   expect(validateManifestShape(manifest)).toBeNull();
   expect(log).toHaveBeenCalledWith(
     expect.stringContaining(

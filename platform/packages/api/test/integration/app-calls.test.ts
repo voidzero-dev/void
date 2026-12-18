@@ -91,6 +91,12 @@ const appBindings = (uploads: Array<UploadMetadata>) =>
     (metadata.bindings ?? []).filter(({ name }) => name.startsWith('__VOID_APP_')),
   );
 
+// In router order: the static route takes no calls, though the dynamic one beside it does.
+const appCallRoutes = [
+  { pattern: '/api/items/secret', methods: ['GET'], apps: [] },
+  { pattern: '/api/items/:id', methods: ['GET'], apps: ['dashboard'] },
+];
+
 describe('app-to-app calls on the platform', () => {
   it('binds each declared app to AppCallDispatcher with props naming the caller and target', async () => {
     const user = await createTestUser(env.db);
@@ -126,21 +132,21 @@ describe('app-to-app calls on the platform', () => {
       user.jwt,
       {
         version: 12,
-        callers: { dashboard: { project: 'dashboard-prod', routes: ['/api/notifications'] } },
+        callers: { dashboard: { project: 'dashboard-prod' } },
+        appCallRoutes,
       },
     );
 
     expect(result.status, result.body).toBe(200);
     const routing = await env.ROUTING.get<Record<string, unknown>>('x', 'json');
-    expect(routing?.appCallers).toEqual({
-      [dashboard.id]: { app: 'dashboard', routes: ['/api/notifications'] },
-    });
+    expect(routing?.appCallers).toEqual({ [dashboard.id]: 'dashboard' });
+    expect(routing?.appCallRoutes).toEqual(appCallRoutes);
     expect(routing?.callsApps).toBeUndefined();
     expect(appBindings(result.uploads)).toEqual([]);
   });
 
   it.each([
-    ['callers', { callers: { dashboard: { project: 'missing-app', routes: ['/api/x'] } } }],
+    ['callers', { callers: { dashboard: { project: 'missing-app' } } }],
     ['apps', { apps: { inbox: { project: 'missing-app' } } }],
   ])('fails a deploy whose %s names an unknown project, before provisioning', async (_, fields) => {
     const user = await createTestUser(env.db);
@@ -167,7 +173,7 @@ describe('app-to-app calls on the platform', () => {
     }
     const manifest = {
       apps: { inbox: { project: 'inbox-prod' } },
-      callers: { dashboard: { project: 'dashboard-prod', routes: ['/api/x'] } },
+      callers: { dashboard: { project: 'dashboard-prod' } },
     };
 
     expect(await appCallBindings(env.db, preview, manifest, undefined)).toEqual([]);
@@ -181,7 +187,7 @@ describe('app-to-app calls on the platform', () => {
     if (!inbox) {
       throw new Error('project is missing');
     }
-    const manifest = { callers: { gone: { project: 'deleted-app', routes: ['/api/x'] } } };
+    const manifest = { callers: { gone: { project: 'deleted-app' } } };
 
     await expect(resolveAppCallRouting(env.db, inbox, manifest, 'fail')).rejects.toThrow(
       'Deploy "deleted-app" first',
