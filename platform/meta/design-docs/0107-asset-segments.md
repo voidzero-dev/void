@@ -225,5 +225,9 @@ upgrading if it happened.
 - Giving Cloudflare's upload token to the CLI: every deploy would upload the whole site, and the
   platform would lose its BLAKE3 check.
 - One row per asset per deployment: 100,000 rows per deploy for data that never changes.
-- `jsonb` set operations on `asset_hashes`: still loads and compares whole manifests.
+- `jsonb` set operations on `asset_hashes` for every deployment: still loads and compares whole
+  manifests. GC expands it only for legacy deployments, until the column is dropped.
+- GC protection from bindings alone: every path that publishes something would have to keep them
+  complete, and an older deployment shape or a rolled-back publish could leave a served object
+  unprotected.
 - A background compaction job: the segment rule repacks on the next deploy without one.
