@@ -1,6 +1,5 @@
 import type { PlanLimits } from '@void/platform';
-import type { UsageEventSource } from './usage-auth.ts';
-import type { UsageEvent } from './usage-counter.ts';
+import type { UsageEvent, UsageEventSource } from './usage-auth.ts';
 
 /**
  * Usage the proxy bills per call; the counter blocks every owned project at the plan limit.

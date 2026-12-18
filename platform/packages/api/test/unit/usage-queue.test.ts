@@ -42,7 +42,7 @@ import {
   USAGE_SIGNING_KEY_KV_KEY,
 } from '../../src/usage-auth.ts';
 import type { UsageEventSource } from '../../src/usage-auth.ts';
-import type { UsageEvent } from '../../src/usage-counter.ts';
+import type { UsageEvent } from '../../src/usage-auth.ts';
 import { groupEventsByUser, processUsageEventBatch } from '../../src/usage-queue.ts';
 
 const SIGNING_KEY = 'unit-test-usage-signing-key';

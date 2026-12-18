@@ -21,6 +21,36 @@ function isUsageEventSource(value: unknown): value is UsageEventSource {
   return USAGE_EVENT_SOURCES.has(value);
 }
 
+/** A usage event as dispatch, the proxy and the Sandbox counter sign it for the usage counter. */
+export type UsageEvent = Readonly<{
+  projectId: string;
+  userId: string;
+  slug: string;
+  requests: number;
+  responseBytes: number;
+  status?: number;
+  failureKind?:
+    | 'platform-static-asset-timeout'
+    | 'platform-static-asset-error'
+    | 'platform-static-asset-missing';
+  sandboxRuntimeSeconds?: number;
+  sandboxInstanceId?: string;
+  /** Cumulative server-owned lease generation; from stays fixed across heartbeats. */
+  sandboxMeteredFrom?: number;
+  sandboxMeteredThrough?: number;
+  /** Unique per Browser Run Quick Action, for redelivery deduplication. */
+  browserCallId?: string;
+  /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
+  browserMs?: number;
+  /** Unique per Cloudflare Images transformation, for redelivery deduplication. */
+  imagesCallId?: string;
+  enqueuedAt?: number;
+  /** Set by the API consumer after resolving the event's ownership period. */
+  currentOwner?: boolean;
+  /** Current ownership-period boundary, when `currentOwner` is true. */
+  ownershipStartedAt?: string;
+}>;
+
 export type SignedUsageEnvelope<T = unknown> = Readonly<{
   version: 1 | typeof USAGE_PROTOCOL_VERSION;
   source: UsageEventSource;

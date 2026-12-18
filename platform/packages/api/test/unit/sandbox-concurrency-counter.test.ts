@@ -11,7 +11,7 @@ import {
 } from '../../src/sandbox-concurrency-counter.ts';
 import type { SandboxUsageAttribution } from '../../src/sandbox-concurrency-counter.ts';
 import { verifyUsageEnvelope } from '../../src/usage-auth.ts';
-import type { UsageEvent } from '../../src/usage-counter.ts';
+import type { UsageEvent } from '../../src/usage-auth.ts';
 
 const SIGNING_KEY = 'sandbox-counter-test-key';
 const unavailable = { ok: false, reason: 'unavailable' };

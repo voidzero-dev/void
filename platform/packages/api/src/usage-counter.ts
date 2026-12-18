@@ -25,6 +25,7 @@ import { REASON_REQUESTS_EXCEEDED, REASON_SANDBOX_RUNTIME_EXCEEDED } from './sus
 import { getCurrentBillingPeriodStart, getPlanLimits, isWithinLimit } from './tiers.ts';
 import type { PlanLimits } from './tiers.ts';
 import { SANDBOX_USAGE_RETENTION_MS } from './usage-auth.ts';
+import type { UsageEvent } from './usage-auth.ts';
 import { METERED_USAGE, METERED_USAGE_KINDS } from './usage-metered.ts';
 import type { MeteredLatches, MeteredTotals, MeteredUsageKind } from './usage-metered.ts';
 
@@ -94,35 +95,6 @@ async function usageReceiptKey(parts: ReadonlyArray<unknown>): Promise<string> {
   ).join('');
   return `${SANDBOX_WATERMARK_PREFIX}${hash}`;
 }
-
-export type UsageEvent = Readonly<{
-  projectId: string;
-  userId: string;
-  slug: string;
-  requests: number;
-  responseBytes: number;
-  status?: number;
-  failureKind?:
-    | 'platform-static-asset-timeout'
-    | 'platform-static-asset-error'
-    | 'platform-static-asset-missing';
-  sandboxRuntimeSeconds?: number;
-  sandboxInstanceId?: string;
-  /** Cumulative server-owned lease generation; from stays fixed across heartbeats. */
-  sandboxMeteredFrom?: number;
-  sandboxMeteredThrough?: number;
-  /** Unique per Browser Run Quick Action, for redelivery deduplication. */
-  browserCallId?: string;
-  /** Browser time the Quick Action reported in `X-Browser-Ms-Used`. */
-  browserMs?: number;
-  /** Unique per Cloudflare Images transformation, for redelivery deduplication. */
-  imagesCallId?: string;
-  enqueuedAt?: number;
-  /** Set by the API consumer after resolving the event's ownership period. */
-  currentOwner?: boolean;
-  /** Current ownership-period boundary, when `currentOwner` is true. */
-  ownershipStartedAt?: string;
-}>;
 
 // --- Pure functions (exported for unit testing) ---
 
