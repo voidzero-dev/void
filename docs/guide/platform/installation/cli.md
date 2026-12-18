@@ -5,7 +5,7 @@ outline: 2
 
 # Install with the Void CLI
 
-Use `void platform install` to preview the resources Void will create, choose how your team signs in, and install the platform in your Cloudflare account. You can also [install from CI](./ci.md) or use the [Void browser wizard](../../self-hosted-platform.md#two-ways-to-install).
+Use `void platform install` to preview the resources Void will create, choose how your team signs in, and install the platform in your Cloudflare account. You can also [install from CI](./ci.md) or use the [Void browser installer](../../self-hosted-platform.md#two-ways-to-install).
 
 ## Preview the installation {#install-the-cli-and-preview}
 

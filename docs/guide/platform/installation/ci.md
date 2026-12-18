@@ -1,11 +1,11 @@
 ---
-description: 'Install a new Void platform from CI or maintain one you set up with the Void browser wizard or CLI.'
+description: 'Install a new Void platform from CI or maintain one you set up with the Void browser installer or CLI.'
 outline: deep
 ---
 
 # Install from CI
 
-Use the Void CLI in CI to [install a new platform](#new-platform) or [maintain one you installed with the browser wizard or CLI](#existing-platform). To publish an app to an existing platform, follow [Deploy from CI](./first-deployment.md#deploy-from-ci) instead.
+Use the Void CLI in CI to [install a new platform](#new-platform) or [maintain one you installed with the browser installer or CLI](#existing-platform). To publish an app to an existing platform, follow [Deploy from CI](./first-deployment.md#deploy-from-ci) instead.
 
 ## Install a new platform {#new-platform}
 
@@ -29,13 +29,13 @@ After reviewing the plan, replace `--plan` with `--yes` to install. Keep the sam
 
 Use the current installation records and credentials. The first time you set up a runner, follow the steps for the method you used to install the platform.
 
-### Installed with the Void browser wizard
+### Installed with the Void browser installer
 
-1. Retrieve the [environment file and recovery archive](./credentials.md#void-browser-wizard) you saved together. Keep them in protected CI storage.
+1. Retrieve the [environment file and recovery archive](./credentials.md#void-browser-installer) you saved together. Keep them in protected CI storage.
 2. Follow `VOID-DEPLOY-RECOVERY.txt` in the ZIP to install the matching CLI version and restore the records in a private directory on the runner. Set `VOID_PLATFORM_REGISTRY_DIR` to that directory. Supply the matching environment values, including `VOID_PLATFORM_RECOVERY_KEY`, through your CI secret manager.
-3. Provide a separate [management API token](./credentials.md#runtime-token-permissions) as `CLOUDFLARE_API_TOKEN`. The wizard’s Cloudflare authorization isn’t in the downloads.
+3. Provide a separate [management API token](./credentials.md#runtime-token-permissions) as `CLOUDFLARE_API_TOKEN`. The installer’s Cloudflare authorization isn’t in the downloads.
 
-If setup stopped before the platform was installed, [resume in the wizard](./maintenance.md#browser-installations) first.
+If setup stopped before the platform was installed, [resume in the installer](./maintenance.md#browser-installations) first.
 
 ### Installed with the Void CLI
 
@@ -50,7 +50,7 @@ void platform status team
 void platform upgrade team --plan
 ```
 
-After reviewing the plan, run `void platform upgrade team --yes` with the same settings. Save the updated installation records and recovery material in protected storage for the next run. The original wizard downloads reflect only the initial installation.
+After reviewing the plan, run `void platform upgrade team --yes` with the same settings. Save the updated installation records and recovery material in protected storage for the next run. The original installer downloads reflect only the initial installation.
 
 ## CI inputs {#ci-inputs}
 

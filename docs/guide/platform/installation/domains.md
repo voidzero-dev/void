@@ -7,7 +7,7 @@ outline: deep
 
 ## Adding a Domain
 
-In the Void browser wizard, choose **Existing zone** to use an active Cloudflare zone during setup. If you started with `workers.dev`, [restore your installation records](./maintenance.md#browser-installations) before using the CLI to add a domain.
+In the Void browser installer, choose **Existing zone** to use an active Cloudflare zone during setup. If you started with `workers.dev`, [restore your installation records](./maintenance.md#browser-installations) before using the CLI to add a domain.
 
 To give deployed apps addresses such as `my-app.example.app`, choose an application domain. If Void needs to create the zone or DNS records, have your [management token](./credentials.md#runtime-token-permissions) ready.
 

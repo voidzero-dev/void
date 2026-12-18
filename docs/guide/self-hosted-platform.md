@@ -1,9 +1,10 @@
 ---
-description: 'Set up a team platform in your Cloudflare account with the Void browser wizard or the Void CLI.'
+description: 'Set up a team platform in your Cloudflare account with the Void browser installer or the Void CLI.'
 outline: deep
 ---
 
 <script setup>
+import { deployMotion } from '../.vitepress/theme/deploy-motion';
 import LegacyDocRedirect from '../.vitepress/theme/LegacyDocRedirect.vue';
 </script>
 
@@ -20,9 +21,9 @@ For a single app, you can [**deploy directly to Cloudflare**](/integrations/clou
 
 ## Two ways to install
 
-1. **Void browser wizard** — Follow the guided setup with Cloudflare Access for team sign-in.
+1. **Void browser installer** — Follow the guided setup with Cloudflare Access for team sign-in.
 
-   [<img class="cloudflare-glyph" src="./cloudflare.svg" width="31" height="14" alt="" /> Open wizard](https://void.cloudflare.app/){.button .button--primary .no-icon}
+   [Deploy to Cloudflare](https://void.cloudflare.app/){.cloudflare-deploy .no-icon v-on="deployMotion"}
 
 2. **[Void CLI](./platform/installation/cli.md)** — Install from your terminal or [from CI](./platform/installation/ci.md) and choose GitHub, Google, OIDC, or Cloudflare Access for sign-in.
 

@@ -5,7 +5,7 @@ outline: deep
 
 # Platform Installation {#void-platform-install}
 
-Use `void platform install` to [install from your terminal](../../guide/platform/installation/cli.md). For guided setup with Cloudflare Access, use the [Void browser wizard](../../guide/self-hosted-platform.md#two-ways-to-install). If you installed in the browser, [restore your recovery files](../../guide/platform/installation/maintenance.md#browser-installations) before running lifecycle commands.
+Use `void platform install` to [install from your terminal](../../guide/platform/installation/cli.md). For guided setup with Cloudflare Access, use the [Void browser installer](../../guide/self-hosted-platform.md#two-ways-to-install). If you installed in the browser, [restore your recovery files](../../guide/platform/installation/maintenance.md#browser-installations) before running lifecycle commands.
 
 ```sh
 void platform install [options] [--yes]

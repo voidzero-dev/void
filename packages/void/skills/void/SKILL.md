@@ -35,7 +35,7 @@ Choose the relevant page under that docs root.
 - To defer updates to active Durable Objects on direct Cloudflare deployments, see `guide/durable-state.md` for `cloudflare.durable_objects.code_update_strategy`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
   Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys.
-  For a team platform, see `guide/self-hosted-platform.md` for the Void browser wizard.
+  For a team platform, see `guide/self-hosted-platform.md` for the Void browser installer.
   In `guide/platform/installation/`, check `prerequisites.md` and `credentials.md` for either
   method. Use `cli.md` for terminal setup, `ci.md` for automation, and `maintenance.md` for recovery.
 

@@ -139,7 +139,7 @@ If CI runs typechecking before deploy, run `void prepare` after installing depen
 
 ## Deploy to a team platform
 
-If you’re setting up a platform, use the [Void browser wizard](./self-hosted-platform.md#two-ways-to-install) with Cloudflare Access or [install with the CLI](./platform/installation/cli.md).
+If you’re setting up a platform, use the [Void browser installer](./self-hosted-platform.md#two-ways-to-install) with Cloudflare Access or [install with the CLI](./platform/installation/cli.md).
 
 If your team already has a platform, use the API URL from your administrator. In a new or unlinked app:
 

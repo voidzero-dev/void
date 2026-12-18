@@ -21,17 +21,17 @@ In the [Cloudflare dashboard](https://dash.cloudflare.com/), select the account 
 
 If that domain is already in this Cloudflare account, use its existing zone. Otherwise, [add the domain to Cloudflare](https://developers.cloudflare.com/dns/zone-setups/full-setup/setup/) and follow the nameserver instructions until the zone is active. A zone is Cloudflare's DNS configuration for a domain; creating one does not buy the domain.
 
-The Void browser wizard uses an existing active zone. The CLI can also create a zone during installation. Adding it first lets you scope API tokens to that zone and finish without waiting for DNS. The platform API uses `workers.dev` by default, so it needs no additional domain.
+The Void browser installer uses an existing active zone. The CLI can also create a zone during installation. Adding it first lets you scope API tokens to that zone and finish without waiting for DNS. The platform API uses `workers.dev` by default, so it needs no additional domain.
 
 ### If Cloudflare rejects Analytics Engine
 
-The platform stores request metrics and logs in Analytics Engine. If installation stops with "You need to enable Analytics Engine" (code 10089), open the Analytics Engine dashboard link in the error and select **Enable** for that account. Activation is available on Workers Free; this error does not require a Workers plan upgrade or a replacement API token. In the wizard, select **Check again**. In the CLI, run the printed `void platform install --resume` command.
+The platform stores request metrics and logs in Analytics Engine. If installation stops with "You need to enable Analytics Engine" (code 10089), open the Analytics Engine dashboard link in the error and select **Enable** for that account. Activation is available on Workers Free; this error does not require a Workers plan upgrade or a replacement API token. In the installer, select **Check again**. In the CLI, run the printed `void platform install --resume` command.
 
 If your account's dashboard has no **Enable** action, create a disposable Hello World Worker, add an Analytics Engine binding under **Settings** > **Bindings**, and deploy it once from the dashboard. Then resume installation. Use a separate Worker for this step; leave the platform's own Workers unchanged.
 
 ## Prepare team sign-in
 
-- **Void browser wizard** — Use an account where you’re an **Administrator** or **Super Administrator**. In Cloudflare Zero Trust, set up an identity provider and a reusable [Allow policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/) that includes you and limits sign-in to your team. The wizard links to any missing settings.
+- **Void browser installer** — Use an account where you’re an **Administrator** or **Super Administrator**. In Cloudflare Zero Trust, set up an identity provider and a reusable [Allow policy](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/) that includes you and limits sign-in to your team. The installer links to any missing settings.
 - **Void CLI** — Have an account with your [chosen login provider](./cli.md#choose-login-methods). The CLI supports GitHub, Google, OIDC, and Cloudflare Access.
 
 ## Create the platform database {#platform-database}
@@ -42,7 +42,7 @@ Choose a provider that accepts connections from Cloudflare. For CLI installation
 
 1. Create a fresh database or project dedicated to the platform, with no existing application tables. Use a database role that can create and manage its tables and schemas.
 2. Open the provider’s connection details and select the primary database. Use a direct connection or a session-mode pooler. Transaction pooling is unsupported.
-3. Save the PostgreSQL connection URL in your password manager, including the password and SSL settings such as `sslmode=verify-full`. Paste just the URL into **Database URL** in the wizard or the CLI’s `PostgreSQL DATABASE_URL` prompt.
+3. Save the PostgreSQL connection URL in your password manager, including the password and SSL settings such as `sslmode=verify-full`. Paste just the URL into **Database URL** in the installer or the CLI’s `PostgreSQL DATABASE_URL` prompt.
 
 Void creates a Hyperdrive that trusts public certificate authorities. If your database uses a private certificate authority, [use an existing Hyperdrive](#use-an-existing-hyperdrive) with the CLI.
 
@@ -144,4 +144,4 @@ To create one first, choose **Set up a separately managed Hyperdrive** and follo
 
 ## Start installation {#install-the-cli-and-preview}
 
-Check which [credentials](./credentials.md) to prepare and save. Then open the [Void browser wizard](../../self-hosted-platform.md#two-ways-to-install) or [preview the installation with the CLI](./cli.md#install-the-cli-and-preview).
+Check which [credentials](./credentials.md) to prepare and save. Then open the [Void browser installer](../../self-hosted-platform.md#two-ways-to-install) or [preview the installation with the CLI](./cli.md#install-the-cli-and-preview).

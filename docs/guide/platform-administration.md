@@ -9,7 +9,7 @@ outline: deep
 
 The operator commands for users, projects, deployments, and system status require an administrator account. Connection and installation lifecycle commands use their own authentication.
 
-For a new platform, choose the [Void browser wizard](./self-hosted-platform.md#two-ways-to-install) or [CLI setup](./platform/installation/cli.md). Once you’ve created the first administrator, [connect and sign in](./platform/administration/access.md#signing-in) from any computer with the Void CLI.
+For a new platform, choose the [Void browser installer](./self-hosted-platform.md#two-ways-to-install) or [CLI setup](./platform/installation/cli.md). Once you’ve created the first administrator, [connect and sign in](./platform/administration/access.md#signing-in) from any computer with the Void CLI.
 
 ## Busy platform
 

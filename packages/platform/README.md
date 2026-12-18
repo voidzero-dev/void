@@ -6,7 +6,7 @@ Your users can build and deploy apps without setting up separate Cloudflare acco
 
 ## Getting Started
 
-Use the [Void browser wizard](https://void.cloudflare.app/) to install the platform with Cloudflare Access for team sign-in. Save both recovery files for future maintenance.
+Use the [Void browser installer](https://void.cloudflare.app/) to install the platform with Cloudflare Access for team sign-in. Save both recovery files for future maintenance.
 
 To install from your terminal, run the interactive CLI setup.
 

@@ -38,6 +38,6 @@ Vite runs your app locally with Cloudflare's runtime. `void deploy` builds it, p
 
 Deploy to [your own Cloudflare account](./deployment.md#deploy-to-cloudflare) or [connect to your team’s platform](./deployment.md#deploy-to-a-team-platform). Both use the same application APIs. A platform adds shared access, deployment history, and administration.
 
-To host a platform for your team, use the [Void browser wizard](./self-hosted-platform.md#two-ways-to-install) or [install with the CLI](./platform/installation/cli.md).
+To host a platform for your team, use the [Void browser installer](./self-hosted-platform.md#two-ways-to-install) or [install with the CLI](./platform/installation/cli.md).
 
 Void also deploys [existing frameworks and static sites](./app-types.md). Your framework keeps its routing and rendering; Void handles resources and deployment.

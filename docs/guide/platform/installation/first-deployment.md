@@ -10,7 +10,7 @@ prev:
 
 Use the API URL of the platform you installed or the one your administrator shared. Open it in a browser to see the welcome page, CLI connection instructions, and administrator dashboard link.
 
-If you used the Void browser wizard, [set up the first administrator](../administration/access.md#signing-in) and save [both recovery files](./maintenance.md#browser-installations) first. For a dashboard at `https://void-team-api.example.workers.dev/admin`, the API URL is `https://void-team-api.example.workers.dev`.
+If you used the Void browser installer, [set up the first administrator](../administration/access.md#signing-in) and save [both recovery files](./maintenance.md#browser-installations) first. For a dashboard at `https://void-team-api.example.workers.dev/admin`, the API URL is `https://void-team-api.example.workers.dev`.
 
 ## Connect and deploy
 

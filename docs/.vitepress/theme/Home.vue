@@ -2,6 +2,7 @@
 import Footer from '@components/oss/Footer.vue';
 import Spacer from '@components/shared/Spacer.vue';
 import { useData } from 'vitepress';
+import { deployMotion } from './deploy-motion';
 import Hero from './Hero.vue';
 import HomeCli from './HomeCli.vue';
 import HomeFeatures from './HomeFeatures.vue';
@@ -39,10 +40,10 @@ const { frontmatter } = useData();
         href="https://void.cloudflare.app/"
         target="_blank"
         rel="noopener noreferrer"
-        class="button button--primary button--white focus-visible:outline-2 focus-visible:outline-electric focus-visible:outline-offset-4"
+        class="cloudflare-deploy"
+        v-on="deployMotion"
       >
-        <img src="../../guide/cloudflare.svg" width="31" height="14" alt="" />
-        Open wizard
+        Deploy to Cloudflare
       </a>
     </section>
 

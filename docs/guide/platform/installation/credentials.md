@@ -1,29 +1,29 @@
 ---
-description: 'What to provide and save when installing a Void platform with the browser wizard or the CLI.'
+description: 'What to provide and save when installing a Void platform with the browser installer or the CLI.'
 outline: deep
 ---
 
 # Credentials
 
-Both installation methods need a [dedicated PostgreSQL database](./prerequisites.md#platform-database), a Cloudflare runtime API token, and R2 upload credentials. The [Void browser wizard](#void-browser-wizard) can create the Cloudflare credentials for you. The [Void CLI](#void-cli) guides you through creating them in Cloudflare.
+Both installation methods need a [dedicated PostgreSQL database](./prerequisites.md#platform-database), a Cloudflare runtime API token, and R2 upload credentials. The [Void browser installer](#void-browser-installer) can create the Cloudflare credentials for you. The [Void CLI](#void-cli) guides you through creating them in Cloudflare.
 
-## Void browser wizard
+## Void browser installer
 
-Select **Host on Cloudflare** in the [wizard](https://void.cloudflare.app/). Review the permissions, enable **Account API Tokens Write** under **Sensitive scopes**, then select **Authorize**. This authorizes the wizard to set up the platform. Your team signs in through [Cloudflare Access](./prerequisites.md#prepare-team-sign-in).
+Select **Host on Cloudflare** in the [installer](https://void.cloudflare.app/). Review the permissions, enable **Account API Tokens Write** under **Sensitive scopes**, then select **Authorize**. This authorizes the installer to set up the platform. Your team signs in through [Cloudflare Access](./prerequisites.md#prepare-team-sign-in).
 
-On **Credentials**, enter the database owner’s connection URL. If your account uses Default-Deny, follow the wizard’s link to create the requested Access management token.
+On **Credentials**, enter the database owner’s connection URL. If your account uses Default-Deny, follow the installer’s link to create the requested Access management token.
 
 For **Runtime and R2 credentials**, choose one option.
 
 - **Create tokens for me** — Review the permissions and confirm. Selecting **Continue** creates two permanent account-owned tokens before you approve the installation. If you abandon setup, revoke any unused tokens in Cloudflare.
-- **Use my own tokens** — Enter your runtime API token, R2 Access Key ID, and R2 Secret Access Key. The wizard links to the Cloudflare forms if you need new credentials.
+- **Use my own tokens** — Enter your runtime API token, R2 Access Key ID, and R2 Secret Access Key. The installer links to the Cloudflare forms if you need new credentials.
 
 When installation finishes, use the one-time code to [set up the first administrator](../administration/access.md#signing-in). Save **both downloads** in a password manager before selecting **Finish**.
 
 - The environment file (`.env`) contains your credentials, signing and encryption keys, and the recovery key.
 - The recovery archive (`.zip`) contains the installation records and `VOID-DEPLOY-RECOVERY.txt` with instructions for this platform.
 
-**Finish** clears the wizard’s saved copies. You’ll need both files and a separate management token for [CLI maintenance](./maintenance.md#browser-installations) or [updates from CI](./ci.md#existing-platform).
+**Finish** clears the installer’s saved copies. You’ll need both files and a separate management token for [CLI maintenance](./maintenance.md#browser-installations) or [updates from CI](./ci.md#existing-platform).
 
 ## Void CLI
 

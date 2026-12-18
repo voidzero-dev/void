@@ -6,7 +6,7 @@ description: 'Compare the features available when deploying directly to Cloudfla
 
 You can [deploy directly to Cloudflare](../guide/deployment.md#deploy-to-cloudflare) or [deploy to a team’s Void platform](../guide/deployment.md#deploy-to-a-team-platform). Both targets use the same application APIs. A Void platform adds shared access and deployment history.
 
-The platform column applies whether you [install with the browser wizard or the CLI](../guide/self-hosted-platform.md#two-ways-to-install). The flags below are [platform installation options](./cli/platform-installation.md).
+The platform column applies whether you [install with the browser installer or the CLI](../guide/self-hosted-platform.md#two-ways-to-install). The flags below are [platform installation options](./cli/platform-installation.md).
 
 | Feature                                          | Direct Cloudflare                | Void Platform                                                                                     |
 | ------------------------------------------------ | -------------------------------- | ------------------------------------------------------------------------------------------------- |

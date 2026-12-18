@@ -28,7 +28,7 @@ npx void deploy
 
 Void builds the app, provisions resources, applies database migrations, and prints your deployed URL. Follow the [Quickstart](https://void.cloud/guide/quickstart) for your first app or to add Void to an existing Vite project.
 
-To deploy to a team platform, run `npx void connect <url>` first, then use the same deploy command. To host one in your Cloudflare account, use the [Void browser wizard](https://void.cloudflare.app/) or [install with the CLI](https://void.cloud/guide/platform/installation/cli) to customize the open-source runtime.
+To deploy to a team platform, run `npx void connect <url>` first, then use the same deploy command. To host one in your Cloudflare account, use the [Void browser installer](https://void.cloudflare.app/) or [install with the CLI](https://void.cloud/guide/platform/installation/cli) to customize the open-source runtime.
 
 ## Documentation
 

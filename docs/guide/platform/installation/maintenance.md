@@ -7,13 +7,13 @@ outline: deep
 
 ## Browser installations {#browser-installations}
 
-If setup stopped, reopen the [Void browser wizard](https://void.cloudflare.app/) with the same Cloudflare login. You can resume there or retrieve the recovery files before selecting **Finish**.
+If setup stopped, reopen the [Void browser installer](https://void.cloudflare.app/) with the same Cloudflare login. You can resume there or retrieve the recovery files before selecting **Finish**.
 
 For CLI maintenance after a browser installation, use the environment file and recovery archive you downloaded together. Connecting with `void connect` is enough to deploy apps, but repairs and upgrades also need the installation records.
 
 1. Open `VOID-DEPLOY-RECOVERY.txt` in the ZIP and install the Void CLI version it specifies.
 2. Follow the file’s instructions to restore the installation in a new private directory. The matching `.env` file contains the key to decrypt it. Keep both files outside your app repository.
-3. Provide your own [Cloudflare management token](./credentials.md#runtime-token-permissions) through `CLOUDFLARE_API_TOKEN`. The wizard’s Cloudflare authorization stays out of the downloads.
+3. Provide your own [Cloudflare management token](./credentials.md#runtime-token-permissions) through `CLOUDFLARE_API_TOKEN`. The installer’s Cloudflare authorization stays out of the downloads.
 4. Run the status and preview commands from the archive. Check the installation name, account, and proposed changes before applying them.
 
 Keep the restored directory and updated recovery files for future maintenance. The original downloads reflect the platform at installation time.
@@ -266,7 +266,7 @@ The first release with [random platform tokens](../administration/access.md#toke
 - **Sign-in cookies move to the `__Host-` prefix.** People sign in to the user dashboard again, and someone partway through connecting an app signs in again. Administrator dashboard sessions from the previous release carry over. Apps can't set the prefixed cookies, so an app sharing the platform's parent domain can't sign visitors in to another account. [Sharing a domain](/guide/platform/installation/domains#adding-a-domain)
 - **Rollback stops at this release.** `void platform rollback` refuses a runtime from before it, which can't read the tokens issued since the upgrade.
 - **Upgrade the platform before recovery or protection changes.** This CLI signs `void platform recover` and Access protection changes with keys that earlier runtimes don't accept. Earlier CLIs keep working against this release.
-- **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someones-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
+- **GitHub username grants become account grants.** The upgrade replaces each signup allowlist entry that names a GitHub username with an [identity entry](../administration/access.md#removing-someone-s-access) for the account that holds the username. A username GitHub can't resolve, for example after a rename or when its rate limit runs out, keeps its grant, and the next upgrade tries again. `void platform status --check` lists any that remain.
 
 ::: details Migration safety, credential rotation, and rollback
 

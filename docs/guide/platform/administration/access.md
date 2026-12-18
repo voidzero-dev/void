@@ -9,7 +9,7 @@ outline: deep
 
 For the browser admin UI, open `<API URL>/admin` and use the administrator login method selected during setup. You can do this before creating an app or connecting the CLI.
 
-To create the first administrator in the Void browser wizard, copy the one-time code and select **Open admin dashboard**. Enter the code and sign in through Cloudflare Access. For a CLI installation, follow the [instructions printed by the CLI](../installation/cli.md#finish-installation).
+To create the first administrator in the Void browser installer, copy the one-time code and select **Open admin dashboard**. Enter the code and sign in through Cloudflare Access. For a CLI installation, follow the [instructions printed by the CLI](../installation/cli.md#finish-installation).
 
 Connect to your platform's API URL, then sign in as an administrator:
 
