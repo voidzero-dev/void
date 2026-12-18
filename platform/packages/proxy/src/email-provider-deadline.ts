@@ -1,4 +1,4 @@
-import { deadline, within } from '@void/deploy-core/async';
+import { within } from '@void/deploy-core/async';
 
 export const EMAIL_PROVIDER_DEADLINE_MS = 30_000;
 const EMAIL_PROVIDER_BATCH_DEADLINE_MS = 60_000;
@@ -27,7 +27,7 @@ export function createEmailProviderDeadline(totalMs = EMAIL_PROVIDER_BATCH_DEADL
     /** Settles with `submit()`, or rejects once its share of the budget runs out. */
     run<T>(submit: () => Promise<T>, reserveMs = 0): Promise<T> {
       const remaining = Math.min(EMAIL_PROVIDER_DEADLINE_MS, endsAt - Date.now() - reserveMs);
-      return within(deadline(remaining, { reason: () => new EmailProviderTimeoutError() }), submit);
+      return within({ ms: remaining, reason: () => new EmailProviderTimeoutError() }, submit);
     },
   };
 }

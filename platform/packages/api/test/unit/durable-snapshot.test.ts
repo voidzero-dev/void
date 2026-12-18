@@ -1,4 +1,4 @@
-import { sha256Hex } from '@void/deploy-core/async';
+import { sha256Hex } from '@void/deploy-core';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import {
   putDurableSnapshotModule,

@@ -102,7 +102,7 @@ export class SecurityScanControl extends WorkerEntrypoint<
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
         ? Math.min(Math.max(0, timeoutMs), INPUT_WAIT_MS)
         : INPUT_WAIT_MS;
-    const signal = deadline(wait, {
+    using signal = deadline(wait, {
       reason: () => new Error(`the scanner controller stopped waiting after ${wait / 1000} s`),
     });
     try {

@@ -1,4 +1,4 @@
-import { deadline, mapPool, within } from '@void/deploy-core/async';
+import { mapPool, within } from '@void/deploy-core/async';
 import { __getLiveBindingName } from './index.ts';
 import type {
   LiveClientEvent,
@@ -186,7 +186,7 @@ async function fetchConnection(
   timeoutMs: number,
 ): Promise<Response | null> {
   try {
-    return await within(deadline(timeoutMs), (signal) => stub.fetch(input, { ...init, signal }));
+    return await within({ ms: timeoutMs }, (signal) => stub.fetch(input, { ...init, signal }));
   } catch {
     return null;
   }

@@ -56,7 +56,7 @@ export async function verifyEmailReceiptThroughProxy(
   projectToken: string,
   input: ReceiptVerificationInput,
 ): Promise<boolean> {
-  const signal = deadline(RECEIPT_VERIFICATION_DEADLINE_MS, {
+  using signal = deadline(RECEIPT_VERIFICATION_DEADLINE_MS, {
     reason: () => new Error('email receipt verification timeout'),
   });
   let response: Response | undefined;

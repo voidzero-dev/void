@@ -108,7 +108,7 @@ export async function readEmailEnvelope(
     throw new Error('missing email envelope');
   }
   const limit = 4 + EMAIL_MAX_INBOUND_HEADER_BYTES + EMAIL_MAX_INBOUND_BYTES;
-  const signal = deadline(deadlineMs, { reason: () => new Error('email envelope timeout') });
+  using signal = deadline(deadlineMs, { reason: () => new Error('email envelope timeout') });
   const { bytes, total } = await withReader(stream, async (reader) => {
     let bytes = new Uint8Array(1024);
     let total = 0;
@@ -341,7 +341,7 @@ export async function readEmailActions(
     const actions: Array<EmailWireAction> = [];
     let stash: Uint8Array = new Uint8Array(0);
     let total = 0;
-    const signal = deadline(deadlineMs, { reason: () => new Error('email response timeout') });
+    using signal = deadline(deadlineMs, { reason: () => new Error('email response timeout') });
     const readChunk = () => within(signal, () => reader.read());
     async function exact(length: number): Promise<Uint8Array> {
       const result = new Uint8Array(length);

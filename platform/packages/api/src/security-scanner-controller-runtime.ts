@@ -23,6 +23,7 @@
 // nothing reads /run/cloudchamber.
 
 import { deadline, sleep, within } from '@void/deploy-core/async';
+import type { DeadlineSignal } from '@void/deploy-core/async';
 import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 /// <reference path="./security-scanner-controller-modules.d.ts" />
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
@@ -242,8 +243,10 @@ function scanInstanceName(scanId: string, attempt: number): string {
 }
 
 function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
-  const signal = deadline(ms, { reason: () => new Error('security scan control timed out') });
-  return within(signal, () => operation);
+  return within(
+    { ms, reason: () => new Error('security scan control timed out') },
+    () => operation,
+  );
 }
 
 const decoder = new TextDecoder();
@@ -534,7 +537,8 @@ export class ScannerController extends DurableObject<ControllerEnv> {
       throw new Error('The scanner engine has no image.');
     }
     let first: number | undefined;
-    let starting: AbortSignal | undefined;
+    let starting: DeadlineSignal | undefined;
+    using _starting = { [Symbol.dispose]: () => starting?.[Symbol.dispose]() };
     let starts = 0;
     let lastDetail = '';
     for (;;) {

@@ -74,7 +74,7 @@ async function acquireMySqlMigrationLock(client: MySqlClient): Promise<string> {
   }
 
   const readLease = () => readMySqlMigrationLease((sql, params) => client.query(sql, params));
-  const waiting = deadline(MIGRATION_LOCK_TIMEOUT_SECONDS * 1000);
+  using waiting = deadline(MIGRATION_LOCK_TIMEOUT_SECONDS * 1000);
   try {
     let remaining = await readLease();
     while (remaining !== undefined && !waiting.aborted) {

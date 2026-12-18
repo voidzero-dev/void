@@ -24,7 +24,7 @@ app.use('*', async (context, next) => {
   if (!context.req.raw.body) {
     return context.json({ error: 'invalid body' }, 400);
   }
-  const signal = deadline(5000);
+  using signal = deadline(5000);
   let bytes: Uint8Array;
   try {
     bytes = await readBytes(context.req.raw, { limit: 32_768, signal });

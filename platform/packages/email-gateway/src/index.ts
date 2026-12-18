@@ -1,10 +1,10 @@
+import { sha256Hex } from '@void/deploy-core';
 import {
   BodyTooLarge,
   deadline,
   hmacKey,
   readBytes,
   readText,
-  sha256Hex,
   within,
 } from '@void/deploy-core/async';
 import { asRecord } from '../../proxy/src/body.ts';
@@ -417,7 +417,7 @@ async function probe(request: Request, env: Env): Promise<Response> {
     env.EMAIL_SIGNING_SECRET,
   );
   try {
-    const response = await within(deadline(5000), (signal) =>
+    const response = await within({ ms: 5000 }, (signal) =>
       env.API.fetch('https://api/internal/email/probe-ingress', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'x-void-internal': proof },

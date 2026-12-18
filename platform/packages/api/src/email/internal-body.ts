@@ -19,12 +19,10 @@ export async function readBoundedInternalJson(
 ): Promise<Record<string, unknown>> {
   let bytes: Uint8Array;
   try {
-    bytes = await readBytes(request, {
-      limit: maxBytes,
-      signal: deadline(INTERNAL_BODY_DEADLINE_MS, {
-        reason: () => new EmailInternalBodyError(408, 'body timed out'),
-      }),
+    using signal = deadline(INTERNAL_BODY_DEADLINE_MS, {
+      reason: () => new EmailInternalBodyError(408, 'body timed out'),
     });
+    bytes = await readBytes(request, { limit: maxBytes, signal });
   } catch (error) {
     if (error instanceof BodyTooLarge) {
       throw new EmailInternalBodyError(413, 'body too large');

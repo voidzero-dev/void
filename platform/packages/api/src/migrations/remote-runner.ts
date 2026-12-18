@@ -220,7 +220,7 @@ export async function queryD1(
   checkResponse?: (response: Response) => Promise<Response>,
 ): Promise<D1QueryResponse> {
   const url = `${CF_API_BASE}/${accountId}/d1/database/${databaseId}/query`;
-  const signal = deadline(timeoutMs);
+  using signal = deadline(timeoutMs);
   let result: ReadonlyArray<D1QueryResponse & { success?: boolean; error?: string }>;
   try {
     const response = await fetch(url, {

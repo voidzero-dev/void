@@ -1,4 +1,5 @@
-import { BodyTooLarge, hex, hmacKey, readBytes, sha256Hex } from '@void/deploy-core/async';
+import { hex, sha256Hex } from '@void/deploy-core';
+import { BodyTooLarge, hmacKey, readBytes } from '@void/deploy-core/async';
 
 const encoder = new TextEncoder();
 

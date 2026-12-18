@@ -667,7 +667,7 @@ export async function computeAssetStreamHashes(
   );
   let tail = new Uint8Array(0);
   let size = 0;
-  const timeout = deadline(2 * 60_000, {
+  using timeout = deadline(2 * 60_000, {
     parent: signal,
     reason: () => new Error('Asset verification exceeded its two-minute deadline.'),
   });

@@ -105,7 +105,7 @@ export async function acquireMySqlMigrationLease(
     },
   };
 
-  const waiting = deadline(DEPLOY_WAIT_MS);
+  using waiting = deadline(DEPLOY_WAIT_MS);
   try {
     for (;;) {
       if (await take(query, owner)) {

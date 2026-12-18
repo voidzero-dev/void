@@ -611,7 +611,7 @@ export async function emailDomainAdd(
       // Either race outcome must stop the poll branch, or an orphaned loop keeps reading the
       // clipboard (and could verify a later token) after the flow has moved on.
       const watchSettled = new AbortController();
-      const watch = deadline(deps.watchTimeoutMs ?? 10 * 60 * 1000, {
+      using watch = deadline(deps.watchTimeoutMs ?? 10 * 60 * 1000, {
         parent: watchSettled.signal,
       });
       const interval = deps.watchIntervalMs ?? 1000;

@@ -1,4 +1,5 @@
-import { errorMessage, isolateCache, readJson, readText, within } from '@void/deploy-core/async';
+import { errorMessage } from '@void/deploy-core';
+import { isolateCache, readJson, readText, within } from '@void/deploy-core/async';
 import type { IsolateCache } from '@void/deploy-core/async';
 import {
   isClientManifest,

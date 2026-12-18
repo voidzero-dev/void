@@ -1,4 +1,4 @@
-import { errorMessage } from '@void/deploy-core/async';
+import { errorMessage } from '@void/deploy-core';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import type pg from 'pg';
