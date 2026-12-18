@@ -700,9 +700,6 @@ importers:
       pathslash:
         specifier: 'catalog:'
         version: 0.1.0
-      tinyglobby:
-        specifier: ^0.2.17
-        version: 0.2.17
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -1181,6 +1178,9 @@ importers:
       shiki:
         specifier: 'catalog:'
         version: 4.6.1
+      valibot:
+        specifier: ^1.5.0
+        version: 1.6.0(typescript@7.0.2)
       void:
         specifier: workspace:*
         version: link:../../../packages/void
@@ -1291,6 +1291,9 @@ importers:
 
   platform/packages/dispatch:
     dependencies:
+      '@void/deploy-core':
+        specifier: workspace:*
+        version: link:../../../packages/deploy-core
       '@void/edge':
         specifier: workspace:*
         version: link:../../../packages/edge
@@ -1328,6 +1331,9 @@ importers:
 
   platform/packages/email-gateway:
     dependencies:
+      '@void/deploy-core':
+        specifier: workspace:*
+        version: link:../../../packages/deploy-core
       '@void/platform':
         specifier: workspace:*
         version: link:../../../packages/platform

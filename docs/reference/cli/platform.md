@@ -12,7 +12,7 @@ Void-managed projects deploy to an explicitly selected platform. Join one with [
 ```sh
 void platform list
 void platform use [id]
-void platform status [id]
+void platform status [id] [--check]
 ```
 
 `list` shows the currently selected platform first, followed by other saved platforms. For a platform with local installation records, its installation slug appears beside its name, such as `Cloudflare Void (cloudflare)`. Select it with `void platform use cloudflare`. For a connected platform without a local installation slug, use its printed API URL.
@@ -23,6 +23,8 @@ For a self-hosted installation, `status <installation-id>` prints locally saved
 lifecycle progress before checking the live API. The saved checkpoint may be out
 of date. If live discovery fails during maintenance, the command still shows that
 checkpoint and exits with an error; it does not confirm current availability.
+
+`status --check` also reads the saved installation in your Cloudflare account and reports settings an upgrade could not fix on its own. It lists signup allowlist entries that still name a GitHub username, which someone else can claim after a rename, with the commands to grant each account instead. It needs the installation saved on this machine and a Cloudflare credential that can read it.
 
 ## Operator commands {#operator-commands}
 

@@ -1,8 +1,15 @@
-import { existsSync, readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { walk } from 'estree-walker';
 import { createJiti } from 'jiti';
-import { dirname, join } from 'pathslash';
+import type { Jiti } from 'jiti';
+import { dirname, isAbsolute, join, resolve, toSlash } from 'pathslash';
+import { parseSync } from 'vite';
 import { aliasHint } from './host/alias-hint.ts';
+import { isCallExpression, isIdentifier } from './shared/ast.ts';
+import type { AstNode } from './shared/ast.ts';
+import { staticModuleReferences } from './shared/module-references.ts';
+import { staticLiteral } from './shared/static-exports.ts';
 import { withoutUnsetConfigKeys } from './shared/unset-options.ts';
 
 export const LEGACY_CONFIG_FILE = 'void.json';
@@ -23,10 +30,9 @@ export function loadTypedVoidConfigFile(path: string, options?: VoidConfigLoadOp
   const configEntry = existsSync(sourceEntry)
     ? sourceEntry
     : fileURLToPath(import.meta.resolve('void/config'));
-  // Transpiling costs about 50ms the first time in a process and a few more on each later load,
-  // and one build or dev start loads the config more than ten times. The cache holds only the
-  // transpiled source, keyed by the content of each file, so every load still evaluates the
-  // config. It lives in the project's own node_modules, never in a shared temporary directory.
+  // Transpiling costs about 50ms the first time in a process. The cache holds only the transpiled
+  // source, keyed by the content of each file, so a new process skips it. It lives in the
+  // project's own node_modules, never in a shared temporary directory.
   const nodeModules = join(dirname(path), 'node_modules');
   const jiti = createJiti(import.meta.url, {
     fsCache:
@@ -46,8 +52,144 @@ export function loadTypedVoidConfigFile(path: string, options?: VoidConfigLoadOp
   return withoutUnsetConfigKeys(module.default);
 }
 
-/** Load project-authored configuration before runtime validation. */
+/**
+ * What a config evaluation read: each file with its content when it exists, and each relative
+ * import with the file it resolved to, so a new file that the import would now load counts as a
+ * change too.
+ */
+type ConfigInputs = {
+  files: Map<string, string | undefined>;
+  imports: Array<{ specifier: string; parentURL: string; resolved: string | undefined }>;
+};
+
+/** The config each project in this process loaded last, and the files it was loaded from. */
+const loadedConfigs = new Map<string, { inputs: ConfigInputs; loaded: LoadedVoidConfig | null }>();
+
+/**
+ * Evaluate every config again on its next load. A config can read more than its files, such as
+ * `process.env` or a file it opens itself, so a dev server that restarts or closes drops what it
+ * loaded: Vite restarts when an env file changes.
+ */
+export function forgetLoadedVoidConfigs(): void {
+  loadedConfigs.clear();
+}
+
+let importResolver: Jiti | undefined;
+
+/** The file jiti loads for a relative import, resolved the way it resolves it. */
+function resolveImport(specifier: string, parentURL: string): string | undefined {
+  importResolver ??= createJiti(import.meta.url, { moduleCache: false, fsCache: false });
+  const url = importResolver.esmResolve(specifier, { parentURL, try: true });
+  return url === undefined ? undefined : toSlash(fileURLToPath(url));
+}
+
+function readInput(path: string): string | undefined {
+  return statSync(path, { throwIfNoEntry: false })?.isFile()
+    ? readFileSync(path, 'utf8')
+    : undefined;
+}
+
+/**
+ * Record the local modules `file` imports or requires, and theirs. Package imports are left out: their files
+ * don't change while a dev server or build runs.
+ */
+function addImportedModules(file: string, source: string, inputs: ConfigInputs): void {
+  const parsed = parseSync(file, source);
+  const specifiers = staticModuleReferences(parsed, source).map((reference) => reference.source);
+  for (const dynamicImport of parsed.module.dynamicImports) {
+    const literal = /^(['"])(.*)\1$/.exec(
+      source.slice(dynamicImport.moduleRequest.start, dynamicImport.moduleRequest.end),
+    );
+    if (literal) {
+      specifiers.push(literal[2]);
+    }
+  }
+  // jiti runs the config as CommonJS, so it can also `require()` a local file.
+  if (/\brequire\b/.test(source)) {
+    walk(parsed.program as Parameters<typeof walk>[0], {
+      enter(node) {
+        const current = node as AstNode;
+        if (
+          isCallExpression(current) &&
+          isIdentifier(current.callee) &&
+          current.callee.name === 'require'
+        ) {
+          const required = staticLiteral(current.arguments?.[0]);
+          if (typeof required === 'string') {
+            specifiers.push(required);
+          }
+        }
+      },
+    });
+  }
+  const parentURL = pathToFileURL(file).href;
+  for (const specifier of specifiers) {
+    if (!specifier.startsWith('.') && !isAbsolute(specifier)) {
+      continue;
+    }
+    const resolved = resolveImport(specifier, parentURL);
+    inputs.imports.push({ specifier, parentURL, resolved });
+    if (resolved === undefined || inputs.files.has(resolved)) {
+      continue;
+    }
+    const content = readInput(resolved);
+    inputs.files.set(resolved, content);
+    if (content !== undefined && !resolved.endsWith('.json')) {
+      addImportedModules(resolved, content, inputs);
+    }
+  }
+}
+
+function inputsUnchanged(inputs: ConfigInputs): boolean {
+  for (const [path, content] of inputs.files) {
+    if (readInput(path) !== content) {
+      return false;
+    }
+  }
+  return inputs.imports.every(
+    ({ specifier, parentURL, resolved }) => resolveImport(specifier, parentURL) === resolved,
+  );
+}
+
+/**
+ * Load project-authored configuration before runtime validation.
+ *
+ * One build loads the config from every plugin and from each of Vite's per-environment config
+ * passes, which all run in one process, and a dev server loads it on every rescan. Evaluating it
+ * once per process, until the config or a local module it imports changes, keeps each of those
+ * loads to a few file reads. Callers share the returned value and must not change it.
+ */
 export function loadVoidConfig(
+  root: string,
+  options?: VoidConfigLoadOptions,
+): LoadedVoidConfig | null {
+  if (options?.fsCache === false) {
+    return evaluateVoidConfig(root, options);
+  }
+  const key = toSlash(resolve(root));
+  const cached = loadedConfigs.get(key);
+  if (cached && inputsUnchanged(cached.inputs)) {
+    return cached.loaded;
+  }
+  // Read before evaluating: a file written meanwhile then reads as changed on the next load.
+  const typedPath = join(key, TYPED_CONFIG_FILE);
+  const typedSource = readInput(typedPath);
+  const inputs: ConfigInputs = {
+    files: new Map([
+      [typedPath, typedSource],
+      [join(key, LEGACY_CONFIG_FILE), readInput(join(key, LEGACY_CONFIG_FILE))],
+    ]),
+    imports: [],
+  };
+  if (typedSource !== undefined) {
+    addImportedModules(typedPath, typedSource, inputs);
+  }
+  const loaded = evaluateVoidConfig(root, options);
+  loadedConfigs.set(key, { inputs, loaded });
+  return loaded;
+}
+
+function evaluateVoidConfig(
   root: string,
   options?: VoidConfigLoadOptions,
 ): LoadedVoidConfig | null {

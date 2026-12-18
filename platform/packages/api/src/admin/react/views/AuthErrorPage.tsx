@@ -15,10 +15,10 @@ export function AuthErrorPage({
 }) {
   return (
     <Layout platformName={platformName} title="Authentication settings" username={username}>
-      <SectionStack>
+      <SectionStack as="form" method="post" action="/admin/logout">
         <h1>Authentication settings</h1>
         <p>{message}</p>
-        <Button as="a" href="/admin/logout" label="Sign in again" />
+        <Button type="submit" label="Sign in again" />
       </SectionStack>
     </Layout>
   );

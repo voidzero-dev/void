@@ -1,6 +1,12 @@
 import type { ApiEnv } from '../env.ts';
 import { createAppJwt } from './app-jwt.ts';
-import { GITHUB_API_BASE, GITHUB_API_VERSION } from './installation-token.ts';
+import {
+  GITHUB_API_BASE,
+  describeError,
+  githubFailureLog,
+  logGitHubRejection,
+  requestGitHub,
+} from './request.ts';
 
 /**
  * App-JWT client for GitHub's webhook delivery-log API. GitHub records every
@@ -17,11 +23,6 @@ import { GITHUB_API_BASE, GITHUB_API_VERSION } from './installation-token.ts';
  * shape. When the App secrets are unset the module is inert (`[]` / `false`,
  * no fetch), so dev/unconfigured environments stay quiet.
  */
-
-// Same retry shape as compare / check-run: up to 2 extra attempts with a short
-// fixed delay on transient 5xx/network. A 4xx is definitive and stops immediately.
-const WEBHOOK_DELIVERY_RETRY_ATTEMPTS = 2;
-const WEBHOOK_DELIVERY_RETRY_DELAY_MS = 250;
 
 // GitHub caps `per_page` at 100 for this endpoint; use the max so a scan covers
 // the most failures per request.
@@ -50,39 +51,6 @@ type DeliveryItem = Readonly<{
   delivered_at?: string | null;
 }>;
 
-type FailureReason = 'network-error' | 'http-4xx' | 'http-5xx' | 'exhausted' | 'jwt-error';
-
-function errInfo(err: unknown) {
-  if (err instanceof Error) {
-    return { name: err.name, message: err.message };
-  }
-  return { message: String(err) };
-}
-
-// area:'github' distinguishes from the deploy-pipeline logger (area:'deploy').
-// `phase` differentiates the list scan from a redeliver POST.
-function logFailure(
-  phase: 'webhook-deliveries-list' | 'webhook-redeliver',
-  reason: FailureReason,
-  fields: Record<string, unknown>,
-): void {
-  try {
-    console.warn(
-      JSON.stringify({
-        ts: Date.now(),
-        lvl: 'warn',
-        area: 'github',
-        phase,
-        reason,
-        msg: `${phase} failed: ${reason}`,
-        ...fields,
-      }),
-    );
-  } catch {
-    console.warn(`${phase} failed: ${reason}`);
-  }
-}
-
 /**
  * Extract the `rel="next"` URL from a GitHub `Link` response header, or null when
  * there is no next page. The header looks like
@@ -102,15 +70,6 @@ function parseNextCursorUrl(linkHeader: string | null): string | null {
   return null;
 }
 
-function appJwtHeaders(appJwt: string) {
-  return {
-    Accept: 'application/vnd.github+json',
-    Authorization: `Bearer ${appJwt}`,
-    'User-Agent': 'void-api',
-    'X-GitHub-Api-Version': GITHUB_API_VERSION,
-  };
-}
-
 // Fetch one deliveries page with 5xx/network retry. Returns the page's items +
 // the next-cursor URL on success, or null on a definitive 4xx / exhausted
 // transient failures (the caller stops and returns what it has collected).
@@ -118,45 +77,15 @@ async function fetchDeliveriesPage(
   url: string,
   appJwt: string,
 ): Promise<{ items: Array<DeliveryItem>; next: string | null } | null> {
-  for (let attempt = 0; attempt <= WEBHOOK_DELIVERY_RETRY_ATTEMPTS; attempt++) {
-    try {
-      const res = await fetch(url, { headers: appJwtHeaders(appJwt) });
-      if (res.ok) {
-        const data = await res.json<unknown>().catch(() => []);
-        const items = Array.isArray(data) ? (data as Array<DeliveryItem>) : [];
-        return { items, next: parseNextCursorUrl(res.headers.get('Link')) };
-      }
-      const body = (await res.text().catch(() => '<unreadable>')).slice(0, 500);
-      if (res.status < 500) {
-        logFailure('webhook-deliveries-list', 'http-4xx', {
-          url,
-          attempt,
-          status: res.status,
-          statusText: res.statusText,
-          body,
-        });
-        return null;
-      }
-      logFailure('webhook-deliveries-list', 'http-5xx', {
-        url,
-        attempt,
-        status: res.status,
-        body,
-      });
-    } catch (err) {
-      logFailure('webhook-deliveries-list', 'network-error', { url, attempt, err: errInfo(err) });
+  const log = githubFailureLog('webhook-deliveries-list', { url });
+  return requestGitHub({ url, token: async () => appJwt, log }, async (res, attempt) => {
+    if (!res.ok) {
+      return logGitHubRejection(log, res, attempt);
     }
-    if (attempt < WEBHOOK_DELIVERY_RETRY_ATTEMPTS) {
-      await new Promise((r) => {
-        setTimeout(r, WEBHOOK_DELIVERY_RETRY_DELAY_MS);
-      });
-    }
-  }
-  logFailure('webhook-deliveries-list', 'exhausted', {
-    url,
-    attempts: WEBHOOK_DELIVERY_RETRY_ATTEMPTS + 1,
+    const data = await res.json<unknown>().catch(() => []);
+    const items = Array.isArray(data) ? (data as Array<DeliveryItem>) : [];
+    return { items, next: parseNextCursorUrl(res.headers.get('Link')) };
   });
-  return null;
 }
 
 /**
@@ -183,7 +112,7 @@ export async function listFailedWebhookDeliveries(
   try {
     appJwt = await createAppJwt(env);
   } catch (err) {
-    logFailure('webhook-deliveries-list', 'jwt-error', { err: errInfo(err) });
+    githubFailureLog('webhook-deliveries-list', {})('jwt-error', { err: describeError(err) });
     return results;
   }
 
@@ -223,6 +152,7 @@ export async function redeliverWebhookDelivery(
   if (!env.GITHUB_APP_ID || !env.GITHUB_APP_PRIVATE_KEY) {
     return false;
   }
+  const log = githubFailureLog('webhook-redeliver', { deliveryId });
   // Presence of the secrets != a valid key: importPKCS8 throws on a malformed
   // PEM. Mint inside the guarded region so a bad key is the same never-throws
   // failure as a network error.
@@ -230,46 +160,17 @@ export async function redeliverWebhookDelivery(
   try {
     appJwt = await createAppJwt(env);
   } catch (err) {
-    logFailure('webhook-redeliver', 'jwt-error', { deliveryId, err: errInfo(err) });
+    log('jwt-error', { err: describeError(err) });
     return false;
   }
-  const url = `${GITHUB_API_BASE}/app/hook/deliveries/${encodeURIComponent(deliveryId)}/attempts`;
-
-  for (let attempt = 0; attempt <= WEBHOOK_DELIVERY_RETRY_ATTEMPTS; attempt++) {
-    try {
-      const res = await fetch(url, { method: 'POST', headers: appJwtHeaders(appJwt) });
-      if (res.ok) {
-        return true;
-      }
-      const body = (await res.text().catch(() => '<unreadable>')).slice(0, 500);
-      if (res.status < 500) {
-        logFailure('webhook-redeliver', 'http-4xx', {
-          deliveryId,
-          attempt,
-          status: res.status,
-          statusText: res.statusText,
-          body,
-        });
-        return false;
-      }
-      logFailure('webhook-redeliver', 'http-5xx', {
-        deliveryId,
-        attempt,
-        status: res.status,
-        body,
-      });
-    } catch (err) {
-      logFailure('webhook-redeliver', 'network-error', { deliveryId, attempt, err: errInfo(err) });
-    }
-    if (attempt < WEBHOOK_DELIVERY_RETRY_ATTEMPTS) {
-      await new Promise((r) => {
-        setTimeout(r, WEBHOOK_DELIVERY_RETRY_DELAY_MS);
-      });
-    }
-  }
-  logFailure('webhook-redeliver', 'exhausted', {
-    deliveryId,
-    attempts: WEBHOOK_DELIVERY_RETRY_ATTEMPTS + 1,
-  });
-  return false;
+  const sent = await requestGitHub(
+    {
+      url: `${GITHUB_API_BASE}/app/hook/deliveries/${encodeURIComponent(deliveryId)}/attempts`,
+      method: 'POST',
+      token: async () => appJwt,
+      log,
+    },
+    async (res, attempt) => (res.ok ? true : logGitHubRejection(log, res, attempt)),
+  );
+  return sent ?? false;
 }

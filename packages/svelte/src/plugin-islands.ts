@@ -4,7 +4,7 @@ import { dirname } from 'pathslash';
 import { preprocess } from 'svelte/compiler';
 import type { CompileResult } from 'svelte/compiler';
 import type { Plugin, ResolvedConfig } from 'vite';
-import { generateComponentManifest, scanPages } from 'void/pages';
+import { generateComponentManifest } from 'void/pages';
 import type { PageScanResult } from 'void/pages';
 import {
   createIslandManifest,
@@ -21,6 +21,7 @@ import {
   ISLANDS_CLIENT_ENTRY_ID,
   findIslandImports,
   editIslandSource,
+  readProjectPages,
 } from 'void/pages-islands-plugin';
 import type { IslandSourceEdit } from 'void/pages-islands-plugin';
 
@@ -100,7 +101,7 @@ export function islandsPlugin(
 
       async buildStart() {
         if (existsSync(pagesDir)) {
-          pageScan = await scanPages(root, {
+          pageScan = await readProjectPages(root, {
             pagesDir,
             environment: isDev ? 'dev' : 'prod',
           });

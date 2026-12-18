@@ -159,17 +159,17 @@ function events(stream: Stream): Array<unknown> {
 describe('target workerd with WebSocket routes and live event streams', () => {
   let playground: IsolatedPlayground;
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    for (const [path, content] of Object.entries(FILES)) {
-      write(playground.root, path, content);
-    }
-    const built = build(playground.root);
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    await Promise.all(
+      Object.entries(FILES).map(([path, content]) => write(playground.root, path, content)),
+    );
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
   const servers: Array<[string, () => Promise<StartedServer>]> = [

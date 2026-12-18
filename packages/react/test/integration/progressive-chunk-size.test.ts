@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { createServer } from 'vite';
@@ -48,11 +48,14 @@ export default function Home() {
 `;
 
 async function renderHome(options?: { progressiveChunkSize?: number }): Promise<string> {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '.tmp-chunk-size-');
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    '.tmp-chunk-size-',
+  );
+  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
   const pagesDir = join(root, 'pages');
-  mkdirSync(pagesDir, { recursive: true });
-  writeFileSync(join(pagesDir, 'index.tsx'), PAGE);
+  await mkdir(pagesDir, { recursive: true });
+  await writeFile(join(pagesDir, 'index.tsx'), PAGE);
 
   // The renderer the build ships, so the test sees the options it really passes to React.
   const pages = pagesPlugin(pagesDir, options) as PagesPluginHooks;

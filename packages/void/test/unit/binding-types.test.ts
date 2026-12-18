@@ -1,12 +1,19 @@
-import { mkdtempSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { generateBindingTypes, syncBindingTypes } from '../../src/codegen/binding-types.ts';
 import { ensureProjectTsconfig } from '../../src/codegen/project-tsconfig.ts';
 
 const roots: Array<string> = [];
-afterEach(() => roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })));
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
+});
 
 describe('custom Cloudflare binding types', () => {
   it.each([
@@ -16,11 +23,11 @@ describe('custom Cloudflare binding types', () => {
       config: { cloudflare: { flagship: [{ binding: 'FLAGS', app_id: 'existing-app' }] } },
       declaration: '"FLAGS": Flagship;',
     },
-  ])('writes the $kind Flagship binding type', ({ config, declaration }) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-binding-types-'));
+  ])('writes the $kind Flagship binding type', async ({ config, declaration }) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-binding-types-'));
     roots.push(root);
     syncBindingTypes(root, config, [], true);
-    expect(readFileSync(join(root, '.void/bindings.d.ts'), 'utf8')).toContain(declaration);
+    expect(await readFile(join(root, '.void/bindings.d.ts'), 'utf8')).toContain(declaration);
   });
 
   it('generates nested, array and singleton bindings, with quoted names and stable ordering', () => {
@@ -59,13 +66,13 @@ describe('custom Cloudflare binding types', () => {
     expect(dts!.indexOf('"AUTH"')).toBeLessThan(dts!.indexOf('"ROOM"'));
   });
 
-  it.each(['node', 'bun', 'deno'] as const)('removes stale types for target %s', (target) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-binding-types-'));
+  it.each(['node', 'bun', 'deno'] as const)('removes stale types for target %s', async (target) => {
+    const root = await mkdtemp(join(tmpdir(), 'void-binding-types-'));
     roots.push(root);
     syncBindingTypes(root, { cloudflare: { ai: { binding: 'CUSTOM_AI' } } });
-    expect(existsSync(join(root, '.void/bindings.d.ts'))).toBe(true);
+    expect(await pathExists(join(root, '.void/bindings.d.ts'))).toBe(true);
     syncBindingTypes(root, { target, cloudflare: { ai: { binding: 'CUSTOM_AI' } } });
-    expect(existsSync(join(root, '.void/bindings.d.ts'))).toBe(false);
+    expect(await pathExists(join(root, '.void/bindings.d.ts'))).toBe(false);
   });
 
   it('generates types for target workerd, which runs the Cloudflare build', () => {
@@ -76,19 +83,19 @@ describe('custom Cloudflare binding types', () => {
     expect(dts).toContain('"CACHE": KVNamespace;');
   });
 
-  it('includes types in the project config and removes stale types when bindings disappear', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-binding-types-'));
+  it('includes types in the project config and removes stale types when bindings disappear', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-binding-types-'));
     roots.push(root);
     syncBindingTypes(root, { cloudflare: { ai: { binding: 'CUSTOM_AI' } } });
     ensureProjectTsconfig(root);
-    expect(JSON.parse(readFileSync(join(root, '.void/tsconfig.json'), 'utf8')).files).toContain(
+    expect(JSON.parse(await readFile(join(root, '.void/tsconfig.json'), 'utf8')).files).toContain(
       'bindings.d.ts',
     );
     syncBindingTypes(root, {});
     ensureProjectTsconfig(root);
-    expect(existsSync(join(root, '.void/bindings.d.ts'))).toBe(false);
-    expect(JSON.parse(readFileSync(join(root, '.void/tsconfig.json'), 'utf8')).files).not.toContain(
-      'bindings.d.ts',
-    );
+    expect(await pathExists(join(root, '.void/bindings.d.ts'))).toBe(false);
+    expect(
+      JSON.parse(await readFile(join(root, '.void/tsconfig.json'), 'utf8')).files,
+    ).not.toContain('bindings.d.ts');
   });
 });

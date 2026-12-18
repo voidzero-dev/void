@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from 'node:fs';
+import { readFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -133,14 +133,14 @@ describe('target workerd with server values in env.ts', () => {
     }>();
   };
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
     output = join(playground.root, '.void/workerd');
-    for (const [path, content] of Object.entries(FILES)) {
-      write(playground.root, path, content);
-    }
-    write(playground.root, '.env', `API_TOKEN=${DOTENV_TOKEN}\nREGION=tokyo\n`);
-    const built = build(playground.root);
+    await Promise.all(
+      Object.entries(FILES).map(([path, content]) => write(playground.root, path, content)),
+    );
+    await write(playground.root, '.env', `API_TOKEN=${DOTENV_TOKEN}\nREGION=tokyo\n`);
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
     buildLog = built.output;
   });
@@ -150,12 +150,12 @@ describe('target workerd with server values in env.ts', () => {
   afterAll(async () => {
     // Also after a failed test, so no server outlives the run.
     await stop();
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
-  it('binds every server value for workerd, and writes no value', () => {
+  it('binds every server value for workerd, and writes no value', async () => {
     const binding = (key: string) => ({ binding: key, store_id: 'local', secret_name: key });
-    const config = readJson(join(output, 'wrangler.json'));
+    const config = await readJson(join(output, 'wrangler.json'));
     // The required value first, then the others in the order of env.ts.
     expect(config.secrets_store_secrets).toEqual(
       ['API_TOKEN', 'LOG_LEVEL', 'REGION', 'MAX_ITEMS'].map(binding),
@@ -164,18 +164,20 @@ describe('target workerd with server values in env.ts', () => {
     expect(config).not.toHaveProperty('vars');
 
     // The regular build output stays what a Cloudflare deployment reads.
-    const built = readJson(join(playground.root, 'dist/ssr/wrangler.json'));
+    const built = await readJson(join(playground.root, 'dist/ssr/wrangler.json'));
     expect(built.secrets).toEqual({ required: ['API_TOKEN'] });
     expect(built).not.toHaveProperty('secrets_store_secrets');
 
-    for (const path of [
-      join(output, 'wrangler.json'),
-      join(output, 'worker/index.js'),
-      join(playground.root, 'dist/ssr/wrangler.json'),
-      join(playground.root, 'dist/ssr/index.js'),
-    ]) {
-      expect(readFileSync(path, 'utf8'), path).not.toContain(DOTENV_TOKEN);
-    }
+    await Promise.all(
+      [
+        join(output, 'wrangler.json'),
+        join(output, 'worker/index.js'),
+        join(playground.root, 'dist/ssr/wrangler.json'),
+        join(playground.root, 'dist/ssr/index.js'),
+      ].map(async (path) => {
+        expect(await readFile(path, 'utf8'), path).not.toContain(DOTENV_TOKEN);
+      }),
+    );
   });
 
   it('names the variables that workerd reads in the build log', () => {
@@ -345,7 +347,7 @@ describe('target workerd with server values in env.ts', () => {
     });
 
     it('warns in a preview about a required value that is set nowhere, and starts', async () => {
-      rmSync(join(playground.root, '.env'));
+      await rm(join(playground.root, '.env'));
       try {
         const server = await serve('preview', shell);
         const response = await fetch(`${server.base}/api/env`);
@@ -358,28 +360,28 @@ describe('target workerd with server values in env.ts', () => {
         // An optional value without a value is no issue.
         expect(server.output()).not.toContain('LOG_LEVEL is required');
       } finally {
-        write(playground.root, '.env', `API_TOKEN=${DOTENV_TOKEN}\nREGION=tokyo\n`);
+        await write(playground.root, '.env', `API_TOKEN=${DOTENV_TOKEN}\nREGION=tokyo\n`);
       }
     });
   });
 });
 
 describe('target workerd with server values that workerd cannot tell apart', () => {
-  it('fails the build and names the variable that the values share', () => {
-    const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+  it('fails the build and names the variable that the values share', async () => {
+    const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
     try {
-      write(
+      await write(
         playground.root,
         'env.ts',
         "import { defineEnv, string } from 'void/env';\n\nexport default defineEnv({\n  API_KEY: string(),\n  api_key: string().optional(),\n});\n",
       );
-      const built = build(playground.root);
+      const built = await build(playground.root);
       expect(built.status, built.output).not.toBe(0);
       expect(built.output).toContain(
         `env: target: 'workerd' cannot tell the server values API_KEY, api_key apart. workerd reads each of them from the environment variable WORKERD_SECRET_API_KEY.`,
       );
     } finally {
-      playground.cleanup();
+      await playground.cleanup();
     }
   });
 });
@@ -388,30 +390,30 @@ describe('target workerd with a secret that only the Worker config requires', ()
   let playground: IsolatedPlayground;
   let buildLog: string;
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
     // No env.ts, so no schema validates the env: the Worker config alone names the secret.
-    write(
+    await write(
       playground.root,
       'void.config.ts',
       workerdConfig("cloudflare: { secrets: { required: ['SIGNING_KEY'] } },"),
     );
-    write(
+    await write(
       playground.root,
       'routes/api/key.ts',
       "import { defineHandler } from 'void';\n\nexport const GET = defineHandler((c) => {\n  const bindings: Record<string, unknown> = c.env;\n  return { key: bindings.SIGNING_KEY ?? null, typeOfKey: typeof bindings.SIGNING_KEY };\n});\n",
     );
-    const built = build(playground.root);
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
     buildLog = built.output;
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
-  it('binds the secret for workerd, and marks it as required in the build log', () => {
-    const config = readJson(join(playground.root, '.void/workerd/wrangler.json'));
+  it('binds the secret for workerd, and marks it as required in the build log', async () => {
+    const config = await readJson(join(playground.root, '.void/workerd/wrangler.json'));
     expect(config.secrets_store_secrets).toEqual([
       { binding: 'SIGNING_KEY', store_id: 'local', secret_name: 'SIGNING_KEY' },
     ]);

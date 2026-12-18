@@ -1,3 +1,4 @@
+import { BodyTooLarge, readBytes } from '@void/deploy-core/async';
 import { and, count, desc, eq, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 import { constantTimeEqual } from '../auth/hmac.ts';
 import type { Db, DbOrTx, Tx } from '../db.ts';
@@ -359,29 +360,14 @@ async function probeDeployedRelay(
   if (!response.body) {
     throw new EmailOperationError('deployed ingress proof body is empty', 503);
   }
-  const reader = (response.body as ReadableStream<Uint8Array>).getReader();
-  const chunks: Array<Uint8Array> = [];
-  let length = 0;
+  let bytes: Uint8Array;
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      length += value.byteLength;
-      if (length > 2048) {
-        throw new EmailOperationError('deployed ingress proof is too large', 503);
-      }
-      chunks.push(value);
+    bytes = await readBytes(response, { limit: 2048 });
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      throw new EmailOperationError('deployed ingress proof is too large', 503);
     }
-  } finally {
-    await reader.cancel().catch(() => {});
-  }
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+    throw error;
   }
   let body: {
     accountId?: unknown;

@@ -15,26 +15,26 @@ const WARNING = `A build for target: 'workerd' will fail:`;
 
 /** Runs `vp dev` in a copy of playground/workerd-app, changed by `change`. */
 async function withDevServer(
-  change: (root: string) => void,
+  change: (root: string) => Promise<void>,
   check: (server: StartedServer) => Promise<void>,
 ): Promise<void> {
-  const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+  const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
   let server: StartedServer | undefined;
   try {
-    change(playground.root);
+    await change(playground.root);
     server = await startServer((port) => spawnFixtureServer(playground.root, 'dev', port), 60_000);
     await check(server);
   } finally {
     if (server) {
       await killChild(server.child);
     }
-    playground.cleanup();
+    await playground.cleanup();
   }
 }
 
 /** A route that sends email, which the target does not support, as the file `path`. */
-function writeMailRoute(root: string, path: string): void {
-  write(
+async function writeMailRoute(root: string, path: string): Promise<void> {
+  await write(
     root,
     path,
     "import { defineHandler } from 'void';\nimport { sendEmail } from 'void/email';\n\nexport const POST = defineHandler(async () => {\n  await sendEmail({ to: 'a@example.com', from: 'b@example.com', subject: 'Hi', text: 'Hi' });\n  return { sent: true };\n});\n",
@@ -64,26 +64,26 @@ describe('vp dev with target workerd', () => {
 
   it('warns that the build will fail for a database, a CPU limit, a route of a build only and an output directory, and keeps serving', async () => {
     await withDevServer(
-      (root) => {
-        write(
+      async (root) => {
+        await write(
           root,
           'db/schema.ts',
           "import { integer, sqliteTable, text } from 'void/schema-d1';\n\nexport const notes = sqliteTable('notes', {\n  id: integer('id').primaryKey({ autoIncrement: true }),\n  body: text('body').notNull(),\n});\n",
         );
-        write(
+        await write(
           root,
           'routes/api/notes.ts',
           "import { notes } from '@schema';\nimport { defineHandler } from 'void';\nimport { db } from 'void/db';\n\nexport const GET = defineHandler(async () => db.select().from(notes));\n",
         );
-        write(
+        await write(
           root,
           'void.config.ts',
           "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  target: 'workerd',\n  worker: { compatibility_date: '2026-03-24', limits: { cpu_ms: 50 } },\n});\n",
         );
         // The dev server does not read this route, and a build does.
-        writeMailRoute(root, 'routes/api/mail.prod.ts');
+        await writeMailRoute(root, 'routes/api/mail.prod.ts');
         // A build would empty this directory for the client build, with the data of the app.
-        write(
+        await write(
           root,
           'vite.config.ts',
           "import { voidReact } from '@void/react/plugin';\nimport { defineConfig } from 'vite-plus';\nimport { voidPlugin } from 'void';\n\nexport default defineConfig({\n  plugins: [voidPlugin(), voidReact()],\n  environments: { client: { build: { outDir: '.void/workerd' } } },\n});\n",

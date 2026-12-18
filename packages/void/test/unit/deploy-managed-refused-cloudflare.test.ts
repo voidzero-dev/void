@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
@@ -107,13 +107,16 @@ vi.mock('../../src/cli/deploy-cloudflare', () => ({ runCloudflareDeploy: mockClo
 vi.mock('../../src/cli/installed-void', () => ({ assertInstalledVoidMatchesCli: () => {} }));
 vi.mock('../../src/cli/cloudflare-link', () => ({ maybeLinkCloudflareDeploy: async () => 'none' }));
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-deploy-managed-ignored-cloudflare');
+const tmpDir = await packageFixturePath(
+  import.meta.dirname,
+  '.tmp-deploy-managed-ignored-cloudflare',
+);
 
-function makeProject(
+async function makeProject(
   config: Record<string, unknown>,
   sources: Record<string, string> = {},
-): string {
-  rmSync(tmpDir, { recursive: true, force: true });
+): Promise<string> {
+  await rm(tmpDir, { recursive: true, force: true });
   const files: Record<string, string> = {
     ...sources,
     'package.json': JSON.stringify({ name: 'myapp' }),
@@ -123,11 +126,13 @@ function makeProject(
     'dist/ssr/index.js': 'export default {};',
     'dist/client/index.html': '<!doctype html>',
   };
-  for (const [rel, content] of Object.entries(files)) {
-    const abs = join(tmpDir, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([rel, content]) => {
+      const abs = join(tmpDir, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFile(abs, content);
+    }),
+  );
   return tmpDir;
 }
 
@@ -137,12 +142,15 @@ async function deployToManagedPlatform(
   sources?: Record<string, string>,
   options: { skipBuild?: boolean } = { skipBuild: true },
 ): Promise<string> {
-  const root = makeProject(config, sources);
+  const root = await makeProject(config, sources);
   // The first upload call stops an accepted deploy without a network.
-  const error = await runDeploy(root, { projectSlug: 'my-app', ...options }).then(
-    () => new Error('deploy finished'),
-    (thrown: unknown) => thrown as Error,
-  );
+  let error: Error;
+  try {
+    await runDeploy(root, { projectSlug: 'my-app', ...options });
+    error = new Error('deploy finished');
+  } catch (thrown) {
+    error = thrown as Error;
+  }
   if (/stop-here/.test(error.message)) {
     return '';
   }
@@ -164,8 +172,8 @@ beforeEach(() => {
   mockPreflight.mockResolvedValue({ needed: ['/index.html'], total: 1, skipped: 0 });
 });
 
-afterEach(() => {
-  rmSync(tmpDir, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(tmpDir, { recursive: true, force: true });
 });
 
 describe('managed `void deploy` with cloudflare settings it cannot honor', () => {
@@ -495,7 +503,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
   });
 
   it('leaves direct Cloudflare deploys alone', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       cloudflare: {
         analytics_engine_datasets: [{ binding: 'TELEMETRY', dataset: 'myapp_telemetry' }],
       },

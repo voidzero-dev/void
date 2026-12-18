@@ -1,9 +1,14 @@
 import { eq } from 'drizzle-orm';
-import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vite-plus/test';
-import { signJwt } from '../../src/auth/jwt.ts';
+import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vite-plus/test';
 import app from '../../src/index.ts';
 import { users } from '../../src/schema.ts';
-import { setupEnv, teardownEnv, clearTables, createTestUser, JWT_SECRET } from './helpers.ts';
+import {
+  clearTables,
+  createTestUser,
+  setupEnv,
+  signLegacyTestJwt,
+  teardownEnv,
+} from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -37,16 +42,22 @@ describe('GET /me', () => {
     });
   });
 
-  it('returns 401 with invalid JWT', async () => {
+  it.each([
+    ['no CLI version', {}, 'invalid_token'],
+    ['a CLI that reads codes', { 'X-Void-CLI-Version': '1.19.0' }, 'invalid_token'],
+    // void 1.18.x signs in again only when it reads this sentence.
+    ['void 1.18.0', { 'X-Void-CLI-Version': '1.18.0' }, 'invalid or expired token'],
+    ['void 1.18.1', { 'X-Void-CLI-Version': '1.18.1' }, 'invalid or expired token'],
+  ])('returns 401 with invalid JWT for %s', async (_client, headers, error) => {
     const res = await app.fetch(
       new Request('http://localhost/me', {
-        headers: { Authorization: 'Bearer not-a-real-jwt' },
+        headers: { ...headers, Authorization: 'Bearer not-a-real-jwt' },
       }),
       env,
     );
     expect(res.status).toBe(401);
     expect(await res.json()).toEqual({
-      error: 'invalid or expired token',
+      error,
       message: expect.stringMatching(/sign in again.*replace the credential/i),
     });
   });
@@ -62,11 +73,7 @@ describe('GET /me', () => {
       email: null,
     });
 
-    // Sign JWT in the past so it's expired
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date('2020-01-01'));
-    const jwt = await signJwt({ sub: userId, login: 'expired', aud: 'api' }, JWT_SECRET);
-    vi.useRealTimers();
+    const jwt = await signLegacyTestJwt({ sub: userId, login: 'expired', aud: 'api' }, -60);
 
     const res = await app.fetch(
       new Request('http://localhost/me', {
@@ -87,11 +94,9 @@ describe('GET /me', () => {
       }),
       env,
     );
+    // Deleting the account deletes its sessions, so the bearer no longer exists.
     expect(res.status).toBe(401);
-    expect(await res.json()).toEqual({
-      error: 'user not found',
-      message: expect.stringMatching(/sign in with an active account/i),
-    });
+    expect(await res.json()).toMatchObject({ error: 'invalid_token' });
   });
 
   it('returns 403 when user is admin-suspended', async () => {
@@ -109,7 +114,7 @@ describe('GET /me', () => {
     );
     expect(res.status).toBe(403);
     expect(await res.json()).toEqual({
-      error: 'account suspended',
+      error: 'account_suspended',
       message: expect.stringMatching(/contact a platform administrator/i),
     });
   });

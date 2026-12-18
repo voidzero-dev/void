@@ -219,13 +219,13 @@ describe('GET /projects/:id/analytics', () => {
   });
 
   it.each([
-    ['?range=1y', 'invalid range parameter'],
-    ['?traffic=robots', 'invalid traffic parameter'],
-    ['?host=evil.example.com', 'invalid host parameter'],
-    ['?path=no-slash', 'invalid path parameter'],
-    [`?path=/${'a'.repeat(1024)}`, 'invalid path parameter'],
-    ['?path=/a%0Ab', 'invalid path parameter'],
-    ['?path=/a%7Fb', 'invalid path parameter'],
+    ['?range=1y', 'invalid_range'],
+    ['?traffic=robots', 'invalid_traffic'],
+    ['?host=evil.example.com', 'invalid_host'],
+    ['?path=no-slash', 'invalid_path'],
+    [`?path=/${'a'.repeat(1024)}`, 'invalid_path'],
+    ['?path=/a%0Ab', 'invalid_path'],
+    ['?path=/a%7Fb', 'invalid_path'],
   ])('rejects %s without querying analytics', async (query, error) => {
     const { reader, project } = await setup();
     const queries = mockAnalytics();
@@ -297,7 +297,10 @@ describe('GET /projects/:id/analytics', () => {
 
     expect(res.status).toBe(503);
     const text = await res.text();
-    expect(JSON.parse(text)).toEqual({ error: 'analytics unavailable' });
+    expect(JSON.parse(text)).toEqual({
+      error: 'analytics_unavailable',
+      message: 'Analytics is unavailable right now. Try again in a minute.',
+    });
     expect(text).not.toContain('upstream');
   });
 
@@ -363,6 +366,14 @@ type StaleBody = AnalyticsBody & {
 };
 
 /** Fake only `Date`, so the database driver keeps its real timers. */
+/** Fake timers that keep running in real time, so a test can jump past a deadline. */
+function useDeadlineClock(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
 function freezeTime(): { advance(ms: number): void } {
   let now = Date.now();
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -500,7 +511,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     expect(retryAfter).toBeGreaterThanOrEqual(300);
     expect(retryAfter).toBeLessThanOrEqual(310);
     expect(await res.json()).toEqual({
-      error: 'platform busy',
+      error: 'platform_busy',
       message: 'The platform is busy right now. Try again in about 6 minutes.',
       retryAfterSeconds: retryAfter,
     });
@@ -553,7 +564,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     expect(res.status).toBe(503);
     expect(res.headers.get('Retry-After')).toBe('300');
     const text = await res.text();
-    expect(JSON.parse(text)).toMatchObject({ error: 'platform busy', retryAfterSeconds: 300 });
+    expect(JSON.parse(text)).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 300 });
     expect(text).not.toContain('slow down');
   });
 
@@ -601,7 +612,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const res = await getAnalytics(project.id, reader.jwt, '', counter);
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 60 });
+    expect(await res.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 60 });
     expect(budget.calls.rateLimit).toBe(1);
     expect(calls).toBe(3);
     expect(siblings.every((signal) => signal?.aborted === true)).toBe(true);
@@ -612,17 +623,13 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const budget = readBudgetNamespace();
     const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const deadline = new AbortController();
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-      ms === VISIT_QUERIES_TIMEOUT_MS ? deadline.signal : timeout(ms),
-    );
+    useDeadlineClock();
     const signals: Array<AbortSignal | undefined> = [];
     mockCfApi({
       analyticsQuery: async (_url, init) => {
         signals.push(init?.signal ?? undefined);
         if (signals.length === 3) {
-          deadline.abort();
+          vi.advanceTimersByTime(VISIT_QUERIES_TIMEOUT_MS);
         }
         return new Promise<Response>(() => {});
       },
@@ -631,14 +638,17 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const res = await getAnalytics(project.id, reader.jwt, '', counter);
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(await res.json()).toEqual({
+      error: 'analytics_unavailable',
+      message: 'Analytics is unavailable right now. Try again in a minute.',
+    });
     expect(budget.calls.rateLimit).toBe(0);
     expect(signals).toHaveLength(3);
     expect(signals.every((signal) => signal?.aborted === true)).toBe(true);
     // Like any failed read, its refresh lease runs out on its own.
     const held = await getAnalytics(project.id, reader.jwt, '', counter);
     expect(held.status).toBe(503);
-    expect(await held.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 5 });
+    expect(await held.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 5 });
     expect(signals).toHaveLength(3);
   });
 
@@ -655,7 +665,10 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const res = await getAnalytics(project.id, reader.jwt, '', counter);
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(await res.json()).toEqual({
+      error: 'analytics_unavailable',
+      message: 'Analytics is unavailable right now. Try again in a minute.',
+    });
   });
 
   it.each([
@@ -681,7 +694,10 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const res = await getAnalytics(project.id, reader.jwt, '', counter);
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(await res.json()).toEqual({
+      error: 'analytics_unavailable',
+      message: 'Analytics is unavailable right now. Try again in a minute.',
+    });
     expect(budget.calls.rateLimit).toBe(0);
     // Another report still reads: nothing is blocked. (The failed report's
     // own refresh lease runs out on its own.)
@@ -706,7 +722,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const res = await getAnalytics(project.id, reader.jwt, '', counter);
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 60 });
+    expect(await res.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 60 });
     expect(budget.calls.rateLimit).toBe(1);
   });
 
@@ -733,7 +749,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const res = await getAnalytics(project.id, reader.jwt, '', counter);
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 90 });
+    expect(await res.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 90 });
     expect(budget.calls.rateLimit).toBe(1);
   });
 
@@ -748,7 +764,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
       const res = await getAnalytics(project.id, reader.jwt, query, counter);
       expect(res.status).toBe(503);
       expect(res.headers.get('Retry-After')).toBe('30');
-      expect(await res.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 30 });
+      expect(await res.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 30 });
     }
     expect(queries).toHaveLength(0);
     expect(budget.calls.begin).toBe(3);
@@ -858,7 +874,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
         }
         expect(res.headers.get('Retry-After')).toBe('5');
         expect(await res.json()).toEqual({
-          error: 'platform busy',
+          error: 'platform_busy',
           message: 'The platform is busy right now. Try again in about a minute.',
           retryAfterSeconds: 5,
         });
@@ -905,7 +921,7 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
 
       const held = await getAnalytics(project.id, reader.jwt, '', counter);
       expect(held.status).toBe(503);
-      expect(await held.json()).toMatchObject({ error: 'platform busy', retryAfterSeconds: 5 });
+      expect(await held.json()).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 5 });
       expect(queries).toHaveLength(0);
 
       clock.advance(30_000);
@@ -1061,22 +1077,22 @@ describe('GET /projects/:id/analytics/breakdown', () => {
   });
 
   it.each([
-    ['', 'invalid by parameter'],
-    ['?by=ua', 'invalid by parameter'],
-    ['?by=userAgent,path', 'invalid by parameter'],
-    ['?by=path,path', 'invalid by parameter'],
-    ['?by=blob1', 'invalid by parameter'],
-    ['?by=path&limit=0', 'invalid limit parameter'],
-    ['?by=path&limit=1001', 'invalid limit parameter'],
-    ['?by=path&limit=-1', 'invalid limit parameter'],
-    ['?by=path&limit=1.5', 'invalid limit parameter'],
-    ['?by=path&limit=1e2', 'invalid limit parameter'],
-    ['?by=path&limit=abc', 'invalid limit parameter'],
-    ['?by=path&range=1y', 'invalid range parameter'],
-    ['?by=path&traffic=robots', 'invalid traffic parameter'],
-    ['?by=path&host=evil.example.com', 'invalid host parameter'],
-    ['?by=path&path=no-slash', 'invalid path parameter'],
-    ['?by=path&path=/a%0Ab', 'invalid path parameter'],
+    ['', 'invalid_by'],
+    ['?by=ua', 'invalid_by'],
+    ['?by=userAgent,path', 'invalid_by'],
+    ['?by=path,path', 'invalid_by'],
+    ['?by=blob1', 'invalid_by'],
+    ['?by=path&limit=0', 'invalid_limit'],
+    ['?by=path&limit=1001', 'invalid_limit'],
+    ['?by=path&limit=-1', 'invalid_limit'],
+    ['?by=path&limit=1.5', 'invalid_limit'],
+    ['?by=path&limit=1e2', 'invalid_limit'],
+    ['?by=path&limit=abc', 'invalid_limit'],
+    ['?by=path&range=1y', 'invalid_range'],
+    ['?by=path&traffic=robots', 'invalid_traffic'],
+    ['?by=path&host=evil.example.com', 'invalid_host'],
+    ['?by=path&path=no-slash', 'invalid_path'],
+    ['?by=path&path=/a%0Ab', 'invalid_path'],
   ])('rejects %s without querying analytics', async (query, error) => {
     const { reader, project } = await setup();
     const queries = mockBreakdown();
@@ -1119,7 +1135,7 @@ describe('GET /projects/:id/analytics/breakdown', () => {
 
       const filtered = await getBreakdown(project.id, reader.jwt, `?by=${by}&path=/`, minimal);
       expect(filtered.status).toBe(400);
-      expect(await filtered.json()).toMatchObject({ error: 'invalid path parameter' });
+      expect(await filtered.json()).toMatchObject({ error: 'invalid_path' });
     },
   );
 
@@ -1150,7 +1166,10 @@ describe('GET /projects/:id/analytics/breakdown', () => {
 
     expect(res.status).toBe(503);
     const text = await res.text();
-    expect(JSON.parse(text)).toEqual({ error: 'analytics unavailable' });
+    expect(JSON.parse(text)).toEqual({
+      error: 'analytics_unavailable',
+      message: 'Analytics is unavailable right now. Try again in a minute.',
+    });
     expect(text).not.toContain('upstream');
   });
 
@@ -1170,23 +1189,22 @@ describe('GET /projects/:id/analytics/breakdown', () => {
     const res = await getBreakdown(project.id, reader.jwt, '?by=path,userAgent', counter);
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(await res.json()).toEqual({
+      error: 'analytics_unavailable',
+      message: 'Analytics is unavailable right now. Try again in a minute.',
+    });
     expect(budget.calls.rateLimit).toBe(0);
   });
 
   it('answers analytics unavailable when the query misses the deadline', async () => {
     const { reader, project } = await setup();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const deadline = new AbortController();
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-      ms === VISIT_QUERIES_TIMEOUT_MS ? deadline.signal : timeout(ms),
-    );
+    useDeadlineClock();
     let signal: AbortSignal | undefined;
     mockCfApi({
       analyticsQuery: async (_url, init) => {
         signal = init?.signal ?? undefined;
-        deadline.abort();
+        vi.advanceTimersByTime(VISIT_QUERIES_TIMEOUT_MS);
         return new Promise<Response>(() => {});
       },
     });
@@ -1194,7 +1212,10 @@ describe('GET /projects/:id/analytics/breakdown', () => {
     const res = await getBreakdown(project.id, reader.jwt, '?by=path');
 
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ error: 'analytics unavailable' });
+    expect(await res.json()).toEqual({
+      error: 'analytics_unavailable',
+      message: 'Analytics is unavailable right now. Try again in a minute.',
+    });
     expect(signal?.aborted).toBe(true);
   });
 
@@ -1436,7 +1457,7 @@ describe('GET /projects/:id/analytics/breakdown cache and read budget', () => {
     expect(res.status).toBe(503);
     expect(res.headers.get('Retry-After')).toBe('120');
     const text = await res.text();
-    expect(JSON.parse(text)).toMatchObject({ error: 'platform busy', retryAfterSeconds: 120 });
+    expect(JSON.parse(text)).toMatchObject({ error: 'platform_busy', retryAfterSeconds: 120 });
     expect(text).not.toContain('slow down');
     expect(budget.calls.rateLimit).toBe(1);
   });

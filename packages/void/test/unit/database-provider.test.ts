@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -7,10 +7,12 @@ import { createNeonDatabaseProvider } from '../../src/database-providers/neon.ts
 
 const roots: Array<string> = [];
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('database provider adapters', () => {
@@ -45,14 +47,14 @@ describe('database provider adapters', () => {
     );
   });
 
-  it('updates DATABASE_URL without discarding other local env values', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-connect-'));
+  it('updates DATABASE_URL without discarding other local env values', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-db-connect-'));
     roots.push(root);
-    writeFileSync(join(root, '.env'), 'API_KEY=test\nDATABASE_URL="old"\n');
+    await writeFile(join(root, '.env'), 'API_KEY=test\nDATABASE_URL="old"\n');
 
     writeLocalDatabaseUrl(root, 'postgresql://user:p@ss@host/app');
 
-    expect(readFileSync(join(root, '.env'), 'utf8')).toBe(
+    expect(await readFile(join(root, '.env'), 'utf8')).toBe(
       'API_KEY=test\nDATABASE_URL="postgresql://user:p@ss@host/app"\n',
     );
   });

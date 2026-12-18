@@ -1,19 +1,12 @@
 import { createHash } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  readdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  symlinkSync,
-} from 'node:fs';
+import { lstat, readFile, readdir, rename, rm, symlink } from 'node:fs/promises';
 import { request } from 'node:http';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { createIsolatedPlayground, killChild } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   appWorkerd,
   build,
@@ -34,10 +27,10 @@ describe('playground/workerd-app build', () => {
   let output: string;
   let running: StartedServer['child'] | undefined;
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
     output = join(playground.root, '.void/workerd');
-    const built = build(playground.root);
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
   });
 
@@ -46,16 +39,18 @@ describe('playground/workerd-app build', () => {
     if (running) {
       await killChild(running);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
-  it('writes the config, the Worker modules and the assets to .void/workerd/', () => {
-    expect(readdirSync(output).sort()).toEqual(['assets', 'worker', 'wrangler.json']);
-    for (const entry of ['assets', 'worker', 'wrangler.json']) {
-      expect(lstatSync(join(output, entry)).isSymbolicLink(), entry).toBe(false);
-    }
+  it('writes the config, the Worker modules and the assets to .void/workerd/', async () => {
+    expect((await readdir(output)).sort()).toEqual(['assets', 'worker', 'wrangler.json']);
+    await Promise.all(
+      ['assets', 'worker', 'wrangler.json'].map(async (entry) => {
+        expect((await lstat(join(output, entry))).isSymbolicLink(), entry).toBe(false);
+      }),
+    );
 
-    const config = readJson(join(output, 'wrangler.json'));
+    const config = await readJson(join(output, 'wrangler.json'));
     expect(config).not.toHaveProperty('rules');
     expect(config).toMatchObject({
       // workerd keeps data under these four: they do not follow the app's Cloudflare config.
@@ -97,31 +92,31 @@ describe('playground/workerd-app build', () => {
     ]);
 
     // workerd loads every module file below the directory of `main` into the Worker.
-    expect(existsSync(join(output, 'worker/index.js'))).toBe(true);
-    expect(existsSync(join(output, 'worker/wrangler.json'))).toBe(false);
-    expect(existsSync(join(output, 'worker/.vite'))).toBe(false);
+    expect(await pathExists(join(output, 'worker/index.js'))).toBe(true);
+    expect(await pathExists(join(output, 'worker/wrangler.json'))).toBe(false);
+    expect(await pathExists(join(output, 'worker/.vite'))).toBe(false);
     // Nor a source map, which workerd does not read and which can hold the source of the app.
     expect(
-      readdirSync(join(output, 'worker'), { recursive: true, encoding: 'utf8' }).filter((name) =>
-        name.endsWith('.map'),
+      (await readdir(join(output, 'worker'), { recursive: true, encoding: 'utf8' })).filter(
+        (name) => name.endsWith('.map'),
       ),
     ).toEqual([]);
-    expect(existsSync(join(output, 'worker/hello.txt'))).toBe(false);
-    expect(existsSync(join(output, 'assets/hello.txt'))).toBe(true);
-    expect(readFileSync(join(output, 'assets/_headers'), 'utf8')).toContain(
+    expect(await pathExists(join(output, 'worker/hello.txt'))).toBe(false);
+    expect(await pathExists(join(output, 'assets/hello.txt'))).toBe(true);
+    expect(await readFile(join(output, 'assets/_headers'), 'utf8')).toContain(
       'Cache-Control: public, max-age=31536000, immutable',
     );
   });
 
-  it('compiles the Worker to take the scheme of a request from X-Forwarded-Proto', () => {
+  it('compiles the Worker to take the scheme of a request from X-Forwarded-Proto', async () => {
     // The parity test sends the header to a build. This reads what the build compiled.
-    expect(readFileSync(join(playground.root, '.void/entry.ts'), 'utf8')).toContain(
+    expect(await readFile(join(playground.root, '.void/entry.ts'), 'utf8')).toContain(
       'forwardedProto: true',
     );
   });
 
-  it('leaves the regular build output as it is', () => {
-    const built = readJson(join(playground.root, 'dist/ssr/wrangler.json'));
+  it('leaves the regular build output as it is', async () => {
+    const built = await readJson(join(playground.root, 'dist/ssr/wrangler.json'));
     expect(built.rules).toEqual([{ type: 'ESModule', globs: ['**/*.js', '**/*.mjs'] }]);
     expect(built).toMatchObject({
       main: 'index.js',
@@ -133,13 +128,13 @@ describe('playground/workerd-app build', () => {
     // in their names.
     expect(built.name).toMatch(/^playground-workerd-app-/);
     expect(built.workflows).toMatchObject([{ name: `${String(built.name)}_greet` }]);
-    expect(readFileSync(join(output, 'worker/index.js'))).toEqual(
-      readFileSync(join(playground.root, 'dist/ssr/index.js')),
+    expect(await readFile(join(output, 'worker/index.js'))).toEqual(
+      await readFile(join(playground.root, 'dist/ssr/index.js')),
     );
     // The source maps of the Worker stay here. The copy for workerd has none.
-    expect(existsSync(join(playground.root, 'dist/ssr/index.js.map'))).toBe(true);
-    expect(readdirSync(join(output, 'assets')).sort()).toEqual(
-      readdirSync(join(playground.root, 'dist/client')).sort(),
+    expect(await pathExists(join(playground.root, 'dist/ssr/index.js.map'))).toBe(true);
+    expect((await readdir(join(output, 'assets'))).sort()).toEqual(
+      (await readdir(join(playground.root, 'dist/client'))).sort(),
     );
   });
 
@@ -165,9 +160,9 @@ describe('playground/workerd-app build', () => {
 
     beforeAll(start);
 
-    it('uses the workerd that Miniflare depends on, so an install has one binary', () => {
+    it('uses the workerd that Miniflare depends on, so an install has one binary', async () => {
       const voidRequire = createRequire(join(ROOT, 'packages/void/package.json'));
-      const miniflare = readJson(voidRequire.resolve('miniflare/package.json')) as {
+      const miniflare = (await readJson(voidRequire.resolve('miniflare/package.json'))) as {
         dependencies: Record<string, string>;
       };
       // When this fails after a Miniflare update, set `workerd` in the pnpm catalog to its version.
@@ -209,13 +204,13 @@ describe('playground/workerd-app build', () => {
         expect(response.status, path).toBe(200);
         expect(response.headers.get('content-type'), path).toContain(type);
         expect(new Uint8Array(await response.arrayBuffer())).toEqual(
-          new Uint8Array(readFileSync(join(playground.root, 'public', path))),
+          new Uint8Array(await readFile(join(playground.root, 'public', path))),
         );
       }
     });
 
     it('serves fingerprinted assets with an immutable cache policy', async () => {
-      const script = readdirSync(join(output, 'assets/assets')).find((file) =>
+      const script = (await readdir(join(output, 'assets/assets'))).find((file) =>
         /^pages-client-.+\.js$/.test(file),
       );
       expect(script).toBeDefined();
@@ -224,7 +219,7 @@ describe('playground/workerd-app build', () => {
       expect(response.headers.get('content-type')).toContain('javascript');
       expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
       expect(sha256(new Uint8Array(await response.arrayBuffer()))).toBe(
-        sha256(readFileSync(join(output, 'assets/assets', script!))),
+        sha256(await readFile(join(output, 'assets/assets', script!))),
       );
     });
 
@@ -314,7 +309,7 @@ describe('playground/workerd-app build', () => {
       expect(await stop()).toBe(0);
       // workerd keeps its state next to the config it was given.
       const state = join(output, '.wrangler/state/workerd');
-      const stored = readdirSync(state).sort();
+      const stored = (await readdir(state)).sort();
       expect(stored).toEqual(
         expect.arrayContaining(['kv', 'r2', 'app-CounterDurableObject', 'workflows']),
       );
@@ -328,24 +323,24 @@ describe('playground/workerd-app build', () => {
         kv_namespaces: [{ binding: 'KV', id: '0f2ac74b498b48028cb68387c421e279' }],
         r2_buckets: [{ binding: 'STORAGE', bucket_name: 'workerd-app-files' }],
       };
-      write(
+      await write(
         playground.root,
         'void.config.ts',
         workerdConfig(`cloudflare: ${JSON.stringify(cloudflare)},`),
       );
-      const before = readJson(join(output, 'wrangler.json'));
-      const rebuilt = build(playground.root);
+      const before = await readJson(join(output, 'wrangler.json'));
+      const rebuilt = await build(playground.root);
       expect(rebuilt.status, rebuilt.output).toBe(0);
-      expect(readJson(join(playground.root, 'dist/ssr/wrangler.json'))).toMatchObject({
+      expect(await readJson(join(playground.root, 'dist/ssr/wrangler.json'))).toMatchObject({
         ...cloudflare,
         workflows: [{ name: 'workerd-app-on-cloudflare_greet', binding: 'WORKFLOW_GREET' }],
       });
-      const after = readJson(join(output, 'wrangler.json'));
+      const after = await readJson(join(output, 'wrangler.json'));
       for (const field of ['name', 'kv_namespaces', 'r2_buckets', 'workflows']) {
         expect(after[field], field).toEqual(before[field]);
       }
-      expect(readdirSync(state).sort()).toEqual(stored);
-      expect(readdirSync(output).sort()).toEqual([
+      expect((await readdir(state)).sort()).toEqual(stored);
+      expect((await readdir(output)).sort()).toEqual([
         '.wrangler',
         'assets',
         'worker',
@@ -379,7 +374,7 @@ describe.skipIf(process.platform === 'win32')(
       if (running) {
         await killChild(running);
       }
-      playground?.cleanup();
+      await playground?.cleanup();
     });
 
     /** A GET with exactly these headers, Host included, as a proxy in front of workerd sends it. */
@@ -413,9 +408,13 @@ describe.skipIf(process.platform === 'win32')(
     }
 
     it('redirects to HTTPS only the requests that the proxy got over HTTP', async () => {
-      playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-      write(playground.root, 'void.config.ts', workerdConfig('routing: { alwaysUseHttps: true },'));
-      const built = build(playground.root);
+      playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+      await write(
+        playground.root,
+        'void.config.ts',
+        workerdConfig('routing: { alwaysUseHttps: true },'),
+      );
+      const built = await build(playground.root);
       expect(built.status, built.output).toBe(0);
       const server = await startWorkerd(playground.root);
       running = server.child;
@@ -449,23 +448,21 @@ describe.skipIf(process.platform === 'win32')(
 describe('target workerd with a feature it does not support', () => {
   const playgrounds: Array<IsolatedPlayground> = [];
 
-  afterAll(() => {
-    for (const playground of playgrounds) {
-      playground.cleanup();
-    }
+  afterAll(async () => {
+    await Promise.all(playgrounds.map((playground) => playground.cleanup()));
   });
 
-  it.each<[string, string, (root: string) => void, string]>([
+  it.each<[string, string, (root: string) => Promise<void>, string]>([
     [
       'a database',
       'playground/workerd-app',
-      (root) => {
-        write(
+      async (root) => {
+        await write(
           root,
           'db/schema.ts',
           "import { integer, sqliteTable, text } from 'void/schema-d1';\n\nexport const notes = sqliteTable('notes', {\n  id: integer('id').primaryKey({ autoIncrement: true }),\n  body: text('body').notNull(),\n});\n",
         );
-        write(
+        await write(
           root,
           'routes/api/notes.ts',
           "import { notes } from '@schema';\nimport { defineHandler } from 'void';\nimport { db } from 'void/db';\n\nexport const GET = defineHandler(async () => db.select().from(notes));\n",
@@ -503,19 +500,14 @@ describe('target workerd with a feature it does not support', () => {
       // Void generates no Worker entry for it, so nothing would load the server env values.
       'a Worker entrypoint of its own and no routes',
       'playground/workerd-app',
-      (root) => {
-        for (const directory of [
-          'crons',
-          'durable-objects',
-          'pages',
-          'queues',
-          'routes',
-          'workflows',
-        ]) {
-          rmSync(join(root, directory), { recursive: true });
-        }
-        write(root, 'void.config.ts', workerdConfig("cloudflare: { main: 'worker.ts' },"));
-        write(root, 'worker.ts', "export default { fetch: () => new Response('mine') };\n");
+      async (root) => {
+        await Promise.all(
+          ['crons', 'durable-objects', 'pages', 'queues', 'routes', 'workflows'].map((directory) =>
+            rm(join(root, directory), { recursive: true }),
+          ),
+        );
+        await write(root, 'void.config.ts', workerdConfig("cloudflare: { main: 'worker.ts' },"));
+        await write(root, 'worker.ts', "export default { fetch: () => new Response('mine') };\n");
       },
       `worker: a Worker entrypoint of your own (cloudflare.main) requires target: "cloudflare". It is not available with target: 'workerd'.`,
     ],
@@ -523,15 +515,15 @@ describe('target workerd with a feature it does not support', () => {
       // The entry would export the class without loading the server env values for it.
       'a Durable Object among its named Worker exports',
       'playground/workerd-app',
-      (root) => {
-        write(
+      async (root) => {
+        await write(
           root,
           'void.config.ts',
           workerdConfig(
             "cloudflare: { durable_objects: { bindings: [{ name: 'CLOCK', class_name: 'Clock' }] }, migrations: [{ tag: 'v1', new_sqlite_classes: ['Clock'] }] },",
           ),
         );
-        write(
+        await write(
           root,
           'worker.exports.ts',
           "import { DurableObject } from 'cloudflare:workers';\n\nexport class Clock extends DurableObject {}\n",
@@ -542,10 +534,10 @@ describe('target workerd with a feature it does not support', () => {
     [
       'a framework with its own Cloudflare adapter',
       'playground/sveltekit',
-      (root) => {
-        const config = readFileSync(join(root, 'void.config.ts'), 'utf8');
+      async (root) => {
+        const config = await readFile(join(root, 'void.config.ts'), 'utf8');
         expect(config).toContain('defineConfig({');
-        write(
+        await write(
           root,
           'void.config.ts',
           config.replace('defineConfig({', "defineConfig({\n  target: 'workerd',"),
@@ -553,16 +545,16 @@ describe('target workerd with a feature it does not support', () => {
       },
       `framework: framework adapter mode (sveltekit) requires target: "cloudflare". It is not available with target: 'workerd'.`,
     ],
-  ])('fails the build of an app with %s', (_title, source, change, message) => {
-    const playground = createIsolatedPlayground(ROOT, source);
+  ])('fails the build of an app with %s', async (_title, source, change, message) => {
+    const playground = await createIsolatedPlayground(ROOT, source);
     playgrounds.push(playground);
-    change(playground.root);
+    await change(playground.root);
 
-    const built = build(playground.root);
+    const built = await build(playground.root);
     expect(built.status, built.output).not.toBe(0);
     expect(built.output).toContain(message);
     // No output that looks ready to run.
-    expect(existsSync(join(playground.root, '.void/workerd'))).toBe(false);
+    expect(await pathExists(join(playground.root, '.void/workerd'))).toBe(false);
   });
 });
 
@@ -575,7 +567,7 @@ describe('target workerd with an output directory that its build would overwrite
     /** The option below `build` that names the directory: `outDir`, unless it is given. */
     setting?: string;
     /** Changes the app before the build, which already has the data of an earlier run. */
-    prepare?: (root: string) => void;
+    prepare?: (root: string) => Promise<void>;
   };
 
   it.each<[string, Overwrite]>([
@@ -607,8 +599,7 @@ describe('target workerd with an output directory that its build would overwrite
               settings: "environments: { client: { build: { outDir: 'alias/.wrangler' } } },",
               environment: 'client',
               directory: 'alias/.wrangler',
-              prepare: (root: string) =>
-                symlinkSync(join(root, '.void/workerd'), join(root, 'alias')),
+              prepare: (root: string) => symlink(join(root, '.void/workerd'), join(root, 'alias')),
             },
           ] satisfies [string, Overwrite],
         ]),
@@ -618,11 +609,11 @@ describe('target workerd with an output directory that its build would overwrite
         settings: "environments: { client: { build: { outDir: 'state-volume' } } },",
         environment: 'client',
         directory: 'state-volume',
-        prepare(root) {
+        async prepare(root) {
           const data = join(root, '.void/workerd/.wrangler');
           const volume = join(root, 'state-volume');
-          renameSync(data, volume);
-          symlinkSync(volume, data, 'junction');
+          await rename(data, volume);
+          await symlink(volume, data, 'junction');
         },
       },
     ],
@@ -660,57 +651,57 @@ describe('target workerd with an output directory that its build would overwrite
     ],
   ])(
     'fails the build before it writes anything, for %s',
-    (_title, { settings, environment, directory, setting = 'outDir', prepare }) => {
-      const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    async (_title, { settings, environment, directory, setting = 'outDir', prepare }) => {
+      const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
       try {
         // What workerd keeps of an app that ran before, and the build that it ran.
         const state = '.void/workerd/.wrangler/state/workerd/kv/data.sqlite';
         const worker = '.void/workerd/worker/index.js';
-        write(playground.root, state, 'kept');
-        write(playground.root, worker, 'kept');
-        prepare?.(playground.root);
-        write(
+        await write(playground.root, state, 'kept');
+        await write(playground.root, worker, 'kept');
+        await prepare?.(playground.root);
+        await write(
           playground.root,
           'vite.config.ts',
           `import { voidReact } from '@void/react/plugin';\nimport { defineConfig } from 'vite-plus';\nimport { voidPlugin } from 'void';\n\nexport default defineConfig({\n  plugins: [voidPlugin(), voidReact()],\n  ${settings}\n});\n`,
         );
 
-        const built = build(playground.root);
+        const built = await build(playground.root);
         expect(built.status, built.output).not.toBe(0);
         expect(built.output).toContain(
           `output: The output directory of the "${environment}" environment ("${directory}") overlaps the workerd build or its persistent data directory. Set another directory as build.${setting} or environments.${environment}.build.${setting} in the Vite config.`,
         );
-        expect(readFileSync(join(playground.root, state), 'utf8')).toBe('kept');
-        expect(readFileSync(join(playground.root, worker), 'utf8')).toBe('kept');
+        expect(await readFile(join(playground.root, state), 'utf8')).toBe('kept');
+        expect(await readFile(join(playground.root, worker), 'utf8')).toBe('kept');
         // Nothing was built: the build stops while Vite resolves its config, or when the build
         // of an environment that the app builds itself starts.
-        expect(existsSync(join(playground.root, 'dist'))).toBe(false);
+        expect(await pathExists(join(playground.root, 'dist'))).toBe(false);
       } finally {
-        playground.cleanup();
+        await playground.cleanup();
       }
     },
   );
 });
 
 describe('an app without target workerd', () => {
-  it('gets no .void/workerd/ from a build', () => {
-    const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+  it('gets no .void/workerd/ from a build', async () => {
+    const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
     try {
-      write(
+      await write(
         playground.root,
         'void.config.ts',
         "import { defineConfig } from 'void/config';\n\nexport default defineConfig({\n  worker: { compatibility_date: '2026-03-24' },\n});\n",
       );
-      const built = build(playground.root);
+      const built = await build(playground.root);
       expect(built.status, built.output).toBe(0);
-      expect(existsSync(join(playground.root, 'dist/ssr/wrangler.json'))).toBe(true);
-      expect(existsSync(join(playground.root, '.void/workerd'))).toBe(false);
+      expect(await pathExists(join(playground.root, 'dist/ssr/wrangler.json'))).toBe(true);
+      expect(await pathExists(join(playground.root, '.void/workerd'))).toBe(false);
       // Cloudflare gives a Worker the scheme of the client: its entry reads no header for it.
-      expect(readFileSync(join(playground.root, '.void/entry.ts'), 'utf8')).not.toContain(
+      expect(await readFile(join(playground.root, '.void/entry.ts'), 'utf8')).not.toContain(
         'forwardedProto',
       );
     } finally {
-      playground.cleanup();
+      await playground.cleanup();
     }
   });
 });

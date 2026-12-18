@@ -1,11 +1,11 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { UserConfig } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pagesPlugin } from '../../src/plugin-pages.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__');
 const PAGES_DIR = join(TMP, 'pages');
 
 type HookWithHandler<T> = { handler: T };
@@ -32,10 +32,10 @@ function getHookHandler<T>(hook: T | HookWithHandler<T> | undefined): T {
   throw new Error('Expected Vite hook handler.');
 }
 
-function writePage(relativePath: string, source: string): void {
+async function writePage(relativePath: string, source: string): Promise<void> {
   const full = join(PAGES_DIR, relativePath);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, source);
+  await mkdir(join(full, '..'), { recursive: true });
+  await writeFile(full, source);
 }
 
 function setupWatcher(plugin: PagesPluginHooks, logError = vi.fn(), invalidateModule = vi.fn()) {
@@ -47,29 +47,30 @@ function setupWatcher(plugin: PagesPluginHooks, logError = vi.fn(), invalidateMo
         eventHandlers.push(handler);
         handlers.set(event, eventHandlers);
       },
+      close: async () => {},
     },
     environments: {
       client: { moduleGraph: { getModuleById: (id: string) => ({ id }), invalidateModule } },
     },
-    config: { logger: { error: logError } },
+    config: { root: TMP, server: { watch: null }, logger: { error: logError } },
   });
   return handlers;
 }
 
 describe('pagesPlugin dev HMR', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('rescans dev renderer loads after adding a page file', async () => {
-    writePage('index.svelte', '<h1>Home</h1>\n');
+    await writePage('index.svelte', '<h1>Home</h1>\n');
 
     const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
     getHookHandler(plugin.config)({}, { command: 'serve' });
     await getHookHandler(plugin.buildStart).call({});
     const handlers = setupWatcher(plugin);
 
-    writePage('test.svelte', '<h1>Test</h1>\n');
+    await writePage('test.svelte', '<h1>Test</h1>\n');
     for (const handler of handlers.get('add') ?? []) {
       await handler(join(PAGES_DIR, 'test.svelte'));
     }
@@ -81,7 +82,7 @@ describe('pagesPlugin dev HMR', () => {
   });
 
   it('logs a page scan error from the watcher and keeps the last scan', async () => {
-    writePage('index.svelte', '<h1>Home</h1>\n');
+    await writePage('index.svelte', '<h1>Home</h1>\n');
 
     const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
     getHookHandler(plugin.config)({}, { command: 'serve' });
@@ -95,7 +96,7 @@ describe('pagesPlugin dev HMR', () => {
       }
     };
 
-    writePage('about.md', '---\nlayout: docs\n---\n# About\n');
+    await writePage('about.md', '---\nlayout: docs\n---\n# About\n');
     await emitAdd('about.md');
 
     expect(logError).toHaveBeenCalledTimes(1);
@@ -105,7 +106,7 @@ describe('pagesPlugin dev HMR', () => {
     expect(renderer).toContain('["index", () => import');
     expect(renderer).not.toContain('"about"');
 
-    writePage(
+    await writePage(
       '_layouts/docs.svelte',
       '<script>let { children } = $props();</script>\n<main>{@render children()}</main>\n',
     );
@@ -117,8 +118,8 @@ describe('pagesPlugin dev HMR', () => {
     expect(recovered).toContain('"about"');
   });
 
-  it('excludes @void/svelte from the void worker optimizer in dev', () => {
-    writePage('index.svelte', '<h1>Home</h1>\n');
+  it('excludes @void/svelte from the void worker optimizer in dev', async () => {
+    await writePage('index.svelte', '<h1>Home</h1>\n');
 
     const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
     const config = getHookHandler(plugin.config)({}, { command: 'serve' });
@@ -140,15 +141,15 @@ describe('pagesPlugin dev HMR', () => {
 });
 
 describe('pagesPlugin environment suffixes', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('leaves .dev pages out of the build renderer and client entry', async () => {
-    writePage('index.svelte', '<h1>Home</h1>\n');
-    writePage('debug.dev.svelte', '<h1>Debug</h1>\n');
-    writePage('home.dev.svelte', '<h1>Dev</h1>\n');
-    writePage('home.prod.svelte', '<h1>Prod</h1>\n');
+    await writePage('index.svelte', '<h1>Home</h1>\n');
+    await writePage('debug.dev.svelte', '<h1>Debug</h1>\n');
+    await writePage('home.dev.svelte', '<h1>Dev</h1>\n');
+    await writePage('home.prod.svelte', '<h1>Prod</h1>\n');
 
     const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
     getHookHandler(plugin.config)({}, { command: 'build' });
@@ -164,10 +165,10 @@ describe('pagesPlugin environment suffixes', () => {
   });
 
   it('keeps .dev pages and leaves out .prod pages in serve', async () => {
-    writePage('index.svelte', '<h1>Home</h1>\n');
-    writePage('debug.dev.svelte', '<h1>Debug</h1>\n');
-    writePage('home.dev.svelte', '<h1>Dev</h1>\n');
-    writePage('home.prod.svelte', '<h1>Prod</h1>\n');
+    await writePage('index.svelte', '<h1>Home</h1>\n');
+    await writePage('debug.dev.svelte', '<h1>Debug</h1>\n');
+    await writePage('home.dev.svelte', '<h1>Dev</h1>\n');
+    await writePage('home.prod.svelte', '<h1>Prod</h1>\n');
 
     const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
     getHookHandler(plugin.config)({}, { command: 'serve' });
@@ -186,7 +187,7 @@ describe('pagesPlugin environment suffixes', () => {
     const plugin = pagesPlugin(PAGES_DIR) as PagesPluginHooks;
     expect(getHookHandler(plugin.config)({}, { command: 'serve' })).toBeUndefined();
 
-    writePage('debug.dev.svelte', '<h1>Debug</h1>\n');
+    await writePage('debug.dev.svelte', '<h1>Debug</h1>\n');
     await getHookHandler(plugin.buildStart).call({});
     const renderer = await getHookHandler(plugin.load)('\0virtual:void-pages-renderer');
 

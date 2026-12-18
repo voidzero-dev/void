@@ -88,7 +88,7 @@ Last bypass: Nov 17, by a project admin ("Launch today; scanner is down.")
 
 A request waits for a scan, is held by urgent findings (resolve them, there is no bypass), has no usable scan result, or needs a new deploy. Running `public` again asks for a new scan. `protect` cancels the request and keeps the project protected. With `--json`, a held request prints the saved state with `"held": true`.
 
-`bypass` skips the scan and makes the project public. The owner or a project administrator can run it (platform administrators use `void platform security bypass`) while the request is waiting, has no result, or needs a deploy. It needs a `--reason` of up to 4,000 characters and asks for confirmation unless you pass `--yes`; `--json` and non-interactive shells require `--yes`. Every bypass is recorded and emailed to the platform administrators. A bypass never skips an open urgent finding: it is refused, and the message lists the findings to resolve first. With `--json`, a refusal prints the platform error code, such as `security public request has urgent findings` with the findings under `blockers`, or `public request closed` when someone protected the project or the request finished first. See [Scan before a project goes public](../../guide/platform/administration/security-audits.md#scan-before-public).
+`bypass` skips the scan and makes the project public. The owner or a project administrator can run it (platform administrators use `void platform security bypass`) while the request is waiting, has no result, or needs a deploy. It needs a `--reason` of up to 4,000 characters and asks for confirmation unless you pass `--yes`; `--json` and non-interactive shells require `--yes`. Every bypass is recorded and emailed to the platform administrators. A bypass never skips an open urgent finding: it is refused, and the message lists the findings to resolve first. With `--json`, a refusal prints the platform error code, such as `security_public_request_has_urgent_findings` with the findings under `blockers`, or `public_request_closed` when someone protected the project or the request finished first. See [Scan before a project goes public](../../guide/platform/administration/security-audits.md#scan-before-public).
 
 ## `void project security` {#void-project-security}
 
@@ -111,6 +111,8 @@ void project security open
 ```
 
 Every command takes `--project <slug>` (then `VOID_PROJECT`, then the linked project) and `--json`.
+
+Text that starts with `-` needs an `=` after an option, as in `--comment="-1 was wrong"`, or `--` before a positional argument, as in `void project security comment F-12 -- "-1 was wrong"`.
 
 | Command                                                                | Who can run it                                                        |
 | ---------------------------------------------------------------------- | --------------------------------------------------------------------- |
@@ -161,9 +163,11 @@ These commands require security audits on a Void platform. If your installation 
 
 ## `void project token <create|list|renew|revoke>` {#void-project-token-create-list-renew-revoke}
 
-Manage revocable `aud: deploy` credentials for one Void platform project. The
-credential can only call the endpoints used by `void deploy`; it cannot access
-operator, account, secret-writing, project-deletion, or other projects' routes.
+Manage revocable deploy credentials for one Void platform project. Use one
+instead of your own login in CI. The credential can only call the endpoints
+used by `void deploy`; it cannot access operator, account, secret-writing,
+project-deletion, or other projects' routes. Its value starts with `void_p_`
+so secret scanners can recognize it. See [Token format](/guide/platform/administration/access#token-format).
 
 ```sh
 void project token create --name github-actions --expires-in 30
@@ -253,7 +257,7 @@ Each line shows the time, method, status, type, duration, host and path, and use
 17:01:14 GET  200 static   11ms  oxc.rs/docs/guide  Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) …
 ```
 
-On a platform with [minimal runtime logs](/guide/platform/installation/setup#runtime-logs), lines show the host but no path or user agent.
+On a platform with [minimal runtime logs](/guide/platform/installation/cli#runtime-logs), lines show the host but no path or user agent.
 
 Examples:
 
@@ -376,7 +380,7 @@ Permanently delete a hosted Void project and all its resources (databases, KV na
 
 After deletion, the slug and any email alias are [held for 30 days](../../guide/platform/administration/projects.md#deleted-project-names): only you or a platform administrator can reuse them.
 
-If `[name]` is omitted, uses the linked project.
+Omit the name to delete the linked project. In scripts, quote the name as in `void project delete "$NAME"` so Void stops if the variable is empty.
 
 For direct Cloudflare targets this command refuses to run. Inferred resources can be shared, so Void never performs automatic teardown; verify ownership and remove resources explicitly with Cloudflare tooling.
 

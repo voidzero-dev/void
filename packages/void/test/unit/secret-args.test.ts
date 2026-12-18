@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseSecretArgs } from '../../src/cli/secret-args.ts';
+import { parseSecretArgs } from '../helpers/cli-args.ts';
 
 describe('parseSecretArgs', () => {
   it('parses put with project', () => {
@@ -30,7 +30,7 @@ describe('parseSecretArgs', () => {
 
   it('errors on extra delete positional value', () => {
     expect(() => parseSecretArgs(['delete', 'API_KEY', 'extra'])).toThrow(
-      'secret: Usage: void secret delete <name> [--project <name>].',
+      "secret: Unexpected argument 'extra'.",
     );
   });
 
@@ -48,7 +48,7 @@ describe('parseSecretArgs', () => {
 
   it('errors on extra put positional value', () => {
     expect(() => parseSecretArgs(['put', 'API_KEY', 'abc123'])).toThrow(
-      'secret: Usage: void secret put <name> [--project <name>].',
+      "secret: Unexpected argument 'abc123'.",
     );
   });
 
@@ -68,19 +68,19 @@ describe('parseSecretArgs', () => {
 
   it('errors on list with extra positional', () => {
     expect(() => parseSecretArgs(['list', 'extra'])).toThrow(
-      'secret: Usage: void secret list [--project <name>].',
+      "secret: Unexpected argument 'extra'.",
     );
   });
 
   it('errors on unknown action', () => {
     expect(() => parseSecretArgs(['unknown'])).toThrow(
-      'secret: Usage: void secret <list|put|delete|sync> ...',
+      'secret: Usage: void secret <list|put|delete|sync>.',
     );
   });
 
   it('errors on unsupported set action', () => {
     expect(() => parseSecretArgs(['set', 'API_KEY'])).toThrow(
-      'secret: Usage: void secret <list|put|delete|sync> ...',
+      'secret: Usage: void secret <list|put|delete|sync>.',
     );
   });
 
@@ -108,7 +108,7 @@ describe('parseSecretArgs', () => {
 
   it('errors on extra sync positional', () => {
     expect(() => parseSecretArgs(['sync', '.env', 'extra'])).toThrow(
-      'secret: Usage: void secret sync <file> [--project <name>] [--yes].',
+      "secret: Unexpected argument 'extra'.",
     );
   });
 
@@ -122,8 +122,6 @@ describe('parseSecretArgs', () => {
   });
 
   it('rejects --yes on other subcommands', () => {
-    expect(() => parseSecretArgs(['list', '--yes'])).toThrow(
-      'secret: `void secret list` does not support --yes.',
-    );
+    expect(() => parseSecretArgs(['list', '--yes'])).toThrow("secret: Unknown option '--yes'.");
   });
 });

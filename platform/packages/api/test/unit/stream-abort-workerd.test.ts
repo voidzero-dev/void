@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -6,18 +6,19 @@ import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 
 const src = resolve(import.meta.dirname, '../../src');
-const temporary = mkdtempSync(join(tmpdir(), 'void-stream-abort-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-stream-abort-'));
 let runtime: Miniflare;
 
 // workerd's native streams, unlike Node's, do not stop a pending read when
 // the signal given to pipeThrough aborts, so these reads run in workerd.
 describe('reads stopped by a signal in workerd', () => {
   beforeAll(async () => {
-    writeFileSync(
+    await writeFile(
       join(temporary, 'worker.ts'),
       `
 import { verifyApprovedAssets } from ${JSON.stringify(join(src, 'deploy/approved-assets.ts'))};
-import { readStreamBytes } from ${JSON.stringify(join(src, 'worker-upload.ts'))};
+import { InvocationBudget } from ${JSON.stringify(join(src, 'invocation-budget.ts'))};
+import { readR2Bytes } from ${JSON.stringify(join(src, 'worker-upload.ts'))};
 
 /** Runs read on a two-byte body whose second byte is held until the read settles. */
 async function settled(read) {
@@ -44,10 +45,14 @@ export default {
         projectId: 'project',
         manifest: { '/a.txt': { hash: 'hash', size: 2 } },
         declaredSizeByHash: new Map([['hash', 2]]),
-        deadline: Date.now() + 30,
+        budget: new InvocationBudget(30),
       })));
     }
-    return Response.json(await settled((body) => readStreamBytes(body, AbortSignal.timeout(30))));
+    return Response.json(
+      await settled((body) =>
+        readR2Bytes({ get: async () => ({ size: 2, body }) }, 'module', AbortSignal.timeout(30)),
+      ),
+    );
   },
 };
 `,
@@ -80,7 +85,7 @@ export default {
 
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   it('reports approved assets out of time at the deadline while a body holds its next byte', async () => {
@@ -91,7 +96,7 @@ export default {
     });
   });
 
-  it('stops a security input read at its signal while a body holds its next byte', async () => {
+  it('stops an R2 object read at its signal while a body holds its next byte', async () => {
     expect(await (await runtime.dispatchFetch('http://localhost/read-bytes')).json()).toEqual({
       outcome: 'The operation was aborted due to timeout',
       fast: true,

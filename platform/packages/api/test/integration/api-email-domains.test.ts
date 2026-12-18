@@ -312,7 +312,10 @@ describe('project email domain authority', () => {
     };
     const removed = await call(project.id, owner.jwt, 'GET', '/domains/gone.example.com');
     expect(removed.status).toBe(404);
-    expect(await removed.json()).toEqual({ error: 'email domain not found' });
+    expect(await removed.json()).toEqual({
+      error: 'email_domain_not_found',
+      message: 'Email domain not found.',
+    });
 
     race = async () => {
       await env.db
@@ -322,7 +325,10 @@ describe('project email domain authority', () => {
     };
     const reassigned = await call(project.id, owner.jwt, 'GET', '/domains/moved.example.com');
     expect(reassigned.status).toBe(404);
-    expect(await reassigned.json()).toEqual({ error: 'email domain not found' });
+    expect(await reassigned.json()).toEqual({
+      error: 'email_domain_not_found',
+      message: 'Email domain not found.',
+    });
   });
 
   it('rejects unauthenticated, foreign-owner, malformed and OAuth requests before Cloudflare writes', async () => {
@@ -339,22 +345,24 @@ describe('project email domain authority', () => {
         })
       ).status,
     ).toBe(403);
-    expect(
-      (
-        await call(project.id, owner.jwt, 'POST', '/domains', {
-          domain: 'bad domain',
-          apiToken: token,
-        })
-      ).status,
-    ).toBe(400);
-    expect(
-      (
-        await call(project.id, owner.jwt, 'POST', '/domains', {
-          domain: 'mail.example.com',
-          refreshToken: 'oauth-grant',
-        })
-      ).status,
-    ).toBe(400);
+    const badDomain = await call(project.id, owner.jwt, 'POST', '/domains', {
+      domain: 'bad domain',
+      apiToken: token,
+    });
+    expect(badDomain.status).toBe(400);
+    expect(await badDomain.json()).toEqual({
+      error: 'email_domain_add_failed',
+      message: 'Invalid email domain.',
+    });
+    const oauthGrant = await call(project.id, owner.jwt, 'POST', '/domains', {
+      domain: 'mail.example.com',
+      refreshToken: 'oauth-grant',
+    });
+    expect(oauthGrant.status).toBe(400);
+    expect(await oauthGrant.json()).toEqual({
+      error: 'oauth_grant_unsupported',
+      message: 'OAuth grants are not supported. Use a scoped Cloudflare API token.',
+    });
     expect(stub.calls).toHaveLength(0);
   });
 

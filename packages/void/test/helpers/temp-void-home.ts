@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach } from 'vite-plus/test';
@@ -19,10 +20,11 @@ export function voidHomeDirectory(): string {
 
 /** Give each test in the calling file a new, empty `~/.void`. */
 export function isolateVoidHome(): void {
-  afterEach(() => {
+  afterEach(async () => {
     if (dir) {
-      rmSync(dir, { recursive: true, force: true });
+      const removed = dir;
       dir = undefined;
+      await rm(removed, { recursive: true, force: true });
     }
   });
 }

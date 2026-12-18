@@ -1,3 +1,4 @@
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { eq, sql } from 'drizzle-orm';
 import {
   afterAll,
@@ -178,7 +179,11 @@ function workerBindings(token: string): Array<Record<string, unknown>> {
   ];
 }
 
-const tok = (projectId: string, gen: number) => deriveProxyToken(JWT_SECRET, projectId, gen);
+// Generation 0 is the legacy raw-root HMAC, which nothing derives any more.
+const tok = (projectId: string, gen: number) =>
+  gen === 0
+    ? hmacSignState(projectId, JWT_SECRET)
+    : deriveProxyToken(ProxyKeyring.fromRoot(JWT_SECRET), projectId, gen);
 
 type Fixture = {
   projectId: string;
@@ -346,7 +351,7 @@ async function resolvedGen(projectId: string): Promise<unknown> {
       method: 'POST',
       headers: {
         [PROXY_INTERNAL_AUTH_HEADER]: await deriveProxyInternalAuth(
-          JWT_SECRET,
+          ProxyKeyring.fromRoot(JWT_SECRET),
           'resolve-worker',
           projectId,
         ),
@@ -582,7 +587,6 @@ describe('proxy token rotation', () => {
     const routes: Array<[ProxyInternalRoute, unknown]> = [
       ['resolve-worker', {}],
       ['resolve-resource', { type: 'd1', binding: 'DB' }],
-      ['verify-prerender-build', { userId: fx.ownerId }],
     ];
     const statuses = async (
       headers: (route: ProxyInternalRoute) => Promise<Record<string, string>>,
@@ -607,10 +611,14 @@ describe('proxy token rotation', () => {
       'x-void-internal': await tok(fx.projectId, gen),
     });
     const proxy = async (route: ProxyInternalRoute) => ({
-      [PROXY_INTERNAL_AUTH_HEADER]: await deriveProxyInternalAuth(JWT_SECRET, route, fx.projectId),
+      [PROXY_INTERNAL_AUTH_HEADER]: await deriveProxyInternalAuth(
+        ProxyKeyring.fromRoot(JWT_SECRET),
+        route,
+        fx.projectId,
+      ),
     });
 
-    expect(await statuses(proxy)).toEqual([200, 200, 200]);
+    expect(await statuses(proxy)).toEqual([200, 200]);
 
     await request(fx.projectId);
     await advance(fx.projectId, { waitMs: 60_000 });
@@ -621,17 +629,17 @@ describe('proxy token rotation', () => {
     expect((await job(fx.projectId)).payload.phase).toBe('settle');
     expect(await floor(fx.projectId)).toEqual({ gen: 1 });
 
-    expect(await statuses(legacy)).toEqual([401, 401, 401]);
-    expect(await statuses(proxy)).toEqual([200, 200, 200]);
+    expect(await statuses(legacy)).toEqual([401, 401]);
+    expect(await statuses(proxy)).toEqual([200, 200]);
 
     for (let index = 0; index < 4 && (await job(fx.projectId)); index++) {
       await step(fx.projectId);
     }
     expect(await job(fx.projectId)).toBeUndefined();
     expect(await issued(fx.projectId)).toBe(2);
-    expect(await statuses(tenant(1))).toEqual([401, 401, 401]);
-    expect(await statuses(tenant(2))).toEqual([401, 401, 401]);
-    expect(await statuses(proxy)).toEqual([200, 200, 200]);
+    expect(await statuses(tenant(1))).toEqual([401, 401]);
+    expect(await statuses(tenant(2))).toEqual([401, 401]);
+    expect(await statuses(proxy)).toEqual([200, 200]);
   });
 
   it('points the queue entry and cron scheduler at the new token only after its PATCH', async () => {
@@ -1333,12 +1341,12 @@ describe('proxy token rotation', () => {
     const limited = await job(fx.projectId);
     expect(limited.attempts).toBe(0);
     expect(limited.payload.cursor).toBe('');
-    const [due] = await env.db
-      .execute<{ inWindow: boolean }>(
-        sql`SELECT next_attempt_at BETWEEN now() + interval '100 seconds' AND now() + interval '140 seconds' AS "inWindow"
+    const {
+      rows: [due],
+    } = await env.db.execute<{ inWindow: boolean }>(
+      sql`SELECT next_attempt_at BETWEEN now() + interval '100 seconds' AND now() + interval '140 seconds' AS "inWindow"
         FROM project_cleanup_jobs WHERE target = ${proxyTokenRotationTarget(fx.projectId)}`,
-      )
-      .then((result) => result.rows);
+    );
     expect(due.inWindow).toBe(true);
     // The step's transaction rolled back: the project row is free.
     await env.db.transaction(async (tx) => {

@@ -14,8 +14,7 @@ import {
 } from 'vite-plus/test';
 import { computeAssetHash } from '../../src/assets.ts';
 import { importLegacyAuthentication } from '../../src/auth/configuration.ts';
-import { signDeployToken, signProjectCredentialToken } from '../../src/auth/deploy-token.ts';
-import { R2_CONCURRENCY } from '../../src/concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../../src/concurrency.ts';
 import {
   cancelDeployment,
   countUserDeploymentsToday,
@@ -38,6 +37,7 @@ import * as execution from '../../src/deployment-execution.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as recovery from '../../src/deployment-recovery.ts';
 import type { ApiEnv } from '../../src/env.ts';
+import { armFastMaintenance } from '../../src/fast-maintenance.ts';
 import app, { FAST_CRON } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as cleanup from '../../src/provisioning/cleanup.ts';
@@ -50,7 +50,7 @@ import {
   deploymentOperations,
   deployments,
   projects,
-  projectDeployCredentials,
+  projectCredentials,
   projectMembers,
   users,
   platformAuthSettings,
@@ -68,12 +68,15 @@ import { ZeroTrustUnavailableError } from '../../src/zero-trust/errors.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as zeroTrustRouting from '../../src/zero-trust/routing.ts';
 import {
-  createTestBuild,
-  clearTables,
   cfSuccess,
+  clearTables,
+  createTestBuild,
+  createTestBuildCredential,
+  createTestCiCredential,
   createTestDeployment,
   createTestProject,
   createTestUser,
+  MemoryKVNamespace,
   mockCfApi,
   setupEnv,
   teardownEnv,
@@ -105,7 +108,8 @@ afterAll(async () => {
 beforeEach(async () => {
   await clearTables(env.db);
   await env.db.execute(sql`DELETE FROM __void_platform_installation`);
-  await env.ROUTING.delete(PLATFORM_DISABLED_KEY);
+  // The API keeps its read of the disabled flag per routing binding for a few seconds.
+  env.ROUTING = new MemoryKVNamespace() as unknown as KVNamespace;
   send = vi.fn(async () => {});
   queuedEnv = { ...env, DEPLOYMENTS_QUEUE: { send } } as unknown as ApiEnv['Bindings'];
   user = await createTestUser(env.db);
@@ -448,7 +452,10 @@ describe('durable deployment admission and observation', () => {
         queuedEnv,
       );
       expect(rollback.status).toBe(409);
-      expect(await rollback.json()).toMatchObject({ error: `deploy in progress: ${id}` });
+      expect(await rollback.json()).toMatchObject({
+        error: 'deployment_in_progress',
+        deployment: id,
+      });
       const deleted = await app.fetch(
         new Request(`https://api.test/projects/${project.id}`, {
           method: 'DELETE',
@@ -458,7 +465,8 @@ describe('durable deployment admission and observation', () => {
       );
       expect(deleted.status).toBe(409);
       expect(await deleted.json()).toMatchObject({
-        error: expect.stringMatching(/deploy|deployment/i),
+        error: 'project_operation_in_progress',
+        message: expect.stringMatching(/deploy/i),
       });
       expect(await env.db.select().from(projects).where(eq(projects.id, project.id))).toEqual(
         previousProject,
@@ -512,6 +520,9 @@ describe('durable deployment admission and observation', () => {
       .where(eq(deploymentOperations.id, id));
     await checkpoint('installed', 'disabled');
     await env.ROUTING.put(PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE);
+    // The same store under another binding: the API keeps its read of the flag per binding for
+    // a few seconds, and the admission above read it while the platform was enabled.
+    const routing: KVNamespace = Object.create(env.ROUTING);
     const cleanupSpy = vi.spyOn(cleanup, 'reconcileProjectCleanupJobs');
     const provider = mockCfApi();
     await app.scheduled(
@@ -520,7 +531,7 @@ describe('durable deployment admission and observation', () => {
         scheduledTime: Date.now(),
         noRetry() {},
       },
-      queuedEnv,
+      { ...queuedEnv, ROUTING: routing },
       {} as ExecutionContext,
     );
     expect(send).toHaveBeenNthCalledWith(2, { deploymentId: id });
@@ -1027,7 +1038,7 @@ describe('durable execution claim and revocation', () => {
     };
     const now = Date.now.bind(Date);
     let offset = 0;
-    const timeouts = vi.spyOn(AbortSignal, 'timeout');
+    const timers = vi.spyOn(globalThis, 'setTimeout');
     let appTimeoutMs: number | undefined;
     queuedEnv.DISPATCH = {
       get: () => ({
@@ -1049,8 +1060,8 @@ describe('durable execution claim and revocation', () => {
             });
           }
           if (pathname === '/__void/migrate/app') {
-            // The app request's signal was the last one created.
-            appTimeoutMs = timeouts.mock.calls.at(-1)?.[0];
+            // The app request's deadline was the last timer created.
+            appTimeoutMs = timers.mock.calls.at(-1)?.[1];
             return Response.json({
               ok: true,
               migrations: [{ name: '001_create_table.sql', applied: true, durationMs: 1 }],
@@ -1337,26 +1348,21 @@ describe('durable execution claim and revocation', () => {
 
   it('rejects a queued deployment after its durable project credential is revoked', async () => {
     const credentialId = 'credential_queued';
-    const expiresAt = new Date(Date.now() + 60 * 60_000);
-    await env.db.insert(projectDeployCredentials).values({
-      id: credentialId,
-      project_id: project.id,
-      issued_by: user.id,
+    const { token: jwt } = await createTestCiCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
       name: 'queued test',
-      expires_at: expiresAt.toISOString(),
+      expiresAt: new Date(Date.now() + 60 * 60_000),
+      id: credentialId,
     });
-    const jwt = await signProjectCredentialToken(
-      { credentialId, projectId: project.id, userId: user.id, login: user.login, expiresAt },
-      env.JWT_SECRET,
-    );
     const id = await admit(crypto.randomUUID(), jwt);
     expect((await getEvents(id, 0, jwt)).status).toBe(200);
     const otherOwnedProject = await createTestProject(env.db, user.id);
     expect((await getEvents(id, 0, jwt, otherOwnedProject.id)).status).toBe(403);
     await env.db
-      .update(projectDeployCredentials)
+      .update(projectCredentials)
       .set({ revoked_at: new Date().toISOString() })
-      .where(eq(projectDeployCredentials.id, credentialId));
+      .where(eq(projectCredentials.id, credentialId));
     const message = await run(id);
     expect(message.ack).toHaveBeenCalledOnce();
     expect(message.retry).not.toHaveBeenCalled();
@@ -1376,10 +1382,11 @@ describe('durable execution claim and revocation', () => {
       userId: user.id,
       status: 'deploying',
     });
-    const jwt = await signDeployToken(
-      { projectId: project.id, userId: user.id, login: user.login, buildId: build.id },
-      env.JWT_SECRET,
-    );
+    const jwt = await createTestBuildCredential(env.db, {
+      projectId: project.id,
+      userId: user.id,
+      buildId: build.id,
+    });
     const id = await admit(crypto.randomUUID(), jwt);
     expect(await getDeploymentOperation(env.db, id)).toMatchObject({ build_id: build.id });
     expect((await getEvents(id, 0, jwt)).status).toBe(200);
@@ -1559,7 +1566,8 @@ describe('durable execution of directly uploaded Worker modules', () => {
     );
     expect(other.status).toBe(409);
     expect(await other.json()).toEqual({
-      error: 'this Worker upload belongs to another deployment; run the deploy again',
+      error: 'worker_upload_claimed',
+      message: 'This Worker upload belongs to another deployment. Run the deploy again.',
     });
     expect(await keys(prefix)).toContain(`${prefix}0`);
     expect(await env.db.select().from(deploymentOperations)).toHaveLength(1);
@@ -1621,6 +1629,8 @@ describe('durable execution of directly uploaded Worker modules', () => {
     (
       env.STATIC_ASSETS_R2 as unknown as { setUploadedAt(key: string, uploaded: Date): void }
     ).setUploadedAt(stale, new Date(Date.now() - 25 * 60 * 60 * 1000));
+    // An idle fast tick does nothing; a mutating request would have armed it.
+    await armFastMaintenance(env);
     await app.scheduled(
       { cron: FAST_CRON, scheduledTime: Date.now(), noRetry() {} },
       env as unknown as ApiEnv['Bindings'],
@@ -2331,7 +2341,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     let response: Response;
     try {
       const pending = requestStoreUrls(modules);
-      await vi.waitFor(() => expect(reads.started).toBe(R2_CONCURRENCY));
+      await vi.waitFor(() => expect(reads.started).toBe(R2_CALLS_AWAITING_HEADERS));
       await vi.advanceTimersByTimeAsync(deploy.STORED_MODULE_CHECK_MS);
       expired = true;
       await vi.advanceTimersByTimeAsync(1000);
@@ -2342,7 +2352,7 @@ describe('durable execution of modules in the content-addressed store', () => {
     }
     expect(response.status).toBe(200);
     expect((await response.json<{ uploads: object }>()).uploads).toEqual({});
-    expect(reads.started).toBe(R2_CONCURRENCY);
+    expect(reads.started).toBe(R2_CALLS_AWAITING_HEADERS);
     expect(afterDeadline).toBe(0);
   });
 
@@ -2436,7 +2446,9 @@ describe('durable execution of modules in the content-addressed store', () => {
     // Same size, different bytes: only the streamed digest check can tell.
     await env.STATIC_ASSETS_R2.put(key, wrong);
     // R2 deletes take no condition: one could remove a repair that just landed.
-    const deleted = await storeDeletes(() => run(id).then(() => {}));
+    const deleted = await storeDeletes(async () => {
+      await run(id);
+    });
     expect((await getDeployment(env.db, id))?.status).toBe('failed');
     expect(deleted).toEqual([]);
     expect(await (await env.STATIC_ASSETS_R2.get(key))?.text()).toBe(wrong);

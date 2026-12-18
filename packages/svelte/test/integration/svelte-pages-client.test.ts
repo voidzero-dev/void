@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -19,6 +19,14 @@ import {
   registerSharedDevSsrTest,
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
+import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
 import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
@@ -41,10 +49,12 @@ let PREVIEW_BASE: string;
 let browser: Browser;
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/svelte-pages');
-  writeHeadOverrideFixture(fixture.root, 'svelte');
-  writeLiveStatusFixture(fixture.root, 'svelte');
-  writeFileSync(
+  fixture = await createIsolatedPlayground(ROOT, 'playground/svelte-pages');
+  await writeHeadOverrideFixture(fixture.root, 'svelte');
+  await writePageIdentityFixture(fixture.root, 'svelte');
+  await writeFormContractFixtures(fixture.root, 'svelte');
+  await writeLiveStatusFixture(fixture.root, 'svelte');
+  await writeFile(
     join(fixture.root, 'pages/query-keys.svelte'),
     `<script>
 import { usePageQuery, useRouter } from '@void/svelte';
@@ -61,7 +71,7 @@ const router = useRouter();
 
 afterAll(async () => {
   await browser?.close();
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = 'full') {
@@ -75,6 +85,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -193,8 +204,8 @@ describe('svelte-pages client (preview)', { retry: 2 }, () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
-    assertPagesClientBuild(fixture.root);
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await assertPagesClientBuild(fixture.root);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
@@ -210,6 +221,8 @@ describe('svelte-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineSharedIslandTests(
     () => PREVIEW_BASE,
     () => browser,

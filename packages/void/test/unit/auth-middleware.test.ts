@@ -315,7 +315,8 @@ describe('runVoidAuthMiddleware Better Auth plugins', () => {
     expect(plugins.map((plugin) => plugin.id)).toEqual(['first', 'second']);
   });
 
-  it('creates a separate cookie plugin for each request', async () => {
+  // Instances serve many requests, so the plugin collects for the request it runs in.
+  it('gives every instance the same cookie plugin', async () => {
     const app = pluginApp();
 
     await app.request('/', undefined, env);
@@ -323,10 +324,10 @@ describe('runVoidAuthMiddleware Better Auth plugins', () => {
 
     expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['void-cookies']);
     expect(pluginsOf(1).map((plugin) => plugin.id)).toEqual(['void-cookies']);
-    expect(pluginsOf(0)[0]).not.toBe(pluginsOf(1)[0]);
+    expect(pluginsOf(0)[0]).toBe(pluginsOf(1)[0]);
   });
 
-  it('leaves the cookie plugin out of instances created outside the middleware', async () => {
+  it('adds the cookie plugin to instances created outside the middleware', async () => {
     mocks.betterAuth.mockReturnValue({ api: {}, options: {} });
     await runtime.createVoidAuth(
       new Request('http://localhost/'),
@@ -334,7 +335,7 @@ describe('runVoidAuthMiddleware Better Auth plugins', () => {
       { ...authRuntimeOptions, userConfig: { plugins: [{ id: 'only' }] } },
       {},
     );
-    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['only']);
+    expect(pluginsOf(0).map((plugin) => plugin.id)).toEqual(['only', 'void-cookies']);
   });
 
   it('skips Better Auth for internal routes', async () => {

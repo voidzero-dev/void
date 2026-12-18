@@ -5,7 +5,6 @@ import type { PageScanResult } from '../pages/types.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
 import { buildOrExit, runDeployBuild } from './deploy-build.ts';
-import { log } from './deploy-helpers.ts';
 import {
   mergeAndLintRoutingRules,
   streamDirectR2Deploy,
@@ -21,6 +20,7 @@ import { createSpinner } from './output.ts';
 import { collectAndHashAssets, buildVoidManifest, buildStaticManifest } from './package.ts';
 import type { StaticPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
+import { findStaticOutputProblem } from './static-output.ts';
 import type { DeployManifest, DevRedirectRule, HeaderRule } from './types.ts';
 
 /**
@@ -91,6 +91,11 @@ export async function runStaticDeploy(
 ): Promise<void> {
   const typeLabel = preset.appType === 'spa' ? 'Static SPA' : 'Static Site';
   cliLog?.info('deploy_mode', { mode: 'static', appType: preset.appType });
+  // Before the build and preflight, so a refused layout sends the platform nothing.
+  const outputProblem = findStaticOutputProblem(root, preset.outputDir);
+  if (outputProblem) {
+    throw new Error(outputProblem);
+  }
 
   // Build (if needed)
   const { buildCommand } = preset;
@@ -115,8 +120,9 @@ export async function runStaticDeploy(
   progress.start('check');
 
   if (!existsSync(preset.outputDir)) {
-    log.error(`deploy: Output directory '${preset.outputDir}' not found. Run the build first.`);
-    process.exit(1);
+    throw new Error(
+      `deploy: Output directory '${preset.outputDir}' not found. Run the build first.`,
+    );
   }
 
   // Full deploys can supply premerged rules; standalone static deploys still

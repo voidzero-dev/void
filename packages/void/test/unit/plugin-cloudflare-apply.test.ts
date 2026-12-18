@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { toSlash } from 'pathslash';
@@ -66,11 +66,14 @@ describe('cloudflare({ onDevConfig })', () => {
   type Reported = { config: Record<string, unknown>; declared: Record<string, unknown> };
 
   /** What the plugin reports for an app whose own Cloudflare config is `own`. */
-  function devConfigs(own: Record<string, unknown>, environment: ConfigEnv): Array<Reported> {
-    const directory = mkdtempSync(join(tmpdir(), 'void-cloudflare-dev-config-'));
+  async function devConfigs(
+    own: Record<string, unknown>,
+    environment: ConfigEnv,
+  ): Promise<Array<Reported>> {
+    const directory = await mkdtemp(join(tmpdir(), 'void-cloudflare-dev-config-'));
     try {
       const configPath = join(directory, 'wrangler.jsonc');
-      writeFileSync(configPath, JSON.stringify(own));
+      await writeFile(configPath, JSON.stringify(own));
       const reported: Array<Reported> = [];
       const bridge = cloudflare({
         configPath,
@@ -88,7 +91,7 @@ describe('cloudflare({ onDevConfig })', () => {
       );
       return reported;
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   }
 
@@ -99,8 +102,8 @@ describe('cloudflare({ onDevConfig })', () => {
     kv_namespaces: [{ binding: 'CACHE', id: 'cache-id' }],
   };
 
-  it('reports the Worker config of the dev server, and the config of the app from before the callback changed it', () => {
-    expect(devConfigs(own, SERVE)).toEqual([
+  it('reports the Worker config of the dev server, and the config of the app from before the callback changed it', async () => {
+    expect(await devConfigs(own, SERVE)).toEqual([
       {
         config: {
           name: 'app',
@@ -115,8 +118,8 @@ describe('cloudflare({ onDevConfig })', () => {
     ]);
   });
 
-  it('reports nothing for a build, whose config is checked when it is written', () => {
-    expect(devConfigs(own, BUILD)).toEqual([]);
+  it('reports nothing for a build, whose config is checked when it is written', async () => {
+    expect(await devConfigs(own, BUILD)).toEqual([]);
   });
 });
 

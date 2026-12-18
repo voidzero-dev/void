@@ -49,7 +49,7 @@ function requireCapability(context: Pick<AdminContext, 'env'>): void {
     throw new OperatorError(
       501,
       'This Void platform does not enable security audits. Run: void platform upgrade --security-audits',
-      'platform capability unavailable',
+      'capability_unavailable',
     );
   }
 }

@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -16,7 +16,7 @@ const realRuntimeEnv = fileURLToPath(new URL('../../src/runtime/env/runtime.ts',
  * compile-time `dev` flag may pick the rule.
  */
 
-const temporary = mkdtempSync(join(tmpdir(), 'void-trigger-auth-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-trigger-auth-'));
 const DEV_TOKEN = 'dev-trigger-token';
 const PROXY_TOKEN = 'proxy-token';
 
@@ -29,13 +29,13 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
   const dir = join(temporary, name);
   const cronsDir = join(dir, 'crons');
   const queuesDir = join(dir, 'queues');
-  mkdirSync(cronsDir, { recursive: true });
-  mkdirSync(queuesDir, { recursive: true });
-  writeFileSync(join(cronsDir, 'sync.ts'), 'export default async () => {};\n');
-  writeFileSync(join(queuesDir, 'emails.ts'), 'export default async () => {};\n');
+  await mkdir(cronsDir, { recursive: true });
+  await mkdir(queuesDir, { recursive: true });
+  await writeFile(join(cronsDir, 'sync.ts'), 'export default async () => {};\n');
+  await writeFile(join(queuesDir, 'emails.ts'), 'export default async () => {};\n');
   const runtimeEnvPath = join(dir, 'runtime-env.ts');
   // The real one: it opens the request scope where the runtime's entry records credentials.
-  writeFileSync(
+  await writeFile(
     runtimeEnvPath,
     `export { withRuntimeEnv } from ${JSON.stringify(realRuntimeEnv)};\n`,
   );
@@ -49,7 +49,7 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
     queues: [{ filePath: 'emails.ts', name: 'emails', bindingName: 'QUEUE_EMAILS' }],
     pages: { pages: [], layouts: [], namedLayouts: [] },
   };
-  writeFileSync(
+  await writeFile(
     routeTablePath,
     compileRouteTable(scan, dir, dir, cronsDir, queuesDir, null, {
       runtimeEnvPath,
@@ -61,7 +61,7 @@ async function buildWorker(name: string, dev: boolean): Promise<Worker> {
       devTriggerToken: DEV_TOKEN,
     }),
   );
-  writeFileSync(
+  await writeFile(
     workerPath,
     `${compileWorkerEntry({ hasQueues: true, runtimeEnvPath })}
 export const __viteDev = import.meta.env.DEV;\n`,
@@ -140,8 +140,8 @@ describe('generated trigger auth', () => {
     }
   }, 60_000);
 
-  afterAll(() => {
-    rmSync(temporary, { force: true, recursive: true });
+  afterAll(async () => {
+    await rm(temporary, { force: true, recursive: true });
   });
 
   it('builds both bundles with import.meta.env.DEV set', () => {

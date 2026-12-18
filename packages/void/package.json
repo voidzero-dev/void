@@ -1,6 +1,6 @@
 {
   "name": "void",
-  "version": "1.18.0",
+  "version": "1.18.1",
   "description": "Full-stack framework and deployment CLI for Cloudflare Workers, powered by Vite.",
   "homepage": "https://void.cloud",
   "bugs": {
@@ -334,9 +334,9 @@
       "require": "./dist/pages/client.mjs"
     },
     "./pages-server": {
-      "types": "./dist/pages/serialize.d.mts",
-      "import": "./dist/pages/serialize.mjs",
-      "require": "./dist/pages/serialize.mjs"
+      "types": "./dist/pages/server.d.mts",
+      "import": "./dist/pages/server.mjs",
+      "require": "./dist/pages/server.mjs"
     },
     "./pages-islands-plugin": {
       "types": "./dist/pages/islands-plugin.d.mts",

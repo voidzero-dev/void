@@ -1,4 +1,4 @@
-import { mkdtempSync } from 'node:fs';
+import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -13,11 +13,11 @@ import {
 } from '../../src/cli/platform-registry.ts';
 
 /** Saves the installation and its recovery secrets in a new registry directory added to `directories`. */
-export function persistInstallation(
+export async function persistInstallation(
   manifest: PlatformInstallationManifest,
   directories: Array<string>,
-): void {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-installation-test-'));
+): Promise<void> {
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-installation-test-'));
   directories.push(directory);
   process.env.VOID_PLATFORM_REGISTRY_DIR = directory;
   writeInstallationManifest(manifest);

@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -26,9 +26,9 @@ describe('playground/mysql-test', () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, 'playground/mysql-test');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/mysql-test');
     mysqlServer = await startFakeMySqlServer(USERS);
-    writeFileSync(
+    await writeFile(
       join(fixture.root, '.env'),
       `DATABASE_URL=mysql://void@127.0.0.1:${mysqlServer.port}/app\n`,
     );
@@ -39,7 +39,7 @@ describe('playground/mysql-test', () => {
       await killChild(child);
     }
     await mysqlServer?.close();
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   function start(script: 'dev' | 'preview'): Promise<StartedServer> {
@@ -75,7 +75,7 @@ describe('playground/mysql-test', () => {
   });
 
   it('queries MySQL through void/db and createDb in the built Worker', async () => {
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
     const server = await start('preview');
     try {
       await expectUsers(server);

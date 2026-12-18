@@ -2,10 +2,12 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, relative, resolve } from 'pathslash';
 import { isCSSRequest, normalizePath } from 'vite';
 import type { Plugin, ResolvedConfig, UserConfig, ViteDevServer } from 'vite';
+import { onProjectChange } from '../project/index.ts';
+import { readProjectPages } from '../project/pages.ts';
 import { createBoundaryManifest } from './boundary-plans.ts';
 import { findIslandImports, findStaticCssImports } from './island-imports.ts';
 import { toLayoutId } from './layout-resolution.ts';
-import { resolveEffectiveLayoutChain, scanPages } from './scan.ts';
+import { resolveEffectiveLayoutChain } from './scan.ts';
 import type { PageScanResult } from './types.ts';
 
 export const ISLANDS_RENDERER_ID = 'virtual:void-islands-renderer';
@@ -23,6 +25,10 @@ export {
   editIslandSource,
   type IslandSourceEdit,
 } from './island-imports.ts';
+// The project model, for Void's own packages; apps never import these.
+export { onProjectChange } from '../project/index.ts';
+export { readProjectPages } from '../project/pages.ts';
+export { hasDotSegment, listSourceFiles } from '../project/source-tree.ts';
 
 type VoidMdPluginApi = {
   clientEntryId?: string;
@@ -166,12 +172,14 @@ export function createIslandManifest(
           registerFile(path);
         }
       };
-      devServer.watcher.on('add', (file: string) => {
-        onIslandFile(normalizePath(file));
-        onSave(file);
+      onProjectChange(devServer, ({ event, path }) => {
+        if (event !== 'change') {
+          onIslandFile(path);
+        }
+        if (event !== 'unlink') {
+          onSave(path);
+        }
       });
-      devServer.watcher.on('change', onSave);
-      devServer.watcher.on('unlink', (file: string) => onIslandFile(normalizePath(file)));
     },
   };
 }
@@ -221,7 +229,7 @@ export async function hasIslandPages(root: string, pagesDir: string): Promise<bo
   }
   try {
     // Only builds call this, so count the pages a build keeps.
-    return (await scanPages(root, { pagesDir, environment: 'prod' })).pages.some(
+    return (await readProjectPages(root, { pagesDir, environment: 'prod' })).pages.some(
       (page) => page.island,
     );
   } catch {
@@ -598,8 +606,7 @@ export function watchPagesForRescan(
   let debounceTimer: ReturnType<typeof setTimeout> | null = null;
   const normalizedPagesDir = normalizePath(pagesDir);
 
-  const scheduleRescan = (path: string) => {
-    const normalizedPath = normalizePath(path);
+  const scheduleRescan = (normalizedPath: string) => {
     if (
       normalizedPath !== normalizedPagesDir &&
       !normalizedPath.startsWith(normalizedPagesDir + '/')
@@ -612,7 +619,7 @@ export function watchPagesForRescan(
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
       // Only the dev server watches pages, so keep the dev pages.
-      pending = scanPages(root, { pagesDir, environment: 'dev' })
+      pending = readProjectPages(root, { pagesDir, environment: 'dev' })
         .then(
           (pageScan) => {
             onRescan(pageScan);
@@ -629,12 +636,9 @@ export function watchPagesForRescan(
     }, 50);
   };
 
-  server.watcher.on('add', scheduleRescan);
-  server.watcher.on('unlink', scheduleRescan);
-  server.watcher.on('change', (path) => {
-    const normalizedPath = normalizePath(path);
-    if (normalizedPath.endsWith('.md')) {
-      scheduleRescan(path);
+  onProjectChange(server, ({ event, path: normalizedPath }) => {
+    if (event !== 'change' || normalizedPath.endsWith('.md')) {
+      scheduleRescan(normalizedPath);
     } else if (normalizedPath.startsWith(normalizedPagesDir + '/')) {
       // The renderer decides from the page and layout sources which pages
       // need client JavaScript. An edit can add a page's first island.

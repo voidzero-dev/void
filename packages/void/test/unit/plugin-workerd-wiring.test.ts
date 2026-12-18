@@ -1,10 +1,11 @@
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { ConfigEnv, Plugin, UserConfig, ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { mergeCloudflareConfig } from '../../src/plugin-cloudflare-config.ts';
 import { getHookHandler } from '../helpers/vite-hooks.ts';
 
@@ -32,7 +33,7 @@ const WORKERD_PLUGINS = [
 const roots: Array<string> = [];
 const savedEnv = { ...process.env };
 
-afterEach(() => {
+afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.resetModules();
@@ -41,32 +42,29 @@ afterEach(() => {
       delete process.env[key];
     }
   }
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
 /** An app with a typed config and the given files, as `void.config.ts` sets `target`. */
-function createApp(
+async function createApp(
   target: string,
   files: Record<string, string> = {},
   dependencies: Record<string, string> = {},
-): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-workerd-wiring-'));
+): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-workerd-wiring-'));
   roots.push(root);
-  const write = (path: string, content: string) => {
-    mkdirSync(dirname(join(root, path)), { recursive: true });
-    writeFileSync(join(root, path), content);
+  const write = async (path: string, content: string) => {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
   };
-  write('package.json', JSON.stringify({ name: 'wiring-app', type: 'module', dependencies }));
-  write(
+  await write('package.json', JSON.stringify({ name: 'wiring-app', type: 'module', dependencies }));
+  await write(
     'void.config.ts',
     `export default { target: '${target}', worker: { compatibility_date: '2026-03-24' } };\n`,
   );
-  write('routes/api/health.ts', "export const GET = () => ({ status: 'ok' });\n");
-  for (const [path, content] of Object.entries(files)) {
-    write(path, content);
-  }
+  await write('routes/api/health.ts', "export const GET = () => ({ status: 'ok' });\n");
+  // After the files above, which `files` can replace.
+  await Promise.all(Object.entries(files).map(([path, content]) => write(path, content)));
   return root;
 }
 
@@ -181,7 +179,7 @@ function devWarnings(
 
 describe('voidPlugin() with target "workerd"', () => {
   it('serves preview with workerd instead of the Cloudflare plugin, and warns in dev', async () => {
-    const plugins = await loadPlugins(createApp('workerd'));
+    const plugins = await loadPlugins(await createApp('workerd'));
     const names = plugins.map(({ name }) => name);
     expect(names).toEqual(expect.arrayContaining(WORKERD_PLUGINS));
     const options = cloudflareOptions(plugins);
@@ -191,7 +189,7 @@ describe('voidPlugin() with target "workerd"', () => {
   });
 
   it('leaves the Cloudflare target as it was', async () => {
-    const plugins = await loadPlugins(createApp('cloudflare'));
+    const plugins = await loadPlugins(await createApp('cloudflare'));
     const names = plugins.map(({ name }) => name);
     for (const name of WORKERD_PLUGINS) {
       expect(names).not.toContain(name);
@@ -203,7 +201,7 @@ describe('voidPlugin() with target "workerd"', () => {
   });
 
   it('gives a framework app the dev warning and the workerd preview', async () => {
-    const root = createApp('workerd', {}, { vinext: '^0.0.5', react: '^19.0.0' });
+    const root = await createApp('workerd', {}, { vinext: '^0.0.5', react: '^19.0.0' });
     const plugins = await loadPlugins(root);
     const names = plugins.map(({ name }) => name);
     expect(names).toEqual(
@@ -221,12 +219,12 @@ describe('voidPlugin() with target "workerd"', () => {
 
   // Void generates no Worker entry for such an app, and gives it few of its plugins.
   it('refuses an app that keeps its own Worker entrypoint, in a build and in dev', async () => {
-    const root = createApp('workerd', {
+    const root = await createApp('workerd', {
       'void.config.ts':
         "export default { target: 'workerd', cloudflare: { main: 'src/worker.ts' } };\n",
       'src/worker.ts': "export default { fetch: () => new Response('mine') };\n",
     });
-    rmSync(join(root, 'routes'), { recursive: true });
+    await rm(join(root, 'routes'), { recursive: true });
     const plugins = await loadPlugins(root);
     const reason = `worker: a Worker entrypoint of your own (cloudflare.main) requires target: "cloudflare". It is not available with target: 'workerd'.`;
     expect(() => runGuard(plugins)).toThrow(reason);
@@ -236,7 +234,7 @@ describe('voidPlugin() with target "workerd"', () => {
   });
 
   it('refuses an app with named Worker exports', async () => {
-    const root = createApp('workerd', {
+    const root = await createApp('workerd', {
       'worker.exports.ts': 'export class Greeting {}\n',
     });
     const plugins = await loadPlugins(root);
@@ -246,7 +244,7 @@ describe('voidPlugin() with target "workerd"', () => {
   });
 
   it("warns in dev with the build's reasons, from the app and its dev Worker config", async () => {
-    const root = createApp('workerd', {
+    const root = await createApp('workerd', {
       'routes/api/notes.ts':
         "import { db } from 'void/db';\n\nexport const GET = () => db.run('select 1');\n",
       'routes/api/card.ts':
@@ -285,7 +283,7 @@ describe('voidPlugin() with target "workerd"', () => {
       files: Record<string, string>,
       declared: Record<string, unknown> = {},
     ): Promise<Array<string>> {
-      const plugins = await loadPlugins(createApp('workerd', files));
+      const plugins = await loadPlugins(await createApp('workerd', files));
       runConfigHook(plugins, 'void:env', SERVE);
       reportDevConfig(plugins, declared);
       return devWarnings(plugins);
@@ -314,7 +312,7 @@ describe('voidPlugin() with target "workerd"', () => {
 
     it('fails a build for what a build reads, and not for what only the dev server reads', async () => {
       const guard = async (files: Record<string, string>) => {
-        const root = createApp('workerd', files);
+        const root = await createApp('workerd', files);
         const plugins = await loadPlugins(root);
         runConfigHook(plugins, 'void:env', BUILD);
         return () => runGuard(plugins);
@@ -360,7 +358,7 @@ describe('voidPlugin() with target "workerd"', () => {
     const message = refusal('void_worker', '.void/workerd/worker');
 
     it('fails a build before anything is written', async () => {
-      const root = createApp('workerd');
+      const root = await createApp('workerd');
       const plugins = await withOutputDirectories(root, BUILD, {
         void_worker: '.void/workerd/worker',
         client: 'dist/client',
@@ -370,7 +368,7 @@ describe('voidPlugin() with target "workerd"', () => {
     });
 
     it('builds an app whose output directories are apart from .void/workerd/', async () => {
-      const root = createApp('workerd');
+      const root = await createApp('workerd');
       const plugins = await withOutputDirectories(root, BUILD, {
         void_worker: 'dist/ssr',
         client: 'build/client',
@@ -384,7 +382,7 @@ describe('voidPlugin() with target "workerd"', () => {
     });
 
     it('warns in dev that the build will fail', async () => {
-      const root = createApp('workerd');
+      const root = await createApp('workerd');
       const plugins = await withOutputDirectories(root, SERVE, {
         void_worker: '.void/workerd/worker',
         client: 'dist/client',
@@ -403,7 +401,7 @@ describe('voidPlugin() with target "workerd"', () => {
         refusal(environment, directory, 'rolldownOptions.output.dir');
 
       it('fails a build before anything is written', async () => {
-        const root = createApp('workerd');
+        const root = await createApp('workerd');
         const plugins = await withOutputDirectories(root, BUILD, directories);
         expect(() =>
           runGuard(plugins, resolvedConfig(root, { client: { dir: '.void/workerd' } })),
@@ -419,7 +417,7 @@ describe('voidPlugin() with target "workerd"', () => {
       });
 
       it('leaves an environment that the Cloudflare build does not build until its build starts', async () => {
-        const root = createApp('workerd');
+        const root = await createApp('workerd');
         const plugins = await withOutputDirectories(root, BUILD, directories);
         // No build of a Void app builds `ssr`, unless the app does.
         expect(() =>
@@ -431,7 +429,7 @@ describe('voidPlugin() with target "workerd"', () => {
       });
 
       it('warns in dev that the build will fail', async () => {
-        const root = createApp('workerd');
+        const root = await createApp('workerd');
         const plugins = await withOutputDirectories(root, SERVE, directories);
         reportDevConfig(plugins);
         const printed = devWarnings(
@@ -450,7 +448,7 @@ describe('voidPlugin() with target "workerd"', () => {
       const directories = { void_worker: 'dist/ssr', client: 'dist/client' };
 
       it('fails the build of the environment when it starts, before Vite empties anything', async () => {
-        const root = createApp('workerd');
+        const root = await createApp('workerd');
         const plugins = await withOutputDirectories(root, BUILD, directories);
         // The config that Vite resolved names the directory, and the guard lets it pass.
         expect(() => runGuard(plugins, resolvedConfig(root))).not.toThrow();
@@ -472,7 +470,7 @@ describe('voidPlugin() with target "workerd"', () => {
       });
 
       it('starts the build of an environment that Vite writes elsewhere', async () => {
-        const root = createApp('workerd');
+        const root = await createApp('workerd');
         const plugins = await withOutputDirectories(root, BUILD, directories);
         for (const [name, build] of [
           ['extra', { outDir: 'dist/extra' }],
@@ -488,7 +486,7 @@ describe('voidPlugin() with target "workerd"', () => {
   });
 
   it('prints nothing in dev for an app with a cron job, a queue and a Workflow', async () => {
-    const root = createApp('workerd', {
+    const root = await createApp('workerd', {
       'crons/heartbeat.ts':
         "import { defineScheduled } from 'void';\n\nexport const cron = '* * * * *';\n\nexport default defineScheduled(async () => {});\n",
       'queues/jobs.ts':
@@ -515,7 +513,7 @@ describe('voidPlugin() with target "workerd"', () => {
   });
 
   it('warns in dev about required secrets that workerd could not tell apart', async () => {
-    const plugins = await loadPlugins(createApp('workerd'));
+    const plugins = await loadPlugins(await createApp('workerd'));
     runConfigHook(plugins, 'void:env', SERVE);
     // What the app's own Cloudflare config declares.
     reportDevConfig(plugins, { secrets: { required: ['TOKEN', 'token'] } });
@@ -530,14 +528,14 @@ describe('voidPlugin() with target "workerd"', () => {
   });
 
   it('prints nothing in dev for an app whose config requires a secret', async () => {
-    const plugins = await loadPlugins(createApp('workerd'));
+    const plugins = await loadPlugins(await createApp('workerd'));
     runConfigHook(plugins, 'void:env', SERVE);
     reportDevConfig(plugins, { secrets: { required: ['API_TOKEN'] } });
     expect(devWarnings(plugins)).toEqual([]);
   });
 
   it('prints nothing in dev for an app that the build accepts', async () => {
-    const plugins = await loadPlugins(createApp('workerd'));
+    const plugins = await loadPlugins(await createApp('workerd'));
     runConfigHook(plugins, 'void:env', SERVE);
     reportDevConfig(plugins);
     expect(devWarnings(plugins)).toEqual([]);
@@ -549,14 +547,14 @@ describe('voidPlugin() with target "workerd"', () => {
   ])(
     'with target %s, a preview restores the Cloudflare deploy pointer and .env values: %s',
     async (target, cloudflarePreview) => {
-      const root = createApp(target, {
+      const root = await createApp(target, {
         '.void/preview-deploy-config.json': JSON.stringify({ configPath: '../../dist/ssr' }),
         '.env': 'VOID_WIRING_PREVIEW_VALUE=from-dotenv\n',
       });
       const plugins = await loadPlugins(root);
       runConfigHook(plugins, 'void:remove-implicit-cloudflare-deploy-pointer', PREVIEW);
       runConfigHook(plugins, 'void:env', PREVIEW);
-      expect(existsSync(join(root, '.wrangler/deploy/config.json'))).toBe(cloudflarePreview);
+      expect(await pathExists(join(root, '.wrangler/deploy/config.json'))).toBe(cloudflarePreview);
       expect(process.env.VOID_WIRING_PREVIEW_VALUE).toBe(
         cloudflarePreview ? 'from-dotenv' : undefined,
       );

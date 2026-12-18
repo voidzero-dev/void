@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
@@ -48,10 +48,10 @@ function tableCells(table: string): Array<Array<string>> {
 }
 
 /** Top-level keys of the Wrangler config schema this workspace installs. */
-function wranglerConfigKeys(): Array<string> {
+async function wranglerConfigKeys(): Promise<Array<string>> {
   const wranglerPackage = createRequire(import.meta.url).resolve('wrangler/package.json');
   const schema = JSON.parse(
-    readFileSync(join(dirname(wranglerPackage), 'config-schema.json'), 'utf8'),
+    await readFile(join(dirname(wranglerPackage), 'config-schema.json'), 'utf8'),
   ) as { definitions: { RawConfig: { properties: Record<string, unknown> } } };
   return Object.keys(schema.definitions.RawConfig.properties);
 }
@@ -59,8 +59,10 @@ function wranglerConfigKeys(): Array<string> {
 describe('managed Cloudflare support table', () => {
   // A key missing from the table is refused, but a missing entry also means docs that
   // never mention it. Adding a Wrangler version with new keys must classify them.
-  it('classifies every key in the Wrangler config schema', () => {
-    const missing = wranglerConfigKeys().filter((key) => !MANAGED_CLOUDFLARE_KEYS.includes(key));
+  it('classifies every key in the Wrangler config schema', async () => {
+    const missing = (await wranglerConfigKeys()).filter(
+      (key) => !MANAGED_CLOUDFLARE_KEYS.includes(key),
+    );
     expect(missing).toEqual([]);
   });
 
@@ -80,8 +82,8 @@ describe('managed Cloudflare support table', () => {
     expect(unreachable).toEqual([]);
   });
 
-  it('matches the docs page', () => {
-    const page = readFileSync(DOCS_PAGE, 'utf8');
+  it('matches the docs page', async () => {
+    const page = await readFile(DOCS_PAGE, 'utf8');
     const start = page.indexOf(START);
     const end = page.indexOf(END);
     expect(start).toBeGreaterThan(-1);

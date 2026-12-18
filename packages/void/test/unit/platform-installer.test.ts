@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -29,6 +29,7 @@ import {
   resolvePlatformRuntime,
 } from '@void/platform/installer';
 import type { PlatformRuntimeDatabaseManifest } from '@void/platform/installer';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -83,6 +84,8 @@ import {
   createPlatformHealthProbeToken,
   createPlatformInstallationSecrets,
   platformWorkerSecretPayload,
+  platformWorkerSecretPolicy,
+  PROXY_PLATFORM_KEY_STEP,
   resolveBootstrapGitHubId,
 } from '../../src/cli/platform-installer-secrets.ts';
 import {
@@ -125,6 +128,7 @@ type DefaultedClientMethods =
   | 'deleteKvValue'
   | 'disableHyperdriveCaching'
   | 'getHyperdriveConfig'
+  | 'getKvValue'
   | 'hasWorkerDurableObjectBinding'
   | 'getWorkerPlainTextBindings'
   | 'listKvKeys'
@@ -162,6 +166,7 @@ function installPlatform(
       apiBaseUrl: resolvePinnedApiBaseUrl(),
       deleteKvBulk: unexpectedCloudflareCall('deleteKvBulk'),
       deleteKvValue: async () => {},
+      getKvValue: async () => null,
       hasWorkerDurableObjectBinding: async () => true,
       getWorkerPlainTextBindings: unexpectedCloudflareCall('getWorkerPlainTextBindings'),
       listKvKeys: unexpectedCloudflareCall('listKvKeys'),
@@ -211,15 +216,17 @@ beforeEach(() => {
   process.env.VOID_PLATFORM_RECOVERY_KEY = Buffer.alloc(32, 7).toString('base64');
 });
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_PLATFORM_RECOVERY_KEY;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.CF_ACCESS_CLIENT_ID;
   delete process.env.CF_ACCESS_CLIENT_SECRET;
   delete process.env.VOID_ACCESS_CREDENTIALS;
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 function planningClient() {
@@ -290,8 +297,8 @@ function examplePlan(
   );
 }
 
-function setupRegistryDirectory(): string {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-installer-test-'));
+async function setupRegistryDirectory(): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-installer-test-'));
   directories.push(directory);
   process.env.VOID_PLATFORM_REGISTRY_DIR = directory;
   return directory;
@@ -341,6 +348,7 @@ function creatingClient(): TestInstallerDependencies['client'] {
     createZone: async () => {
       throw new Error('existing zone must not be created');
     },
+    getKvValue: async () => null,
     putKvValue: async () => {},
     putR2Object: async () => {},
   };
@@ -418,7 +426,7 @@ describe('platform installer', () => {
   ])(
     'installs $kind with Access protection=$protection and initializes auth after deploying the API',
     async ({ kind, protection }) => {
-      setupRegistryDirectory();
+      await setupRegistryDirectory();
       const plan = await createPlatformInstallPlan(
         planningClient(),
         {
@@ -663,7 +671,7 @@ describe('platform installer', () => {
   ])(
     'installs core Workers without a zone and probes the dispatch hostname (draft: $fromDraft, dashboard: $dashboardUrl)',
     async ({ fromDraft, dashboardUrl }) => {
-      setupRegistryDirectory();
+      await setupRegistryDirectory();
       const forbidden = async (): Promise<never> => {
         throw new Error('no zone or DNS access allowed');
       };
@@ -802,7 +810,7 @@ describe('platform installer', () => {
   );
 
   it('lifts a left-over uninstall fence before traffic opens', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -863,7 +871,7 @@ describe('platform installer', () => {
   });
 
   it('publishes AI logging settings after migrations, before the Workers upload, and again after it', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -963,7 +971,7 @@ describe('platform installer', () => {
   });
 
   it('keeps traffic disabled and the verified Worker set when shared email bootstrap blocks', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       {
@@ -1047,7 +1055,7 @@ describe('platform installer', () => {
   });
 
   it('refuses minimal runtime logs on a runtime that cannot honour them', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await examplePlan(null, { runtimeLogs: 'minimal' });
     const current = resolvePlatformRuntime(getPlatformRuntimeDirectory());
     // The built runtime declares support; only the copy below drops it.
@@ -1153,7 +1161,7 @@ describe('platform installer', () => {
     ).toMatchObject({ jwtSecret: '', projectSecretKey: '' });
   });
 
-  it('generates and preserves a dedicated email signing key only for email installations', () => {
+  it('generates and preserves a dedicated email signing key only for email installations', async () => {
     const emailDisabled = freshSecrets({
       emailSigningSecret: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
@@ -1162,7 +1170,7 @@ describe('platform installer', () => {
       'EMAIL_SIGNING_SECRET',
     );
     expect(
-      platformWorkerSecretPayload('emailGateway', emailDisabled, 'account', 'zone', false),
+      await platformWorkerSecretPayload('emailGateway', emailDisabled, 'account', 'zone', false),
     ).toBeNull();
     const existingEmailDisabled = freshSecrets({
       emailSigningSecret: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
@@ -1181,14 +1189,22 @@ describe('platform installer', () => {
       'EMAIL_SIGNING_SECRET',
       freshEmail.emailSigningSecret,
     );
-    expect(
-      platformWorkerSecretPayload('proxy', freshEmail, 'account', 'zone', false),
-    ).toMatchObject({
+    const freshProxy = await platformWorkerSecretPayload(
+      'proxy',
+      freshEmail,
+      'account',
+      'zone',
+      false,
+    );
+    expect(freshProxy).toMatchObject({
       EMAIL_SIGNING_SECRET: freshEmail.emailSigningSecret,
-      JWT_SECRET: TEST_PLATFORM_JWT_SECRET,
+      PLATFORM_PROXY_KEY: await ProxyKeyring.serialize(TEST_PLATFORM_JWT_SECRET),
     });
+    // The proxy holds only keys derived from the root, never the root itself.
+    expect(freshProxy).not.toHaveProperty('JWT_SECRET');
+    expect(Object.values(freshProxy ?? {})).not.toContain(TEST_PLATFORM_JWT_SECRET);
     expect(
-      platformWorkerSecretPayload('emailGateway', freshEmail, 'account', 'zone', false),
+      await platformWorkerSecretPayload('emailGateway', freshEmail, 'account', 'zone', false),
     ).toEqual({ EMAIL_SIGNING_SECRET: freshEmail.emailSigningSecret });
 
     expect(() =>
@@ -1238,14 +1254,16 @@ describe('platform installer', () => {
       R2_ACCESS_KEY_ID: 'r2-id',
       R2_SECRET_ACCESS_KEY: 'r2-secret',
     });
-    expect(platformWorkerSecretPayload('api', restored, 'account', 'zone', true)).toEqual(
+    expect(await platformWorkerSecretPayload('api', restored, 'account', 'zone', true)).toEqual(
       restored.workerSecretUpdates,
     );
-    expect(platformWorkerSecretPayload('proxy', restored, 'account', 'zone', true)).toEqual({
+    expect(await platformWorkerSecretPayload('proxy', restored, 'account', 'zone', true)).toEqual({
       CF_API_TOKEN: 'cf-token',
       EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
-    expect(platformWorkerSecretPayload('emailGateway', restored, 'account', 'zone', true)).toEqual({
+    expect(
+      await platformWorkerSecretPayload('emailGateway', restored, 'account', 'zone', true),
+    ).toEqual({
       EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
 
@@ -1276,7 +1294,7 @@ describe('platform installer', () => {
     ).toBe('');
   });
 
-  it('checkpoints a first-enable email key as a resumable Worker secret update', () => {
+  it('checkpoints a first-enable email key as a resumable Worker secret update', async () => {
     const secrets = createPlatformInstallationSecrets({
       bootstrapGitHubId: '',
       bootstrapGitHubLogin: '',
@@ -1297,14 +1315,14 @@ describe('platform installer', () => {
       EMAIL_SIGNING_SECRET: secrets.emailSigningSecret,
     });
     for (const worker of ['api', 'proxy', 'emailGateway'] as const) {
-      expect(platformWorkerSecretPayload(worker, secrets, 'account', 'zone', true)).toEqual({
+      expect(await platformWorkerSecretPayload(worker, secrets, 'account', 'zone', true)).toEqual({
         EMAIL_SIGNING_SECRET: secrets.emailSigningSecret,
       });
     }
   });
 
   it('does not let an email-disable plan bypass an unresolved email secret update', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const currentDeployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       capabilities: { email: true },
@@ -2225,7 +2243,7 @@ describe('platform installer', () => {
 
     await expect(
       readActivePlatformWorkerSnapshot('wrangler.json', 'account', 'worker', marker, runner),
-    ).resolves.toEqual({ migrationTag: 'v4', triggerConfig, versionId });
+    ).resolves.toEqual({ migrationTag: 'v4', secretNames: [], triggerConfig, versionId });
     await expect(
       readActivePlatformWorkerSnapshot(
         'wrangler.json',
@@ -2252,14 +2270,14 @@ describe('platform installer', () => {
     expect(config.migrations).toBe(migrations);
   });
 
-  it('reuses a Worker upload digest only for identical code, assets, and bindings', () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-platform-worker-fingerprint-'));
+  it('reuses a Worker upload digest only for identical code, assets, and bindings', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'void-platform-worker-fingerprint-'));
     try {
       const main = join(directory, 'worker.js');
       const assets = join(directory, 'assets');
-      mkdirSync(assets);
-      writeFileSync(main, 'export default { fetch() { return new Response("one"); } };');
-      writeFileSync(join(assets, 'index.html'), '<h1>one</h1>');
+      await mkdir(assets);
+      await writeFile(main, 'export default { fetch() { return new Response("one"); } };');
+      await writeFile(join(assets, 'index.html'), '<h1>one</h1>');
       const config = {
         main,
         name: 'void-test-api',
@@ -2271,22 +2289,22 @@ describe('platform installer', () => {
       expect(platformWorkerUploadFingerprint(config)).toBe(original);
       expect(platformWorkerUploadFingerprint(config, ['example.com/*'])).not.toBe(original);
       const sourceMap = join(directory, 'worker.js.map');
-      writeFileSync(sourceMap, '{"sources":["worker.ts"]}');
+      await writeFile(sourceMap, '{"sources":["worker.ts"]}');
       expect(platformWorkerUploadFingerprint(config)).toBe(original);
-      rmSync(sourceMap);
+      await rm(sourceMap);
       expect(
         platformWorkerUploadFingerprint({ ...config, vars: { PLATFORM_VERSION: 'two' } }),
       ).not.toBe(original);
-      writeFileSync(main, 'export default { fetch() { return new Response("two"); } };');
+      await writeFile(main, 'export default { fetch() { return new Response("two"); } };');
       expect(platformWorkerUploadFingerprint(config)).not.toBe(original);
-      writeFileSync(main, 'export default { fetch() { return new Response("one"); } };');
-      writeFileSync(join(assets, 'index.html'), '<h1>two</h1>');
+      await writeFile(main, 'export default { fetch() { return new Response("one"); } };');
+      await writeFile(join(assets, 'index.html'), '<h1>two</h1>');
       expect(platformWorkerUploadFingerprint(config)).not.toBe(original);
       expect(
         platformWorkerUploadFingerprint({ ...config, main: join(directory, 'missing.js') }),
       ).toBeNull();
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
@@ -2791,13 +2809,18 @@ describe('platform installer', () => {
           },
           { status: 503 },
         )) as typeof fetch;
-    const failure = (fields: Record<string, unknown>) =>
-      bootstrapPlatformSharedEmail('https://api.example.com', 'probe-token', blocked(fields)).then(
-        () => {
-          throw new Error('Expected readiness failure');
-        },
-        String,
-      );
+    const failure = async (fields: Record<string, unknown>) => {
+      try {
+        await bootstrapPlatformSharedEmail(
+          'https://api.example.com',
+          'probe-token',
+          blocked(fields),
+        );
+      } catch (error) {
+        return String(error);
+      }
+      throw new Error('Expected readiness failure');
+    };
 
     it.each([
       ['routing_enable', 'Zone → Zone Settings → Edit'],
@@ -3741,7 +3764,7 @@ describe('platform installer', () => {
     expect(requests).toEqual(['https://api.github.com/users/Octocat']);
   });
 
-  it('preserves deployed secrets and never rotates restored runtime keys', () => {
+  it('preserves deployed secrets and never rotates restored runtime keys', async () => {
     const {
       jwtSecret: _jwtSecret,
       projectSecretKey: _projectSecretKey,
@@ -3798,16 +3821,18 @@ describe('platform installer', () => {
       projectSecretKeysJson: JSON.stringify({ v1: currentV1, v2: currentV2 }),
     });
     expect(
-      platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', false),
+      await platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', false),
     ).toMatchObject({
       PROJECT_SECRET_ACTIVE_KEY_VERSION: 'v2',
       PROJECT_SECRET_KEYS_JSON: JSON.stringify({ v1: currentV1, v2: currentV2 }),
     });
-    expect(platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', true)).toBeNull();
+    expect(
+      await platformWorkerSecretPayload('api', restoredKeyring, 'account', 'zone', true),
+    ).toBeNull();
   });
 
   it('stores a restored complete project-secret keyring in encrypted recovery state', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan(null, {
       emailSenderDomain: 'mail.example.com',
       emailSharedZoneId: 'mail-zone',
@@ -3865,13 +3890,16 @@ describe('platform installer', () => {
       projectSecretKey: v1,
       projectSecretKeysJson: JSON.stringify({ v1, v2 }),
     });
-    const envelope = readFileSync(join(directory, 'account', `${manifest.id}.secrets.enc`), 'utf8');
+    const envelope = await readFile(
+      join(directory, 'account', `${manifest.id}.secrets.enc`),
+      'utf8',
+    );
     expect(envelope).not.toContain(v1);
     expect(envelope).not.toContain(v2);
     expect(envelope).not.toContain(TEST_PLATFORM_EMAIL_SIGNING_SECRET);
   });
 
-  it("does not replay another workstation's stale recovery secrets during an upgrade", () => {
+  it("does not replay another workstation's stale recovery secrets during an upgrade", async () => {
     const stale = {
       cloudflareApiToken: 'revoked-old-token',
       githubClientId: 'old-oauth-id',
@@ -3898,21 +3926,23 @@ describe('platform installer', () => {
       ...input,
       cloudflareApiToken: 'new-runtime-token',
     });
-    expect(platformWorkerSecretPayload('api', rotatedOnOtherHost, 'account', 'zone', true)).toEqual(
-      { CF_API_TOKEN: 'new-runtime-token' },
-    );
     expect(
-      platformWorkerSecretPayload('proxy', rotatedOnOtherHost, 'account', 'zone', true),
+      await platformWorkerSecretPayload('api', rotatedOnOtherHost, 'account', 'zone', true),
+    ).toEqual({ CF_API_TOKEN: 'new-runtime-token' });
+    expect(
+      await platformWorkerSecretPayload('proxy', rotatedOnOtherHost, 'account', 'zone', true),
     ).toEqual({ CF_API_TOKEN: 'new-runtime-token' });
     const routineUpgrade = createPlatformInstallationSecrets(input);
     expect(routineUpgrade.cloudflareApiToken).toBe(stale.cloudflareApiToken);
-    expect(platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', true)).toBeNull();
     expect(
-      platformWorkerSecretPayload('proxy', routineUpgrade, 'account', 'zone', true),
+      await platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', true),
+    ).toBeNull();
+    expect(
+      await platformWorkerSecretPayload('proxy', routineUpgrade, 'account', 'zone', true),
     ).toBeNull();
     // Recovery still supplies the known credentials when a Worker is missing.
     expect(
-      platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', false),
+      await platformWorkerSecretPayload('api', routineUpgrade, 'account', 'zone', false),
     ).toMatchObject({
       CF_API_TOKEN: stale.cloudflareApiToken,
       JWT_SECRET: stale.jwtSecret,
@@ -3925,11 +3955,11 @@ describe('platform installer', () => {
       ...stale,
       updateExistingWorkers: false,
     });
-    expect(platformWorkerSecretPayload('api', resumed, 'account', 'zone', true)).toBeNull();
+    expect(await platformWorkerSecretPayload('api', resumed, 'account', 'zone', true)).toBeNull();
   });
 
-  it('resumes encrypted per-Worker credential updates without replaying the baseline', () => {
-    setupRegistryDirectory();
+  it('resumes encrypted per-Worker credential updates without replaying the baseline', async () => {
+    await setupRegistryDirectory();
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       displayName: 'Example',
@@ -4020,8 +4050,8 @@ describe('platform installer', () => {
       r2SecretAccessKey: '',
       updateExistingWorkers: true,
     });
-    expect(platformWorkerSecretPayload('api', later, 'account', 'zone', true)).toBeNull();
-    expect(platformWorkerSecretPayload('proxy', later, 'account', 'zone', true)).toBeNull();
+    expect(await platformWorkerSecretPayload('api', later, 'account', 'zone', true)).toBeNull();
+    expect(await platformWorkerSecretPayload('proxy', later, 'account', 'zone', true)).toBeNull();
 
     writePendingInstallationSecrets(manifest, {
       ...baseline,
@@ -4154,6 +4184,90 @@ describe('platform installer', () => {
     );
   });
 
+  it('requires the root to upgrade a proxy that has not yet received its derived keys', async () => {
+    const original = await examplePlan();
+    const proxy = original.actions.find((action) => action.key === 'proxy-worker');
+    if (!proxy || proxy.kind !== 'worker') {
+      throw new Error('The example plan has no proxy Worker.');
+    }
+    const plan = { ...original, actions: [{ ...proxy, action: 'update' as const }] };
+    const manifest = recordInstallationStep(
+      createPlatformInstallationManifest({
+        account: plan.account,
+        createdAt: '2026-01-01T00:00:00.000Z',
+        deployment: plan.deployment,
+        id: plan.installationId,
+        ownershipNonce: 'ownership-nonce-0123456789abcdef',
+        platformVersion: '1.0.0',
+      }),
+      {
+        completedAt: '2026-01-01T00:00:00.000Z',
+        key: 'bootstrap-access:v1',
+        resultHash: 'bootstrap-hash',
+      },
+      '2026-01-01T00:00:00.000Z',
+    );
+    const upgrade = {
+      bootstrapGitHubId: '',
+      bootstrapGitHubLogin: '',
+      cloudflareApiToken: '',
+      databaseUrl: 'postgres://user:password@db.example.com/void',
+      existingInstallation: true,
+      githubClientId: '',
+      githubClientSecret: '',
+      r2AccessKeyId: '',
+      r2SecretAccessKey: '',
+    };
+
+    expect(() =>
+      assertRequiredPlatformSecrets(plan, manifest, createPlatformInstallationSecrets(upgrade)),
+    ).toThrow('Upgrading the proxy Worker requires VOID_PLATFORM_JWT_SECRET');
+    expect(() =>
+      assertRequiredPlatformSecrets(
+        plan,
+        manifest,
+        createPlatformInstallationSecrets({ ...upgrade, jwtSecret: TEST_PLATFORM_JWT_SECRET }),
+      ),
+    ).not.toThrow();
+    // Once the proxy holds its keys, a routine upgrade no longer needs the root.
+    const keyed = recordInstallationStep(
+      manifest,
+      {
+        completedAt: '2026-01-02T00:00:00.000Z',
+        key: PROXY_PLATFORM_KEY_STEP,
+        resultHash: 'completed',
+      },
+      '2026-01-02T00:00:00.000Z',
+    );
+    expect(() =>
+      assertRequiredPlatformSecrets(plan, keyed, createPlatformInstallationSecrets(upgrade)),
+    ).not.toThrow();
+  });
+
+  it('derives the proxy key only when an upload sends it, and again when the API is recreated', async () => {
+    const original = await examplePlan();
+    const api = original.actions.find((action) => action.key === 'api-worker');
+    if (!api || api.kind !== 'worker') {
+      throw new Error('The example plan has no API Worker.');
+    }
+    const upgrade = { ...original, actions: [{ ...api, action: 'update' as const }] };
+    const recreated = { ...original, actions: [{ ...api, action: 'create' as const }] };
+    const withRoot = freshSecrets();
+    const withoutRoot = freshSecrets({ existingInstallation: true, jwtSecret: '' });
+
+    expect(platformWorkerSecretPolicy('api', withRoot, upgrade)).toBeNull();
+    const policy = platformWorkerSecretPolicy('proxy', withRoot, upgrade);
+    expect(policy).toMatchObject({ rederive: false, retired: ['JWT_SECRET'] });
+    expect(await policy?.derived.PLATFORM_PROXY_KEY?.()).toBe(
+      await ProxyKeyring.serialize(TEST_PLATFORM_JWT_SECRET),
+    );
+    expect(platformWorkerSecretPolicy('proxy', withRoot, recreated)?.rederive).toBe(true);
+    // Building the policy needs no root; only sending the key does.
+    await expect(
+      platformWorkerSecretPolicy('proxy', withoutRoot, upgrade)?.derived.PLATFORM_PROXY_KEY?.(),
+    ).rejects.toThrow('VOID_PLATFORM_JWT_SECRET is required to deploy the proxy Worker');
+  });
+
   it('accepts a completed legacy authentication migration without setup authority on later upgrades', async () => {
     const original = await examplePlan();
     const plan = {
@@ -4243,11 +4357,13 @@ describe('platform installer', () => {
     });
 
     expect(() => assertRequiredPlatformSecrets(plan, manifest, secrets)).not.toThrow();
-    expect(platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', false)).toEqual({
+    expect(
+      await platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', false),
+    ).toEqual({
       EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET,
     });
     expect(
-      platformWorkerSecretPayload(
+      await platformWorkerSecretPayload(
         'emailGateway',
         { ...secrets, cloudflareApiToken: 'must-not-be-deployed' },
         'account',
@@ -4256,12 +4372,12 @@ describe('platform installer', () => {
       ),
     ).toEqual({ EMAIL_SIGNING_SECRET: TEST_PLATFORM_EMAIL_SIGNING_SECRET });
     expect(
-      platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', true),
+      await platformWorkerSecretPayload('emailGateway', secrets, 'account', 'zone', true),
     ).toBeNull();
   });
 
   it('does not checkpoint failure when another host owns the lifecycle lock', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     await expect(
       installPlatform(plan, freshSecrets(), null, {
@@ -4280,7 +4396,7 @@ describe('platform installer', () => {
   });
 
   it('validates a resume only after reading the authoritative database checkpoint', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
       displayName: 'Example',
@@ -4367,7 +4483,7 @@ describe('platform installer', () => {
     failAppAccess?: boolean;
     failHealthToken?: boolean;
   }) {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       planningClient(),
       { ...EXAMPLE_PLAN_INPUT, appAccess },
@@ -4451,6 +4567,7 @@ describe('platform installer', () => {
             lifecycleEvents.push(`delete:${key}`);
             routingValues.delete(key);
           },
+          getKvValue: async (_account, _namespace, key) => routingValues.get(key) ?? null,
           putKvValue: async (_account, _namespace, key, value) => {
             routingValues.set(key, value);
             if (key === PLATFORM_DISABLED_KEY) {
@@ -4591,7 +4708,7 @@ describe('platform installer', () => {
       );
       expect(listInstallationManifests(directory)).toHaveLength(1);
       expect(
-        readdirSync(join(directory, 'account')).some((name) => name.endsWith('.secrets')),
+        (await readdir(join(directory, 'account'))).some((name) => name.endsWith('.secrets')),
       ).toBe(false);
     },
   );
@@ -4623,7 +4740,7 @@ describe('platform installer', () => {
   });
 
   it('closes the routing gate before an ambiguous fresh Worker upload', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     let disabled = false;
 
@@ -4654,7 +4771,7 @@ describe('platform installer', () => {
   });
 
   it('rejects a database URL Hyperdrive cannot use before claiming the database', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     expect(plan.actions.find((action) => action.key === 'hyperdrive')?.action).toBe('create');
     let claims = 0;
@@ -4703,7 +4820,7 @@ describe('platform installer', () => {
   ])(
     'rejects a private certificate authority for a Void-created Hyperdrive before claiming the database: %s',
     async (databaseUrl) => {
-      const directory = setupRegistryDirectory();
+      const directory = await setupRegistryDirectory();
       const plan = await examplePlan();
       expect(plan.actions.find((action) => action.key === 'hyperdrive')?.action).toBe('create');
       const secrets = (url: string) => freshSecrets({ databaseUrl: url });
@@ -4781,7 +4898,7 @@ describe('platform installer', () => {
   );
 
   it('accepts a private certificate authority for an externally managed Hyperdrive', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const databaseUrl =
       'postgres://user:password@db.example.com/void?sslmode=verify-full&sslrootcert=/etc/ssl/private-ca.pem';
     const plan = await createPlatformInstallPlan(
@@ -4828,7 +4945,7 @@ describe('platform installer', () => {
   });
 
   it('rechecks the Workers VPC service before claiming the database on apply', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const databaseUrl = 'postgresql://iam_owner@127.0.0.1/void?sslmode=disable';
     const plan = await createPlatformInstallPlan(
       {
@@ -4886,7 +5003,7 @@ describe('platform installer', () => {
   });
 
   it('resumes a claimed verify-full database URL by creating Hyperdrive with its TLS mode', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const databaseUrl = 'postgresql://user:password@db.example.com:5432/void?sslmode=verify-full';
     const deployment = createPlatformDeploymentManifest({
       application: { baseDomain: 'apps.example.com', zoneName: 'example.com' },
@@ -4980,7 +5097,7 @@ describe('platform installer', () => {
   });
 
   it('keeps a cutover unresolved when the current Worker rollback is incomplete', async () => {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const plan = await examplePlan();
     let deployments = 0;
     let previousRollbackRan = false;
@@ -5066,7 +5183,7 @@ describe('platform installer', () => {
   });
 
   it('stops after a newly-created zone until nameservers become active', async () => {
-    setupRegistryDirectory();
+    await setupRegistryDirectory();
     const plan = await createPlatformInstallPlan(
       { ...planningClient(), findZone: async () => null },
       {
@@ -5129,7 +5246,7 @@ describe('platform installer', () => {
   });
 
   async function installedPlatform() {
-    const directory = setupRegistryDirectory();
+    const directory = await setupRegistryDirectory();
     const secrets = freshSecrets();
     const client = creatingClient();
     const installed = await installPlatform(await examplePlan(), secrets, null, {
@@ -5259,6 +5376,43 @@ describe('platform installer', () => {
     );
     return { ...platform, deployed, migrations, upgraded };
   }
+
+  it('converts GitHub username grants added after installation at the next upgrade', async () => {
+    const platform = await installedPlatform();
+    // Added with `void platform signup allow github octocat` after the install.
+    const routing = new Map([
+      ['signup:allowlist', JSON.stringify([{ type: 'github', pattern: 'octocat' }])],
+    ]);
+    const github = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toBe('https://api.github.com/users/octocat');
+      return Response.json({ id: 583_231, login: 'octocat' });
+    });
+    vi.stubGlobal('fetch', github);
+    try {
+      await installPlatform(platform.upgradedPlan, platform.secrets, platform.sourceManifest, {
+        acquireDatabaseLifecycleLock,
+        claimDatabase,
+        client: {
+          ...platform.upgradeClient,
+          getKvValue: async (_account, _namespace, key) => routing.get(key) ?? null,
+          putKvValue: async (_account, _namespace, key, value) => {
+            routing.set(key, value);
+          },
+        },
+        deployWorker: async () => {},
+        prepareDatabase,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+        verifyHealth: async () => {},
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(github).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(routing.get('signup:allowlist')!)).toEqual([
+      { type: 'identity', connectionId: 'github', subject: '583231', note: 'GitHub @octocat' },
+    ]);
+  });
 
   async function disabledPlatform() {
     const platform = await upgradedPlatform();
@@ -5601,40 +5755,42 @@ describe('platform installer', () => {
       };
       const events: Array<string> = [];
       const created: Array<string> = [];
-      const error = await installPlatform(plan, secrets, source, {
-        acquireDatabaseLifecycleLock,
-        claimDatabase,
-        client: {
-          ...upgradeClient,
-          createKvNamespace: async (account, name) => {
-            const namespace = await upgradeClient.createKvNamespace(account, name);
-            created.push(namespace.id);
-            events.push(`create:${name}`);
-            return namespace;
+      let error: Error | null = null;
+      try {
+        await installPlatform(plan, secrets, source, {
+          acquireDatabaseLifecycleLock,
+          claimDatabase,
+          client: {
+            ...upgradeClient,
+            createKvNamespace: async (account, name) => {
+              const namespace = await upgradeClient.createKvNamespace(account, name);
+              created.push(namespace.id);
+              events.push(`create:${name}`);
+              return namespace;
+            },
+            putKvValue: async (_account, _namespace, key) => {
+              events.push(`put:${key}`);
+            },
           },
-          putKvValue: async (_account, _namespace, key) => {
-            events.push(`put:${key}`);
+          deployWorker: async (config) => {
+            events.push(`deploy:${String(config.name)}`);
           },
-        },
-        deployWorker: async (config) => {
-          events.push(`deploy:${String(config.name)}`);
-        },
-        onProgress: (message) => {
-          events.push(`progress:${message}`);
-        },
-        prepareDatabase,
-        replaceOutsideChanges: [deployment.resources.apiWorker],
-        revalidateBeforeWorkerDeploy: async () => {},
-        runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
-        uploadOutsideChanges: async (configs) => {
-          events.push('outside-change-upload');
-          await uploadOutsideChanges(configs);
-        },
-        verifyHealth: async () => {},
-      }).then(
-        () => null,
-        (failure: unknown) => failure as Error,
-      );
+          onProgress: (message) => {
+            events.push(`progress:${message}`);
+          },
+          prepareDatabase,
+          replaceOutsideChanges: [deployment.resources.apiWorker],
+          revalidateBeforeWorkerDeploy: async () => {},
+          runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+          uploadOutsideChanges: async (configs) => {
+            events.push('outside-change-upload');
+            await uploadOutsideChanges(configs);
+          },
+          verifyHealth: async () => {},
+        });
+      } catch (failure) {
+        error = failure as Error;
+      }
       return { created, deployment, directory, error, events, source };
     }
 

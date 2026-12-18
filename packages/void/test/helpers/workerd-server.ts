@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import spawn from 'cross-spawn';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import {
   collectServerOutput,
   killChild,
@@ -18,8 +18,8 @@ import { readListenPort } from '../../src/plugin-workerd-preview.ts';
 // build with standalone workerd.
 
 /** Runs `vp build` in the copy of an app at `root`. */
-export function build(root: string): { status: number | null; output: string } {
-  const result = spawn.sync('vp', ['build'], {
+export async function build(root: string): Promise<{ status: number | null; output: string }> {
+  const result = await spawnAsync('vp', ['build'], {
     cwd: root,
     encoding: 'utf8',
     timeout: 60_000,
@@ -29,13 +29,13 @@ export function build(root: string): { status: number | null; output: string } {
 }
 
 /** Writes the file `path` of the app at `root`, with the directories on the way. */
-export function write(root: string, path: string, content: string): void {
-  mkdirSync(dirname(join(root, path)), { recursive: true });
-  writeFileSync(join(root, path), content);
+export async function write(root: string, path: string, content: string): Promise<void> {
+  await mkdir(dirname(join(root, path)), { recursive: true });
+  await writeFile(join(root, path), content);
 }
 
-export function readJson(path: string): Record<string, unknown> {
-  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+export async function readJson(path: string): Promise<Record<string, unknown>> {
+  return JSON.parse(await readFile(path, 'utf8')) as Record<string, unknown>;
 }
 
 /** The source of a `void.config.ts` that selects the target, with more `fields` of the config. */

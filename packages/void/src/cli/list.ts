@@ -31,8 +31,7 @@ export async function runListCommand(root: string, slug?: string): Promise<void>
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   let projectId: string;
@@ -44,16 +43,14 @@ export async function runListCommand(root: string, slug?: string): Promise<void>
     const projects = await client.listProjects();
     const config = resolveProjectBySlug(projects, slug);
     if (!config) {
-      log.error(`project: No project found with slug '${slug}'.`);
-      process.exit(1);
+      throw new Error(`project: No project found with slug '${slug}'.`);
     }
     projectId = config.projectId;
     projectSlug = slug;
   } else {
     const linked = readProjectConfig(root);
     if (!linked) {
-      log.error('No linked project found. Pass a project name: void project status <name>');
-      process.exit(1);
+      throw new Error('No linked project found. Pass a project name: void project status <name>');
     }
     projectId = linked.projectId;
     projectSlug = linked.slug;

@@ -19,7 +19,9 @@ export default function AuthenticatedPage({ user }: Props) {
           <HStack gap={2} wrap="wrap">
             <Button href="/projects" label="Projects" />
             <Button href="/account" label="Manage login methods" variant="secondary" />
-            <Button href="/logout" label="Sign out" variant="secondary" />
+            <form method="post" action="/logout">
+              <Button type="submit" label="Sign out" variant="secondary" />
+            </form>
           </HStack>
         </VStack>
       </section>

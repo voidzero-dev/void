@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { cp, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -8,6 +8,7 @@ import {
   readPlatformRuntimeManifest,
   resolvePlatformRuntime,
 } from '@void/platform/installer';
+import { ProxyKeyring } from '@void/platform/platform-key';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
 import { describe, expect, it } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -37,51 +38,55 @@ describe('platform runtime manifest', () => {
     );
   });
 
-  it('declares administrator session generation checks and still parses earlier auth protocols', () => {
+  it('declares opaque sessions and still parses earlier auth protocols', () => {
     const current = readPlatformRuntimeManifest();
-    expect(current.authenticationProtocolVersion).toBe(2);
-    expect(
-      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 1 })
-        .authenticationProtocolVersion,
-    ).toBe(1);
+    expect(current.authenticationProtocolVersion).toBe(3);
+    for (const version of [1, 2] as const) {
+      expect(
+        parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: version })
+          .authenticationProtocolVersion,
+      ).toBe(version);
+    }
     expect(() =>
-      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 3 }),
+      parsePlatformRuntimeManifest({ ...current, authenticationProtocolVersion: 4 }),
     ).toThrow('Unsupported authentication protocol version');
   });
 
-  it('packages migration inputs without Drizzle authoring snapshots', () => {
+  it('packages migration inputs without Drizzle authoring snapshots', async () => {
     const runtimeDirectory = getPlatformRuntimeDirectory();
     const manifest = readPlatformRuntimeManifest();
     const migrationsDirectory = join(runtimeDirectory, 'drizzle');
 
-    expect(readdirSync(migrationsDirectory).sort()).toEqual(
+    expect((await readdir(migrationsDirectory)).sort()).toEqual(
       [
         'compatibility.json',
         'meta',
         ...manifest.database.migrations.map((migration) => `${migration.tag}.sql`),
       ].sort(),
     );
-    expect(readdirSync(join(migrationsDirectory, 'meta'))).toEqual(['_journal.json']);
+    expect(await readdir(join(migrationsDirectory, 'meta'))).toEqual(['_journal.json']);
     const compatibility = JSON.parse(
-      readFileSync(join(migrationsDirectory, 'compatibility.json'), 'utf8'),
+      await readFile(join(migrationsDirectory, 'compatibility.json'), 'utf8'),
     );
     expect(compatibility.lineage).toBe(manifest.database.lineage);
     expect(compatibility.rollbackSafeFrom).toEqual(manifest.database.rollbackSafeFrom);
   });
 
-  it('omits build-only source maps and their references from packaged Workers', () => {
+  it('omits build-only source maps and their references from packaged Workers', async () => {
     const runtimeDirectory = getPlatformRuntimeDirectory();
     const manifest = readPlatformRuntimeManifest();
 
     expect(
-      readdirSync(runtimeDirectory, { recursive: true, encoding: 'utf8' }).filter((path) =>
+      (await readdir(runtimeDirectory, { recursive: true, encoding: 'utf8' })).filter((path) =>
         path.endsWith('.map'),
       ),
     ).toEqual([]);
-    for (const artifact of Object.values(manifest.artifacts)) {
-      const contents = readFileSync(join(runtimeDirectory, artifact.path), 'utf8');
-      expect(contents.match(/^\/\/# sourceMappingURL=.*$/gm) ?? []).toEqual([]);
-    }
+    await Promise.all(
+      Object.values(manifest.artifacts).map(async (artifact) => {
+        const contents = await readFile(join(runtimeDirectory, artifact.path), 'utf8');
+        expect(contents.match(/^\/\/# sourceMappingURL=.*$/gm) ?? []).toEqual([]);
+      }),
+    );
   });
 
   it('rejects malformed and internally inconsistent manifests', () => {
@@ -241,6 +246,9 @@ describe('platform runtime manifest', () => {
       const miniflare = new Miniflare(
         convertV4MiniflareOptions({
           bindings: {
+            ...(name === 'proxy'
+              ? { PLATFORM_PROXY_KEY: await ProxyKeyring.serialize('test-platform-root') }
+              : {}),
             PLATFORM_HEALTH_PROBE_TOKEN: 'probe',
             PLATFORM_TRAFFIC_STATE: 'staging',
           },
@@ -266,26 +274,26 @@ describe('platform runtime manifest', () => {
     },
   );
 
-  it('rejects a custom runtime whose artifacts changed after its manifest was built', () => {
-    const temporary = mkdtempSync(join(tmpdir(), 'void-custom-runtime-test-'));
+  it('rejects a custom runtime whose artifacts changed after its manifest was built', async () => {
+    const temporary = await mkdtemp(join(tmpdir(), 'void-custom-runtime-test-'));
     const runtimeDirectory = join(temporary, 'runtime');
     try {
-      cpSync(getPlatformRuntimeDirectory(), runtimeDirectory, { recursive: true });
+      await cp(getPlatformRuntimeDirectory(), runtimeDirectory, { recursive: true });
       const runtime = loadPlatformRuntime(runtimeDirectory);
       const apiPath = join(runtimeDirectory, runtime.manifest.artifacts.api.path);
-      writeFileSync(apiPath, `${readFileSync(apiPath, 'utf8')}\n// changed\n`);
+      await writeFile(apiPath, `${await readFile(apiPath, 'utf8')}\n// changed\n`);
 
       expect(() => loadPlatformRuntime(runtimeDirectory)).toThrow('integrity verification');
-      cpSync(getPlatformRuntimeDirectory(), runtimeDirectory, { recursive: true });
+      await cp(getPlatformRuntimeDirectory(), runtimeDirectory, { recursive: true });
       const assetPath = join(runtimeDirectory, runtime.manifest.assets!.adminClient.path);
-      writeFileSync(assetPath, `${readFileSync(assetPath, 'utf8')}\n// changed\n`);
+      await writeFile(assetPath, `${await readFile(assetPath, 'utf8')}\n// changed\n`);
       expect(() => loadPlatformRuntime(runtimeDirectory)).toThrow('integrity verification');
-      cpSync(getPlatformRuntimeDirectory(), runtimeDirectory, { recursive: true });
+      await cp(getPlatformRuntimeDirectory(), runtimeDirectory, { recursive: true });
       const stylePath = join(runtimeDirectory, runtime.manifest.assets!.adminStyle!.path);
-      writeFileSync(stylePath, `${readFileSync(stylePath, 'utf8')}\n/* changed */\n`);
+      await writeFile(stylePath, `${await readFile(stylePath, 'utf8')}\n/* changed */\n`);
       expect(() => loadPlatformRuntime(runtimeDirectory)).toThrow('integrity verification');
     } finally {
-      rmSync(temporary, { force: true, recursive: true });
+      await rm(temporary, { force: true, recursive: true });
     }
   });
 });

@@ -34,8 +34,10 @@ Choose the relevant page under that docs root.
   `<style>` or `<script>` tags in components. See `guide/pages-routing/content-security-policy.md`.
 - To defer updates to active Durable Objects on direct Cloudflare deployments, see `guide/durable-state.md` for `cloudflare.durable_objects.code_update_strategy`.
 - Find the command group in `reference/cli.md` and read its page for syntax and target.
-  Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys and
-  `guide/self-hosted-platform.md` for platform installation and recovery.
+  Use the Void CLI for Cloudflare operations. See `guide/deployment.md` for app deploys.
+  For a team platform, see `guide/self-hosted-platform.md` for the Void browser installer.
+  In `guide/platform/installation/`, check `prerequisites.md` and `credentials.md` for either
+  method. Use `cli.md` for terminal setup, `ci.md` for automation, and `maintenance.md` for recovery.
 
 Respect the app's saved deployment destination. A Void platform requires an explicit
 `void connect <url>`. Follow the documented one-time target workflow when deploying

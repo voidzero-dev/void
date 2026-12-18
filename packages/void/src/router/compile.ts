@@ -1,7 +1,6 @@
-import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename, relative } from 'pathslash';
-import { normalizePath, parseSync } from 'vite';
+import { normalizePath } from 'vite';
 import type { VoidAuthProvider } from '../auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from '../cli/types.ts';
 import type { MySqlAuthDateType, NotFoundHandling } from '../config.ts';
@@ -16,6 +15,7 @@ import { INTERNAL_BINDING_EXACT_NAMES, INTERNAL_BINDING_PREFIXES } from '../runt
 import { ASSET_EXTENSIONS } from '../runtime/routing/assets.ts';
 import type { SegmentParams } from '../runtime/routing/segment-params.ts';
 import { DEFAULT_SANDBOX_CLASS_NAME } from '../sandbox/config.ts';
+import { readModuleExports } from '../shared/module-exports.ts';
 import { parseRouteSegment } from '../shared/route-segment.ts';
 import { ISR_BUILD_ID_PLACEHOLDER } from './isr-build-id.ts';
 import type { ScanResult } from './scan.ts';
@@ -1569,7 +1569,7 @@ export function compileWorkerEntry(options: WorkerEntryOptions = {}): string {
       ...(hasLive ? [liveClassName] : []),
       ...(hasSandbox ? [sandboxClassName] : []),
     ]);
-    for (const { entries } of parseSync(file, readFileSync(file, 'utf8')).module.staticExports) {
+    for (const { entries } of readModuleExports(file).module.staticExports) {
       for (const { isType, exportName } of entries) {
         if (isType) {
           continue;

@@ -7,8 +7,8 @@ mode app. The administrator UI is served by the API Worker.
 
 - **React Pages mode** - `voidPlugin()` + `voidReact()`, SSR with client hydration.
 - **Auth** - enabled platform login methods via the API's `/auth/login` flow. The JWT is
-  stored in an httpOnly cookie (`void_token`). Middleware validates the token with
-  `GET /me`.
+  stored in an httpOnly `__Host-void_token` cookie, which apps on a shared parent domain
+  can't set. Middleware validates the token with `GET /me`.
 - **Styling** - Dashboard-local CSS, fonts, assets, and React components in `ui/`,
   with Astryx's neutral theme for buttons, stacks, and the account menu.
 
@@ -50,9 +50,9 @@ API_URL=http://localhost:8787
 SITE_DOMAIN=apps.example.com
 ```
 
-Open the Vite URL and choose **Dev login (local API)**. That path requires the
-API's explicit development bypass and the dashboard's login nonce. Operator
-CLI authentication remains separate from the browser development bypass.
+The API's development bypass covers the admin dashboard only. To sign in to the
+user dashboard, add a login method under **Authentication** in the local admin
+dashboard, then open the Vite URL and sign in with it.
 
 To use an API that you operate, set `API_URL` to its public origin and
 `SITE_DOMAIN` to its application domain. If Cloudflare Access protects it,
@@ -118,7 +118,7 @@ ui/
   assets/                   # Void logos and bundled social icons
   fonts/                    # APK Protocol, KH Teka Mono, and Inter
 middleware/
-  01.auth.ts                # void_token validation through /me
+  01.auth.ts                # __Host-void_token validation through /me
 pages/
   layout.tsx                # Shared navigation progress
   _layouts/dashboard.tsx    # Authenticated shell with logout

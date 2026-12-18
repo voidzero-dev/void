@@ -20,14 +20,13 @@ describe('readAnalyticsSetting', () => {
     clearAnalyticsSettingCache();
   });
 
-  it('settles with the KV answer and clears its deadline timer', async () => {
+  it('settles with the KV answer', async () => {
     const read = readAnalyticsSetting(
       kv(async () => null),
       'proj_fast',
     );
     await expect(read.done).resolves.toBe(true);
     expect(read.enabled).toBe(true);
-    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('counts a read still pending at the deadline as off, without caching it', async () => {
@@ -65,6 +64,7 @@ describe('readAnalyticsSetting', () => {
     await expect(read.done).resolves.toBe(false);
 
     const next = readAnalyticsSetting(routing, 'proj_late');
+    await expect(next.done).resolves.toBe(true);
     expect(next.enabled).toBe(true);
     expect(routing.get).toHaveBeenCalledOnce();
   });

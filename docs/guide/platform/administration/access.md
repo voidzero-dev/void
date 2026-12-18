@@ -7,7 +7,9 @@ outline: deep
 
 ## Signing In
 
-For the browser admin UI, open `<API URL>/admin` and use the administrator login method selected during setup. On a new installation, follow the printed administrator setup instructions to create the first admin user. You do not need to create an app or sign in through the CLI first.
+For the browser admin UI, open `<API URL>/admin` and use the administrator login method selected during setup. You can do this before creating an app or connecting the CLI.
+
+To create the first administrator in the Void browser installer, copy the one-time code and select **Open admin dashboard**. Enter the code and sign in through Cloudflare Access. For a CLI installation, follow the [instructions printed by the CLI](../installation/cli.md#finish-installation).
 
 Connect to your platform's API URL, then sign in as an administrator:
 
@@ -31,7 +33,7 @@ the company sign-in before Void login. Interactive Access authentication uses a
 locally installed `cloudflared` and saves its short-lived credential in your
 system keychain for that platform origin. You do not need to copy browser cookies.
 
-For CI, use a [project deploy token](/guide/platform/installation/first-deployment) alongside your Access credentials in origin-keyed `VOID_ACCESS_CREDENTIALS`. An Access service token does not authorize a Void deployment. See [CI deployment setup](/guide/platform/installation/first-deployment) for the required origins and shape.
+For CI, use a [project deploy token](/guide/platform/installation/first-deployment#deploy-from-ci) alongside your Access credentials in origin-keyed `VOID_ACCESS_CREDENTIALS`. An Access service token does not authorize a Void deployment. See [CI deployment setup](/guide/platform/installation/first-deployment#deploy-from-ci) for the required origins and shape.
 
 ## Choosing a Platform
 
@@ -87,8 +89,7 @@ to add, test, enable, or disable login methods. Access protection and login
 methods are separate settings. A provider test shows the authenticated account
 before you explicitly link it or enable the configuration.
 
-To change the company gate after installation, use the installing workstation
-with its saved recovery credentials:
+To change the company gate, use the computer with your installation records and recovery credentials. For a browser installation, [restore the downloaded files](../installation/maintenance.md#browser-installations) first.
 
 ```sh
 void platform config auth protection show
@@ -228,6 +229,8 @@ So someone approved by GitHub username keeps access when they sign in through a
 linked Google login. A GitHub login linked before this release has no saved
 username until it is next used.
 
+A GitHub username can be renamed and then registered by someone else, so every `void platform upgrade` replaces each username entry, including ones added since the last upgrade, with an identity entry for the GitHub account that holds it. `void platform status --check` lists entries it could not convert. To convert one yourself, look up the account ID with `gh api users/<login> --jq .id`, then run `void platform signup allow identity github <id>` and `void platform signup disallow github <login>`.
+
 A company login vouches only for the sign-in it carries. If the account has no
 other grant, signing in through another login is refused with a prompt to use
 the company login, and nothing is revoked. Someone who leaves the required
@@ -275,10 +278,21 @@ the change. Users can end all of their own sessions with
 `void account logout --everywhere`, or **Sign out everywhere** under
 **Account** in the optional dashboard.
 
-On a platform upgraded from a release before sign-in sessions, logins made
-before the upgrade have no session to end. They keep working until you enable
-or disable a login method under **Authentication**, or turn on Access
-protection. After that, only logins with a session work.
+### Token format {#token-format}
+
+Platform tokens are random values, not signed data. A sign-in token starts with
+`void_s_` and a [project token](../../../reference/cli/project.md#void-project-token-create-list-renew-revoke)
+with `void_p_`, each followed by 43 base64url characters. The prefixes let
+secret scanners recognize a leaked token. The platform stores only a SHA-256
+hash of each token, so a copy of the database can't be used to sign in.
+
+Logging out ends the session on the platform, not just the copy on your machine:
+`void account logout`, **Log out** in the admin dashboard and **Logout** in the
+optional dashboard all revoke it. Revoke a leaked project token with
+`void project token revoke`.
+
+Upgrading to the first release with these tokens signs everyone out once; see
+[Upgrade the platform](../installation/maintenance.md#opaque-tokens).
 
 ## Connected apps
 

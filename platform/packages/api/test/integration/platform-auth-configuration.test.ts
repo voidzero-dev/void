@@ -47,10 +47,10 @@ const company = {
 };
 
 describe('platform authentication storage', () => {
-  it('imports existing identity links and encrypted credentials once without enabling session enforcement', async () => {
+  it('imports existing identity links and encrypted credentials once, with sessions required', async () => {
     const user = await createTestUser(env.db, 'existing', 'github', '123');
     const settings = await importLegacyAuthentication(env.db, env);
-    expect(settings.sessions_required).toBe(false);
+    expect(settings.sessions_required).toBe(true);
     expect(settings.admission).toEqual({ mode: 'public' });
     const identities = await env.db.select().from(platformLoginIdentities);
     expect(identities).toMatchObject([
@@ -98,7 +98,7 @@ describe('platform authentication storage', () => {
     expect(await readAuthSettings(env.db)).toBeNull();
     const origin = 'https://api.example.com';
     const admin = await createTestUser(env.db, 'owner', 'github', '1', 'custom', 'admin');
-    const token = await createOperatorToken(env.db, admin, origin);
+    const token = await createOperatorToken(env.db, admin);
     const response = await app.fetch(
       new Request(`${origin}/operator/v1/config/auth/initialize`, {
         method: 'POST',

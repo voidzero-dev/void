@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { resolve } from 'node:path';
 import { serialize } from 'node:v8';
@@ -790,10 +790,28 @@ describe('Sandbox receipts in workerd storage', () => {
 
   it('migrates an old value and sweeps expired days with real Durable Object storage', async () => {
     const root = resolve(import.meta.dirname, '../../src');
-    const source = (name: string) => ({
+    // The built @void/deploy-core/async entry and the chunks it imports, at the
+    // specifier usage-auth.ts imports.
+    const deployCore = resolve(import.meta.dirname, '../../../../../packages/deploy-core/dist');
+    const asyncEntry = await readFile(resolve(deployCore, 'async.mjs'), 'utf8');
+    const asyncModules = [
+      {
+        type: 'ESModule' as const,
+        path: resolve(root, '@void/deploy-core/async'),
+        contents: asyncEntry,
+      },
+      ...(await Promise.all(
+        Array.from(asyncEntry.matchAll(/from "\.\/([^"]+)"/g), async ([, chunk]) => ({
+          type: 'ESModule' as const,
+          path: resolve(root, '@void/deploy-core', chunk),
+          contents: await readFile(resolve(deployCore, chunk), 'utf8'),
+        })),
+      )),
+    ];
+    const source = async (name: string) => ({
       type: 'ESModule' as const,
       path: resolve(root, name),
-      contents: stripTypeScriptTypes(readFileSync(resolve(root, name), 'utf8')),
+      contents: stripTypeScriptTypes(await readFile(resolve(root, name), 'utf8')),
     });
     const runtime = new Miniflare(
       convertV4MiniflareOptions({
@@ -849,12 +867,29 @@ export default {
             path: resolve(root, '@void/platform'),
             contents: `export const PLATFORM_USAGE_PROTOCOL_VERSION = ${JSON.stringify(PLATFORM_USAGE_PROTOCOL_VERSION)};`,
           },
-          ...[
-            'sandbox-concurrency-counter.ts',
-            'alarm.ts',
-            'usage-auth.ts',
-            'cloudflare-read-budget-store.ts',
-          ].map(source),
+          ...asyncModules,
+          {
+            type: 'ESModule',
+            path: resolve(root, '@void/platform/platform-key'),
+            contents: stripTypeScriptTypes(
+              await readFile(
+                resolve(
+                  import.meta.dirname,
+                  '../../../../../packages/platform/src/platform-key.ts',
+                ),
+                'utf8',
+              ),
+            ),
+          },
+          ...(await Promise.all(
+            [
+              'sandbox-concurrency-counter.ts',
+              'alarm.ts',
+              'usage-auth.ts',
+              'base64url.ts',
+              'cloudflare-read-budget-store.ts',
+            ].map(source),
+          )),
         ],
       }),
     );

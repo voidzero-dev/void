@@ -1,6 +1,7 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import {
   ACTIVE_BUILD_STATUSES,
   deleteGitHubConnection,
@@ -538,7 +539,7 @@ export async function handleVerifiedGitHubWebhook(
   try {
     payload = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
   } catch {
-    return context.json({ error: 'invalid payload' }, 400);
+    return apiError(context, 400, 'invalid_json', 'The webhook payload must be valid UTF-8 JSON.');
   }
 
   const db = context.get('db');
@@ -1476,7 +1477,12 @@ export async function handleVerifiedGitHubWebhook(
 app.post('/github', async (context) => {
   const secret = context.env.GITHUB_WEBHOOK_SECRET;
   if (typeof secret !== 'string' || secret === '') {
-    return context.json({ error: 'github app not configured' }, 503);
+    return apiError(
+      context,
+      503,
+      'github_app_not_configured',
+      'GitHub webhooks are not configured on this platform.',
+    );
   }
 
   let raw: Uint8Array;
@@ -1490,15 +1496,25 @@ app.post('/github', async (context) => {
   } catch (error) {
     if (error instanceof GitHubWebhookRequestError) {
       if (error.code === 'invalid_signature_header') {
-        return context.json({ error: 'invalid signature' }, 401);
+        return apiError(
+          context,
+          401,
+          'invalid_signature',
+          'The webhook signature does not match the configured GitHub webhook secret.',
+        );
       }
-      return context.json({ error: error.code }, error.status);
+      return apiError(context, error.status, error.code, error.message);
     }
     throw error;
   }
 
   if (!(await verifyGithubWebhookSignature(raw, signature, secret))) {
-    return context.json({ error: 'invalid signature' }, 401);
+    return apiError(
+      context,
+      401,
+      'invalid_signature',
+      'The webhook signature does not match the configured GitHub webhook secret.',
+    );
   }
   return handleVerifiedGitHubWebhook(context, raw, event);
 });

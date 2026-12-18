@@ -87,6 +87,11 @@ export type VisitOptions = {
   method?: string | undefined;
   data?: unknown;
   preserveScroll?: boolean | undefined;
+  /**
+   * Whether the page component keeps its instance. Unset keeps it when the destination has the
+   * same page component and route params (the query and hash don't count), and mounts a new
+   * one otherwise. `true` keeps it across params; `false` always mounts a new one.
+   */
   preserveState?: boolean | undefined;
   replace?: boolean | undefined;
   viewTransition?: boolean | undefined;
@@ -834,15 +839,20 @@ export async function createPageNavigationEngine<Component>(
     const cached = _pagePrefetches.get(key);
     const current = cached?.hotModule === hotModule ? cached : undefined;
     const now = Date.now();
-    if (current && intent !== 'refresh' && now < current.reusableUntil) {
+    // A visit's import can beat the hover import. If the hook hasn't claimed a
+    // signal yet, let the visit start it so the page renders with that signal.
+    if (
+      current &&
+      (!visit || current.controller) &&
+      intent !== 'refresh' &&
+      now < current.reusableUntil
+    ) {
       if (visit) {
         current.visit = visit;
         if (current.singleUse) {
           current.reusableUntil = current.staleAt = 0;
           clearTimeout(current.timer);
-          if (current.controller) {
-            expirePagePrefetch(current);
-          }
+          expirePagePrefetch(current);
         }
       }
       return current;
@@ -2219,6 +2229,7 @@ export async function createPageNavigationEngine<Component>(
       }
 
       const isSamePageHashNavigation =
+        options.preserveState !== false &&
         !options._refresh &&
         samePageBaseUrl &&
         method === 'GET' &&
@@ -2475,7 +2486,6 @@ export async function createPageNavigationEngine<Component>(
           return;
         }
         const options = {
-          preserveState: true,
           _scrollPosition: saved === 'reset' ? null : saved,
           _popstate: true,
         };

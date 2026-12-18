@@ -1,6 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { DEPLOY_UPLOAD_URLS_BATCH_LIMIT, canonicalJson, isFlagValue } from '@void/deploy-core';
+import {
+  DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
+  canonicalJson,
+  isFlagValue,
+  errorMessage,
+} from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
+import { retry, sleep, within } from '@void/deploy-core/async';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
@@ -20,9 +26,10 @@ import { readPlatformDiscoveryResponse } from './platform-discovery.ts';
 import {
   formatPlatformApiError,
   parsePlatformErrorBody,
+  platformErrorCode,
   platformErrorMessage,
 } from './platform-errors.ts';
-import type { ProjectPermission } from './platform-errors.ts';
+import type { PlatformErrorCode, ProjectPermission } from './platform-errors.ts';
 import { normalizePlatformApiUrl } from './platform-registry.ts';
 import type {
   ProjectSecurityStatus,
@@ -67,7 +74,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.18.0';
+export const MIN_PLATFORM_VERSION = '1.18.1';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -157,7 +164,7 @@ export function isCliOutdatedError(err: unknown): err is PlatformApiError {
   if (err.status !== 426) {
     return false;
   }
-  return parsePlatformErrorBody(err.body)?.error === 'cli_outdated';
+  return err.code === 'cli_outdated';
 }
 
 /**
@@ -176,16 +183,24 @@ export class DeployConflictError extends Error {
 export class PlatformApiError extends Error {
   readonly status: number;
   readonly body: string;
+  /** The platform's snake_case error code; absent when an older platform's sentence maps to none. */
   readonly code?: string;
 
   constructor(action: string, status: number, body: string, permission?: ProjectPermission) {
-    const parsed = parsePlatformErrorBody(body);
     super(formatPlatformApiError(action, status, body, permission));
     this.name = 'PlatformApiError';
     this.status = status;
     this.body = body;
-    this.code = parsed?.error ?? parsed?.message;
+    this.code = platformErrorCode(parsePlatformErrorBody(body));
   }
+}
+
+/** Whether `error` is a platform API refusal with `code`. */
+export function hasPlatformErrorCode(
+  error: unknown,
+  code: PlatformErrorCode,
+): error is PlatformApiError {
+  return error instanceof PlatformApiError && error.code === code;
 }
 
 /**
@@ -274,33 +289,20 @@ export function aboutMinutes(seconds: unknown): string {
 }
 
 /**
- * Reads a `503 { error: 'platform busy', retryAfterSeconds }` refusal, or null for any other
+ * Reads a `503 { error: 'platform_busy', retryAfterSeconds }` refusal, or null for any other
  * error. The platform answers this way when its shared budget of Cloudflare reads is spent.
  */
 function readPlatformBusy(error: unknown): { retryAfterSeconds?: number } | null {
-  if (!(error instanceof PlatformApiError) || error.status !== 503) {
+  if (!hasPlatformErrorCode(error, 'platform_busy') || error.status !== 503) {
     return null;
   }
-  let json: unknown;
-  try {
-    json = JSON.parse(error.body);
-  } catch {
-    return null;
-  }
-  if (
-    !json ||
-    typeof json !== 'object' ||
-    (json as { error?: unknown }).error !== 'platform busy'
-  ) {
-    return null;
-  }
-  const seconds = (json as { retryAfterSeconds?: unknown }).retryAfterSeconds;
+  const seconds = (JSON.parse(error.body) as { retryAfterSeconds?: unknown }).retryAfterSeconds;
   return typeof seconds === 'number' && Number.isFinite(seconds) && seconds > 0
     ? { retryAfterSeconds: seconds }
     : {};
 }
 
-/** True for a `503 platform busy` refusal; its message is already the line to show. */
+/** True for a `503 platform_busy` refusal; its message is already the line to show. */
 export function isPlatformBusyError(error: unknown): error is PlatformApiError {
   return readPlatformBusy(error) !== null;
 }
@@ -331,7 +333,7 @@ function analyticsApiError(error: PlatformApiError): Error {
     error.message = `project: Analytics is busy right now. Try again in ${aboutMinutes(busy.retryAfterSeconds)}.`;
     return error;
   }
-  if (error.status === 503 && parsed?.error === 'analytics unavailable') {
+  if (error.status === 503 && error.code === 'analytics_unavailable') {
     return new Error('project: Analytics is unavailable right now. Try again in a minute.', {
       cause: error,
     });
@@ -345,7 +347,7 @@ function analyticsApiError(error: PlatformApiError): Error {
 
 export function isExpiredTokenError(error: unknown): boolean {
   if (error instanceof PlatformApiError) {
-    return error.status === 401 && error.code === 'invalid or expired token';
+    return error.status === 401 && error.code === 'invalid_token';
   }
   return false;
 }
@@ -812,13 +814,12 @@ export type ManifestOnlyDeployPayload = DeployUploadPayload & {
 // Only fetch rejections (TypeError, including a headers timeout) are retried; any
 // HTTP response is final. Every attempt sends the same idempotency key, so the
 // platform answers a replay with the earlier deployment's receipt or a 409.
-const DEPLOY_POST_MAX_RETRIES = 3;
 const DEPLOY_POST_BACKOFF_MS = [1000, 5000, 10_000];
 /**
  * Every transport failure is retried, so a `TypeError` thrown by the deploy
  * POST always comes after this many attempts.
  */
-export const DEPLOY_POST_ATTEMPTS: number = DEPLOY_POST_MAX_RETRIES + 1;
+export const DEPLOY_POST_ATTEMPTS: number = DEPLOY_POST_BACKOFF_MS.length + 1;
 const DEPLOY_OBSERVATION_TIMEOUT_MS = 30_000;
 const DEPLOY_OBSERVATION_DEADLINE_MS = 30 * 60_000;
 const DEPLOY_OBSERVATION_BACKOFF_MS = [1000, 2000, 5000, 10_000, 30_000];
@@ -1165,6 +1166,11 @@ export class PlatformClient {
 
   async whoami(): Promise<{ id: string; login: string; plan: string }> {
     return this.json(`${this.baseUrl}/me`, 'Failed to fetch user info');
+  }
+
+  /** Ends the presented login session and the sessions started from it, such as operator sessions. */
+  async logout(): Promise<void> {
+    await this.call(`${this.baseUrl}/auth/logout`, 'Failed to end the session', { method: 'POST' });
   }
 
   /** Ends every login session of the signed-in account, including this one. */
@@ -1900,25 +1906,32 @@ export class PlatformClient {
     cliLog?.info('deploy_post', { url });
 
     let res: Response;
-    let attempt = 0;
-    while (true) {
-      try {
-        res = await this.request(url, init);
-        break;
-      } catch (err) {
-        if (!(err instanceof TypeError) || attempt >= DEPLOY_POST_MAX_RETRIES) {
-          cliLog?.error('deploy_fetch_rejected', err, { url, attempts: attempt + 1 });
-          throw err;
-        }
-        cliLog?.warn('deploy_fetch_retry', {
-          url,
-          attempt: attempt + 1,
-          delayMs: DEPLOY_POST_BACKOFF_MS[attempt],
-          error: err instanceof Error ? err.message : String(err),
-        });
-        await sleep(DEPLOY_POST_BACKOFF_MS[attempt]);
-        attempt++;
-      }
+    let attempts = 0;
+    try {
+      res = await retry(
+        (attempt) => {
+          attempts = attempt + 1;
+          return this.request(url, init);
+        },
+        {
+          delays: DEPLOY_POST_BACKOFF_MS,
+          retryOn: (err, attempt) => {
+            if (!(err instanceof TypeError)) {
+              return false;
+            }
+            cliLog?.warn('deploy_fetch_retry', {
+              url,
+              attempt: attempt + 1,
+              delayMs: DEPLOY_POST_BACKOFF_MS[attempt],
+              error: errorMessage(err),
+            });
+            return true;
+          },
+        },
+      );
+    } catch (err) {
+      cliLog?.error('deploy_fetch_rejected', err, { url, attempts });
+      throw err;
     }
 
     const cfRay = res.headers.get('cf-ray');
@@ -1944,6 +1957,7 @@ export class PlatformClient {
           throw new DeployConflictError(
             parsed.deployment,
             platformErrorMessage(parsed) ??
+              // Platforms before 1.19.0 put the explanation in `error`.
               platformErrorMessage({ message: parsed.error }) ??
               'deploy in progress',
           );
@@ -1995,31 +2009,17 @@ export class PlatformClient {
     let eventCount = 0;
     let lastEventName = '<none>';
     let streamFinished = false;
-    let readTimer: ReturnType<typeof setTimeout> | undefined;
-    const read = async () => {
-      const remaining = observationDeadline - Date.now();
-      if (remaining <= 0) {
-        throw new DeploymentObservationTimeoutError(receipt);
-      }
-      try {
-        return await Promise.race([
-          reader.read(),
-          new Promise<never>((_, reject) => {
-            readTimer = setTimeout(
-              () =>
-                reject(
-                  Date.now() >= observationDeadline
-                    ? new DeploymentObservationTimeoutError(receipt)
-                    : new TypeError('Deployment event stream timed out.'),
-                ),
-              Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, remaining),
-            );
-          }),
-        ]);
-      } finally {
-        clearTimeout(readTimer);
-      }
-    };
+    const read = () =>
+      within(
+        {
+          ms: Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, observationDeadline - Date.now()),
+          reason: () =>
+            Date.now() >= observationDeadline
+              ? new DeploymentObservationTimeoutError(receipt)
+              : new TypeError('Deployment event stream timed out.'),
+        },
+        () => reader.read(),
+      );
     const parseLine = (line: string): SequencedDeployEvent | null => {
       if (Buffer.byteLength(line) > DEPLOY_EVENT_MAX_BYTES) {
         throw new DeploymentProtocolError('Deployment event exceeds the platform response limit.');
@@ -2108,7 +2108,6 @@ export class PlatformClient {
         throw err;
       }
     } finally {
-      clearTimeout(readTimer);
       if (!streamFinished) {
         // An underlying cancellation can stall; observer cleanup must not wait
         // indefinitely for a closed or broken network connection.
@@ -2811,10 +2810,4 @@ export class PlatformClient {
       { method: 'DELETE', permission: 'settings' },
     );
   }
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
 }

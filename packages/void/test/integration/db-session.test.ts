@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,7 +22,7 @@ afterEach(async () => {
   await runtime?.dispose();
   runtime = undefined;
   if (directory) {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -46,13 +46,13 @@ describe('D1 bookmarks in generated Workers', () => {
   )(
     '$module / $bindingName carries a bookmark through $transport middleware ($dispatch)',
     async ({ module, bindingName, transport, dispatch }) => {
-      directory = mkdtempSync(join(tmpdir(), 'void-db-bookmark-worker-'));
+      directory = await mkdtemp(join(tmpdir(), 'void-db-bookmark-worker-'));
       const routes = join(directory, 'routes');
       const middleware = join(directory, 'middleware');
       const output = join(directory, 'output');
-      mkdirSync(routes);
-      mkdirSync(middleware);
-      writeFileSync(
+      await mkdir(routes);
+      await mkdir(middleware);
+      await writeFile(
         join(middleware, '01.database.ts'),
         `
 import { db, setSession, getBookmark } from 'void/db';
@@ -74,7 +74,7 @@ export default async (c, next) => {
 };
 `,
       );
-      writeFileSync(
+      await writeFile(
         join(routes, 'profile.ts'),
         `
 import { db, createDb, getBookmark, sql } from 'void/db';
@@ -97,9 +97,9 @@ export async function PATCH(c) {
 }
 `,
       );
-      writeFileSync(join(routes, 'unused.ts'), 'export function GET() { return "unused"; }');
+      await writeFile(join(routes, 'unused.ts'), 'export function GET() { return "unused"; }');
       if (dispatch !== 'direct') {
-        writeFileSync(
+        await writeFile(
           join(routes, 'nested.ts'),
           `
 import { fetch } from 'void/client';
@@ -126,7 +126,7 @@ export async function GET(c) {
       const { scan } = await analyzeApplication(directory, { config: readConfig(directory) });
       const routeTable = join(directory, 'generated-routes.ts');
       const entry = join(directory, 'generated-worker.ts');
-      writeFileSync(
+      await writeFile(
         routeTable,
         compileRouteTable(
           scan,
@@ -145,9 +145,9 @@ export async function GET(c) {
           },
         ),
       );
-      writeFileSync(entry, compileWorkerEntry({ runtimeEnvPath: source('env/runtime.ts') }));
+      await writeFile(entry, compileWorkerEntry({ runtimeEnvPath: source('env/runtime.ts') }));
       const instrumentedEntry = join(directory, 'instrumented-worker.ts');
-      writeFileSync(
+      await writeFile(
         instrumentedEntry,
         `
 import worker from './generated-worker.ts';

@@ -39,6 +39,7 @@ import type { VoidMdPlugin } from './pages/islands-plugin.ts';
 import { buildIdExcludes, clientBuildInputs, sortedEntries } from './pages/plugin.ts';
 import { scanMisplacedPageMiddleware } from './pages/scan.ts';
 import { readProjectPaths } from './project-paths.ts';
+import { onProjectChange } from './project/index.ts';
 import { readDeployBuildQueueNames } from './queues/cloudflare-names.ts';
 import {
   compileRouteTable,
@@ -1208,9 +1209,6 @@ export function routingPlugin(
       authConfigEnvironment =
         authEnvironment && isRunnableDevEnvironment(authEnvironment) ? authEnvironment : undefined;
 
-      // Watch the source convention directories for file changes
-      const watcher = devServer.watcher;
-
       let previousPageMiddlewareWarning: string | undefined;
       function refreshPageMiddlewareDiagnostic() {
         const diagnostic = pageMiddlewareMessage();
@@ -1222,9 +1220,10 @@ export function routingPlugin(
         }
       }
 
-      const handleFileChange = async (path: string, event: 'add' | 'change' | 'unlink') => {
-        const normalizedPath = normalizePath(path);
-        invalidateSourceAnalysis(normalizedPath);
+      const handleFileChange = async (
+        normalizedPath: string,
+        event: 'add' | 'change' | 'unlink',
+      ) => {
         // workerd discovers the named entrypoints when the Worker starts.
         if (!options.target && paths.workerExportCandidates.includes(normalizedPath)) {
           await devServer.restart();
@@ -1256,7 +1255,6 @@ export function routingPlugin(
         }
 
         const shouldRestart = await regenerateInOrder(async () => {
-          invalidateSourceAnalysis(normalizedPath);
           if (
             isInDirectory(normalizedPath, normalizedPagesDir) &&
             event !== 'change' &&
@@ -1408,12 +1406,10 @@ export function routingPlugin(
             timestamp: true,
           });
         });
-      watcher.on('add', (path) => onFileChange(path, 'add'));
-      watcher.on('change', (path) => onFileChange(path, 'change'));
-      watcher.on('unlink', (path) => onFileChange(path, 'unlink'));
+      onProjectChange(devServer, ({ event, path }) => onFileChange(path, event));
       // Seed before later plugins import the routes. Vite ignores initial add
       // events, so reconcile again once the watcher has finished its scan.
-      watcher.on('ready', refreshPageMiddlewareDiagnostic);
+      devServer.watcher.on('ready', refreshPageMiddlewareDiagnostic);
       refreshPageMiddlewareDiagnostic();
 
       // File-based routing rule HMR: `public/_redirects` / `public/_headers`
@@ -1423,7 +1419,7 @@ export function routingPlugin(
       if (publicDir) {
         const redirectsPath = join(publicDir, '_redirects');
         const headersPath = join(publicDir, '_headers');
-        const handleRulesFileChange = (path: string) => {
+        onProjectChange(devServer, ({ path }) => {
           if (path !== redirectsPath && path !== headersPath) {
             return;
           }
@@ -1435,10 +1431,7 @@ export function routingPlugin(
               env.hot.send({ type: 'full-reload' });
             }
           }
-        };
-        watcher.on('add', handleRulesFileChange);
-        watcher.on('change', handleRulesFileChange);
-        watcher.on('unlink', handleRulesFileChange);
+        });
       }
 
       // Later configureServer hooks can load app modules before buildStart.

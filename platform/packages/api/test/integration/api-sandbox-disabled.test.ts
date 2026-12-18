@@ -72,7 +72,8 @@ describe('managed Sandbox capability disablement', () => {
 
     expect(response.status).toBe(501);
     expect(await response.json()).toEqual({
-      event: 'error',
+      error: 'capability_unavailable',
+      capability: 'sandbox',
       message: 'This Void platform does not enable sandbox deployments.',
     });
   });
@@ -113,7 +114,8 @@ describe('managed Sandbox capability disablement', () => {
 
     expect(response.status).toBe(501);
     expect(await response.json()).toEqual({
-      error: 'This Void platform does not enable rollback to Sandbox deployments.',
+      error: 'capability_unavailable',
+      message: 'This Void platform does not enable rollback to Sandbox deployments.',
     });
   });
 });

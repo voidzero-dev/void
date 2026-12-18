@@ -26,8 +26,10 @@
   Preserve existing resource IDs, instance keys and migration history when inferring, adopting
   or renaming resources. A one-off deploy target must preserve the app's saved destination.
 - For a public config change, update the types, validation, [JSON schema](./schema.json)
-  and [config reference](../../docs/reference/config.md) together. For a new CLI command,
-  update its help, the interactive command-group hint, and the [CLI reference](../../docs/reference/cli.md).
+  and [config reference](../../docs/reference/config.md) together. Define a CLI command once,
+  in the [command table](./src/cli/commands.ts): parsing, help, the interactive menu, JSON errors
+  and the generated block of the [CLI reference](../../docs/reference/cli.md) come from it.
+  Keep the table files free of runtime imports; each `run` loads its implementation.
 - Guide users through Cloudflare with the Void CLI. Mention Wrangler when users need to recognize
   a literal file or variable. Use the [shared output helpers](./src/cli/output.ts) for completed
   actions (`printSuccess`), progress (`log.step`), and human-readable links. Keep JSON output

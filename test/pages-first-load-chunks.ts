@@ -1,9 +1,9 @@
-import { execSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
 import { waitForIslandsHydrated } from './browser-helpers.ts';
+import { execAsync } from './child-process.ts';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 import { killChild, spawnTestServer, startServer } from './integration-helpers.ts';
 import type { StartedServer } from './integration-helpers.ts';
@@ -33,10 +33,10 @@ type PagesFirstLoadApp = {
  * of files instead of one chunk per combination of pages.
  */
 export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
-  it('groups what the first page loads into vendor, shell and common files', () => {
-    const root = createFixture(app);
+  it('groups what the first page loads into vendor, shell and common files', async () => {
+    const root = await createFixture(app);
     try {
-      const out = build(root);
+      const out = await build(root);
       const groupScripts = (name: string) =>
         out.files.filter((file) => file.startsWith(`${name}-`) && file.endsWith('.js'));
       expect(groupScripts('vendor')).toHaveLength(1);
@@ -46,7 +46,7 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
       // Everything the entry and the root layout entry load up front is in one of the
       // groups or Rolldown's runtime. Today's output splits it across a chunk per combination of
       // pages instead.
-      const home = out.page('index');
+      const home = await out.page('index');
       const entry = out.entryFile;
       const layout = out.layoutEntryFile;
       expect(layout).toMatch(/^pages-root-layout-/);
@@ -69,29 +69,36 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
 
       // Stylesheets: everything the first page loads in one file, in the order the imports run,
       // then the page's own.
-      const shellCss = home.styles.find((file) => out.text(file).includes('--shell-first')) ?? '';
+      const styleTexts = await Promise.all(home.styles.map(out.text));
+      const shellCss =
+        home.styles.find((_, index) => styleTexts[index].includes('--shell-first')) ?? '';
       expect(shellCss).toMatch(/^styles-/);
-      const shellText = out.text(shellCss);
+      const shellText = await out.text(shellCss);
       const authored = ['--reset', '--fake-ui', '--shell-first', '--shell-second'];
       const positions = authored.map((marker) => shellText.indexOf(marker));
       expect(positions.every((position) => position >= 0)).toBe(true);
       expect(positions).toEqual([...positions].sort((a, b) => a - b));
-      const pageCss = home.styles.find((file) => out.text(file).includes('--index-page')) ?? '';
+      const pageCss =
+        home.styles.find((_, index) => styleTexts[index].includes('--index-page')) ?? '';
       expect(pageCss).not.toBe('');
       expect(home.styles.indexOf(shellCss)).toBeLessThan(home.styles.indexOf(pageCss));
 
       // An island page loads the islands entry and common, never the shell or vendor.
-      const island = out.page('counter');
+      const island = await out.page('counter');
       // A dependency the shell shares with a lazy island stays off the island's initial load.
-      expect(home.scripts.map(out.text).join('\n')).toContain('counter-state-marker');
-      expect(island.scripts.map(out.text).join('\n')).not.toContain('counter-state-marker');
+      expect((await Promise.all(home.scripts.map(out.text))).join('\n')).toContain(
+        'counter-state-marker',
+      );
+      expect((await Promise.all(island.scripts.map(out.text))).join('\n')).not.toContain(
+        'counter-state-marker',
+      );
       expect(island.scripts.some((file) => file.startsWith('islands-client-'))).toBe(true);
       expect(island.scripts.some((file) => file.startsWith('common-'))).toBe(true);
       for (const file of [...island.scripts, ...island.styles]) {
         expect(file, 'island page file').not.toMatch(/^(shell|vendor)-.*\.js$/);
       }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   }, 240_000);
 
@@ -116,16 +123,21 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
   it.each(stylesheetCases)(
     'applies styles in the order they are imported with $splitting',
     async ({ extraConfig, expected }) => {
-      const root = createFixture(app, extraConfig);
+      const root = await createFixture(app, extraConfig);
       let server: StartedServer | undefined;
       const browser = await launchPagesBrowser();
       try {
-        const out = build(root);
+        const out = await build(root);
         if (!extraConfig) {
-          const home = out.page('index');
+          const home = await out.page('index');
           expect(out.files.filter((file) => /^vendor-.*\.js$/.test(file))).toHaveLength(1);
-          const packageCss = home.styles.find((file) => out.text(file).includes('--fake-ui'));
-          const appCss = home.styles.find((file) => out.text(file).includes('--shell-second'));
+          const styleTexts = await Promise.all(home.styles.map(out.text));
+          const packageCss = home.styles.find((_, index) =>
+            styleTexts[index].includes('--fake-ui'),
+          );
+          const appCss = home.styles.find((_, index) =>
+            styleTexts[index].includes('--shell-second'),
+          );
           expect(packageCss).toMatch(/^styles-/);
           expect(appCss).toBe(packageCss);
         }
@@ -163,36 +175,37 @@ export function definePagesFirstLoadChunksTest(app: PagesFirstLoadApp): void {
         expect(
           await page.locator('button').evaluate((button) => getComputedStyle(button).color),
         ).toBe('rgb(0, 128, 0)');
-        const css = (name: string) => out.page(name).styles.map(out.text).join('\n');
-        expect(css('counter')).not.toContain('--root-layout');
-        expect(css('index')).not.toContain('--counter');
+        const css = async (name: string) =>
+          (await Promise.all((await out.page(name)).styles.map(out.text))).join('\n');
+        expect(await css('counter')).not.toContain('--root-layout');
+        expect(await css('index')).not.toContain('--counter');
       } finally {
         await browser.close();
         if (server) {
           await killChild(server.child);
         }
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
     240_000,
   );
 
-  it('leaves the output to the app when it sets codeSplitting', () => {
-    const root = createFixture(
+  it('leaves the output to the app when it sets codeSplitting', async () => {
+    const root = await createFixture(
       app,
       `build: { rolldownOptions: { output: { codeSplitting: true } } }`,
     );
     try {
-      const out = build(root);
+      const out = await build(root);
       expect(out.files.filter((file) => /^(vendor|shell|common)-/.test(file))).toEqual([]);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   }, 240_000);
 }
 
-function createFixture(app: PagesFirstLoadApp, extraConfig = ''): string {
-  const root = createPackageFixtureDir(app.packageDir, '__tmp_first_load_');
+async function createFixture(app: PagesFirstLoadApp, extraConfig = ''): Promise<string> {
+  const root = await createPackageFixtureDir(app.packageDir, '__tmp_first_load_');
   const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
   const files: Record<string, string> = {
     'vite.config.mjs': `import { voidPlugin } from 'void';
@@ -233,10 +246,12 @@ export const shellName = 'shell';
     'pages/layout.css': '.root-layout { --root-layout: 1; } button { color: red; }\n',
     ...app.files,
   };
-  for (const [file, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), content);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([file, content]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), content);
+    }),
+  );
   return root;
 }
 
@@ -247,15 +262,14 @@ type ViteManifestChunk = {
   dynamicImports?: Array<string>;
 };
 
-function build(root: string) {
+async function build(root: string) {
   // The native loader keeps the config's imports in the adapter package scope.
-  execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+  await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');
   const assets = join(client, 'assets');
-  const manifest = JSON.parse(readFileSync(join(client, '.vite/manifest.json'), 'utf8')) as Record<
-    string,
-    ViteManifestChunk
-  >;
+  const manifest = JSON.parse(
+    await readFile(join(client, '.vite/manifest.json'), 'utf8'),
+  ) as Record<string, ViteManifestChunk>;
   const name = (file: string) => file.slice(file.lastIndexOf('/') + 1);
   const entryFile = name(manifest['virtual:void-pages-client'].file);
   const layoutKey = Object.keys(manifest).find((key) => /^pages\/layout\.\w+$/.test(key)) ?? '';
@@ -270,8 +284,8 @@ function build(root: string) {
     entryFile,
     layoutEntryFile,
     staticImports,
-    files: readdirSync(assets).sort(),
-    text: (file: string) => readFileSync(join(assets, file), 'utf8'),
+    files: (await readdir(assets)).sort(),
+    text: (file: string) => readFile(join(assets, file), 'utf8'),
     /** The files a file imports statically, directly or not. */
     staticClosure(file: string): Set<string> {
       const closure = new Set<string>();
@@ -300,8 +314,8 @@ function build(root: string) {
       }
       return chunks;
     },
-    page(page: string): { scripts: Array<string>; styles: Array<string> } {
-      const html = readFileSync(join(client, `${page}.html`), 'utf8');
+    async page(page: string): Promise<{ scripts: Array<string>; styles: Array<string> }> {
+      const html = await readFile(join(client, `${page}.html`), 'utf8');
       const hrefs = (pattern: RegExp) => [...html.matchAll(pattern)].map((match) => name(match[1]));
       return {
         scripts: [

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseBuildArgs } from '../../src/cli/build-args.ts';
+import { parseBuildArgs } from '../helpers/cli-args.ts';
 
 describe('parseBuildArgs', () => {
   it('parses bare logs', () => {
@@ -56,7 +56,7 @@ describe('parseBuildArgs', () => {
   });
 
   it('throws on an unknown flag', () => {
-    expect(() => parseBuildArgs(['logs', '--nope'])).toThrow("Unexpected argument '--nope'");
+    expect(() => parseBuildArgs(['logs', '--nope'])).toThrow("Unknown option '--nope'");
   });
 
   it('throws on a second positional', () => {
@@ -64,6 +64,6 @@ describe('parseBuildArgs', () => {
   });
 
   it('throws on an unknown subcommand', () => {
-    expect(() => parseBuildArgs(['bogus'])).toThrow('Usage: void build logs');
+    expect(() => parseBuildArgs(['bogus'])).toThrow('Usage: void build <logs>');
   });
 });

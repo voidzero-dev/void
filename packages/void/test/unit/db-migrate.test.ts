@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -125,10 +125,10 @@ function infoMessagesWithoutColor(): Array<string> {
   return mockLog.info.mock.calls.map(([message]) => stripVTControlCharacters(String(message)));
 }
 
-function createProjectRoot(migrations: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-db-migrate-'));
+async function createProjectRoot(migrations: Record<string, string>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-db-migrate-'));
   const migrationsDir = join(root, 'db', 'migrations');
-  mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
+  await mkdir(join(migrationsDir, 'meta'), { recursive: true });
 
   const entries: Array<{
     idx: number;
@@ -138,17 +138,19 @@ function createProjectRoot(migrations: Record<string, string>): string {
     breakpoints: boolean;
   }> = [];
   let idx = 0;
-  for (const [name, sql] of Object.entries(migrations)) {
-    writeFileSync(join(migrationsDir, name), sql);
-    entries.push({
-      idx: idx++,
-      version: '7',
-      when: Date.now(),
-      tag: name.replace(/\.sql$/, ''),
-      breakpoints: true,
-    });
-  }
-  writeFileSync(
+  await Promise.all(
+    Object.entries(migrations).map(async ([name, sql]) => {
+      entries.push({
+        idx: idx++,
+        version: '7',
+        when: Date.now(),
+        tag: name.replace(/\.sql$/, ''),
+        breakpoints: true,
+      });
+      await writeFile(join(migrationsDir, name), sql);
+    }),
+  );
+  await writeFile(
     join(migrationsDir, 'meta', '_journal.json'),
     JSON.stringify({ version: '7', dialect: 'sqlite', entries }),
   );
@@ -157,10 +159,10 @@ function createProjectRoot(migrations: Record<string, string>): string {
   return root;
 }
 
-function createPgProjectRoot(migrations: Record<string, string>): string {
-  const root = createProjectRoot(migrations);
-  writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'pg' }, null, 2) + '\n');
-  writeFileSync(
+async function createPgProjectRoot(migrations: Record<string, string>): Promise<string> {
+  const root = await createProjectRoot(migrations);
+  await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'pg' }, null, 2) + '\n');
+  await writeFile(
     join(root, 'db', 'migrations', 'meta', '_journal.json'),
     JSON.stringify({
       version: '7',
@@ -177,10 +179,10 @@ function createPgProjectRoot(migrations: Record<string, string>): string {
   return root;
 }
 
-function createMySqlProjectRoot(migrations: Record<string, string>): string {
-  const root = createProjectRoot(migrations);
-  writeFileSync(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }, null, 2) + '\n');
-  writeFileSync(
+async function createMySqlProjectRoot(migrations: Record<string, string>): Promise<string> {
+  const root = await createProjectRoot(migrations);
+  await writeFile(join(root, 'void.json'), JSON.stringify({ database: 'mysql' }, null, 2) + '\n');
+  await writeFile(
     join(root, 'db', 'migrations', 'meta', '_journal.json'),
     JSON.stringify({
       version: '7',
@@ -198,9 +200,9 @@ function createMySqlProjectRoot(migrations: Record<string, string>): string {
 }
 
 /** Links the project to the test Void platform. */
-function linkVoidProject(root: string): void {
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(
+async function linkVoidProject(root: string): Promise<void> {
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({ projectId: 'project_1', slug: 'app', platformUrl: PLATFORM_URL }, null, 2) +
       '\n',
@@ -227,9 +229,9 @@ function stubBusyPlatform(retryAfterSeconds: number): Array<string> {
   return urls;
 }
 
-function selectCloudflare(root: string): void {
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(
+async function selectCloudflare(root: string): Promise<void> {
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({ platform: 'cloudflare' }, null, 2) + '\n',
   );
@@ -283,28 +285,26 @@ describe('void db migrate', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
     vi.unstubAllGlobals();
     delete process.env.DATABASE_URL;
   });
 
   it('asks the user to retry when the platform is busy before a remote migrate', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
     });
-    linkVoidProject(root);
+    await linkVoidProject(root);
     vi.mocked(getToken).mockReturnValueOnce('test-token');
     const urls = stubBusyPlatform(250);
 
     await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
-      'process.exit:1',
-    );
-
-    expect(mockLog.error).toHaveBeenCalledWith(
       'db: The platform is busy right now. Try again in about 5 minutes.',
     );
     // Only the status read was sent; nothing was applied.
@@ -312,10 +312,10 @@ describe('void db migrate', () => {
   });
 
   it('shows local status and says the platform is busy when remote status is refused', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
     });
-    linkVoidProject(root);
+    await linkVoidProject(root);
     vi.mocked(getToken).mockReturnValueOnce('test-token');
     mockGetAppliedMigrations.mockResolvedValue([{ name: '001_create_users.sql', applied_at: '' }]);
     stubBusyPlatform(30);
@@ -328,22 +328,35 @@ describe('void db migrate', () => {
     expect(infoMessagesWithoutColor()).toContain('  001_create_users.sql  local: applied');
   });
 
+  // Without a journal, the files are the list of migrations, so one that can't be read must stop
+  // the run before a later one applies.
+  it('fails before applying anything when a handwritten migration cannot be read', async () => {
+    const root = await createProjectRoot({
+      '0002_create_posts.sql': 'CREATE TABLE posts (id integer primary key);',
+    });
+    const migrationsDir = join(root, 'db', 'migrations');
+    await rm(join(migrationsDir, 'meta'), { recursive: true });
+    await symlink(join(root, 'missing.sql'), join(migrationsDir, '0001_create_users.sql'));
+
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      /ENOENT.*0001_create_users\.sql/,
+    );
+    expect(mockRunMigrations).not.toHaveBeenCalled();
+  });
+
   it('fails before applying a pending destructive migration without pragma', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       '001_drop_users.sql': 'DROP TABLE users;',
     });
 
-    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledWith(
-      expect.stringContaining('Destructive migrations detected without pragma'),
-    );
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('001_drop_users.sql'));
+    const failure = runDbCommand(root, { action: 'migrate' });
+    await expect(failure).rejects.toThrow('Destructive migrations detected without pragma');
+    await expect(failure).rejects.toThrow('001_drop_users.sql');
     expect(mockRunMigrations).not.toHaveBeenCalled();
   });
 
   it("allows a pragma'd destructive migration to apply locally", async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       '001_drop_users.sql': '-- void:allow-destructive\nDROP TABLE users;',
     });
     mockRunMigrations.mockResolvedValue(['001_drop_users.sql']);
@@ -359,7 +372,7 @@ describe('void db migrate', () => {
   });
 
   it('does not block reruns because of already applied destructive history', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       '001_drop_users.sql': 'DROP TABLE users;',
     });
     mockGetAppliedMigrations.mockResolvedValue([
@@ -374,11 +387,11 @@ describe('void db migrate', () => {
   });
 
   it('rejects Drizzle Kit 1.0 folders for D1', async () => {
-    const root = createProjectRoot({});
+    const root = await createProjectRoot({});
     const folder = join(root, 'db', 'migrations', '20261127010000_create_users');
-    mkdirSync(folder);
-    writeFileSync(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
-    writeFileSync(join(folder, 'snapshot.json'), '{}');
+    await mkdir(folder);
+    await writeFile(join(folder, 'migration.sql'), 'CREATE TABLE users (id integer PRIMARY KEY);');
+    await writeFile(join(folder, 'snapshot.json'), '{}');
 
     await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
       "db: Unsupported nested migration folder '" +
@@ -390,15 +403,11 @@ describe('void db migrate', () => {
   });
 
   it('rejects remote migrate for PostgreSQL before falling through to the D1 endpoint', async () => {
-    const root = createPgProjectRoot({
+    const root = await createPgProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
     });
 
     await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
-      'process.exit:1',
-    );
-
-    expect(mockLog.error).toHaveBeenCalledWith(
       'db: `void db migrate --remote` is only supported for D1 projects. PostgreSQL remote migrations run during `void deploy` through the project Hyperdrive binding.',
     );
     expect(mockGetAppliedMigrations).not.toHaveBeenCalled();
@@ -406,10 +415,10 @@ describe('void db migrate', () => {
   });
 
   it('refuses remote D1 migrate when the binding has no migrations_dir', async () => {
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         name: 'linked-worker',
@@ -424,24 +433,22 @@ describe('void db migrate', () => {
       }),
     );
     // Cloudflare's default folder holds SQL that Void never checked.
-    mkdirSync(join(root, 'migrations'));
-    writeFileSync(join(root, 'migrations', '0001_legacy.sql'), 'DROP TABLE users;');
-    selectCloudflare(root);
+    await mkdir(join(root, 'migrations'));
+    await writeFile(join(root, 'migrations', '0001_legacy.sql'), 'DROP TABLE users;');
+    await selectCloudflare(root);
     mockReadCloudflareD1Migrations.mockResolvedValue([]);
 
     await expect(runDbCommand(root, { action: 'migrate', remote: true })).rejects.toThrow(
-      'process.exit:1',
+      '"migrations_dir"',
     );
-
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('"migrations_dir"'));
     expect(mockApplyCloudflareD1Migrations).not.toHaveBeenCalled();
   });
 
   it('applies pending PostgreSQL migrations directly for a Cloudflare target', async () => {
-    const root = createPgProjectRoot({
+    const root = await createPgProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
     });
-    selectCloudflare(root);
+    await selectCloudflare(root);
     process.env.DATABASE_URL = 'postgresql://example.test/app';
     mockRunPgMigrations.mockResolvedValue(['001_create_users.sql']);
 
@@ -456,10 +463,10 @@ describe('void db migrate', () => {
   });
 
   it('applies pending MySQL migrations directly for a Cloudflare target', async () => {
-    const root = createMySqlProjectRoot({
+    const root = await createMySqlProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id varchar(255) primary key);',
     });
-    selectCloudflare(root);
+    await selectCloudflare(root);
     process.env.DATABASE_URL = 'mysql://example.test/app';
     mockRunMySqlMigrations.mockResolvedValue(['001_create_users.sql']);
 
@@ -474,10 +481,10 @@ describe('void db migrate', () => {
   });
 
   it('reads direct Cloudflare PostgreSQL migration status from DATABASE_URL', async () => {
-    const root = createPgProjectRoot({
+    const root = await createPgProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id text primary key);',
     });
-    selectCloudflare(root);
+    await selectCloudflare(root);
     process.env.DATABASE_URL = 'postgresql://example.test/app';
     mockGetPgAppliedMigrations.mockResolvedValue(['001_create_users.sql']);
 
@@ -493,10 +500,10 @@ describe('void db migrate', () => {
   });
 
   it('reads direct Cloudflare MySQL migration status from DATABASE_URL', async () => {
-    const root = createMySqlProjectRoot({
+    const root = await createMySqlProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id varchar(255) primary key);',
     });
-    selectCloudflare(root);
+    await selectCloudflare(root);
     process.env.DATABASE_URL = 'mysql://example.test/app';
     mockGetMySqlAppliedMigrations.mockResolvedValue(['001_create_users.sql']);
 
@@ -513,7 +520,7 @@ describe('void db migrate', () => {
 
   it('counts pending files, not tracked names, in the status summary', async () => {
     // Another branch applied 002 and 003, which are not on disk here.
-    const root = createProjectRoot({
+    const root = await createProjectRoot({
       '001_a.sql': 'CREATE TABLE a (id integer);',
       '004_d.sql': 'CREATE TABLE d (id integer);',
     });
@@ -527,14 +534,14 @@ describe('void db migrate', () => {
   });
 
   it('names journal drift under sourceDir', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-db-migrate-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-db-migrate-'));
     roots.push(root);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }, null, 2) + '\n');
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }, null, 2) + '\n');
     const migrationsDir = join(root, 'src', 'db', 'migrations');
-    mkdirSync(join(migrationsDir, 'meta'), { recursive: true });
-    writeFileSync(join(migrationsDir, '0000_init.sql'), 'CREATE TABLE a (id integer);');
-    writeFileSync(join(migrationsDir, '0001_orphan.sql'), 'CREATE TABLE b (id integer);');
-    writeFileSync(
+    await mkdir(join(migrationsDir, 'meta'), { recursive: true });
+    await writeFile(join(migrationsDir, '0000_init.sql'), 'CREATE TABLE a (id integer);');
+    await writeFile(join(migrationsDir, '0001_orphan.sql'), 'CREATE TABLE b (id integer);');
+    await writeFile(
       join(migrationsDir, 'meta', '_journal.json'),
       JSON.stringify({
         version: '7',
@@ -543,10 +550,8 @@ describe('void db migrate', () => {
       }),
     );
 
-    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledWith(
-      expect.stringContaining('  - src/db/migrations/0001_orphan.sql'),
+    await expect(runDbCommand(root, { action: 'migrate' })).rejects.toThrow(
+      '  - src/db/migrations/0001_orphan.sql',
     );
     expect(mockRunMigrations).not.toHaveBeenCalled();
   });
@@ -557,12 +562,12 @@ describe('void db restore', () => {
   const bookmark = '00000085-0000024c-00004ef2-0a83ea2fceebc654de0640c422be4653';
   const previous = '00000085-0000024c-00004ef1-1b94fb3fdffcd765ef1751d533cf5764';
 
-  function d1Project(select = true): string {
-    const root = createProjectRoot({
+  async function d1Project(select = true): Promise<string> {
+    const root = await createProjectRoot({
       '001_create_users.sql': 'CREATE TABLE users (id integer primary key);',
       '002_add_email.sql': 'ALTER TABLE users ADD email text;',
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'wrangler.jsonc'),
       JSON.stringify({
         name: 'linked-worker',
@@ -578,7 +583,7 @@ describe('void db restore', () => {
       }),
     );
     if (select) {
-      selectCloudflare(root);
+      await selectCloudflare(root);
     }
     return root;
   }
@@ -593,15 +598,17 @@ describe('void db restore', () => {
     runDbCommand = (await import('../../src/cli/db.ts')).runDbCommand;
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     vi.restoreAllMocks();
-    for (const root of roots.splice(0, roots.length)) {
-      rmSync(root, { recursive: true, force: true });
-    }
+    await Promise.all(
+      roots.splice(0, roots.length).map(async (root) => {
+        await rm(root, { recursive: true, force: true });
+      }),
+    );
   });
 
   it('restores the configured D1 database and names the migrations the next deploy reapplies', async () => {
-    const root = d1Project();
+    const root = await d1Project();
     mockRestoreCloudflareD1Database.mockResolvedValue(previous);
     mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql']);
 
@@ -626,7 +633,7 @@ describe('void db restore', () => {
   });
 
   it('still reports the restore when the applied migrations cannot be read afterwards', async () => {
-    const root = d1Project();
+    const root = await d1Project();
     mockRestoreCloudflareD1Database.mockResolvedValue(undefined);
     mockReadCloudflareD1Migrations.mockRejectedValue(new Error('network down'));
 
@@ -645,40 +652,35 @@ describe('void db restore', () => {
   });
 
   it('refuses to restore without --yes when there is no terminal', async () => {
-    const root = d1Project();
+    const root = await d1Project();
     const stdinTty = process.stdin.isTTY;
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: false });
     try {
       await expect(runDbCommand(root, { action: 'restore', target: { bookmark } })).rejects.toThrow(
-        'process.exit:1',
+        'Re-run with --yes',
       );
     } finally {
       Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: stdinTty });
     }
 
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining('Re-run with --yes'));
     expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
   });
 
   it('explains that restore points expire when Cloudflare rejects the restore', async () => {
-    const root = d1Project();
+    const root = await d1Project();
     mockRestoreCloudflareD1Database.mockRejectedValue(
       new Error('Cloudflare command failed (d1.time-travel.restore, exit 1): bookmark expired'),
     );
 
-    await expect(
-      runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true }),
-    ).rejects.toThrow('process.exit:1');
-
-    const message = String(mockLog.error.mock.calls[0]?.[0]);
-    expect(message).toContain('bookmark expired');
-    expect(message).toContain('Restore points expire after 7 days on Workers Free');
+    const failure = runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true });
+    await expect(failure).rejects.toThrow('bookmark expired');
+    await expect(failure).rejects.toThrow('Restore points expire after 7 days on Workers Free');
     expect(mockReadCloudflareD1Migrations).not.toHaveBeenCalled();
     expect(output.printSuccess).not.toHaveBeenCalled();
   });
 
   it('asks before restoring in a terminal, and changes nothing when declined', async () => {
-    const root = d1Project();
+    const root = await d1Project();
     mockConfirm.mockResolvedValue(false);
     const stdinTty = process.stdin.isTTY;
     Object.defineProperty(process.stdin, 'isTTY', { configurable: true, value: true });
@@ -699,7 +701,7 @@ describe('void db restore', () => {
   });
 
   it('restores from a fresh checkout whose Cloudflare config names the D1 database', async () => {
-    const root = d1Project(false);
+    const root = await d1Project(false);
     mockRestoreCloudflareD1Database.mockResolvedValue(undefined);
     mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql', '002_add_email.sql']);
 
@@ -710,15 +712,15 @@ describe('void db restore', () => {
     expect(output.printSuccess).toHaveBeenCalled();
   });
 
-  function savedOnVoid(): string {
-    const root = d1Project(false);
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'void' }));
+  async function savedOnVoid(): Promise<string> {
+    const root = await d1Project(false);
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(join(root, '.void', 'project.json'), JSON.stringify({ platform: 'void' }));
     return root;
   }
 
   it('restores after a one-off Cloudflare deploy when --platform cloudflare is passed', async () => {
-    const root = savedOnVoid();
+    const root = await savedOnVoid();
     mockRestoreCloudflareD1Database.mockResolvedValue(previous);
     mockReadCloudflareD1Migrations.mockResolvedValue(['001_create_users.sql']);
 
@@ -743,7 +745,7 @@ describe('void db restore', () => {
   });
 
   it('names the platform when the migrations cannot be read after a one-off restore', async () => {
-    const root = savedOnVoid();
+    const root = await savedOnVoid();
     mockRestoreCloudflareD1Database.mockResolvedValue(undefined);
     mockReadCloudflareD1Migrations.mockRejectedValue(new Error('network down'));
 
@@ -769,21 +771,19 @@ describe('void db restore', () => {
     ['is saved on a Void platform', savedOnVoid, 'run it with `--platform cloudflare`'],
     [
       'uses PostgreSQL',
-      () => {
-        const root = createPgProjectRoot({});
-        selectCloudflare(root);
+      async () => {
+        const root = await createPgProjectRoot({});
+        await selectCloudflare(root);
         return root;
       },
       'restores D1 databases only',
     ],
   ])('refuses a project that %s', async (_name, makeRoot, message) => {
-    const root = makeRoot();
+    const root = await makeRoot();
 
     await expect(
       runDbCommand(root, { action: 'restore', target: { bookmark }, yes: true }),
-    ).rejects.toThrow('process.exit:1');
-
-    expect(mockLog.error).toHaveBeenCalledWith(expect.stringContaining(message));
+    ).rejects.toThrow(message);
     expect(mockRestoreCloudflareD1Database).not.toHaveBeenCalled();
   });
 });

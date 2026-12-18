@@ -11,6 +11,7 @@ import {
 } from './ai-logging.ts';
 import type { AiLoggingRefusal } from './ai-logging.ts';
 import { asRecord, asString } from './body.ts';
+import { proxyKeyring } from './keyring.ts';
 import type { ProxyEnv } from './types.ts';
 
 const DEFAULT_GATEWAY_ID = 'void';
@@ -258,7 +259,10 @@ interface GatewayOptions {
  * share it, so `void/ai` and an app's own binding meter and log the same way.
  */
 export async function projectGatewayOptions(
-  env: Pick<ProxyEnv['Bindings'], 'ROUTING' | 'JWT_SECRET' | 'AI_GATEWAY_ID'>,
+  env: Pick<
+    ProxyEnv['Bindings'],
+    'ROUTING' | 'PLATFORM_PROXY_KEY' | 'JWT_SECRET' | 'AI_GATEWAY_ID'
+  >,
   projectId: string,
   value: unknown,
 ): Promise<
@@ -274,7 +278,7 @@ export async function projectGatewayOptions(
     options: gatewayOptions(
       value,
       projectId,
-      await deriveAiUsageTag(env.JWT_SECRET, projectId),
+      await deriveAiUsageTag(proxyKeyring(env), projectId),
       env.AI_GATEWAY_ID ?? DEFAULT_GATEWAY_ID,
       logging.mode,
     ),

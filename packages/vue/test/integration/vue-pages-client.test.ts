@@ -1,11 +1,11 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -21,6 +21,14 @@ import {
   registerSharedDevSsrTest,
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
+import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
 import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
@@ -50,10 +58,12 @@ let PREVIEW_BASE: string;
 let browser: Browser;
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/vue-pages');
-  writeHeadOverrideFixture(fixture.root, 'vue');
-  writeLiveStatusFixture(fixture.root, 'vue');
-  writeFileSync(
+  fixture = await createIsolatedPlayground(ROOT, 'playground/vue-pages');
+  await writeHeadOverrideFixture(fixture.root, 'vue');
+  await writePageIdentityFixture(fixture.root, 'vue');
+  await writeFormContractFixtures(fixture.root, 'vue');
+  await writeLiveStatusFixture(fixture.root, 'vue');
+  await writeFile(
     join(fixture.root, 'pages/query-keys.vue'),
     `<script setup>
 import { usePageQuery, useRouter } from '@void/vue';
@@ -66,7 +76,7 @@ const router = useRouter();
   <button @click="router.visit('/query-keys?hasOwnProperty=next&added=1', { preserveState: true })">Update query</button>
 </template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(fixture.root, 'pages/race-slow.server.ts'),
     `import { defineHandler } from 'void';
 
@@ -86,7 +96,7 @@ export const loader = defineHandler<Props>(async (c) => {
 });
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(fixture.root, 'pages/race-slow.vue'),
     `<script setup lang="ts">
 import type { Props } from './race-slow.server.ts';
@@ -97,7 +107,7 @@ const { renderedAt } = defineProps<Props>();
   <p id="race-slow">{{ renderedAt }}</p>
 </template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(fixture.root, 'pages/race.vue'),
     `<script setup lang="ts">
 import { onMounted } from 'vue';
@@ -123,7 +133,7 @@ onMounted(() => {
   <p id="race-url">{{ router.url.pathname + router.url.search }}</p>
 </template>`,
   );
-  writeFileSync(
+  await writeFile(
     join(fixture.root, 'pages/probe.server.ts'),
     `import { defineHandler } from 'void';
 
@@ -134,7 +144,7 @@ export const loader = defineHandler<Props>(async () => {
 });
 `,
   );
-  writeFileSync(
+  await writeFile(
     join(fixture.root, 'pages/probe.vue'),
     `<script setup lang="ts">
 import { onMounted } from 'vue';
@@ -158,7 +168,7 @@ onMounted(() => {
 
 afterAll(async () => {
   await browser?.close();
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 async function prepareForViteHmr(page: Page) {
@@ -349,6 +359,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -512,7 +523,7 @@ describe('vue-pages client (dev)', () => {
     { retry: 2 },
     async () => {
       const pageFile = join(fixture.root, 'pages/deferred.vue');
-      const original = readFileSync(pageFile, 'utf8');
+      const original = await readFile(pageFile, 'utf8');
 
       const context = await browser.newContext();
       const page = await context.newPage();
@@ -532,7 +543,7 @@ describe('vue-pages client (dev)', () => {
         });
 
         const modified = original.replace('<h1>{{ title }}</h1>', '<h1>Updated: {{ title }}</h1>');
-        writeFileSync(pageFile, modified);
+        await writeFile(pageFile, modified);
 
         // Wait for HMR to update the page. In Vite 8 the handleHotUpdate
         // compat layer may fail to deliver the update to the client when the
@@ -578,7 +589,7 @@ describe('vue-pages client (dev)', () => {
         }
       } finally {
         await page.context().close();
-        writeFileSync(pageFile, original);
+        await writeFile(pageFile, original);
         await waitForServer(`${DEV_BASE}/deferred`, 10_000, {
           expectBody: '<h1>Deferred Page</h1>',
         });
@@ -588,7 +599,7 @@ describe('vue-pages client (dev)', () => {
 
   it('page component HMR keeps props after code edits in either script block', async () => {
     const pageFile = join(fixture.root, 'pages/users/[id].vue');
-    const original = readFileSync(pageFile, 'utf8');
+    const original = await readFile(pageFile, 'utf8');
     // Each block renders a value, so every step can wait for the edit it made.
     const withScripts = original
       .replace('<script lang="ts">', '<script lang="ts">\nexport const label = "plain-0";')
@@ -614,7 +625,7 @@ describe('vue-pages client (dev)', () => {
     };
 
     try {
-      writeFileSync(pageFile, withScripts);
+      await writeFile(pageFile, withScripts);
       // The server must render this version before the page loads, or its hot update races the edits.
       await waitForServer(`${DEV_BASE}/users/1`, 10_000, {
         expectBody: '<p id="labels">plain-0 setup-0</p>',
@@ -629,13 +640,13 @@ describe('vue-pages client (dev)', () => {
 
       try {
         const plainEdit = withScripts.replace('"plain-0"', '"plain-1"');
-        writeFileSync(pageFile, plainEdit);
+        await writeFile(pageFile, plainEdit);
         await expectLabels('plain-1 setup-0');
         // Vite's watcher drops a change to a file within 50ms of the previous one, and Linux reports
         // the first edit at once, so a quick hot update would hide the next edit from the server.
         await delay(100);
 
-        writeFileSync(pageFile, plainEdit.replace('"setup-0"', '"setup-1"'));
+        await writeFile(pageFile, plainEdit.replace('"setup-0"', '"setup-1"'));
         await expectLabels('plain-1 setup-1');
         expect(await page.evaluate(() => window.__hmr_marker === true)).toBe(true);
       } catch (error) {
@@ -646,7 +657,7 @@ describe('vue-pages client (dev)', () => {
             diagnostics(),
             `Page #app: ${(await page.evaluate(() => document.querySelector('#app')?.innerHTML ?? '')).slice(0, 2000)}`,
             `SSR labels: ${/<p id="labels">[^<]*<\/p>/.exec(ssr)?.[0] ?? ssr.slice(0, 2000)}`,
-            `File on disk:\n${readFileSync(pageFile, 'utf8')}`,
+            `File on disk:\n${await readFile(pageFile, 'utf8')}`,
             devServerOutput().slice(-6000),
           ].join('\n\n'),
         );
@@ -654,7 +665,7 @@ describe('vue-pages client (dev)', () => {
       }
     } finally {
       await context.close();
-      writeFileSync(pageFile, original);
+      await writeFile(pageFile, original);
       await waitForServer(`${DEV_BASE}/users/1`, 10_000, {
         expectBody: '<h1>Alice</h1>',
         rejectBody: 'id="labels"',
@@ -693,8 +704,8 @@ describe('vue-pages client (preview)', { retry: 2 }, () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
-    assertPagesClientBuild(fixture.root);
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await assertPagesClientBuild(fixture.root);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
@@ -710,6 +721,8 @@ describe('vue-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineSharedIslandTests(
     () => PREVIEW_BASE,
     () => browser,

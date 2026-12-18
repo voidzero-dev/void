@@ -71,11 +71,11 @@ describe('target workerd with revalidation', () => {
   }
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    for (const [path, content] of Object.entries(FILES)) {
-      write(playground.root, path, content);
-    }
-    const built = build(playground.root);
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    await Promise.all(
+      Object.entries(FILES).map(([path, content]) => write(playground.root, path, content)),
+    );
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
     // The preview runs the build on standalone workerd, on every platform.
     server = await startServer(
@@ -88,16 +88,17 @@ describe('target workerd with revalidation', () => {
     if (server) {
       await killChild(server.child);
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
-  it('gives workerd a KV namespace for the pages, which the regular build output does not have', () => {
-    const namespaces = (path: string) => readJson(join(playground.root, path)).kv_namespaces;
-    expect(namespaces('.void/workerd/wrangler.json')).toEqual([
+  it('gives workerd a KV namespace for the pages, which the regular build output does not have', async () => {
+    const namespaces = async (path: string) =>
+      (await readJson(join(playground.root, path))).kv_namespaces;
+    expect(await namespaces('.void/workerd/wrangler.json')).toEqual([
       { binding: 'KV', id: 'KV' },
       { binding: 'ISR_CACHE', id: 'ISR_CACHE' },
     ]);
-    expect(namespaces('dist/ssr/wrangler.json')).toEqual([{ binding: 'KV', id: 'local' }]);
+    expect(await namespaces('dist/ssr/wrangler.json')).toEqual([{ binding: 'KV', id: 'local' }]);
   });
 
   it('serves a page from the cache for the time of routing.revalidate, until revalidate() removes it', async () => {

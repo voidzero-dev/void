@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { apiError } from '../../api-error.ts';
 import { getDeployment } from '../../db.ts';
 import type { ApiEnv } from '../../env.ts';
 import { executeAuditedMutation, operatorAuditIntent } from '../../operator/audit.ts';
@@ -58,7 +59,14 @@ app.get('/:id/logs', async (context) => {
     );
   } catch (error) {
     if (error instanceof OperatorError) {
-      return context.json({ error: error.message }, error.status);
+      // The same body as the operator API, which nests the details.
+      return apiError(
+        context,
+        error.status,
+        error.code,
+        error.message,
+        error.details ? { details: error.details } : {},
+      );
     }
     throw error;
   }

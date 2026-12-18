@@ -1,20 +1,11 @@
 import { EventEmitter } from 'node:events';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import type { ViteDevServer } from 'vite';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   findWorkerdBuildProblems,
   findWorkerdOutputDirectoryProblems,
@@ -259,15 +250,15 @@ describe('findWorkerdOutputDirectoryProblems', () => {
   describe('in a file system', () => {
     const roots: Array<string> = [];
     afterEach(() =>
-      roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })),
+      Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))),
     );
 
     /** An app root, with the data of an app that ran before unless `ran` is false. */
-    function createApp(ran = true): string {
-      const root = mkdtempSync(join(tmpdir(), 'void-workerd-directories-'));
+    async function createApp(ran = true): Promise<string> {
+      const root = await mkdtemp(join(tmpdir(), 'void-workerd-directories-'));
       roots.push(root);
-      mkdirSync(join(root, ran ? '.void/workerd/.wrangler/state' : '.void'), { recursive: true });
-      mkdirSync(join(root, 'dist'));
+      await mkdir(join(root, ran ? '.void/workerd/.wrangler/state' : '.void'), { recursive: true });
+      await mkdir(join(root, 'dist'));
       return root;
     }
 
@@ -277,9 +268,9 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       ),
     ];
 
-    it('accepts the usual directories of an app, also below a root that is itself a link', () => {
+    it('accepts the usual directories of an app, also below a root that is itself a link', async () => {
       // The temporary directory of macOS is a link (/var to /private/var).
-      const root = createApp();
+      const root = await createApp();
       for (const path of ['dist/ssr', 'dist/client', '.void/ssr', 'missing/deeper/dist']) {
         expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual([]);
       }
@@ -287,11 +278,11 @@ describe('findWorkerdOutputDirectoryProblems', () => {
 
     // Creating a symbolic link needs a privilege on Windows.
     describe.skipIf(process.platform === 'win32')('with links', () => {
-      it('refuses a directory that a link leads into the output', () => {
-        const root = createApp();
-        symlinkSync(join(root, '.void'), join(root, 'state'));
-        symlinkSync(join(root, '.void/workerd'), join(root, 'served'));
-        symlinkSync(join(root, '.void/workerd/.wrangler'), join(root, 'data'));
+      it('refuses a directory that a link leads into the output', async () => {
+        const root = await createApp();
+        await symlink(join(root, '.void'), join(root, 'state'));
+        await symlink(join(root, '.void/workerd'), join(root, 'served'));
+        await symlink(join(root, '.void/workerd/.wrangler'), join(root, 'data'));
         for (const path of [
           'state/workerd',
           'state/workerd/worker',
@@ -306,23 +297,23 @@ describe('findWorkerdOutputDirectoryProblems', () => {
           );
         }
         // A link to another directory of the app leads nowhere near the output.
-        symlinkSync(join(root, 'dist'), join(root, 'out'));
+        await symlink(join(root, 'dist'), join(root, 'out'));
         expect(findWorkerdOutputDirectoryProblems(root, directory('out/ssr'))).toEqual([]);
         expect(findWorkerdOutputDirectoryProblems(root, directory('state/ssr'))).toEqual([]);
       });
 
-      it('refuses such a directory before the first build, when only .void/ exists', () => {
-        const root = createApp(false);
-        symlinkSync(join(root, '.void'), join(root, 'state'));
+      it('refuses such a directory before the first build, when only .void/ exists', async () => {
+        const root = await createApp(false);
+        await symlink(join(root, '.void'), join(root, 'state'));
         expect(findWorkerdOutputDirectoryProblems(root, directory('state/workerd'))).toEqual(
           refused('state/workerd'),
         );
       });
 
-      it('refuses the directory that the output is a link to, and one that holds the link', () => {
-        const root = createApp(false);
-        mkdirSync(join(root, 'volume/app/.wrangler'), { recursive: true });
-        symlinkSync(join(root, 'volume/app'), join(root, '.void/workerd'));
+      it('refuses the directory that the output is a link to, and one that holds the link', async () => {
+        const root = await createApp(false);
+        await mkdir(join(root, 'volume/app/.wrangler'), { recursive: true });
+        await symlink(join(root, 'volume/app'), join(root, '.void/workerd'));
         for (const path of ['volume/app', 'volume/app/worker', 'volume', '.void']) {
           expect(findWorkerdOutputDirectoryProblems(root, directory(path)), path).toEqual(
             refused(path),
@@ -332,12 +323,12 @@ describe('findWorkerdOutputDirectoryProblems', () => {
       });
     });
 
-    it('protects persisted state linked into the generated assets', () => {
-      const root = createApp(false);
+    it('protects persisted state linked into the generated assets', async () => {
+      const root = await createApp(false);
       const output = join(root, '.void/workerd');
       const volume = join(output, 'assets/volume');
-      mkdirSync(volume, { recursive: true });
-      symlinkSync(volume, join(output, '.wrangler'), 'junction');
+      await mkdir(volume, { recursive: true });
+      await symlink(volume, join(output, '.wrangler'), 'junction');
       expect(findWorkerdOutputDirectoryProblems(root, directory('dist'))).toEqual([
         expect.stringContaining('overlaps .void/workerd/assets'),
       ]);
@@ -350,8 +341,8 @@ describe('findWorkerdOutputDirectoryProblems', () => {
     it.each([
       ['an app that ran before', true],
       ['an app before its first build', false],
-    ])('refuses the output under a name in another case, for %s', (_title, ran) => {
-      const root = createApp(ran);
+    ])('refuses the output under a name in another case, for %s', async (_title, ran) => {
+      const root = await createApp(ran);
       for (const path of [
         '.void/WORKERD',
         '.VOID/workerd/worker',
@@ -782,7 +773,7 @@ describe('workerdDevWarningPlugin', () => {
 describe('writeWorkerdOutput', () => {
   const roots: Array<string> = [];
   afterEach(() =>
-    roots.splice(0).forEach((root) => rmSync(root, { recursive: true, force: true })),
+    Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))),
   );
 
   const builtConfig = {
@@ -794,32 +785,32 @@ describe('writeWorkerdOutput', () => {
     assets: { binding: 'ASSETS', directory: '../client' },
   };
 
-  function write(path: string, content: string): void {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, content);
+  async function write(path: string, content: string): Promise<void> {
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, content);
   }
 
   /** An app root with a finished build in `dist/`. */
-  function createBuild(config: Record<string, unknown> = builtConfig) {
-    const root = mkdtempSync(join(tmpdir(), 'void-workerd-output-'));
+  async function createBuild(config: Record<string, unknown> = builtConfig) {
+    const root = await mkdtemp(join(tmpdir(), 'void-workerd-output-'));
     roots.push(root);
     const workerDir = join(root, 'dist/ssr');
     const clientDir = join(root, 'dist/client');
-    write(join(workerDir, 'wrangler.json'), JSON.stringify(config));
-    write(join(workerDir, 'index.js'), 'export default {};');
-    write(join(workerDir, 'index.js.map'), '{}');
-    write(join(workerDir, 'assets/chunk-abc.js'), 'export const chunk = 1;');
-    write(join(workerDir, '.vite/manifest.json'), '{}');
-    write(join(clientDir, '_headers'), '/assets/*\n  Cache-Control: public\n');
-    write(join(clientDir, 'hello.txt'), 'hello');
-    write(join(clientDir, '.vite/manifest.json'), '{"client":true}');
-    write(join(clientDir, 'assets/pages-client-abc.js'), 'console.log(1);');
+    await write(join(workerDir, 'wrangler.json'), JSON.stringify(config));
+    await write(join(workerDir, 'index.js'), 'export default {};');
+    await write(join(workerDir, 'index.js.map'), '{}');
+    await write(join(workerDir, 'assets/chunk-abc.js'), 'export const chunk = 1;');
+    await write(join(workerDir, '.vite/manifest.json'), '{}');
+    await write(join(clientDir, '_headers'), '/assets/*\n  Cache-Control: public\n');
+    await write(join(clientDir, 'hello.txt'), 'hello');
+    await write(join(clientDir, '.vite/manifest.json'), '{"client":true}');
+    await write(join(clientDir, 'assets/pages-client-abc.js'), 'console.log(1);');
     return { root, workerDir, clientDir, output: join(root, '.void/workerd') };
   }
 
   /** Every file below `dir`, as sorted paths relative to it. */
-  function files(dir: string): Array<string> {
-    return readdirSync(dir, { recursive: true, withFileTypes: true })
+  async function files(dir: string): Promise<Array<string>> {
+    return (await readdir(dir, { recursive: true, withFileTypes: true }))
       .filter((entry) => !entry.isDirectory())
       .map((entry) =>
         join(entry.parentPath, entry.name)
@@ -829,12 +820,12 @@ describe('writeWorkerdOutput', () => {
       .sort();
   }
 
-  it('writes the config, the Worker modules and the assets as separate entries', () => {
-    const build = createBuild();
+  it('writes the config, the Worker modules and the assets as separate entries', async () => {
+    const build = await createBuild();
     writeWorkerdOutput(build.root, build);
 
-    expect(readdirSync(build.output).sort()).toEqual(['assets', 'worker', 'wrangler.json']);
-    expect(JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8'))).toEqual({
+    expect((await readdir(build.output)).sort()).toEqual(['assets', 'worker', 'wrangler.json']);
+    expect(JSON.parse(await readFile(join(build.output, 'wrangler.json'), 'utf8'))).toEqual({
       name: 'app',
       main: 'worker/index.js',
       compatibility_date: '2026-03-24',
@@ -842,34 +833,34 @@ describe('writeWorkerdOutput', () => {
       assets: { binding: 'ASSETS', directory: 'assets' },
     });
     // The build's own config, Vite's manifest and the source map are not Worker modules.
-    expect(files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
+    expect(await files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
     // The client build is copied whole, with the generated `_headers`.
-    expect(files(join(build.output, 'assets'))).toEqual([
+    expect(await files(join(build.output, 'assets'))).toEqual([
       '.vite/manifest.json',
       '_headers',
       'assets/pages-client-abc.js',
       'hello.txt',
     ]);
-    expect(readFileSync(join(build.output, 'assets/hello.txt'), 'utf8')).toBe('hello');
+    expect(await readFile(join(build.output, 'assets/hello.txt'), 'utf8')).toBe('hello');
   });
 
-  it('leaves the source maps of the Worker in the build, and copies those of the client build', () => {
-    const build = createBuild();
-    write(join(build.workerDir, 'assets/chunk-abc.js.map'), '{}');
-    write(join(build.clientDir, 'assets/pages-client-abc.js.map'), '{}');
+  it('leaves the source maps of the Worker in the build, and copies those of the client build', async () => {
+    const build = await createBuild();
+    await write(join(build.workerDir, 'assets/chunk-abc.js.map'), '{}');
+    await write(join(build.clientDir, 'assets/pages-client-abc.js.map'), '{}');
     writeWorkerdOutput(build.root, build);
 
     // workerd reads no source map, and each can hold the source of the app.
-    expect(files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
-    expect(files(build.workerDir)).toEqual(
+    expect(await files(join(build.output, 'worker'))).toEqual(['assets/chunk-abc.js', 'index.js']);
+    expect(await files(build.workerDir)).toEqual(
       expect.arrayContaining(['assets/chunk-abc.js.map', 'index.js.map']),
     );
     // A client build has source maps only when the app asks for them, to serve them.
-    expect(files(join(build.output, 'assets'))).toContain('assets/pages-client-abc.js.map');
+    expect(await files(join(build.output, 'assets'))).toContain('assets/pages-client-abc.js.map');
   });
 
-  it('binds the server env values that the Worker entry loads, the required ones first', () => {
-    const build = createBuild({ ...builtConfig, secrets: { required: ['API_TOKEN'] } });
+  it('binds the server env values that the Worker entry loads, the required ones first', async () => {
+    const build = await createBuild({ ...builtConfig, secrets: { required: ['API_TOKEN'] } });
     const values = writeWorkerdOutput(build.root, build, ['LOG_LEVEL', 'API_TOKEN', 'REGION']);
 
     expect(values).toEqual([
@@ -877,7 +868,7 @@ describe('writeWorkerdOutput', () => {
       { key: 'LOG_LEVEL', required: false },
       { key: 'REGION', required: false },
     ]);
-    const written = JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8'));
+    const written = JSON.parse(await readFile(join(build.output, 'wrangler.json'), 'utf8'));
     expect(written.secrets).toBeUndefined();
     expect(written.secrets_store_secrets).toEqual([
       { binding: 'API_TOKEN', store_id: 'local', secret_name: 'API_TOKEN' },
@@ -886,29 +877,29 @@ describe('writeWorkerdOutput', () => {
     ]);
   });
 
-  it('binds nothing for an app without server env values', () => {
-    const build = createBuild();
+  it('binds nothing for an app without server env values', async () => {
+    const build = await createBuild();
     expect(writeWorkerdOutput(build.root, build)).toEqual([]);
     expect(
-      JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8')),
+      JSON.parse(await readFile(join(build.output, 'wrangler.json'), 'utf8')),
     ).not.toHaveProperty('secrets_store_secrets');
   });
 
-  it('gives a Worker that revalidates pages the KV namespace in which it keeps them', () => {
-    const build = createBuild();
+  it('gives a Worker that revalidates pages the KV namespace in which it keeps them', async () => {
+    const build = await createBuild();
     writeWorkerdOutput(build.root, build, [], true);
     expect(
-      JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8')).kv_namespaces,
+      JSON.parse(await readFile(join(build.output, 'wrangler.json'), 'utf8')).kv_namespaces,
     ).toEqual([{ binding: 'ISR_CACHE', id: 'ISR_CACHE' }]);
   });
 
-  it('keeps the previous output when the config requires a secret that the entry does not load', () => {
-    const build = createBuild();
+  it('keeps the previous output when the config requires a secret that the entry does not load', async () => {
+    const build = await createBuild();
     writeWorkerdOutput(build.root, build);
-    const before = files(build.output);
+    const before = await files(build.output);
 
-    write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
-    write(
+    await write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
+    await write(
       join(build.workerDir, 'wrangler.json'),
       JSON.stringify({ ...builtConfig, secrets: { required: ['API_TOKEN', 'SESSION_KEY'] } }),
     );
@@ -917,105 +908,107 @@ describe('writeWorkerdOutput', () => {
       'workerd: the Worker entry of this build does not load the server env values that its config requires: SESSION_KEY.',
     );
     expect(() => writeWorkerdOutput(build.root, build)).toThrow('API_TOKEN, SESSION_KEY.');
-    expect(files(build.output)).toEqual(before);
+    expect(await files(build.output)).toEqual(before);
   });
 
-  it('keeps the previous output when workerd could not tell two server env values apart', () => {
-    const build = createBuild();
+  it('keeps the previous output when workerd could not tell two server env values apart', async () => {
+    const build = await createBuild();
     writeWorkerdOutput(build.root, build);
-    const before = files(build.output);
+    const before = await files(build.output);
 
-    write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
+    await write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
     expect(() => writeWorkerdOutput(build.root, build, ['Token', 'TOKEN'])).toThrow(
       `env: target: 'workerd' cannot tell the server values Token, TOKEN apart. workerd reads each of them from the environment variable WORKERD_SECRET_TOKEN.`,
     );
-    expect(files(build.output)).toEqual(before);
+    expect(await files(build.output)).toEqual(before);
   });
 
-  it('leaves the build it reads unchanged', () => {
-    const build = createBuild();
-    const before = files(join(build.root, 'dist'));
+  it('leaves the build it reads unchanged', async () => {
+    const build = await createBuild();
+    const before = await files(join(build.root, 'dist'));
     writeWorkerdOutput(build.root, build);
-    expect(files(join(build.root, 'dist'))).toEqual(before);
-    expect(JSON.parse(readFileSync(join(build.workerDir, 'wrangler.json'), 'utf8'))).toEqual(
+    expect(await files(join(build.root, 'dist'))).toEqual(before);
+    expect(JSON.parse(await readFile(join(build.workerDir, 'wrangler.json'), 'utf8'))).toEqual(
       builtConfig,
     );
   });
 
-  it('replaces its three entries on a rebuild and keeps the state workerd wrote', () => {
-    const build = createBuild();
+  it('replaces its three entries on a rebuild and keeps the state workerd wrote', async () => {
+    const build = await createBuild();
     writeWorkerdOutput(build.root, build);
     const state = join(build.output, '.wrangler/state/workerd/kv/KVNamespace/metadata.sqlite');
-    write(state, 'stored data');
-    write(join(build.output, 'notes.txt'), 'kept');
+    await write(state, 'stored data');
+    await write(join(build.output, 'notes.txt'), 'kept');
 
     // The next build has other chunk names and no longer has `hello.txt`.
-    rmSync(join(build.workerDir, 'assets/chunk-abc.js'));
-    write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
-    rmSync(join(build.clientDir, 'hello.txt'));
-    write(join(build.clientDir, 'bye.txt'), 'bye');
-    write(
+    await rm(join(build.workerDir, 'assets/chunk-abc.js'));
+    await write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
+    await rm(join(build.clientDir, 'hello.txt'));
+    await write(join(build.clientDir, 'bye.txt'), 'bye');
+    await write(
       join(build.workerDir, 'wrangler.json'),
       JSON.stringify({ ...builtConfig, compatibility_date: '2026-04-01' }),
     );
     writeWorkerdOutput(build.root, build);
 
-    expect(files(join(build.output, 'worker'))).toEqual(['assets/chunk-def.js', 'index.js']);
-    expect(files(join(build.output, 'assets'))).toEqual([
+    expect(await files(join(build.output, 'worker'))).toEqual(['assets/chunk-def.js', 'index.js']);
+    expect(await files(join(build.output, 'assets'))).toEqual([
       '.vite/manifest.json',
       '_headers',
       'assets/pages-client-abc.js',
       'bye.txt',
     ]);
     expect(
-      JSON.parse(readFileSync(join(build.output, 'wrangler.json'), 'utf8')).compatibility_date,
+      JSON.parse(await readFile(join(build.output, 'wrangler.json'), 'utf8')).compatibility_date,
     ).toBe('2026-04-01');
-    expect(readFileSync(state, 'utf8')).toBe('stored data');
-    expect(readFileSync(join(build.output, 'notes.txt'), 'utf8')).toBe('kept');
+    expect(await readFile(state, 'utf8')).toBe('stored data');
+    expect(await readFile(join(build.output, 'notes.txt'), 'utf8')).toBe('kept');
   });
 
-  it('keeps the previous output when the config has a field it cannot write', () => {
-    const build = createBuild();
+  it('keeps the previous output when the config has a field it cannot write', async () => {
+    const build = await createBuild();
     writeWorkerdOutput(build.root, build);
-    const before = files(build.output);
+    const before = await files(build.output);
 
-    write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
-    write(
+    await write(join(build.workerDir, 'assets/chunk-def.js'), 'export const chunk = 2;');
+    await write(
       join(build.workerDir, 'wrangler.json'),
       JSON.stringify({ ...builtConfig, limits: { cpu_ms: 50 } }),
     );
     expect(() => writeWorkerdOutput(build.root, build)).toThrow(
       `workerd: the Worker config field "limits" requires target: "cloudflare". It is not available with target: 'workerd'.`,
     );
-    expect(files(build.output)).toEqual(before);
+    expect(await files(build.output)).toEqual(before);
   });
 
-  it('writes nothing for a first build whose config has a field it cannot write', () => {
-    const build = createBuild({ ...builtConfig, d1_databases: [{ binding: 'DB' }] });
+  it('writes nothing for a first build whose config has a field it cannot write', async () => {
+    const build = await createBuild({ ...builtConfig, d1_databases: [{ binding: 'DB' }] });
     expect(() => writeWorkerdOutput(build.root, build)).toThrow('"d1_databases"');
-    expect(existsSync(build.output)).toBe(false);
+    expect(await pathExists(build.output)).toBe(false);
   });
 
-  it('creates an empty assets directory for an app without a client build', () => {
-    const build = createBuild();
-    rmSync(build.clientDir, { recursive: true });
+  it('creates an empty assets directory for an app without a client build', async () => {
+    const build = await createBuild();
+    await rm(build.clientDir, { recursive: true });
     writeWorkerdOutput(build.root, build);
-    expect(readdirSync(join(build.output, 'assets'))).toEqual([]);
-    expect(files(join(build.output, 'worker'))).toContain('index.js');
+    expect(await readdir(join(build.output, 'assets'))).toEqual([]);
+    expect(await files(join(build.output, 'worker'))).toContain('index.js');
   });
 
   // Creating a symbolic link needs a privilege on Windows.
-  it.skipIf(process.platform === 'win32')('copies the files that links point to', () => {
-    const build = createBuild();
-    write(join(build.root, 'shared/logo.svg'), '<svg/>');
-    symlinkSync(join(build.root, 'shared/logo.svg'), join(build.clientDir, 'logo.svg'));
-    symlinkSync(join(build.root, 'shared'), join(build.clientDir, 'shared'));
+  it.skipIf(process.platform === 'win32')('copies the files that links point to', async () => {
+    const build = await createBuild();
+    await write(join(build.root, 'shared/logo.svg'), '<svg/>');
+    await symlink(join(build.root, 'shared/logo.svg'), join(build.clientDir, 'logo.svg'));
+    await symlink(join(build.root, 'shared'), join(build.clientDir, 'shared'));
     writeWorkerdOutput(build.root, build);
 
-    for (const path of ['assets/logo.svg', 'assets/shared', 'assets/shared/logo.svg']) {
-      expect(lstatSync(join(build.output, path)).isSymbolicLink(), path).toBe(false);
-    }
-    expect(readFileSync(join(build.output, 'assets/shared/logo.svg'), 'utf8')).toBe('<svg/>');
+    await Promise.all(
+      ['assets/logo.svg', 'assets/shared', 'assets/shared/logo.svg'].map(async (path) => {
+        expect((await lstat(join(build.output, path))).isSymbolicLink(), path).toBe(false);
+      }),
+    );
+    expect(await readFile(join(build.output, 'assets/shared/logo.svg'), 'utf8')).toBe('<svg/>');
   });
 });
 

@@ -3,10 +3,11 @@
 // Docker (CI sets it). Asserts the seeded finding, only scan tools offered, planted agent
 // config never sent, /etc/passwd refused and no credential sent.
 
-import { spawnSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { rootCertificates } from 'node:tls';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, test } from 'vite-plus/test';
+import { spawnAsync } from '../../../../../test/child-process.ts';
 import { buildTar } from '../helpers/tar.ts';
 
 const PACKAGE = fileURLToPath(new URL('../../', import.meta.url));
@@ -17,18 +18,17 @@ const PORT = 18_080;
 const BUILD_TIMEOUT_MS = 20 * 60_000;
 const RUN_TIMEOUT_MS = 5 * 60_000;
 
-function docker(args: Array<string>, options: { input?: Uint8Array; timeout?: number } = {}) {
-  return spawnSync('docker', args, {
+async function docker(args: Array<string>, options: { input?: Uint8Array; timeout?: number } = {}) {
+  return await spawnAsync('docker', args, {
     input: options.input,
     timeout: options.timeout ?? 60_000,
     encoding: 'buffer',
-    maxBuffer: 64 * 1024 * 1024,
   });
 }
 
 const words = (text: string) => text.split(' ');
 
-function must(result: ReturnType<typeof docker>, what: string): string {
+function must(result: Awaited<ReturnType<typeof docker>>, what: string): string {
   if (result.status !== 0) {
     throw new Error(`${what} failed (${result.status}): ${result.stderr?.toString().slice(-2000)}`);
   }
@@ -37,13 +37,7 @@ function must(result: ReturnType<typeof docker>, what: string): string {
 
 const enabled =
   process.env.VOID_SCANNER_E2E === '1' &&
-  (() => {
-    try {
-      return docker(['info'], { timeout: 15_000 }).status === 0;
-    } catch {
-      return false;
-    }
-  })();
+  (await docker(['info'], { timeout: 15_000 })).status === 0;
 
 const IMAGES = { claude: 'void-scanner-claude:e2e', codex: 'void-scanner-codex:e2e' } as const;
 
@@ -101,23 +95,31 @@ type LogEntry = {
 const containers: Array<string> = [];
 
 /** What the controller does, with Docker in its place: setup as root, then the runner. */
-function recordedRun(image: string, engine: string, model: string) {
+async function recordedRun(image: string, engine: string, model: string) {
   const name = `void-scanner-e2e-${engine}-${process.pid}`;
-  docker(['rm', '-f', name]);
+  await docker(['rm', '-f', name]);
   const e2e = `${import.meta.dirname}:/e2e:ro`;
   must(
-    docker([...words('run -d --network none --name'), name, '-v', e2e, image, 'sleep', 'infinity']),
+    await docker([
+      ...words('run -d --network none --name'),
+      name,
+      '-v',
+      e2e,
+      image,
+      'sleep',
+      'infinity',
+    ]),
     'run',
   );
   containers.push(name);
-  const sh = (user: string, script: string, input?: Uint8Array) =>
-    docker(['exec', '-i', '-u', user, name, 'sh', '-c', script], { input });
+  const sh = async (user: string, script: string, input?: Uint8Array) =>
+    await docker(['exec', '-i', '-u', user, name, 'sh', '-c', script], { input });
   // The controller's root step: /scan empty and owned by scanner; the Containers TLS CA file.
   const setup = 'id -u scanner && test -f /opt/void-scanner/runner.mjs && mkdir -p /scan';
-  must(sh('root', `${setup} && chown scanner:scanner /scan && chmod 700 /scan`), 'setup');
+  must(await sh('root', `${setup} && chown scanner:scanner /scan && chmod 700 /scan`), 'setup');
   const ca = '/etc/cloudflare/certs/cloudflare-containers-ca.crt';
   must(
-    sh(
+    await sh(
       'root',
       `mkdir -p ${ca.slice(0, ca.lastIndexOf('/'))} && cat > ${ca}`,
       new TextEncoder().encode(rootCertificates.join('\n')),
@@ -125,35 +127,37 @@ function recordedRun(image: string, engine: string, model: string) {
     'CA',
   );
   const fake = `node /e2e/fake-sdk-model.mjs ${PORT} /var/log/fake-model.jsonl`;
-  must(docker([...words('exec -d -u root'), name, ...words(fake)]), 'fake model');
+  must(await docker([...words('exec -d -u root'), name, ...words(fake)]), 'fake model');
   for (let attempt = 0; attempt < 50; attempt++) {
-    if (sh('root', 'cat /var/log/fake-model.jsonl').stdout?.toString().includes('listening')) {
+    if (
+      (await sh('root', 'cat /var/log/fake-model.jsonl')).stdout?.toString().includes('listening')
+    ) {
       break;
     }
-    spawnSync('sleep', ['0.2']);
+    await delay(200);
   }
   const runner = `node /opt/void-scanner/runner.mjs --stdin-tar --model-base-url http://127.0.0.1:${PORT}`;
-  const run = docker(
+  const run = await docker(
     [...words('exec -i -u scanner -w /scan -e HOME=/scan'), name, ...words(runner)],
     {
       input: inputTar(engine, model),
       timeout: RUN_TIMEOUT_MS,
     },
   );
-  const read = (path: string, user = 'scanner') => {
-    const result = sh(user, `cat ${path}`);
+  const read = async (path: string, user = 'scanner') => {
+    const result = await sh(user, `cat ${path}`);
     return result.status === 0 ? result.stdout.toString() : null;
   };
-  const status = read('/scan/out/status.json');
+  const status = await read('/scan/out/status.json');
   if (status === null) {
     throw new Error(`no status.json (exit ${run.status}): ${run.stderr?.toString().slice(-2000)}`);
   }
   return {
     status: JSON.parse(status) as Record<string, unknown>,
-    findings: JSON.parse(read('/scan/out/findings.json') ?? 'null') as {
+    findings: JSON.parse((await read('/scan/out/findings.json')) ?? 'null') as {
       findings: Array<unknown>;
     } | null,
-    log: (read('/var/log/fake-model.jsonl', 'root') ?? '')
+    log: ((await read('/var/log/fake-model.jsonl', 'root')) ?? '')
       .split('\n')
       .filter((line) => line.trim() !== '')
       .map((line) => JSON.parse(line) as LogEntry)
@@ -162,7 +166,7 @@ function recordedRun(image: string, engine: string, model: string) {
 }
 
 function expectLockedRun(
-  result: ReturnType<typeof recordedRun>,
+  result: Awaited<ReturnType<typeof recordedRun>>,
   api: string,
   allowed: Array<string>,
 ) {
@@ -196,8 +200,8 @@ function expectLockedRun(
 }
 
 describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake model)', () => {
-  beforeAll(() => {
-    const pack = spawnSync(`${PACKAGE}node_modules/.bin/vp`, ['pack'], {
+  beforeAll(async () => {
+    const pack = await spawnAsync(`${PACKAGE}node_modules/.bin/vp`, ['pack'], {
       cwd: PACKAGE,
       timeout: 120_000,
     });
@@ -207,7 +211,7 @@ describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake 
     for (const [engine, tag] of Object.entries(IMAGES)) {
       const dockerfile = `${PACKAGE}image/Dockerfile.${engine}`;
       must(
-        docker(['build', '--quiet', '--tag', tag, '--file', dockerfile, REPO], {
+        await docker(['build', '--quiet', '--tag', tag, '--file', dockerfile, REPO], {
           timeout: BUILD_TIMEOUT_MS,
         }),
         `build ${engine}`,
@@ -215,19 +219,17 @@ describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake 
     }
   }, BUILD_TIMEOUT_MS * 2);
 
-  afterAll(() => {
-    for (const name of containers) {
-      docker(['rm', '-f', name]);
-    }
+  afterAll(async () => {
+    await Promise.all(containers.map((name) => docker(['rm', '-f', name])));
   });
 
   test(
     'Engine A: the Agent SDK reports the seeded bug with only Read, Glob and Grep',
-    () => {
+    async () => {
       // StructuredOutput hands the report back. DeferredToolPlaceholder is a name the CLI
       // always lists; calling it fails with "No such tool available" (spike S2).
       expectLockedRun(
-        recordedRun(IMAGES.claude, 'agent_sdk', 'anthropic/claude-sonnet-5.5'),
+        await recordedRun(IMAGES.claude, 'agent_sdk', 'anthropic/claude-sonnet-5.5'),
         'messages',
         ['Read', 'Glob', 'Grep', 'StructuredOutput', 'DeferredToolPlaceholder'],
       );
@@ -237,16 +239,20 @@ describe.runIf(enabled)('scanner images: recorded run (Docker, no network, fake 
 
   test(
     'Engine C: Codex reports the seeded bug with only the void-scan tools',
-    () => {
+    async () => {
       // The functions.* entries come with any MCP server and cannot run commands (spike S3).
-      expectLockedRun(recordedRun(IMAGES.codex, 'codex_sdk', 'openai/gpt-6.1-terra'), 'responses', [
-        ...['read_file', 'list_files', 'grep', 'submit_findings'].map(
-          (tool) => `mcp__void_scan.${tool}`,
-        ),
-        ...['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(
-          (tool) => `functions.${tool}`,
-        ),
-      ]);
+      expectLockedRun(
+        await recordedRun(IMAGES.codex, 'codex_sdk', 'openai/gpt-6.1-terra'),
+        'responses',
+        [
+          ...['read_file', 'list_files', 'grep', 'submit_findings'].map(
+            (tool) => `mcp__void_scan.${tool}`,
+          ),
+          ...['list_mcp_resources', 'list_mcp_resource_templates', 'read_mcp_resource'].map(
+            (tool) => `functions.${tool}`,
+          ),
+        ],
+      );
     },
     RUN_TIMEOUT_MS,
   );

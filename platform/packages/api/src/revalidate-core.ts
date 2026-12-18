@@ -1,3 +1,4 @@
+import { mapPool } from '@void/deploy-core/async';
 import {
   denormalizeIsrPath,
   isrCacheKey,
@@ -9,7 +10,8 @@ import {
 } from '@void/isr';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import type { Context } from 'hono';
-import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
+import { apiError } from './api-error.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import { getDomainsByProjectId } from './db.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
@@ -164,7 +166,9 @@ export async function runRevalidate(
               });
             }
           }
-          await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+          await mapPool(listed.keys, (key) => cache.delete(key.name), {
+            concurrency: R2_CALLS_AWAITING_HEADERS,
+          });
           await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants]);
         }
         cursor = listed.list_complete ? undefined : listed.cursor;
@@ -206,7 +210,9 @@ export async function runRevalidate(
               }
             }
           }
-          await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+          await mapPool(listed.keys, (key) => cache.delete(key.name), {
+            concurrency: R2_CALLS_AWAITING_HEADERS,
+          });
           await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants]);
         }
         legacyCursor = listed.list_complete ? undefined : listed.cursor;
@@ -219,7 +225,12 @@ export async function runRevalidate(
   }
 
   if (!body.paths || !Array.isArray(body.paths) || body.paths.length === 0) {
-    return context.json({ error: 'provide `paths` array or `all: true`' }, 400);
+    return apiError(
+      context,
+      400,
+      'revalidate_paths_required',
+      'Send a non-empty `paths` array, or `all: true` to purge every cached page.',
+    );
   }
 
   // Purge specific paths. Keys are host-scoped, so resolve the
@@ -247,7 +258,9 @@ export async function runRevalidate(
               const variantToken = key.name.slice(variantPrefix.length);
               edgeTargets.push({ host: hostname, pathname: path, deploymentId, variantToken });
             }
-            await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+            await mapPool(listed.keys, (key) => cache.delete(key.name), {
+              concurrency: R2_CALLS_AWAITING_HEADERS,
+            });
           }
           cursor = listed.list_complete ? undefined : listed.cursor;
         } while (cursor);
@@ -295,7 +308,9 @@ export async function runRevalidate(
               edgeTargets.push({ host, pathname: path, deploymentId, variantToken });
             }
           }
-          await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+          await mapPool(listed.keys, (key) => cache.delete(key.name), {
+            concurrency: R2_CALLS_AWAITING_HEADERS,
+          });
         }
         cursor = listed.list_complete ? undefined : listed.cursor;
       } while (cursor);

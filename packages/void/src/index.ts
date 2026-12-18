@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
 import { join, relative, resolve } from 'pathslash';
 import pc from 'picocolors';
 import type { BuildEnvironmentOptions, Plugin, Rolldown } from 'vite';
@@ -36,7 +36,6 @@ import {
 import { syncBindingTypes } from './codegen/binding-types.ts';
 import { syncTypeInProjectTsconfig } from './codegen/project-tsconfig.ts';
 import { getDatabaseCasing, readConfig, isNodeTarget, precompressesAssets } from './config.ts';
-import { inferBindingsFromSource } from './inference/walk.ts';
 import { resolveLocalD1Target, writeLocalD1PersistState } from './local-d1.ts';
 import { voidLog, voidWarn } from './log.ts';
 import { pagesDevCssAssetsPlugin } from './pages/dev-css-assets.ts';
@@ -76,6 +75,7 @@ import {
   DEFAULT_SCAN_DIRS,
   FRAMEWORK_SCAN_DIRS,
   detectFrameworkPackage,
+  inferFileBindings,
 } from './plugin-inference.ts';
 import type { Framework } from './plugin-inference.ts';
 import { migrationPlugin } from './plugin-migration.ts';
@@ -115,6 +115,7 @@ import type {
   WorkerdTargetFacts,
 } from './plugin-workerd-target.ts';
 import { assertNoRootSourceConventionConflicts } from './project-paths.ts';
+import { onProjectChange } from './project/index.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { isRouteEnabledForEnvironment } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
@@ -888,9 +889,9 @@ export function voidPlugin(options?: {
           return;
         }
         try {
-          const code = readFileSync(path, 'utf8');
+          // The analysis the next rescan reads too, so the saved file is parsed once.
           const fileBindings = applyBindingOverrides(
-            inferBindingsFromSource(code, path.slice(path.lastIndexOf('/') + 1)),
+            inferFileBindings(path),
             config.inference?.bindings,
           );
           const newBindings: Array<string> = [];
@@ -940,8 +941,11 @@ export function voidPlugin(options?: {
       // Attach after the HTTP server is listening so initial plugin file
       // writes (typegen, entry generation) don't trigger a spurious check.
       const attach = () => {
-        server.watcher.on('add', check);
-        server.watcher.on('change', check);
+        onProjectChange(server, ({ event, path }) => {
+          if (event !== 'unlink') {
+            check(path);
+          }
+        });
       };
       onServerListening(server, attach);
     },

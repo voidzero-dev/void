@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare';
@@ -6,15 +6,15 @@ import { build } from 'vite';
 import { expect, it } from 'vite-plus/test';
 
 it('treats an explicit undefined exec option as omitted across Workers RPC', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-sandbox-exec-options-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-sandbox-exec-options-'));
   const root = join(import.meta.dirname, '../..');
   const entry = join(directory, 'entry.ts');
   const sdk = join(directory, 'sdk.ts');
   let runtime: Miniflare | undefined;
   try {
-    writeFileSync(sdk, 'export class Files {}');
+    await writeFile(sdk, 'export class Files {}');
     // The fake container reports the options it was given on stdout.
-    writeFileSync(
+    await writeFile(
       entry,
       `
 import { SandboxContainer } from ${JSON.stringify(join(root, 'src/runtime/sandbox/container.ts'))};
@@ -74,6 +74,6 @@ export default { fetch(request, env) { return envContext.run(env, async () => {
     expect(await report('explicit')).toEqual({ cwd: '/tmp', keys: ['cwd'] });
   } finally {
     await runtime?.dispose();
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 }, 30_000);

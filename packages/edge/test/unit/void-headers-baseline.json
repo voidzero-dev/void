@@ -132,7 +132,6 @@
     "platform/packages/api/src/routes/internal-email-actions.ts": ["x-void-internal"],
     "platform/packages/api/src/routes/internal-email.ts": ["x-void-internal"],
     "platform/packages/api/src/routes/internal-revalidate.ts": ["x-void-internal"],
-    "platform/packages/api/src/routes/internal-verify-owner.ts": ["x-void-internal"],
     "platform/packages/api/src/routes/platform-bootstrap.ts": ["X-Void-Auth-Setup"],
     "platform/packages/api/src/routes/previews.ts": ["X-Void-Preview-URL"],
     "platform/packages/api/src/security/model-proxy.ts": [
@@ -197,7 +196,6 @@
     "platform/packages/proxy/src/email-lease.ts": ["x-void-internal"],
     "platform/packages/proxy/src/index.ts": ["x-void-internal"],
     "platform/packages/proxy/src/r2.ts": ["x-void-r2-object"],
-    "platform/packages/proxy/src/resolve.ts": ["x-void-internal"],
     "platform/packages/proxy/src/revalidate.ts": ["x-void-internal"],
     "platform/packages/security-scanner/src/runner/engines/claude.ts": ["x-void-scan-session"],
     "platform/packages/security-scanner/src/runner/engines/codex.ts": ["x-void-scan-session"],

@@ -1,8 +1,8 @@
 import { execSync } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { setTimeout as delay } from 'node:timers/promises';
 import { parseRootWranglerConfig, readWranglerTopLevelString } from '@void/deploy-cloudflare';
+import { deadline, retry, sleep } from '@void/deploy-core/async';
 import { join } from 'pathslash';
 import { readConfig } from '../config.ts';
 import { readProjectPaths } from '../project-paths.ts';
@@ -49,22 +49,19 @@ export async function runEmailCommand(root: string, args: EmailArgs): Promise<vo
     return runEmailCloudflareCommand(root, args);
   }
   if (args.subcommand === 'setup') {
-    log.error(
+    throw new Error(
       'email: `void email setup` sets email up on your OWN Cloudflare account — run it with `--platform cloudflare`. The Void platform needs no setup: deploy, and `void email alias` shows your address.',
     );
-    process.exit(1);
   }
   if (args.subcommand === 'status') {
-    log.error(
+    throw new Error(
       'email: `void email status` checks email on your own Cloudflare account. Run it with `--platform cloudflare`. On the Void platform, use `void email usage` and `void email destinations`.',
     );
-    process.exit(1);
   }
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -135,8 +132,7 @@ export async function emailAlias(
   }
   if (!opts.yes) {
     if (!(opts.isInteractive ?? (process.stdin.isTTY && process.stdout.isTTY))) {
-      log.error('email: the alias is permanent. Pass --yes to set it without a prompt.');
-      process.exit(1);
+      throw new Error('email: the alias is permanent. Pass --yes to set it without a prompt.');
     }
     const ok = await confirm({
       message: `Set the permanent email alias "${name}"? It cannot be changed or removed later; the slug address keeps working.`,
@@ -237,8 +233,7 @@ export async function emailDisallow(
   const rows = await client.listEmailDestinations(projectId);
   const dest = rows.find((d) => d.address.toLowerCase() === address.toLowerCase());
   if (!dest) {
-    log.error(`destination: '${address}' is not in the project's allowlist.`);
-    process.exit(1);
+    throw new Error(`destination: '${address}' is not in the project's allowlist.`);
   }
   await client.removeEmailDestination(projectId, dest.id);
   printSuccess(
@@ -437,8 +432,6 @@ export interface EmailDomainAddDeps {
   watchIntervalMs?: number;
   /** Default 10 minutes. */
   watchTimeoutMs?: number;
-  /** Sleep between reconcile polls after a lost answer (default: setTimeout). */
-  sleep?: (ms: number) => Promise<void>;
   /** Default: wrangler's interactivity gate, same as `void email setup`. */
   isInteractive?: boolean;
   exit?: (code: number) => never;
@@ -475,21 +468,15 @@ async function reconcileEmailOperation(
   projectId: string,
   attemptId: string,
   title: string,
-  sleep: (ms: number) => Promise<void> = delay,
 ): Promise<EmailOperationResponse | undefined> {
   if (error instanceof PlatformApiError && [400, 403, 404, 409].includes(error.status)) {
     throw error;
   }
-  for (let attempt = 0; attempt < RECONCILE_ATTEMPTS; attempt++) {
-    if (attempt > 0) {
-      await sleep(RECONCILE_INTERVAL_MS);
-    }
-    let operation: EmailOperationResponse;
-    try {
-      operation = await client.getEmailOperation(projectId, attemptId);
-    } catch {
-      continue;
-    }
+  const operation = await retry(() => client.getEmailOperation(projectId, attemptId), {
+    delays: Array.from({ length: RECONCILE_ATTEMPTS - 1 }, () => RECONCILE_INTERVAL_MS),
+    retryOn: () => true,
+  }).catch(() => undefined);
+  if (operation) {
     note(
       [
         `Operation:   ${operation.operationId}`,
@@ -500,9 +487,8 @@ async function reconcileEmailOperation(
       ].join('\n'),
       title,
     );
-    return operation;
   }
-  return undefined;
+  return operation;
 }
 
 export async function emailDomainAdd(
@@ -617,23 +603,24 @@ export async function emailDomainAdd(
         ].join('\n'),
       );
       const spinner = watchSpinner;
-      const deadline = Date.now() + (deps.watchTimeoutMs ?? 10 * 60 * 1000);
-      const interval = deps.watchIntervalMs ?? 1000;
-      const snapshotTrimmed = snapshot.trim();
-      const enterDuringWatch = createEnterRace(deps.waitForEnter);
       // Either race outcome must stop the poll branch, or an orphaned loop keeps reading the
       // clipboard (and could verify a later token) after the flow has moved on.
-      let watchSettled = false;
-      let watchTimer: ReturnType<typeof setTimeout> | undefined;
+      const watchSettled = new AbortController();
+      using watch = deadline(deps.watchTimeoutMs ?? 10 * 60 * 1000, {
+        parent: watchSettled.signal,
+      });
+      const interval = deps.watchIntervalMs ?? 1000;
+      // False once the watch times out or settles.
+      const tick = () =>
+        sleep(interval, watch).then(
+          () => true,
+          () => false,
+        );
+      const snapshotTrimmed = snapshot.trim();
+      const enterDuringWatch = createEnterRace(deps.waitForEnter);
       outcome = await Promise.race([
         (async (): Promise<WatchOutcome> => {
-          while (!watchSettled && Date.now() < deadline) {
-            await new Promise<void>((resolve) => {
-              watchTimer = setTimeout(resolve, interval);
-            });
-            if (watchSettled) {
-              break;
-            }
+          while (await tick()) {
             const value = readClip()?.trim();
             if (!value || value === snapshotTrimmed) {
               continue;
@@ -659,11 +646,8 @@ export async function emailDomainAdd(
         })(),
         enterDuringWatch.promise.then((): WatchOutcome => ({ type: 'enter' })),
       ]);
-      watchSettled = true;
+      watchSettled.abort();
       enterDuringWatch.stop();
-      // Unref the timer the losing poll branch is parked on — it wakes once,
-      // sees the flag and exits; it must not keep the process alive meanwhile.
-      watchTimer?.unref();
     }
 
     if (outcome.type === 'token') {
@@ -735,7 +719,6 @@ export async function emailDomainAdd(
       projectId,
       attemptId,
       'Email Setup',
-      deps.sleep,
     );
     if (!operation) {
       return fail(
@@ -873,7 +856,6 @@ export async function emailDomainRotateSecret(
   client: Pick<PlatformClient, 'rotateEmailDomainSecret' | 'getEmailOperation'>,
   projectId: string,
   rawDomain: string,
-  deps: { sleep?: (ms: number) => Promise<void> } = {},
 ): Promise<void> {
   const domain = normalizeEmailDomainInput(rawDomain);
   const attemptId = crypto.randomUUID();
@@ -887,7 +869,6 @@ export async function emailDomainRotateSecret(
       projectId,
       attemptId,
       'Email Secret Rotation',
-      deps.sleep,
     );
     if (!operation) {
       // oxlint-disable-next-line preserve-caught-error -- The operator sees the tracked operation state without provider details.

@@ -1,6 +1,5 @@
-import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { readFile, readdir, realpath, stat } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import type { Server } from 'node:http';
 import { request as requestOverTls } from 'node:https';
@@ -11,6 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { stripVTControlCharacters } from 'node:util';
 import spawn from 'cross-spawn';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync, spawnAsync } from '../../../../test/child-process.ts';
 import {
   collectServerOutput,
   createIsolatedPlayground,
@@ -19,6 +19,7 @@ import {
   startServer,
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import {
   build,
@@ -36,28 +37,36 @@ const ROOT = join(import.meta.dirname, '..', '..', '..', '..');
 
 /**
  * Every path below `dir`, relative to it, without the paths in `skip` and what is below them.
- * Links are listed, not followed: a recursive `readdirSync` would walk through every package
+ * Links are listed, not followed: a recursive `readdir` would walk through every package
  * that the copy's `node_modules` links to.
  */
-function paths(dir: string, skip: ReadonlyArray<string>, prefix = ''): Array<string> {
-  return readdirSync(join(dir, prefix), { withFileTypes: true })
-    .flatMap((entry) => {
+async function paths(
+  dir: string,
+  skip: ReadonlyArray<string>,
+  prefix = '',
+): Promise<Array<string>> {
+  const entries = await readdir(join(dir, prefix), { withFileTypes: true });
+  const found = await Promise.all(
+    entries.map(async (entry) => {
       const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
       if (skip.includes(path)) {
         return [];
       }
-      return entry.isDirectory() ? [path, ...paths(dir, skip, path)] : [path];
-    })
-    .sort();
+      return entry.isDirectory() ? [path, ...(await paths(dir, skip, path))] : [path];
+    }),
+  );
+  return found.flat().sort();
 }
 
 /** A digest of each file of the build that workerd serves, without its state. */
-function builtFiles(output: string): Record<string, string> {
-  return Object.fromEntries(
-    paths(output, ['.wrangler'])
-      .filter((path) => statSync(join(output, path)).isFile())
-      .map((path) => [path, sha256(readFileSync(join(output, path)))]),
+async function builtFiles(output: string): Promise<Record<string, string>> {
+  const digests = await Promise.all(
+    (await paths(output, ['.wrangler'])).map(async (path): Promise<Array<[string, string]>> => {
+      const file = join(output, path);
+      return (await stat(file)).isFile() ? [[path, sha256(await readFile(file))]] : [];
+    }),
   );
+  return Object.fromEntries(digests.flat());
 }
 
 /**
@@ -345,8 +354,10 @@ describe('vp preview of target workerd', () => {
   }
 
   /** Processes as `ps` lists them, with their whole command line. */
-  function processes(): Array<{ pid: number; ppid: number; args: string }> {
-    return execFileSync('ps', ['-ww', '-A', '-o', 'pid=,ppid=,args='], { encoding: 'utf8' })
+  async function processes(): Promise<Array<{ pid: number; ppid: number; args: string }>> {
+    return (
+      await execFileAsync('ps', ['-ww', '-A', '-o', 'pid=,ppid=,args='], { encoding: 'utf8' })
+    )
       .split('\n')
       .flatMap((line) => {
         const match = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
@@ -355,9 +366,9 @@ describe('vp preview of target workerd', () => {
   }
 
   /** The workerd processes that a preview of this copy started. */
-  function previewWorkerd(): Array<{ pid: number; ppid: number }> {
-    const directory = join(realpathSync(playground.root), '.void', 'workerd');
-    return processes().filter(
+  async function previewWorkerd(): Promise<Array<{ pid: number; ppid: number }>> {
+    const directory = join(await realpath(playground.root), '.void', 'workerd');
+    return (await processes()).filter(
       ({ args }) => /workerd(\.exe)?\s+serve\s/.test(args) && args.includes(directory),
     );
   }
@@ -365,10 +376,10 @@ describe('vp preview of target workerd', () => {
   /** Waits until no workerd of this copy runs, for at most `ms`. */
   async function expectNoWorkerd(ms = 5000): Promise<void> {
     const deadline = Date.now() + ms;
-    while (previewWorkerd().length > 0 && Date.now() < deadline) {
+    while ((await previewWorkerd()).length > 0 && Date.now() < deadline) {
       await delay(100);
     }
-    expect(previewWorkerd()).toEqual([]);
+    expect(await previewWorkerd()).toEqual([]);
   }
 
   /** Waits for the preview's `vp` process to exit, for at most `ms`, and returns its code. */
@@ -385,19 +396,19 @@ describe('vp preview of target workerd', () => {
   }
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    for (const [path, content] of Object.entries(ROUTES)) {
-      write(playground.root, path, content);
-    }
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    await Promise.all(
+      Object.entries(ROUTES).map(([path, content]) => write(playground.root, path, content)),
+    );
     // Before the build, whose files the tests below compare with those after the previews.
-    write(playground.root, HTTPS_CONFIG, HTTPS_CONFIG_SOURCE);
-    write(playground.root, UNNAMED_PROXY_CONFIG, UNNAMED_PROXY_CONFIG_SOURCE);
-    write(playground.root, HOST, HOST_SOURCE);
-    const built = build(playground.root);
+    await write(playground.root, HTTPS_CONFIG, HTTPS_CONFIG_SOURCE);
+    await write(playground.root, UNNAMED_PROXY_CONFIG, UNNAMED_PROXY_CONFIG_SOURCE);
+    await write(playground.root, HOST, HOST_SOURCE);
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
     output = join(playground.root, '.void/workerd');
-    filesAfterBuild = paths(playground.root, ['node_modules']);
-    buildBefore = builtFiles(output);
+    filesAfterBuild = await paths(playground.root, ['node_modules']);
+    buildBefore = await builtFiles(output);
     preview = await startPreview();
   });
 
@@ -410,11 +421,11 @@ describe('vp preview of target workerd', () => {
     }
     // A workerd that a failed stop test left without its Vite process.
     if (playground && process.platform !== 'win32') {
-      for (const { pid } of previewWorkerd()) {
+      for (const { pid } of await previewWorkerd()) {
         process.kill(pid, 'SIGKILL');
       }
     }
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   describe('serves the build', () => {
@@ -560,17 +571,17 @@ describe('vp preview of target workerd', () => {
       expect(await object.text()).toBe('object written through the preview');
     });
 
-    it('runs on standalone workerd: its state, no Miniflare state, and no other files', () => {
+    it('runs on standalone workerd: its state, no Miniflare state, and no other files', async () => {
       // workerd keeps its state next to the config, where `workerd serve` keeps it too.
-      const state = readdirSync(join(output, '.wrangler/state/workerd'));
+      const state = await readdir(join(output, '.wrangler/state/workerd'));
       expect(state).toEqual(expect.arrayContaining(['kv', 'r2']));
       expect(state.some((entry) => entry.endsWith('-CounterDurableObject'))).toBe(true);
       // Miniflare would keep state in .void/v3/, and the Cloudflare preview a copy of the
       // build in .void/preview-*/ and a pointer in .wrangler/.
-      expect(paths(playground.root, ['node_modules', '.void/workerd/.wrangler'])).toEqual(
+      expect(await paths(playground.root, ['node_modules', '.void/workerd/.wrangler'])).toEqual(
         filesAfterBuild,
       );
-      expect(builtFiles(output)).toEqual(buildBefore);
+      expect(await builtFiles(output)).toEqual(buildBefore);
     });
   });
 
@@ -580,7 +591,7 @@ describe('vp preview of target workerd', () => {
     it('stops workerd when the Vite process alone gets SIGINT', async () => {
       // `killChild` would signal every process of the tree, workerd included, and so hide a
       // preview that leaves workerd behind. Only the Vite process gets the signal here.
-      const started = previewWorkerd();
+      const started = await previewWorkerd();
       expect(started).toHaveLength(1);
       // workerd does not stop while a WebSocket is open. The preview ends the connection, or it
       // would kill workerd after five seconds.
@@ -615,7 +626,7 @@ describe('vp preview of target workerd', () => {
       const counted = await fetch(`${preview.base}/api/counter/shared`);
       expect(await counted.json()).toEqual({ name: 'shared', count: 3 });
 
-      const started = previewWorkerd();
+      const started = await previewWorkerd();
       expect(started).toHaveLength(1);
       process.kill(started[0].ppid, 'SIGTERM');
       await exitOf(preview);
@@ -625,7 +636,7 @@ describe('vp preview of target workerd', () => {
 
     it('fails when workerd exits on its own', async () => {
       preview = await startPreview();
-      const started = previewWorkerd();
+      const started = await previewWorkerd();
       expect(started).toHaveLength(1);
       process.kill(started[0].pid, 'SIGKILL');
       expect(await exitOf(preview)).toBe(1);
@@ -663,7 +674,7 @@ describe('vp preview of target workerd', () => {
         );
         expect((await fetch(`${previewBase}/api/counter/shared`)).status).toBe(200);
 
-        const started = previewWorkerd();
+        const started = await previewWorkerd();
         expect(started).toHaveLength(1);
         process.kill(started[0].pid, 'SIGKILL');
         const closed = await eventually(
@@ -791,7 +802,7 @@ describe('vp preview of target workerd', () => {
         elsewhere.listen(0, '127.0.0.1', resolve);
       });
       const target = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}`;
-      write(
+      await write(
         playground.root,
         HTTPS_CONFIG,
         HTTPS_CONFIG_SOURCE.replaceAll('__PROXY_TARGET__', target),
@@ -918,7 +929,7 @@ describe('vp preview of target workerd', () => {
 
     it('gives workerd such a request ahead of the files in dist/, which are not the app', async () => {
       // Vite's own preview serves `dist/`, where this file is. The app has no such URL.
-      expect(existsSync(join(playground.root, 'dist/client/hello.txt'))).toBe(true);
+      expect(await pathExists(join(playground.root, 'dist/client/hello.txt'))).toBe(true);
       const answer = await send(secure.port, {
         method: 'GET',
         path: '/in-dist',
@@ -945,10 +956,10 @@ describe('vp preview of target workerd', () => {
 });
 
 describe('vp preview of target workerd without a build', () => {
-  it('fails with one error that asks for the build, and writes nothing', () => {
-    const playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
+  it('fails with one error that asks for the build, and writes nothing', async () => {
+    const playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
     try {
-      const result = spawn.sync(
+      const result = await spawnAsync(
         'vp',
         ['preview', '--host', '127.0.0.1', '--port', '0', '--strictPort'],
         { cwd: playground.root, encoding: 'utf8', timeout: 60_000 },
@@ -959,11 +970,11 @@ describe('vp preview of target workerd without a build', () => {
         'workerd: there is no build to preview: .void/workerd/wrangler.json does not exist. Run vite build first.';
       expect(printed.split(message)).toHaveLength(2);
       expect(printed).not.toContain('Serving .void/workerd/');
-      expect(existsSync(join(playground.root, '.void/workerd'))).toBe(false);
-      expect(existsSync(join(playground.root, '.void/v3'))).toBe(false);
-      expect(existsSync(join(playground.root, '.wrangler'))).toBe(false);
+      expect(await pathExists(join(playground.root, '.void/workerd'))).toBe(false);
+      expect(await pathExists(join(playground.root, '.void/v3'))).toBe(false);
+      expect(await pathExists(join(playground.root, '.wrangler'))).toBe(false);
     } finally {
-      playground.cleanup();
+      await playground.cleanup();
     }
   });
 });

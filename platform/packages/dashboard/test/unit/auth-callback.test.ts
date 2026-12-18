@@ -43,7 +43,8 @@ describe('dashboard auth callback', () => {
     expect(res.headers.getSetCookie()).toEqual(
       expect.arrayContaining([
         expect.stringContaining('void_auth_nonce=;'),
-        expect.stringContaining('void_token=dashboard-jwt;'),
+        expect.stringMatching(/^__Host-void_token=dashboard-jwt;.*Path=\/;.*Secure/),
+        expect.stringMatching(/^void_token=;.*Max-Age=0/),
       ]),
     );
   });
@@ -156,7 +157,7 @@ describe('localhost token bypass', () => {
     expect(res.headers.get('Location')).toBe('http://localhost:5173/');
     const cookies = res.headers.getSetCookie();
     expect(cookies).toEqual(
-      expect.arrayContaining([expect.stringContaining('void_token=test-jwt;')]),
+      expect.arrayContaining([expect.stringMatching(/^__Host-void_token=test-jwt;.*Secure/)]),
     );
     expect(cookies).toEqual(expect.arrayContaining([expect.stringContaining('void_auth_nonce=;')]));
   });

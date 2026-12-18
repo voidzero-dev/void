@@ -1,12 +1,9 @@
-import { readFileSync } from 'node:fs';
 import { join } from 'pathslash';
 import type { AstNode } from '../shared/ast.ts';
 import { listConventionFiles } from '../shared/convention-files.ts';
-import {
-  readStaticExports,
-  staticLiteral,
-  unwrapStaticExpression,
-} from '../shared/static-exports.ts';
+import { readModuleExports } from '../shared/module-exports.ts';
+import type { ModuleExports } from '../shared/module-exports.ts';
+import { staticExports, staticLiteral, unwrapStaticExpression } from '../shared/static-exports.ts';
 
 export type JobDefinition = {
   /** Relative file path from jobs/ */
@@ -21,9 +18,9 @@ function extractJobName(filePath: string): string {
   return filePath.replace(/\.[^.]+$/, '');
 }
 
-function extractCronExpressions(source: string, filePath: string): Array<string> {
+function extractCronExpressions(jobExports: ModuleExports, filePath: string): Array<string> {
   const initializer = unwrapStaticExpression(
-    readStaticExports(filePath, source, new Set(['cron'])).initializers.get('cron'),
+    staticExports(jobExports, new Set(['cron'])).initializers.get('cron'),
   );
   if (!initializer) {
     throw new Error(
@@ -51,12 +48,9 @@ function extractCronExpressions(source: string, filePath: string): Array<string>
 export function scanJobsSync(cronsDir: string): Array<JobDefinition> {
   return listConventionFiles(cronsDir)
     .sort((leftFilePath, rightFilePath) => leftFilePath.localeCompare(rightFilePath))
-    .map((filePath) => {
-      const source = readFileSync(join(cronsDir, filePath), 'utf8');
-      return {
-        filePath,
-        name: extractJobName(filePath),
-        crons: extractCronExpressions(source, filePath),
-      };
-    });
+    .map((filePath) => ({
+      filePath,
+      name: extractJobName(filePath),
+      crons: extractCronExpressions(readModuleExports(join(cronsDir, filePath)), filePath),
+    }));
 }

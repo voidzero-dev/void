@@ -6,10 +6,10 @@ import { createIsolatedPlayground } from '../../test/integration-helpers.ts';
 const workspaceRoot = fileURLToPath(new URL('../..', import.meta.url));
 
 /** Provider-dependent features are opt-in for the disposable hosted acceptance app. */
-export function prepareKitchenSinkPlatformFixture(
+export async function prepareKitchenSinkPlatformFixture(
   options: { sandbox?: boolean; email?: boolean; runtime?: boolean } = {},
 ) {
-  const fixture = createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
+  const fixture = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
   try {
     rmSync(join(fixture.root, '.env'), { force: true });
     if (!options.sandbox) {
@@ -50,13 +50,13 @@ export function prepareKitchenSinkPlatformFixture(
     }
     return fixture;
   } catch (error) {
-    fixture.cleanup();
+    await fixture.cleanup();
     throw error;
   }
 }
 
 if (import.meta.main) {
-  const fixture = prepareKitchenSinkPlatformFixture({
+  const fixture = await prepareKitchenSinkPlatformFixture({
     sandbox: process.argv.includes('--sandbox'),
     email: process.argv.includes('--email'),
     runtime: process.argv.includes('--runtime'),

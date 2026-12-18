@@ -1,10 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
-import { flagSubcommands, parseFlagArgs, splitFlagPromptArgs } from '../../src/cli/flags-args.ts';
+import { menuChoiceArgs, subcommandMenu } from '../../src/cli/cli-run.ts';
+import { voidCommand } from '../../src/cli/commands.ts';
 import { runFlagCommand } from '../../src/cli/flags.ts';
-import { getHelpPath, hasHelpPage } from '../../src/cli/help.ts';
+import { parseFlagArgs } from '../helpers/cli-args.ts';
 import {
   isPlatformDiscoveryRequest,
   platformDiscoveryResponse,
@@ -38,21 +39,21 @@ const apiUrl = 'https://platform.example.test';
 const input = { key: 'checkout', value: false };
 let root: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.resetAllMocks();
-  root = mkdtempSync(join(tmpdir(), 'void-flags-cli-'));
-  mkdirSync(join(root, '.void'));
+  root = await mkdtemp(join(tmpdir(), 'void-flags-cli-'));
+  await mkdir(join(root, '.void'));
   getApiUrl.mockReturnValue(apiUrl);
   getToken.mockReturnValue('fixture');
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllGlobals();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
-function destination(data: Record<string, string>): void {
-  writeFileSync(join(root, '.void/project.json'), JSON.stringify(data));
+async function destination(data: Record<string, string>): Promise<void> {
+  await writeFile(join(root, '.void/project.json'), JSON.stringify(data));
 }
 
 it.each([
@@ -66,42 +67,45 @@ it.each([
   ['set', 'checkout', 'true', '--project'],
   ['set', 'checkout true'],
 ])('rejects invalid flags arguments %j', (...args) => {
-  expect(() => parseFlagArgs(args)).toThrow(/void flags set|flags: Expected/);
+  expect(() => parseFlagArgs(args)).toThrow(/^flags: /);
 });
 
-it('accepts exact Boolean arguments and exposes command help and a picker entry', () => {
+it('takes a string value that starts with a dash', () => {
+  expect(parseFlagArgs(['set', 'beta', '-off'])).toEqual({ key: 'beta', value: '-off' });
+});
+
+it('accepts exact Boolean arguments and exposes a picker entry', () => {
   expect(parseFlagArgs(['set', 'checkout', 'false'])).toEqual(input);
   expect(parseFlagArgs(['set', 'checkout', 'true'])).toEqual({ ...input, value: true });
-  expect(flagSubcommands).toMatchObject([{ name: 'set', arg: '<key> <value>' }]);
-  const help = getHelpPath(['flags', 'set', '--help']);
-  expect(help).toEqual(['flags', 'set']);
-  expect(hasHelpPage(help!)).toBe(true);
-  for (const key of ['-h', '--help']) {
-    expect(getHelpPath(['flags', 'set', key, 'false'])).toBeNull();
-    expect(getHelpPath(['flags', 'set', key, 'false', '--replace-definition'])).toBeNull();
-    expect(parseFlagArgs(['set', key, 'false'])).toEqual({ key, value: false });
-  }
+  expect(subcommandMenu(flags)).toMatchObject([
+    { name: 'set', arg: '<key> <value>', flags: [{ name: '--replace-definition' }] },
+  ]);
 });
 
+const flags = voidCommand.subcommands!.flags;
+
+/** The arguments the menu passes for one typed line. */
+function prompted(text: string): Array<string> {
+  return menuChoiceArgs({ subcommand: 'set', arg: text }, flags.subcommands!.set).slice(1);
+}
+
 it('preserves spaces within prompted flag values', () => {
-  expect(parseFlagArgs(['set', ...splitFlagPromptArgs('banner  Hello  world')])).toEqual({
+  expect(parseFlagArgs(['set', ...prompted('banner  Hello  world')])).toEqual({
     key: 'banner',
     value: 'Hello  world',
   });
-  expect(parseFlagArgs(['set', ...splitFlagPromptArgs('layout { "label": "my layout" }')])).toEqual(
-    {
-      key: 'layout',
-      value: { label: 'my layout' },
-    },
-  );
-  expect(() => parseFlagArgs(['set', ...splitFlagPromptArgs('banner ')])).toThrow();
+  expect(parseFlagArgs(['set', ...prompted('layout { "label": "my layout" }')])).toEqual({
+    key: 'layout',
+    value: { label: 'my layout' },
+  });
+  expect(() => parseFlagArgs(['set', ...prompted('banner ')])).toThrow();
 });
 
 it.each([undefined, 'none', 'void'])(
   'requires a configured target or link (%s)',
   async (platform) => {
     if (platform !== undefined) {
-      destination({ platform });
+      await destination({ platform });
     }
     await expect(runFlagCommand(root, input)).rejects.toThrow(/void init|void project link/);
     expect(getToken).not.toHaveBeenCalled();
@@ -110,7 +114,7 @@ it.each([undefined, 'none', 'void'])(
 );
 
 it('requires the saved managed link to match the selected origin', async () => {
-  destination({
+  await destination({
     platform: 'void',
     platformUrl: 'https://other.example.test',
     projectId: 'proj',
@@ -123,7 +127,12 @@ it('requires the saved managed link to match the selected origin', async () => {
 it.each([200, 403, 502])(
   'uses configure access and confirms the managed update (%i)',
   async (status) => {
-    destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
+    await destination({
+      platform: 'void',
+      platformUrl: apiUrl,
+      projectId: 'proj_test',
+      slug: 'app',
+    });
     const fetch = vi.fn(async (url: string) => {
       if (isPlatformDiscoveryRequest(url)) {
         return platformDiscoveryResponse(url);
@@ -156,8 +165,13 @@ it.each([200, 403, 502])(
 );
 
 it('sets the pinned direct flag and reports success only after the operation succeeds', async () => {
-  destination({ platform: 'cloudflare', platformUrl: apiUrl, projectId: 'retained', slug: 'app' });
-  writeFileSync(
+  await destination({
+    platform: 'cloudflare',
+    platformUrl: apiUrl,
+    projectId: 'retained',
+    slug: 'app',
+  });
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({
       cloudflare: { flagship: [{ binding: 'FLAGS', app_id: 'app-pinned' }] },
@@ -195,7 +209,7 @@ it.each([
 });
 
 it('confirms a JSON default returned by the managed platform independent of object key order', async () => {
-  destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
+  await destination({ platform: 'void', platformUrl: apiUrl, projectId: 'proj_test', slug: 'app' });
   const fetch = vi.fn(async (url: string) =>
     isPlatformDiscoveryRequest(url)
       ? platformDiscoveryResponse(url)

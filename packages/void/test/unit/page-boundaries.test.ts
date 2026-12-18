@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Hono } from 'hono';
@@ -18,25 +18,29 @@ import { createRoutingRuntime } from '../../src/runtime/routing/index.ts';
 import { createPageGetHandler, createPagesFallback } from '../../src/runtime/routing/pages.ts';
 
 const roots: Array<string> = [];
-function fixture(files: Record<string, string>) {
-  const root = mkdtempSync(join(tmpdir(), 'void-boundaries-'));
+async function fixture(files: Record<string, string>) {
+  const root = await mkdtemp(join(tmpdir(), 'void-boundaries-'));
   roots.push(root);
-  for (const [path, text] of Object.entries(files)) {
-    const full = join(root, 'pages', path);
-    mkdirSync(join(full, '..'), { recursive: true });
-    writeFileSync(full, text);
-  }
+  await Promise.all(
+    Object.entries(files).map(async ([path, text]) => {
+      const full = join(root, 'pages', path);
+      await mkdir(join(full, '..'), { recursive: true });
+      await writeFile(full, text);
+    }),
+  );
   return root;
 }
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('Pages boundary inventory', () => {
   it('collects boundaries without reserving ordinary routes or ignored directories', async () => {
-    const root = fixture({
+    const root = await fixture({
       'layout.tsx': 'export default () => null',
       'index.tsx': 'export default () => null',
       'error.tsx': 'export default () => null',
@@ -77,11 +81,11 @@ describe('Pages boundary inventory', () => {
       { '_error.tsx': 'export const layout = false; export default () => null' },
       { '_error.island.tsx': 'export default () => null' },
     ] as Array<Record<string, string>>) {
-      await expect(scanPages(fixture(files))).rejects.toThrow(/_error/);
+      await expect(scanPages(await fixture(files))).rejects.toThrow(/_error/);
     }
   });
   it('selects environment-specific boundaries and rejects competing definitions', async () => {
-    const root = fixture({
+    const root = await fixture({
       '_error.dev.tsx': 'export default () => null',
       '_error.prod.tsx': 'export default () => null',
     });
@@ -91,14 +95,14 @@ describe('Pages boundary inventory', () => {
         `_error.${environment}.tsx`,
       ]);
     }
-    writeFileSync(join(root, 'pages/_error.tsx'), 'export default () => null');
+    await writeFile(join(root, 'pages/_error.tsx'), 'export default () => null');
     await expect(scanPages(root)).rejects.toThrow('Ambiguous boundary');
   });
 });
 
 describe('boundary head companions', () => {
   it('records an optional .server companion without sending its path to the client manifest', async () => {
-    const root = fixture({
+    const root = await fixture({
       'index.tsx': 'export default()=>null',
       '_not-found.tsx': 'export default()=>null',
       '_not-found.server.ts': 'export const head = () => ({ title: "Page not found" })',
@@ -116,7 +120,7 @@ describe('boundary head companions', () => {
     for (const exported of ['loader', 'action']) {
       await expect(
         scanPages(
-          fixture({
+          await fixture({
             '_error.tsx': 'export default()=>null',
             '_error.server.ts': `export const ${exported} = () => ({})`,
           }),
@@ -128,7 +132,7 @@ describe('boundary head companions', () => {
 
 describe('boundary render plans', () => {
   it('keeps named replacements at their logical slot instead of their file directory', async () => {
-    const root = fixture({
+    const root = await fixture({
       'layout.tsx': 'export default () => null',
       'items/layout.tsx': 'export default () => null',
       '_layouts/alternate.tsx': 'export default () => null',
@@ -148,7 +152,7 @@ describe('boundary render plans', () => {
   it.each([false, '!alternate'] as const)(
     'respects the effective layout chain with layout = %s',
     async (layout) => {
-      const root = fixture({
+      const root = await fixture({
         'layout.tsx': 'export default () => null',
         'items/layout.tsx': 'export default () => null',
         '_layouts/alternate.tsx': 'export default () => null',
@@ -842,7 +846,7 @@ describe('boundary recovery failures', () => {
     },
   );
   it('never escalates a root not-found inward to a nested error boundary', async () => {
-    const root = fixture({
+    const root = await fixture({
       'index.tsx': 'export default()=>null',
       '_not-found.tsx': 'export default()=>null',
       '_error.tsx': 'export default()=>null',

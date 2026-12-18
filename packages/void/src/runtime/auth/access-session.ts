@@ -366,9 +366,9 @@ export function accessSessionPlugin(options: {
 }): BetterAuthPlugin {
   const { source, devIdentity, bound, takeOver } = options;
   // Void looks the session up in its middleware and again in the `/api/auth` handler, with
-  // the same request's cookies. A plugin bound to one request starts at most one session, so
-  // the second lookup reuses it instead of leaving an orphaned row behind.
-  let started: { email: string; user: User; session: Session } | null = null;
+  // the same request's cookies. One request starts at most one session, so the second lookup
+  // reuses it instead of leaving an orphaned row behind. The plugin serves many requests.
+  const startedFor = new WeakMap<Request, { email: string; user: User; session: Session }>();
   return {
     id: options.id,
     onRequest: async (request, ctx) => {
@@ -400,6 +400,7 @@ export function accessSessionPlugin(options: {
                 : request.headers.get('upgrade')?.toLowerCase() === 'websocket'
                   ? 'connection'
                   : 'session';
+            const started = bound ? startedFor.get(bound.request) : undefined;
             const access = await source(headers);
             const identity = requestIdentity(access, devIdentity);
             // The session this request already started, when Void looks it up again.
@@ -440,10 +441,11 @@ export function accessSessionPlugin(options: {
                   if (session && takeOver) {
                     await recordAccessSession(ctx.context, session);
                   }
-                  started =
-                    user && session && bound
-                      ? { email: action.identity.email, user, session }
-                      : null;
+                  if (bound && user && session) {
+                    startedFor.set(bound.request, { email: action.identity.email, user, session });
+                  } else if (bound) {
+                    startedFor.delete(bound.request);
+                  }
                   if (user && session) {
                     await setSessionCookie(ctx, { user, session });
                     state = { user, session };

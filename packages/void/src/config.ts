@@ -5,7 +5,7 @@ import { VOID_AUTH_PROVIDERS, isVoidAuthProvider } from './auth/providers.ts';
 import type { VoidAuthProvider } from './auth/providers.ts';
 import type { DevRedirectRule, HeaderRule } from './cli/types.ts';
 import { loadVoidConfig } from './config-loader.ts';
-import type { VoidConfigLoadOptions } from './config-loader.ts';
+import type { LoadedVoidConfig, VoidConfigLoadOptions } from './config-loader.ts';
 import type { HeadConfig } from './pages/head.ts';
 import { validateSourceDir } from './project-paths.ts';
 import { cspConfigProblems } from './runtime/csp/policy.ts';
@@ -487,10 +487,23 @@ const MIGRATION_ERRORS = {
   revalidate: '"revalidate" has moved to "routing.revalidate"',
 } satisfies Record<string, string>;
 
-/** Read and validate the project's typed config, with legacy JSON compatibility. */
+const validatedConfigs = new WeakMap<LoadedVoidConfig, VoidConfig>();
+
+/**
+ * Read and validate the project's typed config, with legacy JSON compatibility. Callers in one
+ * process share the result until the config changes, so they must not change it.
+ */
 export function readConfig(root: string, options?: VoidConfigLoadOptions): VoidConfig {
   const loaded = loadVoidConfig(root, options);
-  return loaded ? validateConfig(loaded.value, loaded.source) : {};
+  if (!loaded) {
+    return {};
+  }
+  let config = validatedConfigs.get(loaded);
+  if (!config) {
+    config = validateConfig(loaded.value, loaded.source);
+    validatedConfigs.set(loaded, config);
+  }
+  return config;
 }
 
 /** Runtime validation also applies to TypeScript configs, whose types may be bypassed. */

@@ -403,7 +403,7 @@ describe('POST /webhooks/github', () => {
       },
     );
     expect(invalid.status).toBe(401);
-    expect(await invalid.json()).toEqual({ error: 'invalid ingress proof' });
+    expect(await invalid.json()).toMatchObject({ error: 'invalid_ingress_proof' });
 
     const expired = await postThroughIngressOperation(
       app,
@@ -415,7 +415,7 @@ describe('POST /webhooks/github', () => {
       },
     );
     expect(expired.status).toBe(401);
-    expect(await expired.json()).toEqual({ error: 'invalid ingress proof' });
+    expect(await expired.json()).toMatchObject({ error: 'invalid_ingress_proof' });
   });
 
   it('binds the ingress proof to the exact body and still verifies GitHub independently', async () => {
@@ -430,7 +430,7 @@ describe('POST /webhooks/github', () => {
       },
     );
     expect(mutated.status).toBe(401);
-    expect(await mutated.json()).toEqual({ error: 'invalid ingress proof' });
+    expect(await mutated.json()).toMatchObject({ error: 'invalid_ingress_proof' });
 
     const invalidGitHub = await postThroughIngressOperation(
       app,
@@ -442,7 +442,7 @@ describe('POST /webhooks/github', () => {
       },
     );
     expect(invalidGitHub.status).toBe(401);
-    expect(await invalidGitHub.json()).toEqual({ error: 'invalid signature' });
+    expect(await invalidGitHub.json()).toMatchObject({ error: 'invalid_signature' });
   });
 
   it('creates a container build row and pokes the scheduler on a matching push', async () => {

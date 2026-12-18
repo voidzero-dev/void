@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { log, note } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { PlatformApiError, PlatformClient } from '../../src/cli/client.ts';
 import type { EmailDomainResponse, RemoveEmailDomainResponse } from '../../src/cli/client.ts';
 import {
@@ -221,7 +222,6 @@ describe('emailDomainAdd', () => {
       waitForEnter: neverEnter,
       watchIntervalMs: 1,
       watchTimeoutMs: 40,
-      sleep: vi.fn(async () => {}),
       exit: exitSpy(),
       ...overrides,
     };
@@ -397,13 +397,13 @@ describe('emailDomainAdd', () => {
   it.skipIf(process.platform === 'win32')(
     'clears the clipboard without waiting for the clipboard owner to exit',
     async () => {
-      const bin = mkdtempSync(join(tmpdir(), 'void-fake-xclip-'));
+      const bin = await mkdtemp(join(tmpdir(), 'void-fake-xclip-'));
       // Like the real xclip, serve the selection from a background child that inherits stdio.
-      writeFileSync(
+      await writeFile(
         join(bin, 'xclip'),
         '#!/bin/sh\ncat > "$(dirname "$0")/input"\n(sleep 3; : > "$(dirname "$0")/background-exited") &\n',
       );
-      chmodSync(join(bin, 'xclip'), 0o755);
+      await chmod(join(bin, 'xclip'), 0o755);
       vi.stubEnv('PATH', `${bin}:/usr/bin:/bin`);
       const platform = process.platform;
       Object.defineProperty(process, 'platform', { value: 'linux' });
@@ -421,12 +421,12 @@ describe('emailDomainAdd', () => {
         );
 
         expect(api.addEmailDomain).toHaveBeenCalled();
-        expect(readFileSync(join(bin, 'input'), 'utf8')).toBe('');
-        expect(existsSync(join(bin, 'background-exited'))).toBe(false);
+        expect(await readFile(join(bin, 'input'), 'utf8')).toBe('');
+        expect(await pathExists(join(bin, 'background-exited'))).toBe(false);
       } finally {
         Object.defineProperty(process, 'platform', { value: platform });
         vi.unstubAllEnvs();
-        rmSync(bin, { force: true, recursive: true });
+        await rm(bin, { force: true, recursive: true });
       }
     },
     10_000,
@@ -448,7 +448,12 @@ describe('emailDomainAdd', () => {
     const api = client();
     api.addEmailDomain.mockRejectedValue(new Error('connection reset'));
     api.getEmailOperation.mockRejectedValue(new PlatformApiError('not found', 404, '{}'));
-    await expect(emailDomainAdd(api, 'prj_1', 'acme.com', addDeps())).rejects.toThrow('exit 1');
+    vi.useFakeTimers();
+    const added = expect(emailDomainAdd(api, 'prj_1', 'acme.com', addDeps())).rejects.toThrow(
+      'exit 1',
+    );
+    await vi.advanceTimersByTimeAsync(14_000);
+    await added;
     expect(api.getEmailOperation).toHaveBeenCalledTimes(15);
     expect(printed(errorSpy)).toContain('outcome is unknown');
     expect(printed(errorSpy)).toContain('Nothing was revoked');
@@ -755,7 +760,6 @@ describe('emailDomainRotateSecret', () => {
       { rotateEmailDomainSecret, getEmailOperation },
       'prj_1',
       'acme.com',
-      { sleep: vi.fn(async () => {}) },
     );
     expect(rotateEmailDomainSecret).toHaveBeenCalledWith('prj_1', 'acme.com', attemptId);
     expect(getEmailOperation).toHaveBeenCalledWith('prj_1', attemptId);

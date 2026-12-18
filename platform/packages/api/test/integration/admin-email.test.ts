@@ -211,7 +211,7 @@ describe('admin write guard (cross-origin)', () => {
 
     expect(res.status).toBe(403);
     expect(await res.json<{ error: string }>()).toEqual({
-      error: 'cross-site request blocked',
+      error: 'cross_site_request',
       message: 'Refresh the dashboard and try again.',
     });
     // The guard must run before the handler, not merely alongside it.

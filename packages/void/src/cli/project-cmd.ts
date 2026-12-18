@@ -34,11 +34,6 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
     return runProjectTokenCommand(root, args);
   }
   if (args.subcommand === 'team') {
-    if (args.action === '') {
-      const { printHelpPage } = await import('./help.ts');
-      printHelpPage(['project', 'team']);
-      return;
-    }
     const accountInvitationAction =
       args.action === 'pending' || args.action === 'accept' || args.action === 'decline';
     if (cloudflare && !accountInvitationAction) {
@@ -55,11 +50,6 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
         'project: Zero Trust overrides are available only for projects hosted on a Void platform.',
       );
     }
-    if (args.action === '') {
-      const { printHelpPage } = await import('./help.ts');
-      printHelpPage(['project', 'zero-trust']);
-      return;
-    }
     const { runProjectZeroTrustCommand } = await import('./project-zero-trust.ts');
     return runProjectZeroTrustCommand(root, args);
   }
@@ -68,11 +58,6 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
       throw new Error(
         'project: Security audits are available only for projects hosted on a Void platform.',
       );
-    }
-    if (args.action === '') {
-      const { printHelpPage } = await import('./help.ts');
-      printHelpPage(['project', 'security']);
-      return;
     }
     const { runProjectSecurityCommand } = await import('./project-security.ts');
     return runProjectSecurityCommand(root, args);
@@ -106,11 +91,6 @@ export async function runProjectCommand(root: string, args: ProjectArgs): Promis
     return runRollbackCommand(root, args.deployId || undefined, args.platform);
   }
   if (args.subcommand === 'preview') {
-    if (args.action === '') {
-      const { printHelpPage } = await import('./help.ts');
-      printHelpPage(['project', 'preview']);
-      return;
-    }
     // A one-off `deploy --platform cloudflare` keeps the saved platform, as for rollback.
     if (args.platform !== 'cloudflare' && !cloudflare) {
       throw new Error(

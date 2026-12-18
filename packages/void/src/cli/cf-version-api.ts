@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -12,8 +12,8 @@ import { convertToWranglerConfig } from '@cloudflare/config';
 import type { ParsedCloudflareConfig, ParsedBuildOutputWorkerConfig } from '@cloudflare/config';
 import type { CloudflareCommandResult } from '@void/deploy-cloudflare';
 import mime from 'mime';
-import { extname, join, relative } from 'pathslash';
-import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
+import { extname, join, relative, toSlash } from 'pathslash';
+import { workerAssetFiles } from '../shared/worker-assets.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { record as object } from './cf-config-migrate.ts';
 import { cloudflareUploadBinding } from './cf-upload-binding.ts';
@@ -882,22 +882,11 @@ async function uploadAssets(options: {
   const directory = getWorkerAssetsDir(options.output.directory);
   const manifest: Record<string, { hash: string; size: number }> = {};
   const byHash = new Map<string, string>();
-  const ignored = cloudflareAssetIgnore(directory);
-  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
-    if (entry.isDirectory()) {
-      continue;
-    }
-    if (!entry.isFile()) {
-      throw new Error('The Cloudflare asset output contains an unsupported entry.');
-    }
-    const path = join(entry.parentPath, entry.name);
-    const relativeName = relative(directory, path).replaceAll('\\', '/');
-    if (ignored.ignores(relativeName)) {
-      continue;
-    }
+  for (const path of workerAssetFiles(directory)) {
+    const relativeName = toSlash(relative(directory, path));
     const name = `/${relativeName}`;
     const content = readFileSync(path);
-    const extension = extname(entry.name).slice(1);
+    const extension = extname(path).slice(1);
     const hash = createHash('sha256')
       .update(content.toString('base64') + extension)
       .digest('hex')

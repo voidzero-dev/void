@@ -1,9 +1,10 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { confirm, intro } from '@voidzero-dev/vite-plus-prompts';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { runDeploy } from '../../src/cli/deploy.ts';
 import { buildEnv } from '../../src/shared/untrusted-env.ts';
 import { isolateVoidHome } from '../helpers/temp-void-home.ts';
@@ -175,6 +176,15 @@ describe('runDeploy auth failures', () => {
     expect(mockExchangeOidc).not.toHaveBeenCalled();
     expect(mockClientCtor).not.toHaveBeenCalled();
   });
+  it('fails with a login instruction, printed by the caller, when no token is found', async () => {
+    mockGetToken.mockReturnValue(null);
+    await expect(
+      runDeploy(process.cwd(), { platform: 'void', projectSlug: 'my-app' }),
+    ).rejects.toThrow('No auth token found. Run `void account login` first.');
+    expect(mockError).not.toHaveBeenCalled();
+    expect(mockClientCtor).not.toHaveBeenCalled();
+  });
+
   it('shows a re-login instruction for expired local auth tokens in non-interactive mode', async () => {
     await expect(runDeploy(process.cwd(), { projectSlug: 'my-app' })).rejects.toThrow(
       'Auth token expired. Run `void account login` and try again.',
@@ -229,17 +239,17 @@ describe('runDeploy project access', () => {
   let root: string;
   let savedProject: string | undefined;
 
-  beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), 'void-deploy-project-access-'));
+  beforeEach(async () => {
+    root = await mkdtemp(join(tmpdir(), 'void-deploy-project-access-'));
     savedProject = process.env.VOID_PROJECT;
     delete process.env.VOID_PROJECT;
     // Stop allowed projects at app configuration, before building or uploading.
     // Reader errors must precede this deliberately invalid configuration.
-    writeFileSync(join(root, 'void.json'), '{');
+    await writeFile(join(root, 'void.json'), '{');
   });
 
-  afterEach(() => {
-    rmSync(root, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
     if (savedProject === undefined) {
       delete process.env.VOID_PROJECT;
     } else {
@@ -247,9 +257,9 @@ describe('runDeploy project access', () => {
     }
   });
 
-  function linkProject(slug = 'my-app'): void {
-    mkdirSync(join(root, '.void'));
-    writeFileSync(
+  async function linkProject(slug = 'my-app'): Promise<void> {
+    await mkdir(join(root, '.void'));
+    await writeFile(
       join(root, '.void', 'project.json'),
       JSON.stringify({
         projectId: 'proj_1',
@@ -268,7 +278,7 @@ describe('runDeploy project access', () => {
         process.env.VOID_PROJECT = 'my-app';
       } else if (source === 'saved') {
         // Linked identity is the project ID, even if the saved slug is outdated.
-        linkProject('old-slug');
+        await linkProject('old-slug');
       }
 
       await expect(
@@ -299,7 +309,7 @@ describe('runDeploy project access', () => {
 
   it('refuses an app built for standalone workerd once it has read the app configuration', async () => {
     mockProjectLookup.mockResolvedValue([{ id: 'proj_1', slug: 'my-app', role: 'collaborator' }]);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
 
     const deployed = runDeploy(root, { platform: 'void', projectSlug: 'my-app' });
     await expect(deployed).rejects.toThrow(
@@ -310,7 +320,7 @@ describe('runDeploy project access', () => {
 
   it('checks project access before it refuses an app built for standalone workerd', async () => {
     mockProjectLookup.mockResolvedValue([{ id: 'proj_1', slug: 'my-app', role: 'reader' }]);
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
 
     await expect(runDeploy(root, { platform: 'void', projectSlug: 'my-app' })).rejects.toThrow(
       'You have reader access to "my-app" and cannot deploy.',
@@ -321,8 +331,8 @@ describe('runDeploy project access', () => {
     const refusal = "deploy: `void deploy` is not available with target: 'workerd'.";
     let savedRegistry: string | undefined;
 
-    beforeEach(() => {
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
+    beforeEach(async () => {
+      await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'workerd' }));
       mockProjectLookup.mockResolvedValue([]);
       mockCreateProject.mockResolvedValue({ id: 'proj_new', slug: 'new-app' });
       // Linking a project reads the registry of connected platforms.
@@ -344,7 +354,7 @@ describe('runDeploy project access', () => {
       );
       expect(mockProjectLookup).toHaveBeenCalledOnce();
       expect(mockCreateProject).not.toHaveBeenCalled();
-      expect(existsSync(join(root, '.void', 'project.json'))).toBe(false);
+      expect(await pathExists(join(root, '.void', 'project.json'))).toBe(false);
     });
 
     it('refuses before it asks whether to create the project that --project names', async () => {
@@ -361,11 +371,11 @@ describe('runDeploy project access', () => {
       await expect(runDeploy(root, { platform: 'void' })).rejects.toThrow(refusal);
       expect(mockListProjectChoices).not.toHaveBeenCalled();
       expect(mockCreateProject).not.toHaveBeenCalled();
-      expect(existsSync(join(root, '.void', 'project.json'))).toBe(false);
+      expect(await pathExists(join(root, '.void', 'project.json'))).toBe(false);
     });
 
     it('creates the project as before for an app of another target', async () => {
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ target: 'cloudflare' }));
+      await writeFile(join(root, 'void.json'), JSON.stringify({ target: 'cloudflare' }));
       await expect(
         runDeploy(root, { platform: 'void', projectSlug: 'new-app' }),
       ).rejects.not.toThrow(refusal);
@@ -376,7 +386,7 @@ describe('runDeploy project access', () => {
   it.each(['collaborator', 'admin', 'owner', undefined])(
     'continues to app configuration for a saved project with role %s',
     async (role) => {
-      linkProject();
+      await linkProject();
       mockProjectLookup.mockResolvedValue([{ id: 'proj_1', slug: 'my-app', role }]);
 
       await expect(runDeploy(root, { platform: 'void' })).rejects.toThrow(
@@ -388,7 +398,7 @@ describe('runDeploy project access', () => {
   );
 
   it('rejects a stale saved project before building, even when another project shares its slug', async () => {
-    linkProject();
+    await linkProject();
     mockProjectLookup.mockResolvedValue([{ id: 'proj_2', slug: 'my-app', role: 'owner' }]);
 
     await expect(runDeploy(root, { platform: 'void' })).rejects.toThrow(
@@ -442,7 +452,7 @@ describe('runDeploy GitHub Actions OIDC exchange', () => {
   });
 
   it('rejects an explicit token before constructing a client when a custom origin is selected', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-deploy-origin-guard-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-deploy-origin-guard-'));
     const registry = join(root, 'registry');
     const savedRegistry = process.env.VOID_PLATFORM_REGISTRY_DIR;
     const fetcher = vi.spyOn(globalThis, 'fetch');
@@ -479,7 +489,7 @@ describe('runDeploy GitHub Actions OIDC exchange', () => {
       } else {
         process.env.VOID_PLATFORM_REGISTRY_DIR = savedRegistry;
       }
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
@@ -487,7 +497,7 @@ describe('runDeploy GitHub Actions OIDC exchange', () => {
     mockGetToken.mockReturnValue(null);
     mockIsOidcAvailable.mockReturnValue(true);
 
-    const root = mkdtempSync(join(tmpdir(), 'void-oidc-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-oidc-'));
     const savedProject = process.env.VOID_PROJECT;
     delete process.env.VOID_PROJECT;
     try {
@@ -502,7 +512,7 @@ describe('runDeploy GitHub Actions OIDC exchange', () => {
       } else {
         process.env.VOID_PROJECT = savedProject;
       }
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -654,8 +664,8 @@ describe('buildEnv — local node_modules/.bin on PATH', () => {
     }
   }
 
-  it('preserves the inherited PATH after the prepended entry', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-build-env-'));
+  it('preserves the inherited PATH after the prepended entry', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-build-env-'));
     try {
       withInheritedPath(`/usr/bin${DELIMITER}/bin`, () => {
         const childPath = readPath(buildEnv(undefined, { localBinRoot: root }));
@@ -664,12 +674,12 @@ describe('buildEnv — local node_modules/.bin on PATH', () => {
         );
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('sets PATH to just the bin dir when nothing was inherited', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-build-env-'));
+  it('sets PATH to just the bin dir when nothing was inherited', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-build-env-'));
     try {
       withInheritedPath(undefined, () => {
         expect(readPath(buildEnv(undefined, { localBinRoot: root }))).toBe(
@@ -677,12 +687,12 @@ describe('buildEnv — local node_modules/.bin on PATH', () => {
         );
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  it('still scrubs the CF Access pair and still passes extras through', () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-build-env-'));
+  it('still scrubs the CF Access pair and still passes extras through', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'void-build-env-'));
     const savedId = process.env.CF_ACCESS_CLIENT_ID;
     try {
       process.env.CF_ACCESS_CLIENT_ID = 'svc-id.access';
@@ -698,7 +708,7 @@ describe('buildEnv — local node_modules/.bin on PATH', () => {
       } else {
         process.env.CF_ACCESS_CLIENT_ID = savedId;
       }
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

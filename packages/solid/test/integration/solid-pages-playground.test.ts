@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -20,6 +20,14 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -29,12 +37,14 @@ import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 declare global {
   interface Window {
     __boundClickData?: string;
     __boundClickEventType?: string;
     __formResultReads?: Array<unknown>;
+    __dirtyStates?: Array<boolean>;
   }
 }
 
@@ -62,17 +72,23 @@ export const actions = {
   ),
 };
 `,
-  'index.tsx': `import { createEffect } from 'solid-js';
+  'index.tsx': `import { createEffect, createMemo } from 'solid-js';
 import { Form, useForm } from '@void/solid';
 
 declare global {
   interface Window {
     __formResultReads?: Array<unknown>;
+    __dirtyStates?: Array<boolean>;
   }
 }
 
 export default function FormResultPage() {
-  const form = useForm('/form-result?report', { reason: 'spam' });
+  const current = createMemo(() => useForm('/form-result?report', { reason: 'spam' }));
+  const form = current();
+
+  createEffect(() => {
+    window.__dirtyStates = [...(window.__dirtyStates ?? []), form.hasChanges];
+  });
 
   // Whatever a reader of the success flag sees is what the router published for this submit.
   createEffect(() => {
@@ -83,6 +99,8 @@ export default function FormResultPage() {
 
   return (
     <Form form={form}>
+      <output data-testid="current-reason">{current().data.reason}</output>
+      <input aria-label="Reason" value={form.data.reason} onInput={event => form.setData('reason', event.currentTarget.value)} />
       <output data-testid="form-result">{JSON.stringify(form.result)}</output>
       <button type="submit" disabled={form.pending}>
         Report
@@ -93,12 +111,14 @@ export default function FormResultPage() {
 `,
 };
 
-function writeFormResultFixture(root: string): void {
+async function writeFormResultFixture(root: string): Promise<void> {
   const dir = join(root, 'pages/form-result');
-  mkdirSync(dir);
-  for (const [file, source] of Object.entries(FORM_RESULT_PAGE)) {
-    writeFileSync(join(dir, file), source);
-  }
+  await mkdir(dir);
+  await Promise.all(
+    Object.entries(FORM_RESULT_PAGE).map(async ([file, source]) => {
+      await writeFile(join(dir, file), source);
+    }),
+  );
 }
 // Both server groups build and serve one isolated copy of the playground, never its source.
 let fixture: IsolatedPlayground;
@@ -108,16 +128,18 @@ let PREVIEW_BASE: string;
 let browser: Browser;
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/solid-pages');
-  writeHeadOverrideFixture(fixture.root, 'solid');
-  writeLiveStatusFixture(fixture.root, 'solid');
-  writeFormResultFixture(fixture.root);
+  fixture = await createIsolatedPlayground(ROOT, 'playground/solid-pages');
+  await writeHeadOverrideFixture(fixture.root, 'solid');
+  await writePageIdentityFixture(fixture.root, 'solid');
+  await writeFormContractFixtures(fixture.root, 'solid');
+  await writeLiveStatusFixture(fixture.root, 'solid');
+  await writeFormResultFixture(fixture.root);
   browser = await launchPagesBrowser();
 });
 
 afterAll(async () => {
   await browser?.close();
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = 'full') {
@@ -131,6 +153,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -268,6 +291,22 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
     }
   });
 
+  it('reruns a hasChanges effect only when the dirty flag changes', async () => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-result');
+      await waitForHydration(page);
+      const input = page.getByLabel('Reason');
+      await input.fill('a');
+      await input.fill('ab');
+      expect(await page.getByTestId('current-reason').textContent()).toBe('ab');
+      await input.fill('spam');
+      expect(await page.evaluate(() => window.__dirtyStates)).toEqual([false, true, false]);
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('publishes a page action result before the success flags flip', async () => {
     const page = await newPage();
     try {
@@ -303,17 +342,17 @@ describe('solid-pages client (dev)', () => {
     }
   });
 
-  it('dev: does not prebundle @void/solid in the worker environment', () => {
+  it('dev: does not prebundle @void/solid in the worker environment', async () => {
     const workerDepsDir = join(fixture.root, 'node_modules/.vite/deps_void_worker');
     const metadataPath = join(workerDepsDir, '_metadata.json');
 
-    expect(existsSync(metadataPath)).toBe(true);
-    const metadata = JSON.parse(readFileSync(metadataPath, 'utf8')) as {
+    expect(await pathExists(metadataPath)).toBe(true);
+    const metadata = JSON.parse(await readFile(metadataPath, 'utf8')) as {
       optimized?: Record<string, unknown>;
     };
 
     expect(metadata.optimized).not.toHaveProperty('@void/solid');
-    expect(existsSync(join(workerDepsDir, '@void_solid.js'))).toBe(false);
+    expect(await pathExists(join(workerDepsDir, '@void_solid.js'))).toBe(false);
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'Solid' });
@@ -354,8 +393,8 @@ describe('solid-pages client (preview)', { retry: 2 }, () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
-    assertPagesClientBuild(fixture.root);
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await assertPagesClientBuild(fixture.root);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),
@@ -371,6 +410,8 @@ describe('solid-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineSharedIslandTests(
     () => PREVIEW_BASE,
     () => browser,

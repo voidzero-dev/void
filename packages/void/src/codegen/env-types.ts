@@ -1,8 +1,8 @@
-import { existsSync } from 'node:fs';
 import { relative } from 'pathslash';
 import { voidWarn } from '../log.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import type { ProjectPaths } from '../project-paths.ts';
+import { isSourceFile } from '../project/source-tree.ts';
 
 /** Roots already warned about duplicate env.ts files — dedupes noisy repeat calls. */
 const warnedRoots = new Set<string>();
@@ -15,7 +15,7 @@ export function findEnvFile(root: string): string | null {
 export function findEnvFileForPaths(root: string, paths: ProjectPaths): string | null {
   const matches: Array<string> = [];
   for (const absPath of paths.envFileCandidates) {
-    if (existsSync(absPath)) {
+    if (isSourceFile(absPath)) {
       matches.push(absPath);
     }
   }

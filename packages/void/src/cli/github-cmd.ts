@@ -6,7 +6,12 @@ import {
   openBrowser,
   getToken,
 } from './auth.ts';
-import { PlatformApiError, PlatformClient, parsePlatformErrorBody } from './client.ts';
+import {
+  PlatformApiError,
+  PlatformClient,
+  hasPlatformErrorCode,
+  parsePlatformErrorBody,
+} from './client.ts';
 import type { GithubConnection, GithubInstallation } from './client.ts';
 import { collectGitDeployMetadata } from './git-metadata.ts';
 import type { GithubArgs } from './github-args.ts';
@@ -38,20 +43,17 @@ export function isValidWorkflowPath(path: string): boolean {
 }
 
 /**
- * Map a PlatformApiError status + error code string to a friendly user message.
- * Returns null for unrecognised cases (caller should re-throw).
+ * Map a PlatformApiError status + error code to a friendly user message, for platforms that
+ * sent no `message`. Returns null for unrecognised cases (caller should re-throw).
  */
-export function describeConnectError(status: number, errorCode: string | undefined): string | null {
-  const code = errorCode ?? '';
-  if (status === 409) {
-    if (code.includes('already connected')) {
-      return 'This project is already connected to a GitHub repository.';
-    }
-    if (code.includes('not active')) {
-      return 'Installation is not active. Re-install the GitHub App and try again.';
-    }
+export function describeConnectError(status: number, code: string | undefined): string | null {
+  if (code === 'project_already_connected') {
+    return 'This project is already connected to a GitHub repository.';
   }
-  if (status === 400 && code.includes('not accessible')) {
+  if (code === 'installation_inactive') {
+    return 'Installation is not active. Re-install the GitHub App and try again.';
+  }
+  if (code === 'repository_not_accessible') {
     return 'Repository not accessible by this installation. Check the App has access to it.';
   }
   if (status === 404) {
@@ -64,9 +66,8 @@ export function describeConnectError(status: number, errorCode: string | undefin
  * Like {@link describeConnectError}, but maps a 404 "connection not found" to a
  * "connect first" message.
  */
-export function describeUpdateError(status: number, errorCode: string | undefined): string | null {
-  const code = errorCode ?? '';
-  if (status === 404 && code.includes('connection not found')) {
+export function describeUpdateError(status: number, code: string | undefined): string | null {
+  if (code === 'github_connection_not_found') {
     return 'This project is not connected to a GitHub repository. Run `void github connect` first.';
   }
   return describeConnectError(status, code);
@@ -154,8 +155,7 @@ export function formatConnection(connection: GithubConnection): string {
 export async function runGithubCommand(root: string, args: GithubArgs): Promise<void> {
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
   const client = new PlatformClient(token, { root });
 
@@ -210,10 +210,10 @@ export async function runInstall(
           retryErr.status === 403 &&
           retryErr.code === 'github_identity_required'
         ) {
-          log.error(
+          throw new Error(
             'Could not start the GitHub App install after linking. Try `void github link`, then `void github install` again.',
+            { cause: retryErr },
           );
-          process.exit(1);
         }
         throw retryErr;
       }
@@ -262,15 +262,17 @@ export async function runGithubLink(client: PlatformClient): Promise<void> {
     }));
   } catch (err) {
     if (err instanceof PlatformApiError && err.code === 'github_already_linked') {
-      log.error('Your Void account is already linked to a different GitHub account.');
-      process.exit(1);
+      throw new Error('Your Void account is already linked to a different GitHub account.', {
+        cause: err,
+      });
     }
     if (
       err instanceof PlatformApiError &&
       (err.status === 409 || err.code === 'github_identity_conflict')
     ) {
-      log.error('This GitHub account is already linked to another Void account.');
-      process.exit(1);
+      throw new Error('This GitHub account is already linked to another Void account.', {
+        cause: err,
+      });
     }
     throw err;
   }
@@ -329,8 +331,9 @@ export async function runGithubJoin(client: PlatformClient): Promise<void> {
       err.status === 503 &&
       err.code === 'github_oauth_not_configured'
     ) {
-      log.error('Organization installation sharing is not enabled on this Void instance.');
-      process.exit(1);
+      throw new Error('Organization installation sharing is not enabled on this Void instance.', {
+        cause: err,
+      });
     }
     throw err;
   }
@@ -427,7 +430,7 @@ async function promptRepoFullName(root: string): Promise<string> {
 
 /**
  * `--project` / `VOID_PROJECT`, then the linked project, then (TTY only) a
- * picker. Exits with a `<command>:`-prefixed error when none resolves.
+ * picker. Throws a `<command>:`-prefixed error when none resolves.
  */
 async function resolveGithubProjectId(
   root: string,
@@ -441,8 +444,7 @@ async function resolveGithubProjectId(
     const projects = await client.listProjects();
     const resolved = resolveProjectBySlug(projects, requestedSlug);
     if (!resolved) {
-      log.error(`${command}: No project found with slug '${requestedSlug}'.`);
-      process.exit(1);
+      throw new Error(`${command}: No project found with slug '${requestedSlug}'.`);
     }
     return resolved.projectId;
   }
@@ -451,15 +453,13 @@ async function resolveGithubProjectId(
     return linked.projectId;
   }
   if (!isTTY) {
-    log.error(
+    throw new Error(
       `${command}: No project specified. Pass a project name or --project <name>, set VOID_PROJECT, or link one with \`void project link\`.`,
     );
-    process.exit(1);
   }
   const projects = await client.listProjects();
   if (projects.length === 0) {
-    log.error('No projects found. Create one first with `void deploy`.');
-    process.exit(1);
+    throw new Error('No projects found. Create one first with `void deploy`.');
   }
   const picked = await select({
     message: 'Select a project:',
@@ -519,12 +519,11 @@ export async function runConnect(
   }
 
   if (installations.length === 0) {
-    log.error(
+    throw new Error(
       isTTY
         ? 'No GitHub App installation found for your account or your organizations. Run `void github install` first.'
         : 'No active GitHub App installation. Run `void github install` first, or `void github join` if your organization already installed the Void GitHub App.',
     );
-    process.exit(1);
   }
 
   let installation: GithubInstallation;
@@ -541,15 +540,13 @@ export async function runConnect(
       }
     }
     if (!found) {
-      log.error(`connect: No active installation found with id '${args.installationId}'.`);
-      process.exit(1);
+      throw new Error(`connect: No active installation found with id '${args.installationId}'.`);
     }
     installation = found;
   } else if (installations.length === 1) {
     installation = installations[0];
   } else if (!isTTY) {
-    log.error('connect: Multiple installations found. Pass --installation <id>.');
-    process.exit(1);
+    throw new Error('connect: Multiple installations found. Pass --installation <id>.');
   } else {
     const picked = await select({
       message: 'Select a GitHub App installation:',
@@ -564,8 +561,7 @@ export async function runConnect(
     }
     const selected = installations.find((i) => i.installation_id === picked);
     if (!selected) {
-      log.error('connect: Selected installation is unavailable.');
-      process.exit(1);
+      throw new Error('connect: Selected installation is unavailable.');
     }
     installation = selected;
   }
@@ -581,17 +577,15 @@ export async function runConnect(
       // grants. Either way the list is not enumerable here — take free text and
       // let the server's per-repository access check decide.
       if (!isTTY) {
-        log.error(
+        throw new Error(
           'connect: --repo <owner/repo> is required — this installation does not expose a repository list to your account.',
         );
-        process.exit(1);
       }
       repoFullName = await promptRepoFullName(root);
     } else if (installation.repositories.length === 1) {
       repoFullName = installation.repositories[0].full_name;
     } else if (!isTTY) {
-      log.error('connect: Multiple repositories available. Pass --repo <owner/repo>.');
-      process.exit(1);
+      throw new Error('connect: Multiple repositories available. Pass --repo <owner/repo>.');
     } else {
       const picked = await select({
         message: 'Select a repository:',
@@ -609,10 +603,9 @@ export async function runConnect(
     // would silently bind the project to the wrong repo. Require --repo, the
     // same way --branch is required in non-interactive mode.
     if (!isTTY) {
-      log.error(
+      throw new Error(
         'connect: --repo <owner/repo> is required in non-interactive mode for an all-repositories installation.',
       );
-      process.exit(1);
     }
     repoFullName = await promptRepoFullName(root);
   }
@@ -623,8 +616,7 @@ export async function runConnect(
   if (args.branch) {
     branch = args.branch;
   } else if (!isTTY) {
-    log.error('connect: --branch is required in non-interactive mode. Pass --branch <name>.');
-    process.exit(1);
+    throw new Error('connect: --branch is required in non-interactive mode. Pass --branch <name>.');
   } else {
     const input = await text({
       message: 'Branch to deploy from:',
@@ -705,10 +697,10 @@ export async function runConnect(
       if (!isTTY) {
         // Authorization waits for a browser callback, so fail now instead of
         // hanging until it times out.
-        log.error(
+        throw new Error(
           'connect: this installation requires per-repo authorization, which needs an interactive browser sign-in. Run `void github connect` locally to authorize, then retry.',
+          { cause: err },
         );
-        process.exit(1);
       }
       // Prove per-repo access, then retry the connect once with the grant.
       const grant = await runGithubConnectAuthorize(
@@ -722,25 +714,20 @@ export async function runConnect(
           codeVerifier: grant.codeVerifier,
         });
       } catch (retryErr) {
-        if (
-          retryErr instanceof PlatformApiError &&
-          retryErr.status === 403 &&
-          retryErr.code === 'invalid connect grant'
-        ) {
+        if (hasPlatformErrorCode(retryErr, 'invalid_connect_grant')) {
           // The grant expired or the browser identity differs from the linked
           // one; the generic 403 message would wrongly blame project access.
-          log.error(
+          throw new Error(
             'connect: GitHub authorization failed or expired. Run `void github connect` again.',
+            { cause: retryErr },
           );
-          process.exit(1);
         }
         throw retryErr;
       }
     } else {
       const message = describeGithubClientError(err, describeConnectError);
       if (message !== null) {
-        log.error(`connect: ${message}`);
-        process.exit(1);
+        throw new Error(`connect: ${message}`, { cause: err });
       }
       throw err;
     }
@@ -763,10 +750,9 @@ export async function runGithubUpdate(
     args.executor === undefined &&
     args.workflowPath === undefined
   ) {
-    log.error(
+    throw new Error(
       'update: Nothing to update. Pass --branch <name>, --executor <container|github_actions>, and/or --workflow <.github/workflows/...>.',
     );
-    process.exit(1);
   }
 
   const projectId = await resolveGithubProjectId(root, client, args.projectName, 'update', isTTY);
@@ -778,8 +764,7 @@ export async function runGithubUpdate(
     if (err instanceof PlatformApiError) {
       const message = describeGithubClientError(err, describeUpdateError);
       if (message !== null) {
-        log.error(`update: ${message}`);
-        process.exit(1);
+        throw new Error(`update: ${message}`, { cause: err });
       }
     }
     throw err;
@@ -877,8 +862,7 @@ export async function runGithubUpdate(
     if (err instanceof PlatformApiError) {
       const message = describeGithubClientError(err, describeUpdateError);
       if (message !== null) {
-        log.error(`update: ${message}`);
-        process.exit(1);
+        throw new Error(`update: ${message}`, { cause: err });
       }
     }
     throw err;
@@ -906,8 +890,7 @@ async function runStatus(
     if (err instanceof PlatformApiError) {
       const message = describeGithubClientError(err, describeUpdateError);
       if (message !== null) {
-        log.error(`status: ${message}`);
-        process.exit(1);
+        throw new Error(`status: ${message}`, { cause: err });
       }
     }
     throw err;
@@ -941,14 +924,13 @@ export async function runGithubDisconnect(
   } catch (err) {
     if (err instanceof PlatformApiError) {
       // No connection is already the goal state.
-      if (err.status === 404 && err.code?.includes('connection not found')) {
+      if (err.code === 'github_connection_not_found') {
         log.info('This project is not connected to a GitHub repository. Nothing to disconnect.');
         return;
       }
       const message = describeGithubClientError(err, describeConnectError);
       if (message !== null) {
-        log.error(`disconnect: ${message}`);
-        process.exit(1);
+        throw new Error(`disconnect: ${message}`, { cause: err });
       }
     }
     throw err;
@@ -956,10 +938,9 @@ export async function runGithubDisconnect(
 
   if (!args.yes) {
     if (!isTTY) {
-      log.error(
+      throw new Error(
         'disconnect: Refusing to disconnect without confirmation in a non-interactive shell. Re-run with --yes.',
       );
-      process.exit(1);
     }
     const ok = await confirm({
       message: `Disconnect ${connection.repo_full_name} from this project? This cancels any in-flight builds.`,
@@ -981,8 +962,7 @@ export async function runGithubDisconnect(
     if (err instanceof PlatformApiError) {
       const message = describeGithubClientError(err, describeConnectError);
       if (message !== null) {
-        log.error(`disconnect: ${message}`);
-        process.exit(1);
+        throw new Error(`disconnect: ${message}`, { cause: err });
       }
     }
     throw err;

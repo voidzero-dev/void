@@ -148,21 +148,21 @@ function cronRuns(records: Record<string, Record<string, unknown>>): Array<CronR
 describe('target workerd with cron jobs, queues and Workflows', () => {
   let playground: IsolatedPlayground;
 
-  beforeAll(() => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    for (const [path, content] of Object.entries(FILES)) {
-      write(playground.root, path, content);
-    }
-    const built = build(playground.root);
+  beforeAll(async () => {
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    await Promise.all(
+      Object.entries(FILES).map(([path, content]) => write(playground.root, path, content)),
+    );
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
   });
 
-  afterAll(() => {
-    playground?.cleanup();
+  afterAll(async () => {
+    await playground?.cleanup();
   });
 
-  it('gives workerd the cron triggers, the queues and the Workflows, each Workflow under the name of its binding', () => {
-    const config = readJson(join(playground.root, '.void/workerd/wrangler.json'));
+  it('gives workerd the cron triggers, the queues and the Workflows, each Workflow under the name of its binding', async () => {
+    const config = await readJson(join(playground.root, '.void/workerd/wrangler.json'));
     // The two cron jobs share one expression.
     expect(config.triggers).toEqual({ crons: ['* * * * *'] });
     expect(config.queues).toEqual({
@@ -186,7 +186,7 @@ describe('target workerd with cron jobs, queues and Workflows', () => {
 
     // The regular build output keeps the names of a deployment to Cloudflare, which start with
     // the name of the Worker.
-    const built = readJson(join(playground.root, 'dist/ssr/wrangler.json'));
+    const built = await readJson(join(playground.root, 'dist/ssr/wrangler.json'));
     expect(built.triggers).toEqual(config.triggers);
     expect(built.queues).toEqual(config.queues);
     expect(built.workflows).toEqual([

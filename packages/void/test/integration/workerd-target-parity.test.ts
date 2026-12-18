@@ -18,7 +18,7 @@
  */
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync, statSync } from 'node:fs';
+import { readFile, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { join } from 'node:path';
@@ -395,11 +395,11 @@ describe('vp dev and vp preview of target workerd', () => {
   }
 
   beforeAll(async () => {
-    playground = createIsolatedPlayground(ROOT, 'playground/workerd-app');
-    for (const [path, content] of Object.entries(FILES)) {
-      write(playground.root, path, content);
-    }
-    const built = build(playground.root);
+    playground = await createIsolatedPlayground(ROOT, 'playground/workerd-app');
+    await Promise.all(
+      Object.entries(FILES).map(([path, content]) => write(playground.root, path, content)),
+    );
+    const built = await build(playground.root);
     expect(built.status, built.output).toBe(0);
     // Both run in the one copy, as they do for a developer. Each keeps its own data: dev in
     // `.void/v3/`, workerd in `.void/workerd/.wrangler/`. Both start with none.
@@ -409,7 +409,7 @@ describe('vp dev and vp preview of target workerd', () => {
   afterAll(async () => {
     // Also after a failed start or test, so no server outlives the run.
     await Promise.all(servers.map((child) => killChild(child)));
-    playground?.cleanup();
+    await playground?.cleanup();
   });
 
   it('answer API requests the same: valid and invalid input, and what no route serves', async () => {
@@ -629,7 +629,7 @@ describe('vp dev and vp preview of target workerd', () => {
         expect(answers.workerd.status, `${method} ${path}`).toBe(200);
         if (method === 'GET') {
           expect(answers.workerd.body).toBe(
-            readFileSync(join(playground.root, 'public', path), 'utf8'),
+            await readFile(join(playground.root, 'public', path), 'utf8'),
           );
         }
         // The status, the body and its length are the same. Vite's dev server reads a file of
@@ -660,14 +660,14 @@ describe('vp dev and vp preview of target workerd', () => {
 
   it('answer a Range request for a static file with a part in dev, and with the whole file on workerd', async () => {
     const file = join(playground.root, 'public/hello.txt');
-    const whole = readFileSync(file, 'utf8');
+    const whole = await readFile(file, 'utf8');
     const answers = await both({ path: '/hello.txt', headers: { range: 'bytes=0-4' } });
     // Vite's dev server serves a range. The asset service of workerd sends the whole file, as
     // Miniflare does in the preview of a build for `target: "cloudflare"`.
     expect(answers.dev).toMatchObject({
       status: 206,
       body: whole.slice(0, 5),
-      headers: { 'content-range': `bytes 0-4/${statSync(file).size}` },
+      headers: { 'content-range': `bytes 0-4/${(await stat(file)).size}` },
     });
     expect(answers.workerd).toMatchObject({ status: 200, body: whole });
     expect(answers.workerd.headers).not.toHaveProperty('content-range');
@@ -828,9 +828,8 @@ describe('vp dev and vp preview of target workerd', () => {
       path: '/__void/scheduled',
       headers: {
         'content-type': 'application/json',
-        'x-void-dev-trigger': readFileSync(
-          join(playground.root, '.void/dev-trigger-token'),
-          'utf8',
+        'x-void-dev-trigger': (
+          await readFile(join(playground.root, '.void/dev-trigger-token'), 'utf8')
         ).trim(),
       },
       body: JSON.stringify({ cron: '* * * * *', scheduledTime: Date.now() }),

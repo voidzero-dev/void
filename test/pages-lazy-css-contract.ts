@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from './browser-helpers.ts';
+import { execFileAsync } from './child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -67,10 +67,12 @@ export type PagesLazyCssRoute = {
 /** Markers of the server-only recording, which the client build must not carry. */
 const RECORDING_MARKERS = ['void.pageRenderModules', 'void.pageImportedModules'];
 
-function clientScripts(directory: string): Array<string> {
-  return readdirSync(directory, { recursive: true, encoding: 'utf8' })
-    .filter((file) => file.endsWith('.js'))
-    .map((file) => readFileSync(join(directory, file), 'utf8'));
+async function clientScripts(directory: string): Promise<Array<string>> {
+  return await Promise.all(
+    (await readdir(directory, { recursive: true, encoding: 'utf8' }))
+      .filter((file) => file.endsWith('.js'))
+      .map((file) => readFile(join(directory, file), 'utf8')),
+  );
 }
 
 /** Every selector in `css`, with whitespace removed so dev and minified output compare alike. */
@@ -134,25 +136,21 @@ function headOf(html: string): string {
 export function definePagesLazyCssContract(fixture: PagesLazyCssFixture): void {
   describe('CSS for lazy components a page renders on the server', () => {
     let root: string;
-    let cleanup: () => void;
+    let cleanup: () => Promise<void>;
     let workspace: string | undefined;
 
-    beforeAll(() => {
-      ({ root, cleanup } = createIsolatedPlayground(
+    beforeAll(async () => {
+      ({ root, cleanup } = await createIsolatedPlayground(
         fileURLToPath(new URL('..', import.meta.url)),
         fixture.playground,
       ));
-      for (const path of [
-        'db',
-        'middleware',
-        'pages',
-        'public',
-        'routes',
-        'src',
-        'void.config.ts',
-      ]) {
-        rmSync(join(root, path), { recursive: true, force: true });
-      }
+      await Promise.all(
+        ['db', 'middleware', 'pages', 'public', 'routes', 'src', 'void.config.ts'].map(
+          async (path) => {
+            await rm(join(root, path), { recursive: true, force: true });
+          },
+        ),
+      );
       const files = {
         'vite.config.ts': `import { ${fixture.plugin.name} } from '${fixture.plugin.module}';
 import { voidPlugin } from 'void';
@@ -162,27 +160,31 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
         ...fixture.pages,
       };
       const workspacePath = join(root, '..', `${basename(root)}-workspace`);
-      for (const [path, contents] of Object.entries(files)) {
-        mkdirSync(dirname(join(root, path)), { recursive: true });
-        writeFileSync(
-          join(root, path),
-          contents.replaceAll('__WORKSPACE__', workspacePath.replaceAll('\\', '/')),
-        );
-      }
+      await Promise.all(
+        Object.entries(files).map(async ([path, contents]) => {
+          await mkdir(dirname(join(root, path)), { recursive: true });
+          await writeFile(
+            join(root, path),
+            contents.replaceAll('__WORKSPACE__', workspacePath.replaceAll('\\', '/')),
+          );
+        }),
+      );
       if (fixture.workspace) {
         workspace = workspacePath;
-        for (const [path, contents] of Object.entries(fixture.workspace)) {
-          mkdirSync(dirname(join(workspace, path)), { recursive: true });
-          writeFileSync(join(workspace, path), contents);
-        }
+        await Promise.all(
+          Object.entries(fixture.workspace).map(async ([path, contents]) => {
+            await mkdir(dirname(join(workspacePath, path)), { recursive: true });
+            await writeFile(join(workspacePath, path), contents);
+          }),
+        );
       }
-      execFileSync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+      await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     }, 120_000);
 
-    afterAll(() => {
-      cleanup?.();
+    afterAll(async () => {
+      await cleanup?.();
       if (workspace) {
-        rmSync(workspace, { recursive: true, force: true });
+        await rm(workspace, { recursive: true, force: true });
       }
     });
 
@@ -201,8 +203,8 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
       );
     });
 
-    it('keeps the recording out of the client build', () => {
-      const scripts = clientScripts(join(root, 'dist/client'));
+    it('keeps the recording out of the client build', async () => {
+      const scripts = await clientScripts(join(root, 'dist/client'));
       expect(scripts.length).toBeGreaterThan(0);
       for (const script of scripts) {
         for (const marker of RECORDING_MARKERS) {

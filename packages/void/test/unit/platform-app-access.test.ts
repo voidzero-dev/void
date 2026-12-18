@@ -14,7 +14,7 @@ import {
   PlatformAppAccessCredentialError,
   turnOffInstalledProjectZeroTrust,
 } from '../../src/cli/platform-app-access.ts';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
 import type { PlatformAuthSelection } from '../../src/cli/platform-install-auth.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
@@ -479,6 +479,24 @@ describe('guided installation app access', () => {
     await expect(
       turnOffInstalledProjectZeroTrust(input, answer({ installationId: 'other', turnedOff: true })),
     ).rejects.toThrow('Turning off project Zero Trust failed');
+    // The guidance is in `message`; `error` is the code, or the prose on older platforms.
+    await expect(
+      turnOffInstalledProjectZeroTrust(
+        input,
+        answer(
+          {
+            error: 'zero_trust_turn_off_failed',
+            message: 'Project Zero Trust could not be turned off. Retry the uninstall.',
+          },
+          503,
+        ),
+      ),
+    ).rejects.toThrow(
+      /^platform: Project Zero Trust could not be turned off\. Retry the uninstall\.$/,
+    );
+    await expect(
+      turnOffInstalledProjectZeroTrust(input, answer({ error: 'Turn-off failed.' }, 500)),
+    ).rejects.toThrow(/^platform: Turn-off failed\.$/);
     await expect(
       turnOffInstalledProjectZeroTrust(
         input,

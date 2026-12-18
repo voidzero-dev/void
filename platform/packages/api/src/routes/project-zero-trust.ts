@@ -1,12 +1,14 @@
 import type { PublicApprovalMode } from '@void/platform/security-policy';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
+import { apiError } from '../api-error.ts';
 import { securityAuditsEnabled } from '../capabilities.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import {
   ProjectAccessDeniedError,
   ProjectNotFoundError,
-  projectAccessErrorBody,
+  projectAccessErrorResponse,
 } from '../project-access.ts';
 import { SecurityApiError } from '../security/errors.ts';
 import { readSecurityPolicyLenient } from '../security/policy.ts';
@@ -37,7 +39,6 @@ import {
   projectZeroTrustAvailable,
   publicProjectZeroTrustState,
 } from '../zero-trust/state.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
 
 const RECONCILIATION_FAILED_MESSAGE =
   'Cloudflare Access could not be updated. Protection remains fail closed. Run `void project zero-trust reconcile` to retry, or ask a platform administrator to check the Access token.';
@@ -49,36 +50,31 @@ function zeroTrustErrorResponse(
   projectId: string,
 ): Response {
   if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-    return context.json(projectAccessErrorBody(error), error.status);
+    return projectAccessErrorResponse(context, error);
   }
   if (error instanceof SecurityApiError) {
     // The public gate: a refusal with its own code (spec §5.5, §13.5).
-    return context.json(
-      { error: error.code, message: error.message, ...error.details },
-      error.status,
-    );
+    return apiError(context, error.status, error.code, error.message, error.details);
   }
   if (error instanceof ZeroTrustUnavailableError) {
-    return context.json(
-      {
-        error: error.message,
-        message: `${error.message} Run \`void project zero-trust status\` for details.`,
-      },
+    return apiError(
+      context,
       error.status,
+      'zero_trust_unavailable',
+      `${error.message} Run \`void project zero-trust status\` for details.`,
     );
   }
   if (error instanceof ZeroTrustConfigurationError) {
     // Only a platform administrator can repair the saved configuration.
-    return context.json(
-      { error: 'zero trust configuration invalid', message: zeroTrustNotReadyMessage(error) },
+    return apiError(
+      context,
       409,
+      'zero_trust_configuration_invalid',
+      zeroTrustNotReadyMessage(error) ?? error.message,
     );
   }
   console.error(`[zero-trust] ${failure}`, { projectId, error });
-  return context.json(
-    { error: 'Zero Trust reconciliation failed.', message: RECONCILIATION_FAILED_MESSAGE },
-    502,
-  );
+  return apiError(context, 502, 'zero_trust_reconciliation_failed', RECONCILIATION_FAILED_MESSAGE);
 }
 
 /** Whether the public gate is on for this request (capability on, policy gate on). */
@@ -106,12 +102,9 @@ function requestCopy(
 }
 
 const app = new Hono<ApiEnv>()
-  .get('/:id/zero-trust', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/zero-trust', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     // The reason is free text: readers and deploy tokens get the time and role only.
     const withReason =
       securityDetailLevel({
@@ -154,33 +147,21 @@ const app = new Hono<ApiEnv>()
       project: publicProjectZeroTrustState(state),
     });
   })
-  .put('/:id/zero-trust', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .put('/:id/zero-trust', projectAccess('settings'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     let body: unknown;
     try {
       body = await context.req.json();
     } catch {
-      return context.json(
-        {
-          error: 'a JSON body is required',
-          message: 'Send a JSON body such as {"protected":true}.',
-        },
-        400,
-      );
+      return apiError(context, 400, 'invalid_json', 'Send a JSON body such as {"protected":true}.');
     }
     const protectedProject =
       body && typeof body === 'object' && !Array.isArray(body)
         ? (body as Record<string, unknown>).protected
         : undefined;
     if (typeof protectedProject !== 'boolean') {
-      return context.json(
-        { error: 'protected must be a boolean', message: 'Set "protected" to true or false.' },
-        400,
-      );
+      return apiError(context, 400, 'invalid_request', 'Set "protected" to true or false.');
     }
     try {
       const result = await setProjectZeroTrustProtection(
@@ -220,12 +201,9 @@ const app = new Hono<ApiEnv>()
       return zeroTrustErrorResponse(context, error, 'project update failed', projectId);
     }
   })
-  .post('/:id/zero-trust/public-request/bypass', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/zero-trust/public-request/bypass', projectAccess('settings'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     try {
       let body: unknown;
       try {
@@ -241,7 +219,7 @@ const app = new Hono<ApiEnv>()
       parseBypassReason(reason);
       const result = await bypassPublicRequest(context.env, context.get('db'), {
         projectId,
-        // The request the CLI saw: one closed meanwhile answers 409 `public request closed`.
+        // The request the CLI saw: one closed meanwhile answers 409 `public_request_closed`.
         requestId: typeof fields.requestId === 'string' ? fields.requestId : null,
         reason,
         actor: { kind: 'user', userId: context.get('user').id, role: access.role },
@@ -257,20 +235,13 @@ const app = new Hono<ApiEnv>()
     } catch (error) {
       if (error instanceof ZeroTrustUnavailableError) {
         // A Zero Trust change that cannot run now; nothing was recorded (edge #89).
-        return context.json(
-          { error: 'zero trust not ready', message: bypassNotReadyRefusal(error.message) },
-          409,
-        );
+        return apiError(context, 409, 'zero_trust_not_ready', bypassNotReadyRefusal(error.message));
       }
       return zeroTrustErrorResponse(context, error, 'public request bypass failed', projectId);
     }
   })
-  .post('/:id/zero-trust/reconcile', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'settings');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/zero-trust/reconcile', projectAccess('settings'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     try {
       return context.json({
         ok: true,

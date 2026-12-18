@@ -1,6 +1,5 @@
 import { and, eq, gt } from 'drizzle-orm';
 import type { Context } from 'hono';
-import { isAdminOAuthState } from '../admin/routes/login.ts';
 import type { ApiEnv } from '../env.ts';
 import { platformAuthAttempts } from '../schema.ts';
 
@@ -14,8 +13,7 @@ export function isMaintenanceReadRequest(context: {
     context.req.path === '/admin/status' ||
     context.req.path === '/admin/status.json' ||
     context.req.path === '/admin/login' ||
-    /^\/admin\/login\/[^/]+$/.test(context.req.path) ||
-    context.req.path === '/admin/logout'
+    /^\/admin\/login\/[^/]+$/.test(context.req.path)
   );
 }
 
@@ -35,7 +33,7 @@ export async function isAdministratorCallback(context: {
     return false;
   }
   if (!state.startsWith('platform.')) {
-    return isAdminOAuthState(state);
+    return false;
   }
   const [attempt] = await context
     .get('db')

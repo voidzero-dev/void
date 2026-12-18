@@ -37,6 +37,7 @@ const workers = [
 const sourceAliases = {
   '@void/deploy-cloudflare/flags': join(packageRoot, '..', 'deploy-cloudflare/src/flags.ts'),
   '@void/deploy-core': join(repositoryRoot, 'packages', 'deploy-core', 'src', 'index.ts'),
+  '@void/deploy-core/async': join(repositoryRoot, 'packages', 'deploy-core', 'src', 'async.ts'),
   '@void/edge': join(repositoryRoot, 'packages', 'edge', 'src', 'index.ts'),
   '@void/isr': join(repositoryRoot, 'packages', 'isr', 'src', 'index.ts'),
   '@void/isr/core': join(repositoryRoot, 'packages', 'isr', 'src', 'core.ts'),
@@ -51,7 +52,7 @@ const sourceAliases = {
   '@void/react': join(repositoryRoot, 'packages', 'react', 'src', 'runtime', 'index.ts'),
   'void/pages-client': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'client.ts'),
   'void/pages-head': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'head.ts'),
-  'void/pages-server': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'serialize.ts'),
+  'void/pages-server': join(repositoryRoot, 'packages', 'void', 'src', 'pages', 'server.ts'),
 };
 
 try {
@@ -166,7 +167,7 @@ try {
     managedWorkflows: 1,
     projectLimits: 1,
     sandboxSnapshotLimits: 1,
-    authenticationProtocolVersion: 2,
+    authenticationProtocolVersion: 3,
     deploymentExecution: 1,
     appAccessSetup: 1,
     runtimeLogs: 1,

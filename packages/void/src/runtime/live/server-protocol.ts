@@ -1,3 +1,4 @@
+import { mapPool, within } from '@void/deploy-core/async';
 import { __getLiveBindingName } from './index.ts';
 import type {
   LiveClientEvent,
@@ -129,9 +130,9 @@ export function connectionStub(
 }
 
 /**
- * Sends one request to each connection holding `entries`, six connections at a time, each
- * bounded by `timeoutMs`. `handle` sees each answer in order (null when it timed out or failed)
- * and returns true to stop.
+ * Sends one request to each connection holding `entries`, at most six connections at a time,
+ * each bounded by `timeoutMs`. `handle` sees each answer as it arrives (null when it timed out
+ * or failed) and returns true to stop: no connection is sent to after that.
  */
 export async function fanOutToConnections(
   env: LiveDurableObjectEnv,
@@ -141,28 +142,25 @@ export async function fanOutToConnections(
   timeoutMs: number,
   handle?: (response: Response | null, items: ConnectionRows) => Promise<boolean>,
 ): Promise<void> {
-  const groups = [...groupByConnection(entries)];
-  for (let offset = 0; offset < groups.length; offset += LIVE_FANOUT_CONCURRENCY) {
-    const batch = groups.slice(offset, offset + LIVE_FANOUT_CONCURRENCY);
-    const responses = await Promise.all(
-      batch.map(([connectionId, items]) =>
-        fetchWithTimeout(
-          connectionStub(env, items[0].row.streamId, connectionId),
-          internalUrl(path),
-          { method: 'POST', body: JSON.stringify(body(items.map((item) => item.row))) },
-          timeoutMs,
-        ),
-      ),
-    );
-    if (!handle) {
-      continue;
-    }
-    for (const [index, response] of responses.entries()) {
-      if (await handle(response, batch[index][1])) {
+  let stopped = false;
+  await mapPool(
+    groupByConnection(entries),
+    async ([connectionId, items]) => {
+      if (stopped) {
         return;
       }
-    }
-  }
+      const response = await fetchConnection(
+        connectionStub(env, items[0].row.streamId, connectionId),
+        internalUrl(path),
+        { method: 'POST', body: JSON.stringify(body(items.map((item) => item.row))) },
+        timeoutMs,
+      );
+      if (handle && !stopped && (await handle(response, items))) {
+        stopped = true;
+      }
+    },
+    { concurrency: LIVE_FANOUT_CONCURRENCY },
+  );
 }
 
 function groupByConnection(
@@ -177,26 +175,20 @@ function groupByConnection(
   return grouped;
 }
 
-async function fetchWithTimeout(
+/**
+ * The connection's answer, or null when it failed or took longer than `timeoutMs`. Running out
+ * of time cancels the request.
+ */
+async function fetchConnection(
   stub: DurableObjectStub,
   input: RequestInfo | URL,
   init: RequestInit,
   timeoutMs: number,
 ): Promise<Response | null> {
-  const fetchPromise = stub.fetch(input, init);
-  fetchPromise.catch(() => {});
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const timeoutPromise = new Promise<null>((resolve) => {
-    timeout = setTimeout(() => resolve(null), Math.max(1, timeoutMs));
-  });
   try {
-    return await Promise.race([fetchPromise, timeoutPromise]);
+    return await within({ ms: timeoutMs }, (signal) => stub.fetch(input, { ...init, signal }));
   } catch {
     return null;
-  } finally {
-    if (timeout) {
-      clearTimeout(timeout);
-    }
   }
 }
 

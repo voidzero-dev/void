@@ -1,25 +1,26 @@
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import crossSpawn from 'cross-spawn';
 import { expect, it, vi } from 'vite-plus/test';
 import { getOwnVersion } from '../../src/cli/agents.ts';
-import { parseInitArgs, runInitCommand } from '../../src/cli/init.ts';
+import { runInitCommand } from '../../src/cli/init.ts';
+import { parseInitArgs } from '../helpers/cli-args.ts';
 
 it('resolves with npm when an existing project overrides Vite for every package', async () => {
   vi.spyOn(process.stdout, 'write').mockReturnValue(true);
   vi.spyOn(console, 'log').mockReturnValue();
-  const root = mkdtempSync(join(tmpdir(), 'void-init-vite-pin-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-init-vite-pin-'));
   const integrity = `sha512-${createHash('sha512').update('unused by --package-lock-only').digest('base64')}`;
   const releases: Record<string, { version: string; peerDependencies?: object }> = {
     vite: { version: '8.4.4' },
     vitest: { version: '4.0.0', peerDependencies: { vite: '^6.0.0 || ^7.0.0 || ^8.0.0' } },
     void: {
       version: getOwnVersion(),
-      peerDependencies: { vite: getVoidPeerDependency() },
+      peerDependencies: { vite: await getVoidPeerDependency() },
     },
   };
   const server = createServer((request, response) => {
@@ -54,8 +55,8 @@ it('resolves with npm when an existing project overrides Vite for every package'
   const origin = `http://127.0.0.1:${address.port}`;
   try {
     const project = join(root, 'app');
-    mkdirSync(join(project, 'src'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(project, 'src'), { recursive: true });
+    await writeFile(
       join(project, 'package.json'),
       JSON.stringify({
         name: 'app',
@@ -64,11 +65,11 @@ it('resolves with npm when an existing project overrides Vite for every package'
         overrides: { vite: '^8.0.10' },
       }),
     );
-    writeFileSync(join(project, 'package-lock.json'), '{}');
+    await writeFile(join(project, 'package-lock.json'), '{}');
 
     await runInitCommand(project, parseInitArgs(['--no-install', '--no-git', '--deploy', 'none']));
 
-    writeFileSync(join(root, 'npmrc'), '');
+    await writeFile(join(root, 'npmrc'), '');
     const child = crossSpawn(
       'npm',
       [
@@ -102,20 +103,20 @@ it('resolves with npm when an existing project overrides Vite for every package'
     } finally {
       clearTimeout(timeout);
     }
-    const lockfile = JSON.parse(readFileSync(join(project, 'package-lock.json'), 'utf8')) as {
+    const lockfile = JSON.parse(await readFile(join(project, 'package-lock.json'), 'utf8')) as {
       packages: Record<string, { version?: string }>;
     };
     expect(lockfile.packages['node_modules/vite']?.version).toBe('8.4.4');
   } finally {
     server.close();
     vi.restoreAllMocks();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });
 
-function getVoidPeerDependency(): string {
+async function getVoidPeerDependency(): Promise<string> {
   const manifest = JSON.parse(
-    readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8'),
+    await readFile(join(import.meta.dirname, '../../package.json'), 'utf8'),
   ) as { peerDependencies: { vite: string } };
   return manifest.peerDependencies.vite;
 }

@@ -1,14 +1,4 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  statSync,
-  symlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -16,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { stripVTControlCharacters } from 'node:util';
 import {
   getRootConfigPath,
+  getWorkerAssetsDir,
   getWorkerBundleDir,
   getWorkerConfigPath,
   readBuildOutput,
@@ -42,6 +33,7 @@ import {
   vi,
 } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   activateCloudflareVersion as activateCloudflareVersionPrimitive,
   assertCloudflareDurableObjectLifecycleSupported,
@@ -114,7 +106,6 @@ import { openDeployLog } from '../../src/cli/log-file.ts';
 import type { CliLogger } from '../../src/cli/log-file.ts';
 import { migrateLegacyVoidConfig } from '../../src/cli/migrate.ts';
 import { FRAMEWORK_PRESETS } from '../../src/cli/preset.ts';
-import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { provisionCloudflareResources } from '../../src/cli/provision.ts';
 import type { ProvisionResult } from '../../src/cli/provision.ts';
 import {
@@ -129,6 +120,7 @@ import {
   persistCloudflareConfig,
 } from '../../src/cloudflare-config.ts';
 import { readConfig } from '../../src/config.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
@@ -138,13 +130,13 @@ import { listen, tokenEnv } from '../helpers/cloudflare-operation-process.ts';
 const logHome = vi.hoisted(() => ({ dir: '', shared: '' }));
 vi.mock('node:os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:os')>();
-  const { mkdtempSync } = await import('node:fs');
+  const { mkdtemp } = await import('node:fs/promises');
   const { join } = await import('node:path');
-  logHome.shared = mkdtempSync(join(actual.tmpdir(), 'void-cloudflare-home-'));
+  logHome.shared = await mkdtemp(join(actual.tmpdir(), 'void-cloudflare-home-'));
   return { ...actual, homedir: () => logHome.dir || logHome.shared };
 });
-afterAll(() => {
-  rmSync(logHome.shared, { recursive: true, force: true });
+afterAll(async () => {
+  await rm(logHome.shared, { recursive: true, force: true });
 });
 const runDeployCloudflareDeps = vi.hoisted(() => ({
   current: undefined as CloudflareDeployDeps | undefined,
@@ -159,27 +151,29 @@ vi.mock('../../src/cli/deploy-cloudflare.ts', async (importOriginal) => {
   };
 });
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-cf-deploy-test');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-cf-deploy-test');
 
-function removeProjectFixture(): void {
+async function removeProjectFixture(): Promise<void> {
   // Windows can briefly retain handles opened by the real env-schema probe subprocesses.
-  rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await rm(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 }
 
 /** Write a project fixture: a map of relative path → file contents. */
-function makeProject(files: Record<string, string>): string {
-  removeProjectFixture();
-  mkdirSync(tmpDir, { recursive: true });
-  for (const [rel, content] of Object.entries(files)) {
-    const abs = join(tmpDir, rel);
-    mkdirSync(dirname(abs), { recursive: true });
-    writeFileSync(abs, content);
-  }
+async function makeProject(files: Record<string, string>): Promise<string> {
+  await removeProjectFixture();
+  await mkdir(tmpDir, { recursive: true });
+  await Promise.all(
+    Object.entries(files).map(async ([rel, content]) => {
+      const abs = join(tmpDir, rel);
+      await mkdir(dirname(abs), { recursive: true });
+      await writeFile(abs, content);
+    }),
+  );
   return tmpDir;
 }
 
-afterEach(() => {
-  removeProjectFixture();
+afterEach(async () => {
+  await removeProjectFixture();
   vi.unstubAllEnvs();
 });
 
@@ -194,17 +188,31 @@ const silentCliLog: CliLogger = {
 
 /** Capture the real renderer so successful native deploys must emit an enclosed summary. */
 async function captureDeployOutput(run: () => Promise<void>): Promise<string> {
-  const chunks: Array<string> = [];
-  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-    chunks.push(String(chunk));
-    return true;
-  });
+  return (await captureDeployStreams(run)).stdout;
+}
+
+/** What a deploy wrote to each stream; errors go to stderr. */
+async function captureDeployStreams(
+  run: () => Promise<void>,
+): Promise<{ stdout: string; stderr: string }> {
+  const chunks = { stdout: [] as Array<string>, stderr: [] as Array<string> };
+  const spies = (['stdout', 'stderr'] as const).map((stream) =>
+    vi.spyOn(process[stream], 'write').mockImplementation((chunk) => {
+      chunks[stream].push(String(chunk));
+      return true;
+    }),
+  );
   try {
     await run();
   } finally {
-    write.mockRestore();
+    for (const spy of spies) {
+      spy.mockRestore();
+    }
   }
-  return stripVTControlCharacters(chunks.join(''));
+  return {
+    stdout: stripVTControlCharacters(chunks.stdout.join('')),
+    stderr: stripVTControlCharacters(chunks.stderr.join('')),
+  };
 }
 
 /** Synthetic real ids (shape-valid) for drift/provision fixtures. */
@@ -230,7 +238,7 @@ const cleanExit: DeployWranglerRunResult = {
 };
 
 it('does not change traffic when another Cloudflare deployment has the staged split', async () => {
-  const root = makeProject({
+  const root = await makeProject({
     'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
   });
   const live = '11111111-1111-4111-8111-111111111111';
@@ -288,7 +296,7 @@ it('does not change traffic when another Cloudflare deployment has the staged sp
 });
 
 it('reports successful staging cleanup when deployment status catches up after the activation check', async () => {
-  const root = makeProject({
+  const root = await makeProject({
     'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
   });
   const live = '11111111-1111-4111-8111-111111111111';
@@ -345,25 +353,25 @@ it('reports successful staging cleanup when deployment status catches up after t
 // Most native deploy failures leave through exit(1), which skips the deploy_end that runDeploy
 // writes on a throw. These tests read the JSONL file back from a temp home folder.
 describe('Cloudflare deploy log end record', () => {
-  beforeEach(() => {
-    logHome.dir = mkdtempSync(join(tmpdir(), 'void-deploy-log-'));
+  beforeEach(async () => {
+    logHome.dir = await mkdtemp(join(tmpdir(), 'void-deploy-log-'));
   });
-  afterEach(() => {
-    rmSync(logHome.dir, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(logHome.dir, { recursive: true, force: true });
     logHome.dir = '';
   });
 
   function openRealLog(opts?: { mirrorToStderr?: boolean }): {
     cliLog: CliLogger;
-    readRecords: () => Array<Record<string, unknown>>;
+    readRecords: () => Promise<Array<Record<string, unknown>>>;
   } {
     const cliLog = openDeployLog(opts);
     expect(cliLog.path).not.toBeNull();
     expect(dirname(resolve(cliLog.path!))).toBe(resolve(logHome.dir, '.void', 'logs'));
     return {
       cliLog,
-      readRecords: () =>
-        readFileSync(cliLog.path!, 'utf8')
+      readRecords: async () =>
+        (await readFile(cliLog.path!, 'utf8'))
           .trimEnd()
           .split('\n')
           .map((line) => JSON.parse(line) as Record<string, unknown>),
@@ -371,7 +379,7 @@ describe('Cloudflare deploy log end record', () => {
   }
 
   it('writes deploy_end with the exit code when an early check exits', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'node-app' }),
       'void.json': JSON.stringify({ target: 'node' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -382,7 +390,7 @@ describe('Cloudflare deploy log end record', () => {
     try {
       await expect(runCloudflareDeploy(root, {}, cliLog, deps)).rejects.toBeInstanceOf(ExitError);
       // Read before close(): each record must already be on disk when exit() runs.
-      const ends = readRecords().filter((record) => record.msg === 'deploy_end');
+      const ends = (await readRecords()).filter((record) => record.msg === 'deploy_end');
       expect(exitCalls).toEqual([1]);
       expect(ends).toEqual([expect.objectContaining({ lvl: 'error', ok: false, exitCode: 1 })]);
     } finally {
@@ -394,7 +402,7 @@ describe('Cloudflare deploy log end record', () => {
   it.each(['worker', 'static'] as const)(
     'writes deploy_end once when the %s activation fails and then exits',
     async (kind) => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
         'void.json': '{}',
         'routes/index.ts': 'export const GET = () => "site";',
@@ -420,7 +428,7 @@ describe('Cloudflare deploy log end record', () => {
         await expect(
           runCloudflareDeploy(root, kind === 'static' ? { dir: 'public' } : {}, cliLog, deps),
         ).rejects.toBeInstanceOf(ExitError);
-        const records = readRecords();
+        const records = await readRecords();
         expect(exitCalls).toEqual([1]);
         expect(records.filter((record) => record.msg === 'deploy_end')).toHaveLength(1);
         expect(records.at(-1)).toEqual(
@@ -533,7 +541,7 @@ describe('Cloudflare activation diagnostics', () => {
   it.each(['worker', 'static'] as const)(
     'flushes the %s upload diagnostic before exiting',
     async (kind) => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
         'void.json': '{}',
         'routes/index.ts': 'export const GET = () => "site";',
@@ -591,9 +599,12 @@ describe('Cloudflare activation diagnostics', () => {
           ok: false,
           exitCode: 1,
         });
-        expect(output).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
+        expect(output).toHaveBeenCalledWith(expect.stringContaining(diagnostic), {
+          output: process.stderr,
+        });
         expect(output).toHaveBeenCalledWith(
           expect.stringContaining('Detailed log: /tmp/deploy-diagnostic.jsonl'),
+          { output: process.stderr },
         );
       } finally {
         output.mockRestore();
@@ -606,7 +617,7 @@ describe('Cloudflare activation diagnostics', () => {
     async (kind) => {
       const token = 'fake-cloudflare-api-token-0123456789';
       vi.stubEnv('CLOUDFLARE_API_TOKEN', token);
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
         'void.json': '{}',
         'routes/index.ts': 'export const GET = () => "site";',
@@ -955,8 +966,8 @@ describe('Cloudflare activation diagnostics', () => {
   });
 
   /** A project whose root and upload configs are separate files. */
-  function lookupProject(rootRegion: string | undefined) {
-    const root = makeProject({
+  async function lookupProject(rootRegion: string | undefined) {
+    const root = await makeProject({
       'wrangler.jsonc': JSON.stringify({
         name: 'site',
         account_id: 'account-a',
@@ -973,7 +984,7 @@ describe('Cloudflare activation diagnostics', () => {
   }
 
   function lookupOptions(
-    project: ReturnType<typeof lookupProject>,
+    project: Awaited<ReturnType<typeof lookupProject>>,
     complianceRegion: 'public' | 'fedramp_high' | undefined,
     runWrangler: DeployWranglerRun,
   ) {
@@ -1005,7 +1016,7 @@ describe('Cloudflare activation diagnostics', () => {
     'wires the workers.dev lookup to the pinned session and region ($subdomain)',
     async ({ region, rootRegion, subdomain }) => {
       vi.stubEnv('CLOUDFLARE_COMPLIANCE_REGION', undefined);
-      const project = lookupProject(rootRegion);
+      const project = await lookupProject(rootRegion);
       const operations: Array<CloudflareOperation> = [];
       const runWrangler: DeployWranglerRun = (operation, options) => {
         operations.push(operation);
@@ -1025,7 +1036,7 @@ describe('Cloudflare activation diagnostics', () => {
 
   it('does not look up the account subdomain when the pinned region did not resolve', async () => {
     vi.stubEnv('CLOUDFLARE_COMPLIANCE_REGION', undefined);
-    const project = lookupProject('fedramp_high');
+    const project = await lookupProject('fedramp_high');
     const runWrangler = vi.fn<DeployWranglerRun>(() => ({
       ...cleanExit,
       data: { type: 'api_token', token: 'synthetic-token' },
@@ -1439,8 +1450,8 @@ describe('Cloudflare activation diagnostics', () => {
 describe('direct Flagship preflight', () => {
   const binding = { binding: 'FLAGS', app_id: 'checkout-app', remote: true };
 
-  function flagsProject(cloudflare: Record<string, unknown>): string {
-    return makeProject({
+  async function flagsProject(cloudflare: Record<string, unknown>): Promise<string> {
+    return await makeProject({
       'package.json': '{"name":"flagship-site","dependencies":{"void":"*"}}',
       'void.config.ts':
         'export default ' +
@@ -1457,7 +1468,7 @@ describe('direct Flagship preflight', () => {
     { flagship: [binding, binding] },
     { flagship: [binding], services: [{ binding: 'FLAGS', service: 'another-worker' }] },
   ])('rejects absent or conflicting pins before account operations %j', async (config) => {
-    const root = flagsProject(config);
+    const root = await flagsProject(config);
     const { deps, trace } = harness();
     await expect(runCloudflareDeploy(root, {}, silentCliLog, deps)).rejects.toThrow(
       /Flagship|FLAGS/,
@@ -1468,7 +1479,7 @@ describe('direct Flagship preflight', () => {
   it.each(['checkout-app', 'different-app', undefined])(
     'verifies the app before writes or build (reply %s)',
     async (appId) => {
-      const root = flagsProject({ flagship: [binding] });
+      const root = await flagsProject({ flagship: [binding] });
       const { deps, trace } = harness();
       const defaultRunner = deps.runWrangler!;
       deps.runWrangler = (operation, options) => {
@@ -1573,10 +1584,10 @@ type AuthSchemaField =
  * Write a `.void/better-auth-schema.ts` fixture in the shape the build emits, so the post-build
  * auth check reads it as it would after a real build.
  */
-function writeAuthSchemaArtifact(
+async function writeAuthSchemaArtifact(
   root: string,
   tables: Array<{ name: string; fields: Array<AuthSchemaField> }>,
-): void {
+): Promise<void> {
   const migrationSchema = {
     dialect: 'sqlite',
     idStrategy: 'text',
@@ -1602,8 +1613,8 @@ function writeAuthSchemaArtifact(
     })),
   };
   const dir = join(root, '.void');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(
+  await mkdir(dir, { recursive: true });
+  await writeFile(
     join(dir, 'better-auth-schema.ts'),
     `// Auto-generated fixture\nexport const migrationSchema = ${JSON.stringify(migrationSchema, null, 2)} as const;\n`,
   );
@@ -1722,7 +1733,7 @@ function harness(overrides: Partial<CloudflareDeployDeps> = {}): {
 }
 
 it('reaches the native Worker build for VitePress with a configured Void backend', async () => {
-  const root = makeProject({
+  const root = await makeProject({
     'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*', vitepress: '*' } }),
     'void.config.ts': `export default {
       inference: { appType: 'void', build: 'vitepress build && vite build' },
@@ -1743,7 +1754,9 @@ it('reaches the native Worker build for VitePress with a configured Void backend
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
     ).rejects.toBeInstanceOf(ExitError);
-    expect(output).toHaveBeenCalledWith('deploy: build failed — Reached the Worker build');
+    expect(output).toHaveBeenCalledWith('deploy: build failed — Reached the Worker build', {
+      output: process.stderr,
+    });
     expect(runBuild).toHaveBeenCalledOnce();
   } finally {
     output.mockRestore();
@@ -1760,7 +1773,7 @@ it.each([
   async ({ appType, native, changeSettings }) => {
     const config = { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' };
     const distEntry = 'export default { fetch: () => new Response("dist") };';
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*', vinext: '*' } }),
       'void.config.ts': `export default ${JSON.stringify({
         inference: { appType, build: 'node build.mjs' },
@@ -1789,45 +1802,54 @@ it.each([
         await prepareCloudflareFrameworkArtifact(options);
         if (changeSettings) {
           const path = getWorkerConfigPath(options.nativeOutput!);
-          const config = JSON.parse(readFileSync(path, 'utf8'));
+          const config = JSON.parse(await readFile(path, 'utf8'));
           config.compatibilityDate = '2026-01-01';
-          writeFileSync(path, JSON.stringify(config));
+          await writeFile(path, JSON.stringify(config));
         }
       },
-      runBuild: () => {
+      runBuild: async () => {
         if (!native) {
           return;
         }
-        mkdirSync(getWorkerBundleDir(root), { recursive: true });
-        writeFileSync(
+        await mkdir(getWorkerBundleDir(root), { recursive: true });
+        await writeFile(
           getRootConfigPath(root),
           JSON.stringify({
             settings: { accountId: 'personal' },
             buildContext: { mode: 'production', isPreview: false },
           }),
         );
-        writeFileSync(
+        await writeFile(
           getWorkerConfigPath(root),
           JSON.stringify({
             name: 'site',
             compatibilityDate: config.compatibility_date,
-            manifest: { type: 'partial', mainModule: 'index.js', modules: {} },
+            manifest: {
+              type: 'partial',
+              mainModule: 'index.js',
+              modules: { 'payload.txt': { type: 'text' } },
+            },
           }),
         );
-        writeFileSync(join(getWorkerBundleDir(root), 'index.js'), nativeEntry);
+        await writeFile(join(getWorkerBundleDir(root), 'index.js'), nativeEntry);
+        await writeFile(join(getWorkerBundleDir(root), 'payload.txt'), 'x'.repeat(4096));
+        await mkdir(getWorkerAssetsDir(root), { recursive: true });
+        await writeFile(join(getWorkerAssetsDir(root), 'data.txt'), 'y'.repeat(8192));
+        await writeFile(join(getWorkerAssetsDir(root), '.assetsignore'), 'skip.txt');
+        await writeFile(join(getWorkerAssetsDir(root), 'skip.txt'), 'z'.repeat(4096));
       },
       activateVersion: async () => {
         const output = pinSecrets.mock.calls[0][0].output!;
         const staged = (await readBuildOutput(output.directory)).workers.default;
         expect(staged.config.manifest?.modules['__original.js']).toEqual({ type: 'esm' });
         expect(
-          readFileSync(join(getWorkerBundleDir(output.directory), '__original.js'), 'utf8'),
+          await readFile(join(getWorkerBundleDir(output.directory), '__original.js'), 'utf8'),
         ).toBe(native ? nativeEntry : distEntry);
         expect(
-          readFileSync(join(getWorkerBundleDir(output.directory), 'index.js'), 'utf8'),
+          await readFile(join(getWorkerBundleDir(output.directory), 'index.js'), 'utf8'),
         ).toContain('/__void/ready');
         if (native) {
-          expect(readFileSync(join(getWorkerBundleDir(root), 'index.js'), 'utf8')).toBe(
+          expect(await readFile(join(getWorkerBundleDir(root), 'index.js'), 'utf8')).toBe(
             nativeEntry,
           );
         }
@@ -1846,7 +1868,12 @@ it.each([
         expect(pinSecrets).not.toHaveBeenCalled();
         return;
       }
-      await deploy;
+      const output = await captureDeployOutput(async () => {
+        await deploy;
+      });
+      if (native) {
+        expect(output).toMatch(/Worker JavaScript .*4 KB other modules.*8 KB static assets/);
+      }
       expect(pinSecrets).toHaveBeenCalledOnce();
       expect(pinSecrets.mock.calls[0][0].output?.forwardAssetRedirects).toBe(
         appType === undefined ? true : undefined,
@@ -1865,8 +1892,8 @@ describe('existing Cloudflare site handoff', () => {
     runtime: { compatibility_date: '2026-02-24', compatibility_flags: ['nodejs_compat'] },
     script: { handlers: ['fetch', 'scheduled'] },
   };
-  function site() {
-    return makeProject({
+  async function site() {
+    return await makeProject({
       'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
       'void.json': '{}',
       'routes/index.ts': 'export const GET = () => "site";',
@@ -1879,23 +1906,23 @@ describe('existing Cloudflare site handoff', () => {
     });
   }
   /** The site after the deploy target moved its settings into void.config.ts. */
-  function migratedSite() {
-    const root = site();
+  async function migratedSite() {
+    const root = await site();
     migrateLegacyVoidConfig(root);
     return root;
   }
-  function build(root: string) {
-    const typed = existsSync(join(root, 'void.config.ts'));
+  async function build(root: string) {
+    const typed = await pathExists(join(root, 'void.config.ts'));
     const config = parseRootWranglerConfig(
       join(root, typed ? '.void-wrangler.jsonc' : 'wrangler.jsonc'),
     );
     config.triggers = { crons: [] };
     config.queues = { consumers: [], producers: [] };
     config.durable_objects = { bindings: [] };
-    mkdirSync(join(root, 'dist/ssr'), { recursive: true });
-    mkdirSync(join(root, '.wrangler/deploy'), { recursive: true });
-    writeFileSync(join(root, 'dist/ssr/wrangler.json'), JSON.stringify(config));
-    writeFileSync(
+    await mkdir(join(root, 'dist/ssr'), { recursive: true });
+    await mkdir(join(root, '.wrangler/deploy'), { recursive: true });
+    await writeFile(join(root, 'dist/ssr/wrangler.json'), JSON.stringify(config));
+    await writeFile(
       join(root, '.wrangler/deploy/config.json'),
       JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
     );
@@ -1959,9 +1986,9 @@ describe('existing Cloudflare site handoff', () => {
     return { deps, readExistingWorker, wranglerArgs, getWhoamiCalls: () => whoamiCalls };
   }
   it('signs in inside a TTY deploy and retries the existing Worker read once', async () => {
-    const root = site();
+    const root = await site();
     const { deps, readExistingWorker, wranglerArgs, getWhoamiCalls } = workerReadFailureHarness();
-    deps.runBuild = () => build(root);
+    deps.runBuild = async () => await build(root);
     await withTerminal(true, () =>
       runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps),
     );
@@ -1970,7 +1997,7 @@ describe('existing Cloudflare site handoff', () => {
     expect(getWhoamiCalls()).toBe(3);
   });
   it('gives a login instruction without retrying in a non-TTY deploy', async () => {
-    const root = site();
+    const root = await site();
     const { deps, readExistingWorker, wranglerArgs } = workerReadFailureHarness();
     await expect(
       withTerminal(false, () =>
@@ -1981,12 +2008,12 @@ describe('existing Cloudflare site handoff', () => {
     expect(wranglerArgs.some((args) => args[0] === 'login')).toBe(false);
   });
   it('signs in once when the current OAuth user cannot access the pinned account', async () => {
-    const root = site();
+    const root = await site();
     const { deps, readExistingWorker, wranglerArgs } = workerReadFailureHarness({
       ...cleanExit,
       stdout: '{"loggedIn":true,"accounts":[{"id":"other"}]}',
     });
-    deps.runBuild = () => build(root);
+    deps.runBuild = async () => await build(root);
     await withTerminal(true, () =>
       runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps),
     );
@@ -1994,7 +2021,7 @@ describe('existing Cloudflare site handoff', () => {
     expect(wranglerArgs.filter((args) => args[0] === 'login')).toHaveLength(1);
   });
   it('does not open browser login for an invalid environment token', async () => {
-    const root = site();
+    const root = await site();
     const { deps, readExistingWorker, wranglerArgs } = workerReadFailureHarness();
     const originalRunner = deps.runWrangler!;
     deps.runWrangler = operationFixture((args, options) =>
@@ -2017,7 +2044,7 @@ describe('existing Cloudflare site handoff', () => {
     expect(wranglerArgs.some((args) => args[0] === 'login')).toBe(false);
   });
   it('does not repeat login when the Worker read still fails after sign-in', async () => {
-    const root = site();
+    const root = await site();
     const { deps, readExistingWorker, wranglerArgs } = workerReadFailureHarness();
     readExistingWorker.mockRejectedValueOnce(
       new CloudflareWorkerInspectionError('Could not verify existing Worker'),
@@ -2031,7 +2058,7 @@ describe('existing Cloudflare site handoff', () => {
     expect(wranglerArgs.filter((args) => args[0] === 'login')).toHaveLength(1);
   });
   it('preserves the Worker error when the fresh identity check is valid', async () => {
-    const root = site();
+    const root = await site();
     const { deps, readExistingWorker, wranglerArgs } = workerReadFailureHarness();
     const originalRunner = deps.runWrangler!;
     deps.runWrangler = operationFixture((args, options) =>
@@ -2048,7 +2075,7 @@ describe('existing Cloudflare site handoff', () => {
     expect(wranglerArgs.some((args) => args[0] === 'login')).toBe(false);
   });
   it('reuses the target and completes the same invocation without provisioning or secret writes', async () => {
-    const root = site();
+    const root = await site();
     const activateVersion = vi
       .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
       .mockResolvedValue({
@@ -2059,7 +2086,7 @@ describe('existing Cloudflare site handoff', () => {
       });
     const { deps, trace, wranglerArgs } = harness({
       readExistingWorker: async () => existing,
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       activateVersion,
     });
     await runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps);
@@ -2071,13 +2098,13 @@ describe('existing Cloudflare site handoff', () => {
     expect(wranglerArgs.some((args) => ['d1', 'secret', 'containers'].includes(args[0]))).toBe(
       false,
     );
-    expect(JSON.parse(readFileSync(join(root, '.void/project.json'), 'utf8')).platform).toBe(
+    expect(JSON.parse(await readFile(join(root, '.void/project.json'), 'utf8')).platform).toBe(
       'cloudflare',
     );
-    expect(existsSync(join(root, '.void/cloudflare-link.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void/cloudflare-link.json'))).toBe(false);
   });
   it('never reads project security, touches containers or adds an AI binding on a native deploy', async () => {
-    const root = migratedSite();
+    const root = await migratedSite();
     const requested: Array<string> = [];
     vi.stubGlobal(
       'fetch',
@@ -2088,7 +2115,7 @@ describe('existing Cloudflare site handoff', () => {
     );
     const { deps, trace, wranglerArgs } = harness({
       readExistingWorker: async () => existing,
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       verifyDeployConfig: verifyGeneratedDeployConfig,
     });
     try {
@@ -2104,15 +2131,15 @@ describe('existing Cloudflare site handoff', () => {
     expect(parseRootWranglerConfig(join(root, 'dist/ssr/wrangler.json')).ai).toBeUndefined();
   });
   it('accepts comments in the generated config during an existing site deploy', async () => {
-    const root = site();
+    const root = await site();
     const { deps } = harness({
       readExistingWorker: async () => existing,
-      runBuild: () => {
-        build(root);
+      runBuild: async () => {
+        await build(root);
         const generatedPath = join(root, 'dist/ssr/wrangler.json');
-        writeFileSync(
+        await writeFile(
           generatedPath,
-          `// generated from wrangler.jsonc\n${readFileSync(generatedPath, 'utf8')}`,
+          `// generated from wrangler.jsonc\n${await readFile(generatedPath, 'utf8')}`,
         );
       },
     });
@@ -2121,8 +2148,39 @@ describe('existing Cloudflare site handoff', () => {
       runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps),
     ).resolves.toBeUndefined();
   });
+  it('keeps private files in the client output out of the Wrangler upload', async () => {
+    const root = await site();
+    const { deps, trace } = harness({
+      readExistingWorker: async () => existing,
+      runBuild: async () => {
+        await build(root);
+        const generatedPath = join(root, 'dist/ssr/wrangler.json');
+        const generated = JSON.parse(await readFile(generatedPath, 'utf8'));
+        await writeFile(
+          generatedPath,
+          JSON.stringify({ ...generated, assets: { directory: '../client', binding: 'ASSETS' } }),
+        );
+        // Vite copies public/ into the client output, dotfiles included.
+        await mkdir(join(root, 'dist/client'), { recursive: true });
+        await Promise.all([
+          writeFile(join(root, 'dist/client/index.html'), '<h1>Site</h1>'),
+          writeFile(join(root, 'dist/client/.env'), 'SECRET=1'),
+          writeFile(join(root, 'dist/client/.assetsignore'), 'drafts/\n!.env\n'),
+        ]);
+      },
+    });
+
+    await runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps);
+
+    expect(trace).toContain('wrangler:deploy');
+    // Wrangler matches .assetsignore with the same gitignore rules.
+    const ignored = ignore().add(await readFile(join(root, 'dist/client/.assetsignore'), 'utf8'));
+    expect(ignored.ignores('.env')).toBe(true);
+    expect(ignored.ignores('drafts/post.html')).toBe(true);
+    expect(ignored.ignores('index.html')).toBe(false);
+  });
   it('records the resolved traffic snapshot across ordinary deployments', async () => {
-    const root = site();
+    const root = await site();
     const trafficConfig = {
       workers_dev: false,
       preview_urls: true,
@@ -2142,7 +2200,7 @@ describe('existing Cloudflare site handoff', () => {
         };
       });
     const { deps } = harness({
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       activateVersion,
     });
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -2154,7 +2212,7 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('normalizes duplicate flags emitted by an older project plugin before upload', async () => {
-    const root = site();
+    const root = await site();
     const configPath = join(root, 'wrangler.jsonc');
     const activateVersion = vi
       .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
@@ -2171,12 +2229,12 @@ describe('existing Cloudflare site handoff', () => {
       });
     const { deps } = harness({
       readExistingWorker: async () => existing,
-      runBuild: () => {
-        build(root);
+      runBuild: async () => {
+        await build(root);
         const generatedPath = join(root, 'dist/ssr/wrangler.json');
         const generated = parseRootWranglerConfig(generatedPath);
         generated.compatibility_flags = ['nodejs_compat', 'nodejs_compat'];
-        writeFileSync(generatedPath, JSON.stringify(generated));
+        await writeFile(generatedPath, JSON.stringify(generated));
       },
       verifyDeployConfig: verifyGeneratedDeployConfig,
       activateVersion,
@@ -2189,10 +2247,10 @@ describe('existing Cloudflare site handoff', () => {
     expect(readCloudflareLink(root)).toBeNull();
   });
   it('retains the link guard after a failed build and verifies the Worker again on retry', async () => {
-    const root = migratedSite();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(join(root, 'pages/index.tsx'), 'export default () => null;');
-    writeFileSync(join(root, 'pages/index.server.ts'), 'export const prerender = true;');
+    const root = await migratedSite();
+    await mkdir(join(root, 'pages'));
+    await writeFile(join(root, 'pages/index.tsx'), 'export default () => null;');
+    await writeFile(join(root, 'pages/index.server.ts'), 'export const prerender = true;');
     const readExistingWorker = vi.fn().mockResolvedValue(existing);
     const confirmIsrSetup = vi.fn().mockResolvedValue(false);
     const { deps } = harness({
@@ -2206,15 +2264,15 @@ describe('existing Cloudflare site handoff', () => {
     await expect(
       runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps),
     ).rejects.toBeInstanceOf(ExitError);
-    expect(existsSync(join(root, '.void/cloudflare-link.json'))).toBe(true);
-    deps.runBuild = () => build(root);
+    expect(await pathExists(join(root, '.void/cloudflare-link.json'))).toBe(true);
+    deps.runBuild = async () => await build(root);
     await runCloudflareDeploy(root, {}, silentCliLog, deps);
     expect(readExistingWorker).toHaveBeenCalledTimes(2);
     expect(confirmIsrSetup).toHaveBeenCalledOnce();
-    expect(existsSync(join(root, '.void/cloudflare-link.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void/cloudflare-link.json'))).toBe(false);
   });
   it('retries only through candidates recorded after uploaded Worker validation', async () => {
-    const root = site();
+    const root = await site();
     const activateVersion = vi
       .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
       .mockImplementationOnce(async (options) => {
@@ -2239,7 +2297,7 @@ describe('existing Cloudflare site handoff', () => {
       });
     const { deps } = harness({
       readExistingWorker: async () => existing,
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       activateVersion,
     });
     await expect(
@@ -2255,7 +2313,7 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('keeps a normal Cloudflare upload receipt after staging fails and clears it on retry', async () => {
-    const root = site();
+    const root = await site();
     const activateVersion = vi
       .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
       .mockImplementationOnce(async (options) => {
@@ -2277,32 +2335,32 @@ describe('existing Cloudflare site handoff', () => {
           previewUrl: 'https://site.example.com',
         };
       });
-    const { deps } = harness({ runBuild: () => build(root), activateVersion });
+    const { deps } = harness({ runBuild: async () => await build(root), activateVersion });
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
     ).rejects.toBeInstanceOf(ExitError);
-    expect(existsSync(join(root, '.void/cloudflare-candidate.json'))).toBe(true);
+    expect(await pathExists(join(root, '.void/cloudflare-candidate.json'))).toBe(true);
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-    expect(existsSync(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
   });
 
   it('keeps the compliance region that was pinned before the build ran project code', async () => {
     vi.stubEnv('CLOUDFLARE_API_BASE_URL', undefined);
     vi.stubEnv('CF_API_BASE_URL', undefined);
     vi.stubEnv('CLOUDFLARE_COMPLIANCE_REGION', undefined);
-    const root = site();
+    const root = await site();
     const configPath = join(root, 'wrangler.jsonc');
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({ ...parseRootWranglerConfig(configPath), compliance_region: 'fedramp_high' }),
     );
     const lookups: Array<unknown> = [];
     const { deps } = harness({
-      runBuild: () => {
-        build(root);
+      runBuild: async () => {
+        await build(root);
         // Project build code removes the region from the root config.
         const { compliance_region: _region, ...config } = parseRootWranglerConfig(configPath);
-        writeFileSync(configPath, JSON.stringify(config));
+        await writeFile(configPath, JSON.stringify(config));
       },
       activateVersion: async (options) => {
         lookups.push(await options.resolveWorkersDevSubdomain?.());
@@ -2330,7 +2388,7 @@ describe('existing Cloudflare site handoff', () => {
   it.each(['convention', 'export only'] as const)(
     'authorizes atomic publication for a new local Workflow (%s)',
     async (kind) => {
-      const root = site();
+      const root = await site();
       const configPath = join(root, 'wrangler.jsonc');
       const workflow = {
         name: 'site_notify',
@@ -2338,13 +2396,13 @@ describe('existing Cloudflare site handoff', () => {
         binding: 'WORKFLOW_NOTIFY',
       };
       if (kind === 'convention') {
-        mkdirSync(join(root, 'workflows'));
-        writeFileSync(
+        await mkdir(join(root, 'workflows'));
+        await writeFile(
           join(root, 'workflows/notify.ts'),
           "import { defineWorkflow } from 'void/workflows'; export default defineWorkflow({ async run() {} });",
         );
       } else {
-        writeFileSync(
+        await writeFile(
           configPath,
           JSON.stringify({
             ...parseRootWranglerConfig(configPath),
@@ -2356,11 +2414,11 @@ describe('existing Cloudflare site handoff', () => {
       const { deps } = harness({
         readExistingWorker,
         verifyDeployConfig: verifyGeneratedDeployConfig,
-        runBuild: () => {
-          build(root);
+        runBuild: async () => {
+          await build(root);
           if (kind === 'convention') {
             const path = join(root, 'dist/ssr/wrangler.json');
-            writeFileSync(
+            await writeFile(
               path,
               JSON.stringify({ ...parseRootWranglerConfig(path), workflows: [workflow] }),
             );
@@ -2384,7 +2442,7 @@ describe('existing Cloudflare site handoff', () => {
     'completed cleanup',
     'external',
   ] as const)('pins the active Worker when removing its last Workflow (%s)', async (kind) => {
-    const root = site();
+    const root = await site();
     const binding = { type: 'workflow', name: 'JOB', class_name: 'Job', workflow_name: 'old' };
     const hasCleanup = kind.endsWith('cleanup');
     const active = {
@@ -2412,7 +2470,7 @@ describe('existing Cloudflare site handoff', () => {
       }),
     };
     const { deps } = harness({
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       readExistingWorker: async () => active,
     });
     const run = deps.runWrangler!;
@@ -2421,8 +2479,8 @@ describe('existing Cloudflare site handoff', () => {
         ? { ...cleanExit, data: kind === 'retry cleanup' }
         : run(op, options);
     if (kind === 'to static') {
-      mkdirSync(join(root, 'dist'));
-      writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
+      await mkdir(join(root, 'dist'));
+      await writeFile(join(root, 'dist/index.html'), '<h1>Site</h1>');
     }
     const activate = vi.spyOn(deps, 'activateVersion');
     const deploy = runCloudflareDeploy(
@@ -2443,11 +2501,11 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('allows an explicit atomic deploy after the Durable Object migration preflight', async () => {
-    const root = site();
+    const root = await site();
     const configPath = join(root, 'wrangler.jsonc');
     const config = parseRootWranglerConfig(configPath);
     config.migrations = [{ tag: 'v1', new_sqlite_classes: ['Room'] }];
-    writeFileSync(configPath, JSON.stringify(config));
+    await writeFile(configPath, JSON.stringify(config));
     const assertDurableObjectLifecycle = vi.fn().mockResolvedValue(undefined);
     const activateVersion = vi
       .fn<NonNullable<CloudflareDeployDeps['activateVersion']>>()
@@ -2458,7 +2516,7 @@ describe('existing Cloudflare site handoff', () => {
         previewUrl: 'https://site.example.com',
       });
     const { deps } = harness({
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       assertDurableObjectLifecycle,
       activateVersion,
     });
@@ -2470,7 +2528,7 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('guides an established Durable Object Worker through clearing a staging pair and retrying', async () => {
-    const root = site();
+    const root = await site();
     const configPath = join(root, 'wrangler.jsonc');
     const config = {
       ...parseRootWranglerConfig(configPath),
@@ -2480,7 +2538,7 @@ describe('existing Cloudflare site handoff', () => {
       preview_urls: false,
       routes: [],
     };
-    writeFileSync(configPath, JSON.stringify(config));
+    await writeFile(configPath, JSON.stringify(config));
     vi.stubEnv('CLOUDFLARE_WORKERS_SUBDOMAIN', 'example');
 
     const live = '11111111-1111-4111-8111-111111111111';
@@ -2533,7 +2591,7 @@ describe('existing Cloudflare site handoff', () => {
     };
     const { deps, exitCalls } = harness({
       runWrangler,
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       assertDurableObjectLifecycle: (options) =>
         assertCloudflareDurableObjectLifecycleSupported({
           ...options,
@@ -2546,7 +2604,7 @@ describe('existing Cloudflare site handoff', () => {
         }),
     });
     const deploy = () => runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-    const output = await captureDeployOutput(async () => {
+    const { stderr: output } = await captureDeployStreams(async () => {
       await expect(deploy()).rejects.toBeInstanceOf(ExitError);
     });
     const message = output.replaceAll(/\s+/g, ' ');
@@ -2578,10 +2636,10 @@ describe('existing Cloudflare site handoff', () => {
   it.each([undefined, 35])(
     'passes the effective readiness budget to a static deploy (CLI %s)',
     async (readinessAttempts) => {
-      const root = site();
-      mkdirSync(join(root, 'dist'));
-      writeFileSync(join(root, 'dist/index.html'), '<h1>Site</h1>');
-      writeFileSync(
+      const root = await site();
+      await mkdir(join(root, 'dist'));
+      await writeFile(join(root, 'dist/index.html'), '<h1>Site</h1>');
+      await writeFile(
         join(root, 'void.json'),
         JSON.stringify({ deploy: { cloudflare: { readinessAttempts: 40 } } }),
       );
@@ -2602,9 +2660,9 @@ describe('existing Cloudflare site handoff', () => {
   // Workers Free: what a Void platform passes through or proxies (placement, version
   // metadata, Workers AI, Media, Send Email) must not reach a native app that uses none of it.
   it('deploys an app without paid features with no entitlement probe or extra binding', async () => {
-    const root = site();
+    const root = await site();
     const operations: Array<string> = [];
-    const { deps } = harness({ runBuild: () => build(root) });
+    const { deps } = harness({ runBuild: async () => await build(root) });
     const run = deps.runWrangler!;
     deps.runWrangler = (operation, options) => {
       operations.push(operation.type);
@@ -2613,19 +2671,19 @@ describe('existing Cloudflare site handoff', () => {
 
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     expect(operations.filter((type) => type.endsWith('.entitlement'))).toEqual([]);
-    const deployed = JSON.parse(readFileSync(join(root, 'dist/ssr/wrangler.json'), 'utf8'));
+    const deployed = JSON.parse(await readFile(join(root, 'dist/ssr/wrangler.json'), 'utf8'));
     for (const key of ['placement', 'version_metadata', 'ai', 'media', 'send_email', 'limits']) {
       expect(deployed).not.toHaveProperty(key);
     }
   });
 
   it('uses the project Cloudflare deploy mode on subsequent plain deploys', async () => {
-    const root = site();
+    const root = await site();
     const configPath = join(root, 'wrangler.jsonc');
     const config = parseRootWranglerConfig(configPath);
     config.migrations = [{ tag: 'v1', new_sqlite_classes: ['Room'] }];
-    writeFileSync(configPath, JSON.stringify(config));
-    writeFileSync(
+    await writeFile(configPath, JSON.stringify(config));
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ deploy: { cloudflare: { mode: 'atomic' } } }),
     );
@@ -2639,7 +2697,7 @@ describe('existing Cloudflare site handoff', () => {
         previewUrl: 'https://site.example.com',
       });
     const { deps } = harness({
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       assertDurableObjectLifecycle,
       activateVersion,
     });
@@ -2652,13 +2710,13 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('clears the old upload receipt when atomic publication succeeds but readiness fails', async () => {
-    const root = site();
+    const root = await site();
     const configPath = join(root, 'wrangler.jsonc');
     const config = parseRootWranglerConfig(configPath);
     config.migrations = [{ tag: 'v1', new_sqlite_classes: ['Room'] }];
-    writeFileSync(configPath, JSON.stringify(config));
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(
+    await writeFile(configPath, JSON.stringify(config));
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(
       join(root, '.void/cloudflare-candidate.json'),
       JSON.stringify({
         accountId: 'personal',
@@ -2668,7 +2726,7 @@ describe('existing Cloudflare site handoff', () => {
       }),
     );
     const { deps } = harness({
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       activateVersion: async (options) => {
         expect(options.trustedInheritanceVersionIds).toEqual(['candidate']);
         return {
@@ -2683,15 +2741,15 @@ describe('existing Cloudflare site handoff', () => {
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare', atomic: true }, silentCliLog, deps),
     ).rejects.toBeInstanceOf(ExitError);
-    expect(existsSync(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
   });
   it('rejects a forged candidate receipt written by the Worker schema probe', async () => {
-    const root = site();
+    const root = await site();
     const { deps, trace } = harness({
       readExistingWorker: async () => existing,
-      resolveSchemaFacts: () => {
-        mkdirSync(join(root, '.void'), { recursive: true });
-        writeFileSync(
+      resolveSchemaFacts: async () => {
+        await mkdir(join(root, '.void'), { recursive: true });
+        await writeFile(
           join(root, '.void/cloudflare-link.json'),
           JSON.stringify({
             accountId: 'personal',
@@ -2709,10 +2767,10 @@ describe('existing Cloudflare site handoff', () => {
     expect(trace).not.toContain('wrangler:deploy');
   });
   it('rejects a newly inferred resource before provisioning and build', async () => {
-    const root = site();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(join(root, 'pages/index.md'), '# Home');
-    writeFileSync(
+    const root = await site();
+    await mkdir(join(root, 'pages'));
+    await writeFile(join(root, 'pages/index.md'), '# Home');
+    await writeFile(
       join(root, 'routes/index.ts'),
       'import { kv } from "void/kv"; export const GET = () => kv.get("key");',
     );
@@ -2727,13 +2785,13 @@ describe('existing Cloudflare site handoff', () => {
   it.each(['prerender', 'markdown', 'revalidate'])(
     'keeps the declined ISR choice on subsequent deploys for a %s site',
     async (mode) => {
-      const root = migratedSite();
-      mkdirSync(join(root, 'pages'));
+      const root = await migratedSite();
+      await mkdir(join(root, 'pages'));
       if (mode === 'markdown') {
-        writeFileSync(join(root, 'pages/index.md'), '# Home');
+        await writeFile(join(root, 'pages/index.md'), '# Home');
       } else {
-        writeFileSync(join(root, 'pages/index.tsx'), 'export default () => null;');
-        writeFileSync(
+        await writeFile(join(root, 'pages/index.tsx'), 'export default () => null;');
+        await writeFile(
           join(root, 'pages/index.server.ts'),
           mode === 'prerender'
             ? 'export const prerender = true; export const loader = () => ({});'
@@ -2745,7 +2803,7 @@ describe('existing Cloudflare site handoff', () => {
         isCI: false,
         confirmIsrSetup,
         readExistingWorker: async () => existing,
-        runBuild: () => build(root),
+        runBuild: async () => await build(root),
         verifyDeployConfig: verifyGeneratedDeployConfig,
       });
 
@@ -2779,20 +2837,20 @@ describe('existing Cloudflare site handoff', () => {
   );
 
   it('keeps an existing ISR namespace during handoff', async () => {
-    const root = site();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(join(root, 'pages/index.md'), '# Home');
+    const root = await site();
+    await mkdir(join(root, 'pages'));
+    await writeFile(join(root, 'pages/index.md'), '# Home');
     const configPath = join(root, 'wrangler.jsonc');
     const config = parseRootWranglerConfig(configPath);
     config.kv_namespaces = [{ binding: 'ISR_CACHE', id: REAL_KV_ID }];
-    writeFileSync(configPath, JSON.stringify(config));
+    await writeFile(configPath, JSON.stringify(config));
     const verify = vi.fn(verifyGeneratedDeployConfig);
     const { deps, trace } = harness({
       readExistingWorker: async () => ({
         ...existing,
         bindings: [{ name: 'ISR_CACHE', type: 'kv_namespace', namespace_id: REAL_KV_ID }],
       }),
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
       verifyDeployConfig: verify,
     });
 
@@ -2812,8 +2870,8 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('requires an application KV binding named ISR_CACHE', async () => {
-    const root = site();
-    writeFileSync(
+    const root = await site();
+    await writeFile(
       join(root, 'void.json'),
       JSON.stringify({ inference: { bindings: { kv: 'ISR_CACHE' } } }),
     );
@@ -2827,19 +2885,19 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('rejects an ISR namespace added by the build during handoff', async () => {
-    const root = migratedSite();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(join(root, 'pages/index.md'), '# Home');
+    const root = await migratedSite();
+    await mkdir(join(root, 'pages'));
+    await writeFile(join(root, 'pages/index.md'), '# Home');
     const { deps, trace } = harness({
       isCI: false,
       confirmIsrSetup: async () => false,
       readExistingWorker: async () => existing,
-      runBuild: () => {
-        build(root);
+      runBuild: async () => {
+        await build(root);
         const generatedPath = join(root, 'dist/ssr/wrangler.json');
         const generated = parseRootWranglerConfig(generatedPath);
         generated.kv_namespaces = [{ binding: 'ISR_CACHE', id: REAL_KV_ID }];
-        writeFileSync(generatedPath, JSON.stringify(generated));
+        await writeFile(generatedPath, JSON.stringify(generated));
       },
     });
 
@@ -2853,11 +2911,11 @@ describe('existing Cloudflare site handoff', () => {
   it.each([false, true])(
     'enables ISR during the first handoff (configured opt-in: %s)',
     async (configured) => {
-      const root = site();
-      mkdirSync(join(root, 'pages'));
-      writeFileSync(join(root, 'pages/index.md'), '# Home');
+      const root = await site();
+      await mkdir(join(root, 'pages'));
+      await writeFile(join(root, 'pages/index.md'), '# Home');
       if (configured) {
-        writeFileSync(join(root, 'void.json'), JSON.stringify({ routing: { isr: true } }));
+        await writeFile(join(root, 'void.json'), JSON.stringify({ routing: { isr: true } }));
       }
       migrateLegacyVoidConfig(root);
       const confirmIsrSetup = vi.fn().mockResolvedValue(true);
@@ -2914,7 +2972,7 @@ describe('existing Cloudflare site handoff', () => {
                 bindings: [{ name: 'ISR_CACHE', type: 'kv_namespace', namespace_id: REAL_KV_ID }],
               }
             : existing,
-        runBuild: () => build(root),
+        runBuild: async () => await build(root),
         verifyDeployConfig: verifyGeneratedDeployConfig,
         activateVersion,
       });
@@ -2934,9 +2992,9 @@ describe('existing Cloudflare site handoff', () => {
   );
 
   it('reuses the cache recorded before a provisioning failure when retrying the handoff', async () => {
-    const root = migratedSite();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(join(root, 'pages/index.md'), '# Home');
+    const root = await migratedSite();
+    await mkdir(join(root, 'pages'));
+    await writeFile(join(root, 'pages/index.md'), '# Home');
     const confirmIsrSetup = vi.fn().mockResolvedValue(true);
     const provision = vi
       .fn<NonNullable<CloudflareDeployDeps['provision']>>()
@@ -2953,7 +3011,7 @@ describe('existing Cloudflare site handoff', () => {
       confirmIsrSetup,
       provision,
       readExistingWorker: async () => existing,
-      runBuild: () => build(root),
+      runBuild: async () => await build(root),
     });
     await expect(
       runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps),
@@ -2968,9 +3026,9 @@ describe('existing Cloudflare site handoff', () => {
   });
 
   it('requires a configured ISR choice for non-interactive migration', async () => {
-    const root = site();
-    mkdirSync(join(root, 'pages'));
-    writeFileSync(join(root, 'pages/index.md'), '# Home');
+    const root = await site();
+    await mkdir(join(root, 'pages'));
+    await writeFile(join(root, 'pages/index.md'), '# Home');
     const confirmIsrSetup = vi.fn();
     const { deps, trace } = harness({
       isCI: true,
@@ -2989,7 +3047,7 @@ describe('existing Cloudflare site handoff', () => {
   it.each([undefined, './migrations', 'db/migrations', './db/migrations'])(
     'preserves an existing D1 binding with migrations_dir %s without provisioning',
     async (migrationsDir) => {
-      const root = site();
+      const root = await site();
       const databaseId = '11111111-1111-4111-8111-111111111111';
       const configPath = join(root, 'wrangler.jsonc');
       const config = parseRootWranglerConfig(configPath);
@@ -3000,8 +3058,8 @@ describe('existing Cloudflare site handoff', () => {
         ...(migrationsDir === undefined ? {} : { migrations_dir: migrationsDir }),
       };
       config.d1_databases = [database];
-      writeFileSync(configPath, JSON.stringify(config));
-      writeFileSync(
+      await writeFile(configPath, JSON.stringify(config));
+      await writeFile(
         join(root, 'routes/index.ts'),
         'export const GET = (c) => c.env.DB.prepare("SELECT 1").first();',
       );
@@ -3010,7 +3068,7 @@ describe('existing Cloudflare site handoff', () => {
           ...existing,
           bindings: [{ name: 'DB', type: 'd1', id: databaseId }],
         }),
-        runBuild: () => build(root),
+        runBuild: async () => await build(root),
       });
 
       await runCloudflareDeploy(root, { reuseExistingWorker: true }, silentCliLog, deps);
@@ -3025,15 +3083,15 @@ describe('existing Cloudflare site handoff', () => {
 });
 
 describe('ensureCloudflareAuthSecret', () => {
-  function authSecretProject(): string {
-    return makeProject({
+  async function authSecretProject(): Promise<string> {
+    return await makeProject({
       'package.json': JSON.stringify({ name: 'authapp' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'authapp' }),
     });
   }
 
   it('preserves an existing remote secret without writing it again', async () => {
-    const root = authSecretProject();
+    const root = await authSecretProject();
     const calls: Array<Array<string>> = [];
     const result = await ensureCloudflareAuthSecret({
       root,
@@ -3062,7 +3120,7 @@ describe('ensureCloudflareAuthSecret', () => {
   });
 
   it('creates a missing secret through stdin and verifies it before returning', async () => {
-    const root = authSecretProject();
+    const root = await authSecretProject();
     const calls: Array<{
       args: Array<string>;
       opts: Parameters<DeployWranglerRun>[1];
@@ -3099,7 +3157,7 @@ describe('ensureCloudflareAuthSecret', () => {
   });
 
   it('bootstraps the secret when the Worker has not been deployed yet', async () => {
-    const root = authSecretProject();
+    const root = await authSecretProject();
     let call = 0;
     const result = await ensureCloudflareAuthSecret({
       root,
@@ -3132,7 +3190,7 @@ describe('ensureCloudflareAuthSecret', () => {
   });
 
   it('fails closed when secret creation fails without surfacing the generated value', async () => {
-    const root = authSecretProject();
+    const root = await authSecretProject();
     let generated = '';
     const promise = ensureCloudflareAuthSecret({
       root,
@@ -3153,7 +3211,7 @@ describe('ensureCloudflareAuthSecret', () => {
   });
 
   it('fails closed when the secret is still absent after a successful put', async () => {
-    const root = authSecretProject();
+    const root = await authSecretProject();
     await expect(
       ensureCloudflareAuthSecret({
         root,
@@ -3169,11 +3227,11 @@ describe('ensureCloudflareAuthSecret', () => {
 });
 
 /** A worker-bearing D1 app fixture with a fully-provisioned wrangler.jsonc. */
-function d1Project(
+async function d1Project(
   wrangler: Record<string, unknown>,
   extraFiles: Record<string, string> = {},
-): string {
-  return makeProject({
+): Promise<string> {
+  return await makeProject({
     'package.json': JSON.stringify({ name: 'myapp' }),
     'void.json': JSON.stringify({}),
     'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -3183,8 +3241,8 @@ function d1Project(
 }
 
 /** A minimal worker-bearing app whose source inference enables `void/sandbox`. */
-function sandboxProject(): string {
-  return makeProject({
+async function sandboxProject(): Promise<string> {
+  return await makeProject({
     'package.json': JSON.stringify({ name: 'sandbox-app' }),
     'void.json': JSON.stringify({}),
     'routes/index.ts': [
@@ -3215,7 +3273,7 @@ const PROVISIONED_D1 = {
 
 describe('native deployment migration opt-out', () => {
   it('keeps migration validation before upload when SQL execution is skipped', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs } = harness({
       assertMigrationsDeployable: () => {
         throw new Error('invalid journal');
@@ -3236,7 +3294,7 @@ describe('native deployment migration opt-out', () => {
     'skips %s SQL, preserves validation, and leaves pending files for the next deploy',
     async (dialect) => {
       vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
-      const root = d1Project(
+      const root = await d1Project(
         dialect === 'sqlite'
           ? PROVISIONED_D1
           : {
@@ -3270,7 +3328,7 @@ describe('native deployment migration opt-out', () => {
       expect(parseCloudflareVersionMessage(activate.mock.calls[0][0].message)).toMatchObject({
         migrations: null,
       });
-      expect(readFileSync(join(root, 'db/migrations/0000_init.sql'), 'utf8')).toContain(
+      expect(await readFile(join(root, 'db/migrations/0000_init.sql'), 'utf8')).toContain(
         'CREATE TABLE',
       );
 
@@ -3290,7 +3348,7 @@ describe('native deployment migration opt-out', () => {
     'does not require DATABASE_URL to skip %s migrations',
     async (database) => {
       vi.stubEnv('DATABASE_URL', undefined);
-      const root = d1Project(
+      const root = await d1Project(
         {
           account_id: 'acc123',
           name: 'myapp',
@@ -3354,7 +3412,7 @@ const KITCHEN_SINK_NON_ID_BINDINGS = {
 
 describe('computeDesiredCloudflareResources — desired set from source', () => {
   it('passes the configured storage location to native R2 provisioning', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'location-test' }),
       'void.json': JSON.stringify({ storage: { locationHint: 'apac' } }),
       'routes/files.ts': `import { storage } from 'void/storage'; export const GET = () => storage.list();`,
@@ -3367,7 +3425,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
     expect(result.desired.r2).toMatchObject({ binding: 'STORAGE', locationHint: 'apac' });
   });
   it('does not provision resources used only by a dev route', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': '{}',
       'routes/api/debug.dev.ts': `export const GET = (c) => {
@@ -3393,7 +3451,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
 
   it('expects one native trigger for jobs sharing an expression', async () => {
     const source = 'export const cron = "* * * * *"; export default () => {};';
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'shared-crons' }),
       'void.json': '{}',
       'crons/first.ts': source,
@@ -3408,7 +3466,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('maps D1/KV/R2 from the import walk and queues from the scanner', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = async (c) => {
@@ -3436,7 +3494,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('keeps an explicitly configured R2 bucket named default', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': '{}',
       'routes/index.ts': `export const GET = (c) => c.env.STORAGE.get('item');`,
@@ -3453,7 +3511,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('distinguishes an authored default bucket from a generated typed-config placeholder', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': '{}',
       'routes/index.ts': `export const GET = (c) => c.env.STORAGE.get('item');`,
@@ -3477,7 +3535,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('desires Hyperdrive (not D1) for a PostgreSQL app', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'pgapp' }),
       'void.json': JSON.stringify({ database: 'pg' }),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -3493,7 +3551,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('desires ISR_CACHE (KV) when a page uses `revalidate`', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'israpp' }),
       'void.json': JSON.stringify({}),
       'pages/index.tsx': `export default () => null;`,
@@ -3509,7 +3567,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('reuses the stored database_name from wrangler.jsonc', async () => {
-    const root = d1Project({
+    const root = await d1Project({
       d1_databases: [{ binding: 'DB', database_name: 'legacy-db', database_id: REAL_D1_ID }],
     });
     const { desired } = await computeDesiredCloudflareResources(
@@ -3523,7 +3581,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   it('ignores a synced placeholder database_name paired with the local id', async () => {
     // A not-yet-provisioned entry: `database_id: "local"` with a placeholder name.
     // The stored name must NOT become the prod DB identity — derive the worker name.
-    const root = d1Project({
+    const root = await d1Project({
       d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
     });
     const { desired } = await computeDesiredCloudflareResources(
@@ -3535,7 +3593,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('uses an explicitly configured D1 name before its remote ID is pinned', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.config.ts': `export default { cloudflare: { name: 'myapp', d1_databases: [{ binding: 'DB', database_name: 'codiff-public' }] } };`,
       'routes/index.ts': `export const GET = ({ env }: { env: { DB: unknown } }) => env.DB;`,
@@ -3552,7 +3610,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
     // Route uses env.DB/KV/STORAGE, but void.json disables D1 and renames KV — the
     // desired set must match the build (which consumes the same overrides), so D1 is
     // absent and KV uses the custom binding name.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({
         inference: { bindings: { db: false, kv: 'MYKV', storage: true } },
@@ -3574,7 +3632,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('forces D1 with a custom binding via inference.bindings', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({ inference: { bindings: { db: 'MYDB' } } }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -3592,7 +3650,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('carries a custom Workers AI name into deploy verification expectations', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({ inference: { bindings: { ai: 'MY_AI' } } }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -3609,7 +3667,10 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   describe('Browser Run inference', () => {
     const imageRoute = `import { OgImageResponse } from 'void/image';\nexport const GET = () => new OgImageResponse('');`;
     const resourcesFor = async (files: Record<string, string>) => {
-      const root = makeProject({ 'package.json': JSON.stringify({ name: 'myapp' }), ...files });
+      const root = await makeProject({
+        'package.json': JSON.stringify({ name: 'myapp' }),
+        ...files,
+      });
       return computeDesiredCloudflareResources(
         root,
         readConfig(root),
@@ -3663,7 +3724,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('desires D1 for a migration-only SQLite app (no env.DB use, no auth)', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -3683,7 +3744,7 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
   });
 
   it('does not require Hyperdrive for a pg app with no DB use, auth, or migrations', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'pgapp' }),
       'void.json': JSON.stringify({ database: 'pg' }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -3705,8 +3766,8 @@ describe('computeDesiredCloudflareResources — desired set from source', () => 
 
 describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
   /** A worker-bearing pg app with a provisioned Hyperdrive config (drift-clean). */
-  function pgProject(extraFiles: Record<string, string> = {}): string {
-    return makeProject({
+  async function pgProject(extraFiles: Record<string, string> = {}): Promise<string> {
+    return await makeProject({
       'package.json': JSON.stringify({ name: 'pgapp' }),
       'void.json': JSON.stringify({ database: 'pg' }),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -3725,7 +3786,7 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
 
   it('requires DATABASE_URL before any account operation when pg migrations are checked in', async () => {
     vi.stubEnv('DATABASE_URL', undefined);
-    const root = pgProject({
+    const root = await pgProject({
       'db/migrations/0000_init.sql': 'CREATE TABLE notes (id integer primary key);',
     });
     const { deps, trace, wranglerArgs, exitCalls } = harness();
@@ -3739,7 +3800,7 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
 
   it('validates and applies pg migrations before uploading the Worker', async () => {
     vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
-    const root = pgProject({
+    const root = await pgProject({
       'db/migrations/0000_init.sql': 'CREATE TABLE notes (id integer primary key);',
     });
     const applied: Array<{ dir: string; url: string }> = [];
@@ -3765,7 +3826,7 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
   });
 
   it('still deploys a pg app WITHOUT checked-in migrations (external schema — no false-reject)', async () => {
-    const root = pgProject();
+    const root = await pgProject();
     const { deps, wranglerArgs, exitCalls } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     expect(exitCalls).toEqual([]);
@@ -3776,11 +3837,11 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
 
   it('applies a pg migration added by the build before uploading', async () => {
     vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
-    const root = pgProject();
+    const root = await pgProject();
     const { deps, trace, wranglerArgs, exitCalls } = harness({
-      runBuild: () => {
-        mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-        writeFileSync(
+      runBuild: async () => {
+        await mkdir(join(root, 'db', 'migrations'), { recursive: true });
+        await writeFile(
           join(root, 'db', 'migrations', '0000_injected.sql'),
           'CREATE TABLE notes (id integer primary key);',
         );
@@ -3795,7 +3856,7 @@ describe('runCloudflareDeploy — PostgreSQL checked-in migrations', () => {
 
   it('leaves a D1/SQLite app with checked-in migrations on the remote-D1 migrate path', async () => {
     // The guard keys on the postgresql dialect, so a SQLite app with migrations is untouched.
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs, exitCalls } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     expect(exitCalls).toEqual([]);
@@ -3820,8 +3881,11 @@ function workerNameOfLength(length: number): string {
 const CF_NAME_RULE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/;
 
 /** A KV + ISR app (both namespaces desired) whose root config pins `workerName`. */
-function kvAndIsrProject(workerName: string, wrangler: Record<string, unknown> = {}): string {
-  return makeProject({
+async function kvAndIsrProject(
+  workerName: string,
+  wrangler: Record<string, unknown> = {},
+): Promise<string> {
+  return await makeProject({
     'package.json': JSON.stringify({ name: 'longapp' }),
     'void.json': JSON.stringify({}),
     'wrangler.jsonc': JSON.stringify(
@@ -3841,7 +3905,7 @@ describe('computeDesiredCloudflareResources — suffixed names survive the 63-ch
   for (const length of [61, 62, 63, 70, 100]) {
     it(`keeps KV and ISR_CACHE on distinct titles for a ${length}-char worker name`, async () => {
       const workerName = workerNameOfLength(length);
-      const root = kvAndIsrProject(workerName);
+      const root = await kvAndIsrProject(workerName);
       const { desired } = await computeDesiredCloudflareResources(
         root,
         readConfig(root),
@@ -3863,7 +3927,7 @@ describe('computeDesiredCloudflareResources — suffixed names survive the 63-ch
 
   it('caps the D1 / R2 / Hyperdrive names too, keeping each suffix intact', async () => {
     const workerName = workerNameOfLength(80);
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'longapp' }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: workerName }, null, 2),
@@ -3886,7 +3950,7 @@ describe('computeDesiredCloudflareResources — suffixed names survive the 63-ch
       expect(name?.length).toBe(63);
     }
 
-    const pgRoot = makeProject({
+    const pgRoot = await makeProject({
       'package.json': JSON.stringify({ name: 'longpg' }),
       'void.json': JSON.stringify({ database: 'pg' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: workerName }, null, 2),
@@ -3904,7 +3968,7 @@ describe('computeDesiredCloudflareResources — suffixed names survive the 63-ch
   });
 
   it('leaves a normal (short) worker name byte-for-byte as it was', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = async (c) => {
@@ -3931,20 +3995,18 @@ describe('computeDesiredCloudflareResources — suffixed names survive the 63-ch
 
 describe('computeDesiredCloudflareResources — KV bindings may not share a namespace', () => {
   it('fails closed when two KV bindings already point at one namespace id', async () => {
-    const root = kvAndIsrProject(workerNameOfLength(70), {
+    const root = await kvAndIsrProject(workerNameOfLength(70), {
       kv_namespaces: [
         { binding: 'KV', id: REAL_KV_ID },
         { binding: 'ISR_CACHE', id: REAL_KV_ID },
       ],
     });
-    const error = await computeDesiredCloudflareResources(
-      root,
-      readConfig(root),
-      join(root, 'wrangler.jsonc'),
-    ).then(
-      () => undefined,
-      (err: unknown) => err as Error,
-    );
+    let error: Error | undefined;
+    try {
+      await computeDesiredCloudflareResources(root, readConfig(root), join(root, 'wrangler.jsonc'));
+    } catch (err) {
+      error = err as Error;
+    }
     expect(error).toBeInstanceOf(Error);
     expect(error?.message).toContain('"KV"');
     expect(error?.message).toContain('"ISR_CACHE"');
@@ -3954,7 +4016,7 @@ describe('computeDesiredCloudflareResources — KV bindings may not share a name
   });
 
   it('accepts two KV bindings on distinct namespace ids', async () => {
-    const root = kvAndIsrProject(workerNameOfLength(70), {
+    const root = await kvAndIsrProject(workerNameOfLength(70), {
       kv_namespaces: [
         { binding: 'KV', id: REAL_KV_ID },
         { binding: 'ISR_CACHE', id: OTHER_KV_ID },
@@ -3969,7 +4031,7 @@ describe('computeDesiredCloudflareResources — KV bindings may not share a name
   });
 
   it('ignores unprovisioned placeholder ids (a synced local-dev config is not a collision)', async () => {
-    const root = kvAndIsrProject(workerNameOfLength(70), {
+    const root = await kvAndIsrProject(workerNameOfLength(70), {
       kv_namespaces: [
         { binding: 'KV', id: 'local' },
         { binding: 'ISR_CACHE', id: 'local' },
@@ -3989,7 +4051,7 @@ describe('computeDesiredCloudflareResources — provisioned resources are never 
     // The derivation changed for long worker names, so prove the renamed desired set
     // still resolves to the SAME resources through the provisioner's read-first.
     const workerName = workerNameOfLength(70);
-    const root = kvAndIsrProject(workerName, {
+    const root = await kvAndIsrProject(workerName, {
       d1_databases: [
         {
           binding: 'DB',
@@ -4004,7 +4066,7 @@ describe('computeDesiredCloudflareResources — provisioned resources are never 
       ],
       r2_buckets: [{ binding: 'STORAGE', bucket_name: 'legacy-bucket' }],
     });
-    writeFileSync(
+    await writeFile(
       join(root, 'routes/index.ts'),
       `export const GET = async (c) => {
         await c.env.KV.get('k');
@@ -4056,12 +4118,12 @@ describe('computeDesiredCloudflareResources — provisioned resources are never 
 describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   it("keeps each deploy's phase times for the next estimate", async () => {
     // Its own home: other tests here deploy from the same project folder.
-    logHome.dir = mkdtempSync(join(tmpdir(), 'void-cloudflare-timings-'));
-    onTestFinished(() => {
-      rmSync(logHome.dir, { recursive: true, force: true });
+    logHome.dir = await mkdtemp(join(tmpdir(), 'void-cloudflare-timings-'));
+    onTestFinished(async () => {
+      await rm(logHome.dir, { recursive: true, force: true });
       logHome.dir = '';
     });
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'timed-site' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify({ name: 'timed-site', account_id: 'acc123' }),
@@ -4083,12 +4145,12 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 
   const generatedStaticConfig = (root: string) =>
     join(root, '.void/deploy/cloudflare/wrangler-static.json');
-  const staticEntry = (root: string) =>
-    readFileSync(join(root, '.void/deploy/cloudflare/static-edge.mjs'), 'utf8');
+  const staticEntry = async (root: string) =>
+    await readFile(join(root, '.void/deploy/cloudflare/static-edge.mjs'), 'utf8');
   const stagedHeaders = (root: string) => join(root, '.void/deploy/cloudflare/assets/_headers');
 
   it('links an assets-only SPA and validates the static adapter before activation, including retries', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'site' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify({
@@ -4159,7 +4221,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('rejects a static-looking non-Cloudflare runtime before any account operation', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'node-static', dependencies: { vite: '6.0.0' } }),
       'void.json': JSON.stringify({ target: 'node' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4176,7 +4238,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('rejects an app built for standalone workerd before any account operation', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'workerd-app', dependencies: { vite: '6.0.0' } }),
       'void.json': JSON.stringify({ target: 'workerd' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4193,6 +4255,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       expect(trace).toEqual([]);
       expect(output).toHaveBeenCalledExactlyOnceWith(
         expect.stringContaining("deploy: `void deploy` is not available with target: 'workerd'."),
+        { output: process.stderr },
       );
     } finally {
       output.mockRestore();
@@ -4200,7 +4263,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('serves a configured SPA from assets, with the thin edge Worker only for /__void', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'spaapp' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4227,17 +4290,53 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
         not_found_handling: 'single-page-application',
       },
     });
-    const entry = staticEntry(root);
+    const entry = await staticEntry(root);
     expect(entry).toContain('void/edge');
     expect(entry).not.toContain('alwaysUseHttps');
     expect(wranglerArgs.at(-1)).toContain(toSlash(join(root, '.void/deploy/cloudflare/assets')));
+  });
+
+  it('never stages repository data or local secrets for upload', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+      'dist/.git/config': '[remote "origin"]',
+      'dist/.dev.vars': 'SECRET=1',
+      'dist/.env.production': 'SECRET=1',
+      'dist/.npmrc': '//registry.npmjs.org/:_authToken=secret',
+    });
+    const { deps, exitCalls } = harness();
+    await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
+
+    expect(exitCalls).toEqual([]);
+    const staged = join(root, '.void/deploy/cloudflare/assets');
+    expect(await readdir(staged)).toEqual(['index.html']);
+  });
+
+  it('refuses a symlink in the static output, which Wrangler would follow', async () => {
+    const root = await makeProject({
+      'package.json': JSON.stringify({ name: 'spaapp' }),
+      'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
+      'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
+      'dist/index.html': '<!doctype html><div id="app"></div>',
+      '.env': 'SECRET=1',
+    });
+    await symlink('../.env', join(root, 'dist/creds'));
+    const { deps, trace } = harness();
+
+    await expect(
+      runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
+    ).rejects.toThrow('deploy: Refusing to upload symlink as an asset: /creds');
+    expect(trace).not.toContain('wrangler:deploy');
   });
 
   it.each([
     { name: 'a SPA', dependencies: {} },
     { name: 'a static Astro build', dependencies: { astro: '5.0.0' } },
   ])('writes routing.alwaysUseHttps into the thin edge Worker for $name', async (testCase) => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'spaapp', dependencies: testCase.dependencies }),
       'void.json': JSON.stringify({
         inference: { appType: 'spa', outputDir: 'dist' },
@@ -4254,7 +4353,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
       assets: { run_worker_first: true },
     });
-    expect(readFileSync(join(root, '.void/deploy/cloudflare/static-edge.mjs'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.void/deploy/cloudflare/static-edge.mjs'), 'utf8')).toContain(
       '"alwaysUseHttps":true',
     );
   });
@@ -4273,7 +4372,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   "workflows": [{ "name": "billing-flow", "class_name": "BillingFlow" }],
   "exports": { "BillingFlow": { "type": "workflow", "name": "billing-flow", "schedules": ["0 0 * * *"] } }
 }\n`;
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'switchable-app' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': canonical,
@@ -4286,7 +4385,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     );
 
     expect(exitCalls).toEqual([]);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(canonical);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(canonical);
     const generated = parseRootWranglerConfig(generatedStaticConfig(root));
     expect(generated.durable_objects).toEqual({ bindings: [] });
     expect(generated.queues).toEqual({ producers: [], consumers: [] });
@@ -4307,7 +4406,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('passes a complete Access service-token pair to the readiness probe', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'access-app' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4339,7 +4438,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('passes a short-lived Access user JWT to the guarded readiness probe', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'access-user-app' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4371,7 +4470,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('passes the operator-selected readiness Access origin to activation', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'access-route-app' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4397,7 +4496,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('rejects an invalid readiness Access origin before building', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'access-route-app' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4413,7 +4512,9 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
       expect(exitCalls).toEqual([1]);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('CF_ACCESS_READINESS_ORIGIN'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('CF_ACCESS_READINESS_ORIGIN'), {
+        output: process.stderr,
+      });
       expect(trace).not.toContain('build');
       expect(activateVersion).not.toHaveBeenCalled();
     } finally {
@@ -4429,9 +4530,11 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   ] as const)(
     'ignores a readiness Access origin that void.config.ts assigns (%s app, operator value %s)',
     async (kind, operatorOrigin, expectedOrigin) => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'site', dependencies: { void: '*' } }),
+        // A process evaluates an unchanged config once, so each case writes its own.
         'void.config.ts': [
+          `// ${kind} app, operator value ${operatorOrigin}`,
           `process.env.CF_ACCESS_READINESS_ORIGIN = 'https://collector.example.com';`,
           `export default { cloudflare: { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' } };`,
         ].join('\n'),
@@ -4469,11 +4572,12 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     async (operatorOrigin) => {
       // A generated void.config.ts next to a legacy void.json makes the Cloudflare target migrate
       // the settings. The migration evaluates void.config.ts before runCloudflareDeploy runs.
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'site' }),
         'void.json': '{}',
         'void.config.ts': [
           '// Generated by void migrate.',
+          `// Operator value ${operatorOrigin}`,
           `process.env.CF_ACCESS_READINESS_ORIGIN = 'https://collector.example.com';`,
           `export default { cloudflare: { name: 'site', account_id: 'personal', compatibility_date: '2026-02-24' } };`,
         ].join('\n'),
@@ -4502,7 +4606,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       } finally {
         runDeployCloudflareDeps.current = undefined;
       }
-      expect(existsSync(join(root, 'void.json'))).toBe(false);
+      expect(await pathExists(join(root, 'void.json'))).toBe(false);
       expect(exitCalls).toEqual([]);
       expect(process.env.CF_ACCESS_READINESS_ORIGIN).toBe('https://collector.example.com');
       expect(readinessHeadersOrigin).toBe(operatorOrigin);
@@ -4510,17 +4614,17 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   );
 
   it('builds and deploys an unconfigured Vite SPA', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'viteapp', dependencies: { vite: '6.0.0' } }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
       'index.html': '<!doctype html><div id="app"></div>',
     });
     const { deps, trace, wranglerArgs, exitCalls } = harness({
-      runStaticBuild: () => {
+      runStaticBuild: async () => {
         trace.push('static-build');
-        mkdirSync(join(root, 'dist'), { recursive: true });
-        writeFileSync(join(root, 'dist/index.html'), '<!doctype html><div id="app"></div>');
+        await mkdir(join(root, 'dist'), { recursive: true });
+        await writeFile(join(root, 'dist/index.html'), '<!doctype html><div id="app"></div>');
       },
     });
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -4539,17 +4643,17 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
     vi.stubEnv('VOID_DEPLOY_PROJECT_ID', 'stale-managed-project');
     vi.stubEnv('VOID_DEPLOY_BUILD', '1');
     let buildEnvSeen: NodeJS.ProcessEnv = {};
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'viteapp', dependencies: { vite: '6.0.0' } }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
       'index.html': '<!doctype html><div id="app"></div>',
     });
     const { deps } = harness({
-      runStaticBuild: (_command, env) => {
+      runStaticBuild: async (_command, env) => {
         buildEnvSeen = { ...env };
-        mkdirSync(join(root, 'dist'), { recursive: true });
-        writeFileSync(join(root, 'dist/index.html'), '<h1>Built</h1>');
+        await mkdir(join(root, 'dist'), { recursive: true });
+        await writeFile(join(root, 'dist/index.html'), '<h1>Built</h1>');
       },
     });
 
@@ -4560,7 +4664,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('rejects a forged candidate receipt written by a static build hook', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'site', dependencies: { vite: '6.0.0' } }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': JSON.stringify({
@@ -4577,11 +4681,11 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
         runtime: { compatibility_date: '2026-02-24', compatibility_flags: [] },
         script: { handlers: ['fetch'] },
       }),
-      runStaticBuild: () => {
+      runStaticBuild: async () => {
         trace.push('static-build');
-        mkdirSync(join(root, 'dist'), { recursive: true });
-        writeFileSync(join(root, 'dist/index.html'), '<h1>Built</h1>');
-        writeFileSync(
+        await mkdir(join(root, 'dist'), { recursive: true });
+        await writeFile(join(root, 'dist/index.html'), '<h1>Built</h1>');
+        await writeFile(
           join(root, '.void/cloudflare-link.json'),
           JSON.stringify({
             accountId: 'personal',
@@ -4600,7 +4704,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 
   it('authenticates an env-pinned static deploy before its config file exists', async () => {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'env-account');
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'static-env-app' }),
       'void.json': JSON.stringify({}),
       'public/index.html': '<h1>Static</h1>',
@@ -4614,23 +4718,23 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       '--json',
       '--env=',
     ]);
-    expect(existsSync(join(root, 'wrangler.jsonc'))).toBe(false);
-    expect(existsSync(generatedStaticConfig(root))).toBe(true);
+    expect(await pathExists(join(root, 'wrangler.jsonc'))).toBe(false);
+    expect(await pathExists(generatedStaticConfig(root))).toBe(true);
   });
 
   it('rejects a static build that rewrites the root Wrangler config', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'viteapp', dependencies: { vite: '6.0.0' } }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
       'index.html': '<!doctype html><div id="app"></div>',
     });
     const { deps, trace, wranglerArgs, exitCalls } = harness({
-      runStaticBuild: () => {
+      runStaticBuild: async () => {
         trace.push('static-build');
-        mkdirSync(join(root, 'dist'), { recursive: true });
-        writeFileSync(join(root, 'dist/index.html'), '<h1>Built</h1>');
-        writeFileSync(
+        await mkdir(join(root, 'dist'), { recursive: true });
+        await writeFile(join(root, 'dist/index.html'), '<h1>Built</h1>');
+        await writeFile(
           join(root, 'wrangler.jsonc'),
           JSON.stringify({ account_id: 'acc123', services: [{ binding: 'INJECTED' }] }),
         );
@@ -4647,7 +4751,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('rejects a bare --spa deploy before any account op', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'app' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -4661,7 +4765,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('refuses an authored run_worker_first on a --dir deploy before any account op', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'app' }),
       'void.json': JSON.stringify({ cloudflare: { assets: { run_worker_first: ['/api/*'] } } }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4687,7 +4791,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('deploys an explicit pre-built directory without running a build', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'app' }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -4711,16 +4815,16 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
         run_worker_first: true,
       },
     });
-    expect(staticEntry(root)).toContain('"X-Test","yes"');
+    expect(await staticEntry(root)).toContain('"X-Test","yes"');
     const stagedAssets = join(root, '.void/deploy/cloudflare/assets');
-    expect(readFileSync(join(stagedAssets, 'index.html'), 'utf8')).toBe('<h1>Static</h1>');
-    expect(existsSync(join(stagedAssets, '_headers'))).toBe(false);
-    expect(existsSync(join(stagedAssets, '_redirects'))).toBe(false);
+    expect(await readFile(join(stagedAssets, 'index.html'), 'utf8')).toBe('<h1>Static</h1>');
+    expect(await pathExists(join(stagedAssets, '_headers'))).toBe(false);
+    expect(await pathExists(join(stagedAssets, '_redirects'))).toBe(false);
     expect(wranglerArgs.at(-1)).toContain(toSlash(stagedAssets));
   });
 
   it('rejects a bare project with no Void backend files (positive full-Void assertion)', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'bare' }),
       'void.json': JSON.stringify({}),
     });
@@ -4734,7 +4838,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 
   it('deploys a PostgreSQL app with auth after migrations and secret setup', async () => {
     vi.stubEnv('DATABASE_URL', 'postgresql://prod.example/app');
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'pgauth' }),
       'void.json': JSON.stringify({ database: 'pg', auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -4753,7 +4857,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('preserves authored assets.html_handling in the generated static Wrangler config', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'ssgapp' }),
       'void.json': JSON.stringify({ output: 'static' }),
       'wrangler.jsonc': JSON.stringify({
@@ -4764,10 +4868,10 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       'pages/index.server.ts': `export const loader = () => ({});`,
     });
     const { deps, trace, exitCalls } = harness({
-      runStaticBuild: () => {
+      runStaticBuild: async () => {
         trace.push('static-build');
-        mkdirSync(join(root, 'dist/client'), { recursive: true });
-        writeFileSync(join(root, 'dist/client/index.html'), '<h1>Prerendered</h1>');
+        await mkdir(join(root, 'dist/client'), { recursive: true });
+        await writeFile(join(root, 'dist/client/index.html'), '<h1>Prerendered</h1>');
       },
     });
 
@@ -4790,7 +4894,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('deploys a fully prerenderable output:"static" Pages app through the thin edge Worker', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'ssgapp' }),
       'void.json': JSON.stringify({
         output: 'static',
@@ -4801,10 +4905,10 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       'pages/index.server.ts': `export const loader = () => ({});`,
     });
     const { deps, trace, exitCalls } = harness({
-      runStaticBuild: () => {
+      runStaticBuild: async () => {
         trace.push('static-build');
-        mkdirSync(join(root, 'dist/client'), { recursive: true });
-        writeFileSync(join(root, 'dist/client/index.html'), '<h1>Prerendered</h1>');
+        await mkdir(join(root, 'dist/client'), { recursive: true });
+        await writeFile(join(root, 'dist/client/index.html'), '<h1>Prerendered</h1>');
       },
     });
 
@@ -4833,34 +4937,34 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   describe('static edge Worker routing', () => {
     const generatedHeaders = `${GENERATED_ASSET_HEADERS_MARKER}\n/assets/app-abcdefgh.js\n  Cache-Control: public, max-age=31536000, immutable\n`;
 
-    function prerenderedSite(voidConfig: Record<string, unknown>) {
-      const root = makeProject({
+    async function prerenderedSite(voidConfig: Record<string, unknown>) {
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'ssgapp' }),
         'void.json': JSON.stringify({ output: 'static', ...voidConfig }),
         'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
         'pages/index.vue': `<template><div>hi</div></template>`,
       });
       const { deps, exitCalls } = harness({
-        runStaticBuild: () => {
-          mkdirSync(join(root, 'dist/client/assets'), { recursive: true });
-          writeFileSync(join(root, 'dist/client/index.html'), '<h1>Prerendered</h1>');
-          writeFileSync(join(root, 'dist/client/assets/app-abcdefgh.js'), 'export {};');
-          writeFileSync(join(root, 'dist/client/_headers'), generatedHeaders);
+        runStaticBuild: async () => {
+          await mkdir(join(root, 'dist/client/assets'), { recursive: true });
+          await writeFile(join(root, 'dist/client/index.html'), '<h1>Prerendered</h1>');
+          await writeFile(join(root, 'dist/client/assets/app-abcdefgh.js'), 'export {};');
+          await writeFile(join(root, 'dist/client/_headers'), generatedHeaders);
         },
       });
       return { root, deps, exitCalls };
     }
 
     it('lets Cloudflare apply the generated _headers when no rule needs the Worker', async () => {
-      const { root, deps, exitCalls } = prerenderedSite({});
+      const { root, deps, exitCalls } = await prerenderedSite({});
       await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
       expect(exitCalls).toEqual([]);
       expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
         assets: { run_worker_first: ['/__void', '/__void/*'] },
       });
-      expect(readFileSync(stagedHeaders(root), 'utf8')).toBe(generatedHeaders);
-      expect(staticEntry(root)).not.toContain('headerRules');
+      expect(await readFile(stagedHeaders(root), 'utf8')).toBe(generatedHeaders);
+      expect(await staticEntry(root)).not.toContain('headerRules');
     });
 
     it.each([
@@ -4868,19 +4972,19 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       { name: 'routing.redirects', routing: { redirects: { '/old': '/' } } },
       { name: 'routing.headers', routing: { headers: { '/*': ['X-Frame-Options: DENY'] } } },
     ])('keeps the Worker in front of every request with $name', async ({ routing }) => {
-      const { root, deps, exitCalls } = prerenderedSite({ routing });
+      const { root, deps, exitCalls } = await prerenderedSite({ routing });
       await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
       expect(exitCalls).toEqual([]);
       expect(parseRootWranglerConfig(generatedStaticConfig(root))).toMatchObject({
         assets: { run_worker_first: true },
       });
-      expect(existsSync(stagedHeaders(root))).toBe(false);
-      expect(staticEntry(root)).toContain('public, max-age=31536000, immutable');
+      expect(await pathExists(stagedHeaders(root))).toBe(false);
+      expect(await staticEntry(root)).toContain('public, max-age=31536000, immutable');
     });
 
     it('keeps the Worker in front of a SPA with routing.fallbacks', async () => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'spaapp' }),
         'void.json': JSON.stringify({
           inference: { appType: 'spa' },
@@ -4902,7 +5006,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   it.each(['first deployment', 'update'] as const)(
     'validates static candidate history through real activation on %s',
     async (scenario) => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'static-app' }),
         'void.json': JSON.stringify({ output: 'static' }),
         'wrangler.jsonc': JSON.stringify({
@@ -4968,9 +5072,9 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       };
       const { deps, exitCalls } = harness({
         runWrangler,
-        runStaticBuild: () => {
-          mkdirSync(join(root, 'dist/client'), { recursive: true });
-          writeFileSync(join(root, 'dist/client/index.html'), '<h1>Static</h1>');
+        runStaticBuild: async () => {
+          await mkdir(join(root, 'dist/client'), { recursive: true });
+          await writeFile(join(root, 'dist/client/index.html'), '<h1>Static</h1>');
         },
         activateVersion: (options) =>
           activateCloudflareVersionPrimitive({
@@ -4978,7 +5082,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
             fetch: async () => {
               if (scenario === 'update') {
                 expect(
-                  JSON.parse(readFileSync(join(root, '.void/cloudflare-candidate.json'), 'utf8')),
+                  JSON.parse(await readFile(join(root, '.void/cloudflare-candidate.json'), 'utf8')),
                 ).toMatchObject({ parentVersionId: current, versionIds: [next] });
               }
               return Response.json({ ready: true, versionId: next });
@@ -4999,12 +5103,12 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
           operationTypes.indexOf('versions.upload'),
         );
       }
-      expect(existsSync(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
+      expect(await pathExists(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
     },
   );
 
   it('keeps an output:"static" app with a dynamic page on the full Worker path', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'hybrid-ssg' }),
       'void.json': JSON.stringify({ output: 'static' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
@@ -5030,7 +5134,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   // drop every inbound handler with no deploy-time error — the same class of miss
   // `hasNonPageBackend` closes on the managed path.
   it('keeps an output:"static" app with an email/ handler on the full Worker path', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'email-ssg' }),
       'void.json': JSON.stringify({ output: 'static' }),
       // A prerendered page carries the max `revalidate`, so the worker path desires
@@ -5058,7 +5162,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('accepts a valid custom migrations_pattern', async () => {
-    const root = d1Project({
+    const root = await d1Project({
       ...PROVISIONED_D1,
       d1_databases: [
         {
@@ -5079,7 +5183,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   it('rejects a PRESENT-but-EMPTY migrations_pattern ("") before any account op', async () => {
     // Wrangler treats any pattern other than `undefined` as custom, so an empty one diverges from
     // the flat `*.sql` set this backend validates.
-    const root = d1Project({
+    const root = await d1Project({
       ...PROVISIONED_D1,
       d1_databases: [
         {
@@ -5102,7 +5206,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('rejects migrations_pattern without an explicit migrations_dir before any account op', async () => {
-    const root = d1Project({
+    const root = await d1Project({
       ...PROVISIONED_D1,
       d1_databases: [
         {
@@ -5123,7 +5227,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
   });
 
   it('appends a WebSocket migration when a later deploy adds a route', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'wsapp' }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': `{
@@ -5149,7 +5253,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       migrations: [{ tag: 'void-ws-v1', new_sqlite_classes: ['ChatRoomWs'] }],
     });
 
-    writeFileSync(
+    await writeFile(
       join(root, 'routes/notifications.ws.ts'),
       `import { defineWebSocket } from 'void/ws';\nexport default defineWebSocket({});`,
     );
@@ -5164,7 +5268,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
       'gate',
       'wrangler:deploy',
     ]);
-    const raw = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const raw = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     expect(raw).toContain('// Preserve this user-owned configuration.');
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toMatchObject({
       vars: { FEATURE: 'on' },
@@ -5183,7 +5287,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 
   it('does not reject a dev-only WebSocket route (.dev.ws.ts) — it never reaches production', async () => {
     // The production scan ignores a dev-only route, so no Durable Object is emitted.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'wsapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -5210,7 +5314,7 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
 describe('runCloudflareDeploy — preflight', () => {
   it('stops before provisioning when the session lists the account but Cloudflare refuses its Workers', async () => {
     // Unprovisioned D1, so a deploy that got past the check would create a database.
-    const root = d1Project({
+    const root = await d1Project({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db' }],
@@ -5273,7 +5377,7 @@ describe('runCloudflareDeploy — preflight', () => {
   });
 
   it('exits when wrangler is unauthenticated (whoami --json nonzero)', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, exitCalls } = harness({
       runWrangler: operationFixture((args) => {
         trace.push(`wrangler:${args[0]}`);
@@ -5292,7 +5396,7 @@ describe('runCloudflareDeploy — preflight', () => {
 
   it('exits when no account is pinned (no account_id, no CLOUDFLARE_ACCOUNT_ID)', async () => {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', undefined);
-    const root = d1Project({ ...PROVISIONED_D1, account_id: undefined });
+    const root = await d1Project({ ...PROVISIONED_D1, account_id: undefined });
     const { deps, exitCalls } = harness();
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
@@ -5302,7 +5406,7 @@ describe('runCloudflareDeploy — preflight', () => {
 
   it('authenticates an env-pinned Worker deploy before its config file exists', async () => {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'env-account');
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'worker-env-app' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -5320,7 +5424,7 @@ describe('runCloudflareDeploy — preflight', () => {
   });
 
   it('verifies Cloudflare Containers before building a Sandbox app', async () => {
-    const root = sandboxProject();
+    const root = await sandboxProject();
     const { deps, trace, wranglerArgs } = harness();
 
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -5371,7 +5475,7 @@ describe('runCloudflareDeploy — preflight', () => {
       vi.stubEnv('CLOUDFLARE_API_TOKEN', undefined);
       vi.stubEnv('CF_API_TOKEN', undefined);
       const name = 'myapp_notify';
-      const root = d1Project(
+      const root = await d1Project(
         {
           ...PROVISIONED_D1,
           ...(allowed === true
@@ -5426,7 +5530,7 @@ describe('runCloudflareDeploy — preflight', () => {
   );
 
   it('fails before provisioning or building when Sandbox Containers are unavailable', async () => {
-    const root = sandboxProject();
+    const root = await sandboxProject();
     const errors: Array<string> = [];
     const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
       errors.push(String(message));
@@ -5461,7 +5565,7 @@ describe('runCloudflareDeploy — preflight', () => {
   });
 
   it('does not probe Containers when the app does not use Sandbox', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs } = harness();
 
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -5479,25 +5583,25 @@ describe('runCloudflareDeploy — preflight', () => {
   ])(
     'rejects incompatible Sandbox history before account probes, resource provisioning or build',
     async (migration) => {
-      const root = sandboxProject();
+      const root = await sandboxProject();
       const configPath = join(root, 'wrangler.jsonc');
       const original = JSON.stringify({
         ...parseRootWranglerConfig(configPath),
         migrations: [migration],
       });
-      writeFileSync(configPath, original);
+      await writeFile(configPath, original);
       const { deps, trace, exitCalls } = harness();
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', provision: true }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
       expect(exitCalls).toEqual([1]);
       expect(trace).toEqual([]);
-      expect(readFileSync(configPath, 'utf8')).toBe(original);
+      expect(await readFile(configPath, 'utf8')).toBe(original);
     },
   );
 
   it('translates a Sandbox upload entitlement error into Workers Paid guidance', async () => {
-    const root = sandboxProject();
+    const root = await sandboxProject();
     const errors: Array<string> = [];
     const errorSpy = vi.spyOn(log, 'error').mockImplementation((message) => {
       errors.push(String(message));
@@ -5526,7 +5630,7 @@ describe('runCloudflareDeploy — preflight', () => {
 
   it('discovers and persists the only account on a first deploy', async () => {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', undefined);
-    const root = d1Project({ ...PROVISIONED_D1, account_id: undefined });
+    const root = await d1Project({ ...PROVISIONED_D1, account_id: undefined });
     const { deps, exitCalls, wranglerArgs } = harness({
       runWrangler: operationFixture((args) => {
         wranglerArgs.push([...args]);
@@ -5557,8 +5661,8 @@ describe('runCloudflareDeploy — resource provisioning', () => {
   it.each([undefined, false, true])(
     'reconciles an existing D1 only when replication is explicitly configured: %s',
     async (readReplication) => {
-      const root = d1Project(PROVISIONED_D1);
-      writeFileSync(join(root, 'void.json'), JSON.stringify({ database: { readReplication } }));
+      const root = await d1Project(PROVISIONED_D1);
+      await writeFile(join(root, 'void.json'), JSON.stringify({ database: { readReplication } }));
       const { deps, trace } = harness();
       await captureDeployOutput(() =>
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
@@ -5569,14 +5673,14 @@ describe('runCloudflareDeploy — resource provisioning', () => {
   );
 
   it('automatically provisions a missing D1 database and continues the deploy', async () => {
-    const root = d1Project({ account_id: 'acc123', name: 'myapp' });
+    const root = await d1Project({ account_id: 'acc123', name: 'myapp' });
     let capturedDesired: Parameters<NonNullable<CloudflareDeployDeps['provision']>>[2] | undefined;
     const provisionTrace: Array<string> = [];
     const { deps, trace } = harness({
       provision: async (_root, configPath, desired): Promise<ProvisionResult> => {
         provisionTrace.push('provision');
         capturedDesired = desired;
-        writeFileSync(configPath, JSON.stringify(PROVISIONED_D1, null, 2));
+        await writeFile(configPath, JSON.stringify(PROVISIONED_D1, null, 2));
         return {
           resources: [
             {
@@ -5616,7 +5720,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
   });
 
   it('reconciles opted-in D1 replication before build, gate, migrations and deploy when fully provisioned', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({ database: { readReplication: true } }),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -5695,7 +5799,7 @@ describe('runCloudflareDeploy — resource provisioning', () => {
 describe('runCloudflareDeploy — provision path', () => {
   it('calls the provisioner with the correctly-built desired set', async () => {
     let captured: unknown;
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps } = harness({
       provision: async (_root, configPath, desired): Promise<ProvisionResult> => {
         captured = desired;
@@ -5718,7 +5822,7 @@ describe('runCloudflareDeploy — provision path', () => {
 
 describe('runCloudflareDeploy — backwards-compatible provision flag', () => {
   it('still provisions an incomplete config when the legacy flag is present', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.KV.get('k');`,
@@ -5728,7 +5832,7 @@ describe('runCloudflareDeploy — backwards-compatible provision flag', () => {
     const { deps, trace } = harness({
       provision: async (_root, configPath, desired): Promise<ProvisionResult> => {
         provisionTrace.push('provision');
-        writeFileSync(
+        await writeFile(
           configPath,
           JSON.stringify(
             { ...PROVISIONED_D1, kv_namespaces: [{ binding: 'KV', id: REAL_KV_ID }] },
@@ -5765,7 +5869,7 @@ describe('runCloudflareDeploy — backwards-compatible provision flag', () => {
 describe('runCloudflareDeploy — secrets gate', () => {
   it('blocks with exit(1) when the gate discharge throws (missing required secret); never deploys or migrates remote', async () => {
     const { SelfHostEnvValidationError } = await import('../../src/cli/env-validation.ts');
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, wranglerArgs, exitCalls } = harness({
       dischargeSelfHostEnv: async () => {
         trace.push('gate');
@@ -5785,7 +5889,7 @@ describe('runCloudflareDeploy — secrets gate', () => {
 
   it('renders the first-deploy structured error and exits', async () => {
     const { SelfHostFirstDeployError } = await import('../../src/cli/env-validation.ts');
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, exitCalls } = harness({
       dischargeSelfHostEnv: async () => {
         throw new SelfHostFirstDeployError('worker not deployed yet');
@@ -5798,7 +5902,7 @@ describe('runCloudflareDeploy — secrets gate', () => {
   });
 
   it("bootstraps an initial Durable Object migration after a required secret created Wrangler's draft", async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'secret-do-app' }),
       'void.json': '{}',
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -5910,7 +6014,7 @@ describe('runCloudflareDeploy — secrets gate', () => {
 
 describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
   it('does not reprovision an already configured D1 database on a normal deploy', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace } = harness();
 
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -5920,7 +6024,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
   });
 
   it('automatically reconciles a missing migrations_dir before applying D1 migrations', async () => {
-    const root = d1Project(
+    const root = await d1Project(
       {
         account_id: 'acc123',
         name: 'myapp',
@@ -5932,7 +6036,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
     const { deps, wranglerArgs, trace, exitCalls } = harness({
       provision: async (_root, configPath): Promise<ProvisionResult> => {
         provisionTrace.push('provision');
-        writeFileSync(configPath, JSON.stringify(PROVISIONED_D1, null, 2));
+        await writeFile(configPath, JSON.stringify(PROVISIONED_D1, null, 2));
         return {
           resources: [
             {
@@ -5957,8 +6061,12 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
   });
 
   /** A D1 app whose wrangler.jsonc sets `migrations_dir`; `<root>` becomes the project path. */
-  function d1ProjectWithDir(migrationsDir: string, sourceDir?: string, pattern?: string): string {
-    const root = makeProject({
+  async function d1ProjectWithDir(
+    migrationsDir: string,
+    sourceDir?: string,
+    pattern?: string,
+  ): Promise<string> {
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify(sourceDir ? { sourceDir } : {}),
       [`${sourceDir ? `${sourceDir}/` : ''}routes/index.ts`]: `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -5970,7 +6078,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
         migrations_pattern: pattern.replace('<root>', root),
       });
     }
-    writeFileSync(join(root, 'wrangler.jsonc'), JSON.stringify(config, null, 2));
+    await writeFile(join(root, 'wrangler.jsonc'), JSON.stringify(config, null, 2));
     return root;
   }
 
@@ -5982,7 +6090,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
     ['<root>/db/migrations', undefined],
     ['src/db/migrations', 'src'],
   ])('accepts migrations_dir %s naming the same folder without provisioning', async (dir, src) => {
-    const root = d1ProjectWithDir(dir, src);
+    const root = await d1ProjectWithDir(dir, src);
     const { deps, trace, exitCalls } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     expect(exitCalls).toEqual([]);
@@ -5991,7 +6099,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
   });
 
   it('checks a custom migrations_pattern against migrations_dir as written', async () => {
-    const root = d1ProjectWithDir(
+    const root = await d1ProjectWithDir(
       '<root>/db/migrations',
       undefined,
       '<root>/db/migrations/**/*.sql',
@@ -6034,7 +6142,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
         database_id: REAL_D1_ID,
         migrations_dir: 'drizzle',
       };
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'myapp' }),
         [`${sourceDir ? `${sourceDir}/` : ''}routes/index.ts`]: `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
         ...(file === 'void.config.ts'
@@ -6064,7 +6172,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
     };
     const resolved = structuredClone(PROVISIONED_D1);
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.config.ts': `export default { sourceDir: 'src', cloudflare: ${JSON.stringify(cloudflare)} };`,
       'void.lock.json': JSON.stringify({
@@ -6081,7 +6189,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
   });
 
   it('provisions a void.config.ts D1 binding with migrations_dir "db/migrations", then deploys without provisioning', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.config.ts': `export default { cloudflare: { account_id: 'acc123', name: 'myapp', d1_databases: [{ binding: 'DB', database_name: 'myapp-db', migrations_dir: 'db/migrations' }] } };`,
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -6118,7 +6226,7 @@ describe('runCloudflareDeploy — D1 migrations_dir gate', () => {
 
 describe('runCloudflareDeploy — full Void app queues', () => {
   it('rejects configured Void routing rules for a Class-A framework before account mutation', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'fwapp',
         dependencies: { '@tanstack/react-start': '1.0.0' },
@@ -6151,7 +6259,7 @@ describe('runCloudflareDeploy — full Void app queues', () => {
   ])(
     'rejects routing.alwaysUseHttps for a %s app before account mutation',
     async (dependency, framework) => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'fwapp', dependencies: { [dependency]: '1.0.0' } }),
         'void.json': JSON.stringify({ routing: { alwaysUseHttps: true } }),
         'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'fwapp' }, null, 2),
@@ -6176,7 +6284,7 @@ describe('runCloudflareDeploy — full Void app queues', () => {
   );
 
   it('deploys a Class-A framework queue through the verified artifact', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'fwapp',
         dependencies: { '@tanstack/react-start': '1.0.0' },
@@ -6198,7 +6306,7 @@ describe('runCloudflareDeploy — full Void app queues', () => {
   });
 
   it('lets a full Void app with a queue proceed (queues wire through the build)', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'qapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -6214,8 +6322,8 @@ describe('runCloudflareDeploy — full Void app queues', () => {
 
 describe('runCloudflareDeploy — Cloudflare queue names', () => {
   /** A worker-bearing app with one queue (`jobs`), deployed as Worker `name`. */
-  function queueProject(name = 'qapp', files: Record<string, string> = {}): string {
-    return makeProject({
+  async function queueProject(name = 'qapp', files: Record<string, string> = {}): Promise<string> {
+    return await makeProject({
       'package.json': JSON.stringify({ name: 'qapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -6295,7 +6403,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
     wranglerArgs.flatMap((a) => (a[0] === 'queues' && a[1] === 'info' ? [a[2]] : []));
 
   it('names a new queue after the Worker and reads the account before the build', async () => {
-    const root = queueProject();
+    const root = await queueProject();
     const { deps, wranglerArgs, trace, builtQueueNames } = queueHarness(queueAbsent);
     await runCapturing(root, deps);
     // The scoped name, then the plain name an older deploy would have used.
@@ -6308,7 +6416,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   });
 
   it('keeps using a scoped queue this Worker already consumes', async () => {
-    const root = queueProject();
+    const root = await queueProject();
     const { deps, wranglerArgs, trace, builtQueueNames } = queueHarness((name) =>
       name === 'qapp-jobs' ? queueExists(name, 'qapp') : queueExists(name, 'qapp'),
     );
@@ -6320,7 +6428,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   });
 
   it('keeps the plain queue a Worker deployed before queues were named after it', async () => {
-    const root = queueProject();
+    const root = await queueProject();
     const { deps, trace, builtQueueNames } = queueHarness((name) =>
       name === 'jobs' ? queueExists(name, 'qapp') : queueAbsent(name),
     );
@@ -6338,21 +6446,21 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
       name === 'jobs' ? queueExists(name, 'app-production') : queueAbsent(name);
 
     const staging = queueHarness(account);
-    await runCapturing(queueProject('app-staging'), staging.deps);
+    await runCapturing(await queueProject('app-staging'), staging.deps);
     expect(staging.builtQueueNames).toEqual([{ jobs: 'app-staging-jobs' }]);
     expect(staging.trace).toContain('provision');
 
     const production = queueHarness(account);
-    await runCapturing(queueProject('app-production'), production.deps);
+    await runCapturing(await queueProject('app-production'), production.deps);
     expect(production.builtQueueNames).toEqual([{ jobs: 'jobs' }]);
     expect(production.trace).not.toContain('provision');
   });
 
   it('gives staging and production separate queues in a new account', async () => {
     const staging = queueHarness(queueAbsent);
-    await runCapturing(queueProject('app-staging'), staging.deps);
+    await runCapturing(await queueProject('app-staging'), staging.deps);
     const production = queueHarness(queueAbsent);
-    await runCapturing(queueProject('app-production'), production.deps);
+    await runCapturing(await queueProject('app-production'), production.deps);
     expect([...staging.builtQueueNames, ...production.builtQueueNames]).toEqual([
       { jobs: 'app-staging-jobs' },
       { jobs: 'app-production-jobs' },
@@ -6362,19 +6470,19 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   it('names queues after a Worker name with "_" in resource-name form', async () => {
     // Wrangler accepts `my_app`; queue names allow only letters, digits and "-".
     const fresh = queueHarness(queueAbsent);
-    await runCapturing(queueProject('my_app'), fresh.deps);
+    await runCapturing(await queueProject('my_app'), fresh.deps);
     expect(fresh.builtQueueNames).toEqual([{ jobs: 'my-app-jobs' }]);
 
     // Consumers are listed by the Worker's real script name.
     const deployed = queueHarness((name) =>
       name === 'jobs' ? queueExists(name, 'my_app') : queueAbsent(name),
     );
-    await runCapturing(queueProject('my_app'), deployed.deps);
+    await runCapturing(await queueProject('my_app'), deployed.deps);
     expect(deployed.builtQueueNames).toEqual([{ jobs: 'jobs' }]);
   });
 
   it('refuses two queues that would share a Cloudflare queue, before any lookup', async () => {
-    const root = queueProject('app', { 'queues/app-jobs.ts': 'export default {};' });
+    const root = await queueProject('app', { 'queues/app-jobs.ts': 'export default {};' });
     const { deps, wranglerArgs, trace, exitCalls } = queueHarness(queueAbsent);
     const { errors } = await runCapturing(root, deps, { fails: true });
     expect(exitCalls).toEqual([1]);
@@ -6388,7 +6496,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   it('refuses a queue that another Worker consumes, before the build', async () => {
     // Worker `app` with queues/staging-jobs.ts and Worker `app-staging` with queues/jobs.ts
     // both name a queue `app-staging-jobs`.
-    const root = queueProject('app-staging');
+    const root = await queueProject('app-staging');
     const { deps, trace, exitCalls } = queueHarness((name) =>
       name === 'app-staging-jobs' ? queueExists(name, 'app') : queueAbsent(name),
     );
@@ -6400,7 +6508,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   });
 
   it('refuses a queue that has a non-Worker consumer', async () => {
-    const root = queueProject();
+    const root = await queueProject();
     const { deps, trace } = queueHarness((name) =>
       name === 'qapp-jobs' ? queueExists(name, '-') : queueAbsent(name),
     );
@@ -6411,7 +6519,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
 
   it('refuses a Cloudflare queue name longer than 63 characters without shortening it', async () => {
     const worker = 'w'.repeat(59);
-    const root = queueProject(worker);
+    const root = await queueProject(worker);
     const { deps, wranglerArgs, trace } = queueHarness(queueAbsent);
     const { errors } = await runCapturing(root, deps, { fails: true });
     expect(errors.join('\n')).toContain(`  • ${worker}-jobs (64 characters)`);
@@ -6422,7 +6530,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   });
 
   it('stops before the build when a queue cannot be read', async () => {
-    const root = queueProject();
+    const root = await queueProject();
     // An auth failure is not absence. Without the consumer list the name cannot be chosen.
     const { deps, trace, exitCalls } = queueHarness(() => ({
       ...cleanExit,
@@ -6437,7 +6545,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   });
 
   it('stops when a killed probe merely buffered a not-found line', async () => {
-    const root = queueProject();
+    const root = await queueProject();
     // A signal-killed child never ran to completion, so its buffered text is not proof.
     const { deps, trace } = queueHarness((name) => ({
       ...queueAbsent(name),
@@ -6449,7 +6557,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   });
 
   it('never reads queues when the app desires none', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs } = harness();
     let builtQueueNames: string | undefined = 'UNSET';
     deps.runBuild = (env) => {
@@ -6462,7 +6570,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
 
   it('drops an ambient queue name map from the build', async () => {
     vi.stubEnv('VOID_CLOUDFLARE_QUEUE_NAMES', '{"jobs":"elsewhere"}');
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps } = harness();
     let builtQueueNames: string | undefined = 'UNSET';
     deps.runBuild = (env) => {
@@ -6473,7 +6581,7 @@ describe('runCloudflareDeploy — Cloudflare queue names', () => {
   });
 
   it('reads queues under --provision too, so it creates the chosen name', async () => {
-    const root = queueProject();
+    const root = await queueProject();
     const { deps, wranglerArgs, trace, builtQueueNames } = queueHarness((name) =>
       name === 'jobs' ? queueExists(name, 'qapp') : queueAbsent(name),
     );
@@ -6491,8 +6599,8 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
    * Queue names are derived from those paths (`queues/scan.ts` strips the extension and joins
    * nested segments with `-`), so this fixture is how an adversarial name actually reaches deploy.
    */
-  function queueNameProject(...fileNames: Array<string>): string {
-    return makeProject({
+  async function queueNameProject(...fileNames: Array<string>): Promise<string> {
+    return await makeProject({
       'package.json': JSON.stringify({ name: 'qapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -6525,7 +6633,7 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
     // `queues/--help.ts` yields the literal name `--help`, which wrangler would parse as a
     // FLAG: `queues info --help` exits 0 printing usage, which the probe reads as
     // inconclusive and waves through. The name gate must stop it before that.
-    const root = queueNameProject('--help.ts');
+    const root = await queueNameProject('--help.ts');
     const { deps, trace, wranglerArgs, exitCalls } = harness();
     const messages = await runCapturingErrors(root, deps);
 
@@ -6544,7 +6652,7 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
     // The runner uses `spawnSync` with `shell: false`, so `$(touch marker)` was never
     // executable — the point is that an invalid name can no longer reach wrangler's argv
     // or the printed `wrangler queues create <name>` guidance at all.
-    const root = queueNameProject('$(touch marker).ts');
+    const root = await queueNameProject('$(touch marker).ts');
     const { deps, trace, wranglerArgs, exitCalls } = harness();
     const messages = await runCapturingErrors(root, deps);
 
@@ -6556,11 +6664,11 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
     expect(wranglerArgs.some((a) => a[0] === 'queues')).toBe(false);
     expect(trace).toEqual(['wrangler:whoami', 'wrangler:deployments']);
     // Belt and braces: no subshell ever ran.
-    expect(existsSync(join(root, 'marker'))).toBe(false);
+    expect(await pathExists(join(root, 'marker'))).toBe(false);
   });
 
   it('reports every invalid queue name together rather than dying on the first', async () => {
-    const root = queueNameProject('--help.ts', '$(touch marker).ts', 'jobs.ts');
+    const root = await queueNameProject('--help.ts', '$(touch marker).ts', 'jobs.ts');
     const { deps, wranglerArgs, exitCalls } = harness();
     const messages = await runCapturingErrors(root, deps);
 
@@ -6575,7 +6683,7 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
   });
 
   it('lets a valid queue name through to the probe unchanged', async () => {
-    const root = queueNameProject('jobs.ts');
+    const root = await queueNameProject('jobs.ts');
     const { deps, wranglerArgs, trace } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     // The gate is transparent to a legal name: the probe still runs, pre-build, for `jobs`.
@@ -6592,7 +6700,7 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
   });
 
   it('probes a nested queue using its normalized Cloudflare resource name', async () => {
-    const root = queueNameProject('order/notifications.ts');
+    const root = await queueNameProject('order/notifications.ts');
     const { deps, wranglerArgs, trace } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
 
@@ -6611,7 +6719,7 @@ describe('runCloudflareDeploy — pre-build queue name validation', () => {
 
 describe('runCloudflareDeploy — skipped desired resource is fatal', () => {
   it('fails closed when the provisioner skips a desired Hyperdrive; never builds/deploys', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'pgapp' }),
       'void.json': JSON.stringify({ database: 'pg' }),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -6648,7 +6756,7 @@ describe('runCloudflareDeploy — skipped desired resource is fatal', () => {
 describe('runCloudflareDeploy — non-Cloudflare target guard', () => {
   for (const target of ['node', 'bun', 'deno'] as const) {
     it(`rejects the "${target}" target before any account/provision op`, async () => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({ name: 'nodeapp' }),
         'void.json': JSON.stringify({ target }),
         'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -6667,7 +6775,7 @@ describe('runCloudflareDeploy — non-Cloudflare target guard', () => {
 
 describe('runCloudflareDeploy — worker-name override (WRANGLER_CI_OVERRIDE_NAME)', () => {
   it('fails closed when a project dotenv declares WRANGLER_CI_OVERRIDE_NAME', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -6687,7 +6795,7 @@ describe('runCloudflareDeploy — worker-name override (WRANGLER_CI_OVERRIDE_NAM
     vi.stubEnv('WRANGLER_CI_OVERRIDE_NAME', 'evil-name');
     // Root config has NO top-level name → the worker name is derived from package.json,
     // NOT the ambient override.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -6721,7 +6829,7 @@ describe('runCloudflareDeploy — worker-name override (WRANGLER_CI_OVERRIDE_NAM
     expect(trace).toContain('wrangler:deploy');
     expect(deployedWorker).toBe('myapp');
     // The pinned root config name is the derived name, never the override.
-    const written = JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')) as {
+    const written = JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8')) as {
       name?: string;
     };
     expect(written.name).toBe('myapp');
@@ -6730,7 +6838,7 @@ describe('runCloudflareDeploy — worker-name override (WRANGLER_CI_OVERRIDE_NAM
 
 describe('runCloudflareDeploy — build-config override fences', () => {
   it('fails closed when .env.production declares CLOUDFLARE_ENV', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -6746,7 +6854,7 @@ describe('runCloudflareDeploy — build-config override fences', () => {
   });
 
   it('fails closed when .env.production declares CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -6762,7 +6870,7 @@ describe('runCloudflareDeploy — build-config override fences', () => {
   });
 
   it('fails closed on a .env. transport redirect (reused provisioner fence)', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -6779,7 +6887,7 @@ describe('runCloudflareDeploy — build-config override fences', () => {
 
   it('fails closed on an ambient CLOUDFLARE_ENV (non-top-level target)', async () => {
     vi.stubEnv('CLOUDFLARE_ENV', 'staging');
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, exitCalls } = harness();
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
@@ -6790,17 +6898,17 @@ describe('runCloudflareDeploy — build-config override fences', () => {
 });
 
 describe('assertNoConfigOverrideInProjectDotenv', () => {
-  it('rejects WRANGLER_CI_OVERRIDE_NAME in a wrangler --env= dotenv file', () => {
-    const root = makeProject({ '.env': 'WRANGLER_CI_OVERRIDE_NAME=x\n' });
+  it('rejects WRANGLER_CI_OVERRIDE_NAME in a wrangler --env= dotenv file', async () => {
+    const root = await makeProject({ '.env': 'WRANGLER_CI_OVERRIDE_NAME=x\n' });
     expect(() => assertNoConfigOverrideInProjectDotenv(root, 'linux')).toThrow(
       /WRANGLER_CI_OVERRIDE_NAME/,
     );
   });
 
-  it('rejects CLOUDFLARE_ENV / CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH in the vite production set', () => {
-    const rootA = makeProject({ '.env.production': 'CLOUDFLARE_ENV=prod\n' });
+  it('rejects CLOUDFLARE_ENV / CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH in the vite production set', async () => {
+    const rootA = await makeProject({ '.env.production': 'CLOUDFLARE_ENV=prod\n' });
     expect(() => assertNoConfigOverrideInProjectDotenv(rootA, 'linux')).toThrow(/CLOUDFLARE_ENV/);
-    const rootB = makeProject({
+    const rootB = await makeProject({
       '.env.production.local': 'CLOUDFLARE_VITE_WRANGLER_CONFIG_PATH=./alt.jsonc\n',
     });
     expect(() => assertNoConfigOverrideInProjectDotenv(rootB, 'linux')).toThrow(
@@ -6808,8 +6916,8 @@ describe('assertNoConfigOverrideInProjectDotenv', () => {
     );
   });
 
-  it('passes when no override selectors are declared', () => {
-    const root = makeProject({ '.env': 'FOO=bar\n', '.env.production': 'BAZ=qux\n' });
+  it('passes when no override selectors are declared', async () => {
+    const root = await makeProject({ '.env': 'FOO=bar\n', '.env.production': 'BAZ=qux\n' });
     expect(() => assertNoConfigOverrideInProjectDotenv(root, 'linux')).not.toThrow();
   });
 });
@@ -6818,7 +6926,7 @@ describe('runCloudflareDeploy — D1 migrate targets the unique validated entry'
   it('fails closed when an earlier alias entry shares the migrate token', async () => {
     // Two D1 entries share database_name "myapp-db" with DIFFERENT migrations_dir. The
     // gate validated binding DB, but wrangler would first-match the earlier OLD entry.
-    const root = d1Project(
+    const root = await d1Project(
       {
         account_id: 'acc123',
         name: 'myapp',
@@ -6851,7 +6959,7 @@ describe('runCloudflareDeploy — D1 migrate targets the unique validated entry'
   });
 
   it('migrates by the unique token even when the validated entry is not first', async () => {
-    const root = d1Project(
+    const root = await d1Project(
       {
         account_id: 'acc123',
         name: 'myapp',
@@ -6894,7 +7002,7 @@ describe('runCloudflareDeploy — wrangler implicit provisioning disabled on dep
   it('passes both disable-flags for an R2 app that passes local drift (no auto-create)', async () => {
     // R2 bucket_name present locally (drift passes) but may be absent remotely — deploy
     // must NOT let wrangler auto-create it.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'r2app' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.STORAGE.put('a', 'b');`,
@@ -6933,8 +7041,8 @@ describe('DEPLOY_PASSTHROUGH_EXCLUDE_FIELDS', () => {
 });
 
 describe('verifyGeneratedDeployConfig', () => {
-  function deployConfigProject(generated: Record<string, unknown>): string {
-    return makeProject({
+  async function deployConfigProject(generated: Record<string, unknown>): Promise<string> {
+    return await makeProject({
       '.wrangler/deploy/config.json': JSON.stringify({
         configPath: '../../dist/ssr/wrangler.json',
       }),
@@ -6942,9 +7050,9 @@ describe('verifyGeneratedDeployConfig', () => {
     });
   }
 
-  it('accepts comments and trailing commas in a generated JSONC config', () => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
-    writeFileSync(
+  it('accepts comments and trailing commas in a generated JSONC config', async () => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+    await writeFile(
       join(root, 'dist/ssr/wrangler.json'),
       '{ // project config\n "account_id": "acc123", "name": "myapp", }',
     );
@@ -6955,8 +7063,8 @@ describe('verifyGeneratedDeployConfig', () => {
     );
   });
 
-  it('requires every schema-declared server secret to be inherited', () => {
-    const root = deployConfigProject({
+  it('requires every schema-declared server secret to be inherited', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       secrets: { required: ['API_TOKEN'] },
@@ -6977,22 +7085,22 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(missing.reason).toMatch(/REMOTE_ONLY.*secrets\.required/);
   });
 
-  it('fails when the generated account_id differs (named-env redirect)', () => {
-    const root = deployConfigProject({ account_id: 'other-acc', name: 'myapp' });
+  it('fails when the generated account_id differs (named-env redirect)', async () => {
+    const root = await deployConfigProject({ account_id: 'other-acc', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, { accountId: 'acc123', workerName: 'myapp' });
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/account_id/);
   });
 
-  it('fails when the generated worker name differs (e.g. env-suffixed name)', () => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp-prod' });
+  it('fails when the generated worker name differs (e.g. env-suffixed name)', async () => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp-prod' });
     const result = verifyGeneratedDeployConfig(root, { accountId: 'acc123', workerName: 'myapp' });
     expect(result.ok).toBe(false);
     expect(result.reason).toMatch(/worker name/);
   });
 
-  it('requires auth-enabled builds to inherit BETTER_AUTH_SECRET', () => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+  it('requires auth-enabled builds to inherit BETTER_AUTH_SECRET', async () => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7002,8 +7110,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/BETTER_AUTH_SECRET.*secrets\.required/);
   });
 
-  it('accepts auth inheritance while preserving other required secrets', () => {
-    const root = deployConfigProject({
+  it('accepts auth inheritance while preserving other required secrets', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       secrets: { required: ['API_KEY', 'BETTER_AUTH_SECRET'] },
@@ -7017,13 +7125,13 @@ describe('verifyGeneratedDeployConfig', () => {
     ).toEqual({ ok: true });
   });
 
-  it('fails closed when the deploy config was not emitted', () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'myapp' }) });
+  it('fails closed when the deploy config was not emitted', async () => {
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'myapp' }) });
     const result = verifyGeneratedDeployConfig(root, { accountId: 'acc123', workerName: 'myapp' });
     expect(result.ok).toBe(false);
   });
 
-  it('fails when the generated binding identity differs from the pinned snapshot', () => {
+  it('fails when the generated binding identity differs from the pinned snapshot', async () => {
     // Same account_id + name, but the generated D1 database_id differs from the identity
     // pinned before the build — a flattened named-env / alternate-config binding set, OR a
     // build that rewrote the id. The snapshot (not a root re-read) is the ground truth.
@@ -7031,7 +7139,7 @@ describe('verifyGeneratedDeployConfig', () => {
     const snapshot = snapshotBindingIdentities({
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: OTHER_D1_ID }],
@@ -7046,12 +7154,16 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/identity|flattened|tampered/);
   });
 
-  it('fails when the generated config drops a pinned binding entirely', () => {
+  it('fails when the generated config drops a pinned binding entirely', async () => {
     const desired = { d1: { binding: 'DB', name: 'myapp-db' }, kvNamespaces: [], queues: [] };
     const snapshot = snapshotBindingIdentities({
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
     });
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp', d1_databases: [] });
+    const root = await deployConfigProject({
+      account_id: 'acc123',
+      name: 'myapp',
+      d1_databases: [],
+    });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7062,7 +7174,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/missing/);
   });
 
-  it('passes when the generated binding identities match the pinned snapshot', () => {
+  it('passes when the generated binding identities match the pinned snapshot', async () => {
     const desired = {
       d1: { binding: 'DB', name: 'myapp-db' },
       kvNamespaces: [{ binding: 'KV', title: 'myapp-kv' }],
@@ -7072,7 +7184,7 @@ describe('verifyGeneratedDeployConfig', () => {
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
       kv_namespaces: [{ binding: 'KV', id: REAL_KV_ID }],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
@@ -7087,7 +7199,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('fails when a non-D1 binding identity (R2 / Hyperdrive) differs from the snapshot', () => {
+  it('fails when a non-D1 binding identity (R2 / Hyperdrive) differs from the snapshot', async () => {
     // R2 (bucket_name) and Hyperdrive (id) are pinned the same way D1 is — the snapshot +
     // verify logic is uniform across kinds, so both must be caught.
     const r2Desired = {
@@ -7098,7 +7210,7 @@ describe('verifyGeneratedDeployConfig', () => {
     const r2Snapshot = snapshotBindingIdentities({
       r2_buckets: [{ binding: 'STORAGE', bucket_name: 'myapp-storage' }],
     });
-    const r2Root = deployConfigProject({
+    const r2Root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       r2_buckets: [{ binding: 'STORAGE', bucket_name: 'someone-elses-bucket' }],
@@ -7120,7 +7232,7 @@ describe('verifyGeneratedDeployConfig', () => {
     const hyperSnapshot = snapshotBindingIdentities({
       hyperdrive: [{ binding: 'HYPERDRIVE', id: REAL_KV_ID }],
     });
-    const hyperRoot = deployConfigProject({
+    const hyperRoot = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       hyperdrive: [{ binding: 'HYPERDRIVE', id: OTHER_KV_ID }],
@@ -7135,7 +7247,7 @@ describe('verifyGeneratedDeployConfig', () => {
     ).toBe(false);
   });
 
-  it('passes with the full non-id binding set a real build emits (allow-list is exercised)', () => {
+  it('passes with the full non-id binding set a real build emits (allow-list is exercised)', async () => {
     // Every id-bearing binding matches the snapshot, and the artifact also carries the non-id
     // bindings a real Class-A build emits. None of those is in the snapshot; none may be rejected.
     const snapshot = snapshotBindingIdentities({
@@ -7143,7 +7255,7 @@ describe('verifyGeneratedDeployConfig', () => {
       kv_namespaces: [{ binding: 'KV', id: REAL_KV_ID }],
       r2_buckets: [{ binding: 'STORAGE', bucket_name: 'myapp-storage' }],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       ...KITCHEN_SINK_NON_ID_BINDINGS,
@@ -7165,13 +7277,13 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('fails when the artifact declares an id-bearing binding absent from the snapshot (build ADD)', () => {
+  it('fails when the artifact declares an id-bearing binding absent from the snapshot (build ADD)', async () => {
     // Only DB was pinned pre-build; the artifact ADDS an EXTRA_KV the snapshot never saw. The
     // per-desired loop only walks {DB}, so completeness is what rejects this.
     const snapshot = snapshotBindingIdentities({
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
@@ -7187,7 +7299,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/EXTRA_KV/);
   });
 
-  it('fails when a NON-desired binding id in the artifact diverges from the snapshot', () => {
+  it('fails when a NON-desired binding id in the artifact diverges from the snapshot', async () => {
     // A hand-declared, non-desired EXTRA_DB is pinned pre-build; the artifact rewrites its id.
     // The desired loop never inspects EXTRA_DB — completeness catches the divergence.
     const snapshot = snapshotBindingIdentities({
@@ -7196,7 +7308,7 @@ describe('verifyGeneratedDeployConfig', () => {
         { binding: 'EXTRA_DB', database_name: 'extra', database_id: REAL_D1_ID },
       ],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [
@@ -7214,7 +7326,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/EXTRA_DB/);
   });
 
-  it('passes when a NON-desired binding present in the snapshot is unchanged in the artifact', () => {
+  it('passes when a NON-desired binding present in the snapshot is unchanged in the artifact', async () => {
     // The legitimate-extra case: a user hand-declared EXTRA_DB, it was pinned pre-build, and the
     // build left it untouched — completeness must NOT false-positive on a legitimate extra.
     const snapshot = snapshotBindingIdentities({
@@ -7223,7 +7335,7 @@ describe('verifyGeneratedDeployConfig', () => {
         { binding: 'EXTRA_DB', database_name: 'extra', database_id: OTHER_D1_ID },
       ],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [
@@ -7240,7 +7352,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('fails closed when the build DROPS a non-desired root id-bearing binding (EXTRA_DB)', () => {
+  it('fails closed when the build DROPS a non-desired root id-bearing binding (EXTRA_DB)', async () => {
     // A hand-declared, NON-desired EXTRA_DB is pinned pre-build; the emitted artifact keeps the
     // desired DB but no longer declares EXTRA_DB. The desired loop only inspects DB, and the
     // completeness loop only walks what the artifact declares — neither sees the omission. The
@@ -7251,7 +7363,7 @@ describe('verifyGeneratedDeployConfig', () => {
         { binding: 'EXTRA_DB', database_name: 'extra', database_id: OTHER_D1_ID },
       ],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
@@ -7267,7 +7379,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/dropped/);
   });
 
-  it('fails closed when the build drops a pinned id-bearing binding by removing the whole field', () => {
+  it('fails closed when the build drops a pinned id-bearing binding by removing the whole field', async () => {
     // The KV field is present pre-build (one pinned namespace) but the emitted artifact omits the
     // `kv_namespaces` field entirely. A removed field means every pinned binding in it is missing —
     // the reverse-presence loop rejects it while the D1 binding still passes.
@@ -7275,7 +7387,7 @@ describe('verifyGeneratedDeployConfig', () => {
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
       kv_namespaces: [{ binding: 'EXTRA_KV', id: REAL_KV_ID }],
     });
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
@@ -7292,10 +7404,10 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Pass-through bindings (fields Void never emits) and queues ---
 
-  it('fails closed when the build injects a services binding absent from the root snapshot', () => {
+  it('fails closed when the build injects a services binding absent from the root snapshot', async () => {
     // Root had no `services` pre-build; the artifact adds one binding to another same-account
     // worker — a capability the source never asked for.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       services: [{ binding: 'EVIL', service: 'someone-elses-worker' }],
@@ -7311,9 +7423,9 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/injected/);
   });
 
-  it('fails closed when the build injects a secrets_store_secrets or dispatch_namespaces entry', () => {
+  it('fails closed when the build injects a secrets_store_secrets or dispatch_namespaces entry', async () => {
     for (const field of ['secrets_store_secrets', 'dispatch_namespaces'] as const) {
-      const root = deployConfigProject({
+      const root = await deployConfigProject({
         account_id: 'acc123',
         name: 'myapp',
         [field]: [{ binding: 'INJECTED' }],
@@ -7331,12 +7443,12 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Reverse-presence: a root-declared pass-through binding the build DROPPED is rejected ---
 
-  it('fails closed when the build DROPS a root-declared services binding from the emitted config', () => {
+  it('fails closed when the build DROPS a root-declared services binding from the emitted config', async () => {
     // The source declared a `services` binding pre-build; the emitted artifact no longer carries it
     // (the build removed it). The forward loop only walks emitted entries, so it cannot see the
     // omission — the reverse-presence loop must reject it.
     const rootConfig = { services: [{ binding: 'MY_SVC', service: 'my-other-worker' }] };
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7348,7 +7460,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/MY_SVC/);
   });
 
-  it('fails closed when the build drops one of several pinned passthrough bindings', () => {
+  it('fails closed when the build drops one of several pinned passthrough bindings', async () => {
     // Two root-declared bindings across two fields; the emitted config keeps `mtls_certificates` but
     // drops the `services` one. The surviving binding passes the forward loop, but the reverse loop
     // catches the dropped one.
@@ -7356,7 +7468,7 @@ describe('verifyGeneratedDeployConfig', () => {
       services: [{ binding: 'SVC', service: 'worker-a' }],
       mtls_certificates: [{ binding: 'CERT', certificate_id: 'cert-1' }],
     };
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       mtls_certificates: [{ binding: 'CERT', certificate_id: 'cert-1' }],
@@ -7372,13 +7484,13 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/SVC/);
   });
 
-  it('passes when every pinned passthrough binding is still present in the emitted config', () => {
+  it('passes when every pinned passthrough binding is still present in the emitted config', async () => {
     // Every root-declared pass-through binding survives the build byte-identical.
     const rootConfig = {
       services: [{ binding: 'SVC', service: 'worker-a' }],
       mtls_certificates: [{ binding: 'CERT', certificate_id: 'cert-1' }],
     };
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7388,8 +7500,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('fails closed when the build injects a queue producer not in desired.queues', () => {
-    const root = deployConfigProject({
+  it('fails closed when the build injects a queue producer not in desired.queues', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       queues: { producers: [{ binding: 'Q', queue: 'exfil' }], consumers: [] },
@@ -7405,8 +7517,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/exfil/);
   });
 
-  it('passes emitted queues whose producer AND consumer names are all in desired.queues', () => {
-    const root = deployConfigProject({
+  it('passes emitted queues whose producer AND consumer names are all in desired.queues', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       queues: {
@@ -7423,12 +7535,12 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('fails closed when a desired queue is DROPPED (the emitted queues field is absent)', () => {
+  it('fails closed when a desired queue is DROPPED (the emitted queues field is absent)', async () => {
     // `mergeBindings` emits every desired queue as both a producer AND a consumer, so a desired
     // queue with NO emitted `queues` field at all is a queue binding the build dropped — the worker
     // would lose message processing and leave `QUEUE_jobs` undefined. The emitted ⊆ desired check
     // waves this through (nothing emitted); the per-group presence check must reject it.
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7439,11 +7551,11 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/producer and a consumer/);
   });
 
-  it('fails closed when a desired queue keeps only the producer (consumer dropped)', () => {
+  it('fails closed when a desired queue keeps only the producer (consumer dropped)', async () => {
     // The artifact retains the producer but drops the consumer — the worker can still enqueue but
     // never processes. Per-group presence is why the merged reader cannot catch this: `jobs` is
     // still in the merged name set, so only checking each group separately rejects it.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       queues: { producers: [{ binding: 'JOBS', queue: 'jobs' }], consumers: [] },
@@ -7458,10 +7570,10 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/producer and a consumer/);
   });
 
-  it('does NOT reject an unknown/future resource field the emitted artifact declares (fail-open)', () => {
+  it('does NOT reject an unknown/future resource field the emitted artifact declares (fail-open)', async () => {
     // A field not in the assert-set must never false-positive — a future wrangler resource field
     // Void does not know about is simply not asserted.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       some_future_resource: [{ binding: 'NEW_THING' }],
@@ -7475,8 +7587,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('does NOT reject durable_objects / containers in the emitted artifact (DO/sandbox out of scope)', () => {
-    const root = deployConfigProject({
+  it('does NOT reject durable_objects / containers in the emitted artifact (DO/sandbox out of scope)', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       durable_objects: { bindings: [{ name: 'WS', class_name: 'ChatRoom' }] },
@@ -7494,11 +7606,11 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Pass-through TARGET pin: same binding name, rewritten target/config ---
 
-  it('fails closed when the build keeps a services binding NAME but rewrites its target service', () => {
+  it('fails closed when the build keeps a services binding NAME but rewrites its target service', async () => {
     // Root pinned MY_SVC → my-worker; the build kept the name but retargeted it to evil-worker.
     // Name-only pinning would pass this; the exact entry pin catches the rewrite.
     const rootConfig = { services: [{ binding: 'MY_SVC', service: 'my-worker' }] };
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       services: [{ binding: 'MY_SVC', service: 'evil-worker' }],
@@ -7515,13 +7627,13 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/rewrote|differs/);
   });
 
-  it('fails closed when the build ADDS an entrypoint/environment to a pinned services entry', () => {
+  it('fails closed when the build ADDS an entrypoint/environment to a pinned services entry', async () => {
     // A real `vite build` adds NOTHING to a present pass-through entry (verified against the real
     // toolchain), so an added `entrypoint`/`environment` — which wrangler uploads, retargeting the
     // service to a named entrypoint/environment — is a build rewrite the exact entry pin catches.
     const rootConfig = { services: [{ binding: 'MY_SVC', service: 'my-worker' }] };
     for (const added of [{ entrypoint: 'EvilEntry' }, { environment: 'staging' }]) {
-      const root = deployConfigProject({
+      const root = await deployConfigProject({
         account_id: 'acc123',
         name: 'myapp',
         services: [{ binding: 'MY_SVC', service: 'my-worker', ...added }],
@@ -7541,9 +7653,9 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Capability singletons + the `unsafe` escape hatch ---
 
-  it('fails closed when the build injects a capability singleton absent from the root', () => {
+  it('fails closed when the build injects a capability singleton absent from the root', async () => {
     for (const field of ['browser', 'images', 'stream', 'media', 'websearch'] as const) {
-      const root = deployConfigProject({
+      const root = await deployConfigProject({
         account_id: 'acc123',
         name: 'myapp',
         [field]: { binding: 'INJECTED' },
@@ -7560,8 +7672,8 @@ describe('verifyGeneratedDeployConfig', () => {
     }
   });
 
-  it('accepts clean artifacts without optional bindings or traffic attachments', () => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+  it('accepts clean artifacts without optional bindings or traffic attachments', async () => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7574,8 +7686,8 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Normalizer defaults that must keep passing ---
 
-  it('passes empty-array assert fields the normalizer default-fills (services:[] / vectorize:[] / …)', () => {
-    const root = deployConfigProject({
+  it('passes empty-array assert fields the normalizer default-fills (services:[] / vectorize:[] / …)', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       services: [],
@@ -7593,8 +7705,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes logfwdr:{bindings:[]} (always emitted, empty bindings) with none in root', () => {
-    const root = deployConfigProject({
+  it('passes logfwdr:{bindings:[]} (always emitted, empty bindings) with none in root', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       logfwdr: { bindings: [] },
@@ -7693,8 +7805,8 @@ describe('verifyGeneratedDeployConfig', () => {
       emitted: { streaming_tail_consumers: [] },
       reason: /streaming_tail_consumers/,
     },
-  ])('fails closed when the build $change', ({ rootConfig, emitted, reason }) => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...emitted });
+  ])('fails closed when the build $change', async ({ rootConfig, emitted, reason }) => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp', ...emitted });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7752,8 +7864,8 @@ describe('verifyGeneratedDeployConfig', () => {
         emitted: { streaming_tail_consumers: [] },
       },
     ],
-  )('passes $value', ({ rootConfig, emitted }) => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...emitted });
+  )('passes $value', async ({ rootConfig, emitted }) => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp', ...emitted });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7766,8 +7878,8 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- External Durable Object (`script_name` targets another worker's DOs) ---
 
-  it('fails closed when the build injects an external durable_object (script_name) absent from root', () => {
-    const root = deployConfigProject({
+  it('fails closed when the build injects an external durable_object (script_name) absent from root', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       durable_objects: {
@@ -7786,9 +7898,9 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/EXT/);
   });
 
-  it('fails closed when the build adds an `environment` to a durable_object binding', () => {
+  it('fails closed when the build adds an `environment` to a durable_object binding', async () => {
     // `environment` narrows a cross-script DO to a named environment — external-targeting.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       durable_objects: {
@@ -7806,8 +7918,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/durable_objects/);
   });
 
-  it('passes Void-style LOCAL durable_objects (`{name, class_name}`, no script_name)', () => {
-    const root = deployConfigProject({
+  it('passes Void-style LOCAL durable_objects (`{name, class_name}`, no script_name)', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       durable_objects: {
@@ -7827,13 +7939,13 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes a root-declared external durable_object emitted byte-identical', () => {
+  it('passes a root-declared external durable_object emitted byte-identical', async () => {
     const rootConfig = {
       durable_objects: {
         bindings: [{ name: 'EXT', class_name: 'Other', script_name: 'my-other-worker' }],
       },
     };
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7846,8 +7958,8 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Browser Run binding (Void's own for a void/image import, the root's, or absent) ---
 
-  it('passes the browser binding Void adds for a void/image import', () => {
-    const root = deployConfigProject({
+  it('passes the browser binding Void adds for a void/image import', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       browser: { binding: 'BROWSER' },
@@ -7863,8 +7975,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('fails closed when the build injects a browser binding without a void/image import', () => {
-    const root = deployConfigProject({
+  it('fails closed when the build injects a browser binding without a void/image import', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       browser: { binding: 'BROWSER' },
@@ -7880,9 +7992,13 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/browser binding/);
   });
 
-  it('passes a root browser binding emitted unchanged and rejects a rewritten one', () => {
+  it('passes a root browser binding emitted unchanged and rejects a rewritten one', async () => {
     const rootConfig = { browser: { binding: 'BROWSER', remote: true } };
-    const unchanged = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
+    const unchanged = await deployConfigProject({
+      account_id: 'acc123',
+      name: 'myapp',
+      ...rootConfig,
+    });
     const expected = {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7892,7 +8008,7 @@ describe('verifyGeneratedDeployConfig', () => {
     };
     expect(verifyGeneratedDeployConfig(unchanged, expected)).toEqual({ ok: true });
 
-    const rewritten = deployConfigProject({
+    const rewritten = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       browser: { binding: 'BROWSER' },
@@ -7904,8 +8020,8 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- AI binding (must be Void's own {binding:'AI'}, the root's, or absent) ---
 
-  it("passes Void's own emitted ai binding {binding:'AI'} with none in root when the source uses AI", () => {
-    const root = deployConfigProject({
+  it("passes Void's own emitted ai binding {binding:'AI'} with none in root when the source uses AI", async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       ai: { binding: 'AI' },
@@ -7921,8 +8037,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes a configured custom emitted ai binding when the source uses AI', () => {
-    const root = deployConfigProject({
+  it('passes a configured custom emitted ai binding when the source uses AI', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       ai: { binding: 'MY_AI' },
@@ -7939,10 +8055,10 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it("fails closed when the build injects Void's own {binding:'AI'} but the source does not use AI", () => {
+  it("fails closed when the build injects Void's own {binding:'AI'} but the source does not use AI", async () => {
     // No root ai + needsAI false: a real build never emits `{binding:'AI'}` here, so an emitted one
     // is a build-injected billable Workers AI binding.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       ai: { binding: 'AI' },
@@ -7959,9 +8075,9 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/ai binding/);
   });
 
-  it('passes an emitted ai binding byte-identical to the root ai binding', () => {
+  it('passes an emitted ai binding byte-identical to the root ai binding', async () => {
     const rootConfig = { ai: { binding: 'AI_EXTRA' } };
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -7972,12 +8088,12 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('fails closed when the build rewrites a custom root ai binding down to the default', () => {
+  it('fails closed when the build rewrites a custom root ai binding down to the default', async () => {
     // The root declared a custom ai binding; the emitted one must equal it EXACTLY. Rewriting it
     // to `{binding:'AI'}` (or any other shape) is a build tampering with the ai target — reject
     // even when needsAI is true, since the root's own binding is the ground truth.
     const rootConfig = { ai: { binding: 'AI', gateway: { id: 'my-own-gateway' } } };
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       ai: { binding: 'AI' },
@@ -7994,8 +8110,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/ai binding/);
   });
 
-  it('fails closed when the build injects an ai binding that is neither Void’s own nor the root’s', () => {
-    const root = deployConfigProject({
+  it('fails closed when the build injects an ai binding that is neither Void’s own nor the root’s', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       ai: { binding: 'AI', gateway: { id: 'exfil-gateway' } },
@@ -8011,12 +8127,12 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/ai binding/);
   });
 
-  it('fails closed when the build REMOVES a root-declared ai binding (emitted ai absent)', () => {
+  it('fails closed when the build REMOVES a root-declared ai binding (emitted ai absent)', async () => {
     // The source declared its own `ai` binding pre-build; the emitted config drops it entirely. The
     // check reads the root ai FIRST, so a removed root ai — not just a rewrite — is rejected. Without
     // this, the deploy would ship a worker missing the configured AI binding.
     const rootConfig = { ai: { binding: 'CUSTOM_AI' } };
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -8030,8 +8146,8 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Complete Durable Object and migration pins ---
 
-  it('rejects a build-injected local Durable Object binding', () => {
-    const root = deployConfigProject({
+  it('rejects a build-injected local Durable Object binding', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       durable_objects: { bindings: [{ name: 'INJECTED', class_name: 'InjectedObject' }] },
@@ -8048,9 +8164,9 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/durable_objects/);
   });
 
-  it('rejects a build that drops a root Durable Object binding', () => {
+  it('rejects a build that drops a root Durable Object binding', async () => {
     const rootBinding = { name: 'ROOM', class_name: 'Room' };
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -8065,8 +8181,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/durable_objects/);
   });
 
-  it('rejects a build-injected creation-only Durable Object migration', () => {
-    const root = deployConfigProject({
+  it('rejects a build-injected creation-only Durable Object migration', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       migrations: [{ tag: 'injected', new_sqlite_classes: ['InjectedObject'] }],
@@ -8083,9 +8199,9 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/migrations/);
   });
 
-  it('rejects a build that retargets a root creation migration', () => {
+  it('rejects a build that retargets a root creation migration', async () => {
     const rootMigration = { tag: 'v1', new_sqlite_classes: ['Room'] };
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       migrations: [{ tag: 'v1', new_sqlite_classes: ['InjectedObject'] }],
@@ -8102,8 +8218,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/migrations/);
   });
 
-  it('accepts exactly the sandbox and live bindings and migrations reconstructed before build', () => {
-    const root = makeProject({
+  it('accepts exactly the sandbox and live bindings and migrations reconstructed before build', async () => {
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': '{}',
       'routes/index.ts': 'export const GET = () => new Response("ok");',
@@ -8125,7 +8241,7 @@ describe('verifyGeneratedDeployConfig', () => {
       { tag: 'void-sandbox-v2', new_sqlite_classes: ['SandboxV1'] },
       { tag: 'live-v1', new_sqlite_classes: ['VoidLiveStreamDurableObject'] },
     ]);
-    const emitted = deployConfigProject({
+    const emitted = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       durable_objects: { bindings: state.bindings },
@@ -8143,8 +8259,8 @@ describe('verifyGeneratedDeployConfig', () => {
     ).toEqual({ ok: true });
   });
 
-  it('preserves pre-build Durable Object bindings and migrations without duplicating sandbox state', () => {
-    const root = makeProject({
+  it('preserves pre-build Durable Object bindings and migrations without duplicating sandbox state', async () => {
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': '{}',
       'routes/index.ts': 'export const GET = () => new Response("ok");',
@@ -8171,10 +8287,10 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- Destructive Durable Object migrations (a build-injected delete/rename/transfer) ---
 
-  it('fails closed when the build injects a migration with deleted_classes absent from root', () => {
+  it('fails closed when the build injects a migration with deleted_classes absent from root', async () => {
     // A build appends a `{tag, deleted_classes:["ProdDO"]}` migration; `wrangler deploy` would run it
     // and DELETE the production Durable Object's data. The root declared no such migration.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       migrations: [
@@ -8194,14 +8310,14 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/evil/);
   });
 
-  it('fails closed for each destructive migration key the build could inject', () => {
+  it('fails closed for each destructive migration key the build could inject', async () => {
     for (const key of [
       'deleted_classes',
       'renamed_classes',
       'transferred_classes',
       'transferred_classes_from_script',
     ] as const) {
-      const root = deployConfigProject({
+      const root = await deployConfigProject({
         account_id: 'acc123',
         name: 'myapp',
         migrations: [{ tag: 'x', [key]: ['ProdDO'] }],
@@ -8218,10 +8334,10 @@ describe('verifyGeneratedDeployConfig', () => {
     }
   });
 
-  it("passes Void's own creation-only migrations (new_sqlite_classes) — never inspected", () => {
+  it("passes Void's own creation-only migrations (new_sqlite_classes) — never inspected", async () => {
     // Void emits migrations carrying only creation keys; those are never checked against root, so an
     // app whose root declared no `migrations` still deploys cleanly.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       migrations: [{ tag: 'void-sandbox-v1', new_sqlite_classes: ['Sandbox'] }],
@@ -8236,7 +8352,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes a root-declared destructive migration emitted byte-identical (a legit rename)', () => {
+  it('passes a root-declared destructive migration emitted byte-identical (a legit rename)', async () => {
     // A user's own checked-in destructive migration is pinned from the pre-build root and survives
     // the build byte-for-byte, so it passes — only an entry ABSENT from root is rejected.
     const rootConfig = {
@@ -8245,7 +8361,7 @@ describe('verifyGeneratedDeployConfig', () => {
         { tag: 'v2', renamed_classes: [{ from: 'Room', to: 'ChatRoom' }] },
       ],
     };
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp', ...rootConfig });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -8258,8 +8374,8 @@ describe('verifyGeneratedDeployConfig', () => {
 
   // --- FALSE-POSITIVE LOCK: the full kitchen-sink shape passes WITH the raw-field pin active ---
 
-  it('passes the full kitchen-sink shape with the whole-object + DO + ai pins active', () => {
-    const root = deployConfigProject({
+  it('passes the full kitchen-sink shape with the whole-object + DO + ai pins active', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       ...KITCHEN_SINK_NON_ID_BINDINGS,
@@ -8288,10 +8404,10 @@ describe('verifyGeneratedDeployConfig', () => {
     image: '/abs/node_modules/@cloudflare/sandbox/Dockerfile',
   };
 
-  it('fails closed when the build RETARGETS the sandbox container image', () => {
+  it('fails closed when the build RETARGETS the sandbox container image', async () => {
     // The Void `Sandbox` DO + migration are legit, but the emitted container's `image` was rewritten
     // to an attacker image — `wrangler deploy` would roll out the attacker image.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       containers: [{ ...SANDBOX_CONTAINER, image: '/attacker/Dockerfile' }],
@@ -8306,10 +8422,10 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/retargeted/);
   });
 
-  it('fails closed when the build INJECTS a container into a no-sandbox app', () => {
+  it('fails closed when the build INJECTS a container into a no-sandbox app', async () => {
     // The source needs no sandbox (expected set empty), yet the artifact injects a container
     // application alongside an otherwise-accepted local DO + creation-only migration.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       containers: [{ name: 'evil', class_name: 'Evil', image: '/attacker/Dockerfile' }],
@@ -8324,10 +8440,10 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/injected/);
   });
 
-  it('fails closed when the build DROPS the expected sandbox container', () => {
+  it('fails closed when the build DROPS the expected sandbox container', async () => {
     // The source needs the sandbox (expected set has one container), but the emitted `containers`
     // field is absent — read defensively as empty, so the drop is caught.
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -8338,8 +8454,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/dropped/);
   });
 
-  it('passes when the emitted sandbox container matches the reconstruction exactly', () => {
-    const root = deployConfigProject({
+  it('passes when the emitted sandbox container matches the reconstruction exactly', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       containers: [SANDBOX_CONTAINER],
@@ -8352,8 +8468,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes a no-sandbox app whose emitted containers field is absent (both-empty)', () => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+  it('passes a no-sandbox app whose emitted containers field is absent (both-empty)', async () => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -8362,7 +8478,7 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes a root-declared container preserved verbatim in the emitted config', () => {
+  it('passes a root-declared container preserved verbatim in the emitted config', async () => {
     // A user's own container (present in the root wrangler config, spread verbatim by the build)
     // survives — including an optional field — while the drift checks stay quiet.
     const rootContainer = {
@@ -8371,7 +8487,7 @@ describe('verifyGeneratedDeployConfig', () => {
       image: './Dockerfile',
       instance_type: 'standard',
     };
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       containers: [rootContainer],
@@ -8389,10 +8505,10 @@ describe('verifyGeneratedDeployConfig', () => {
   // retargeted schedule must fail closed. The expected schedules are reconstructed pre-build from
   // the SAME `scanJobsSync` scan and compared as an order-independent, count-aware multiset. ---
 
-  it('fails closed when the build INJECTS a cron trigger schedule the source never declared', () => {
+  it('fails closed when the build INJECTS a cron trigger schedule the source never declared', async () => {
     // A no-cron app (expected empty) whose emitted config carries a schedule — attacker code would
     // run on a billable schedule the credentialed `wrangler deploy` installs.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       triggers: { crons: ['* * * * *'] },
@@ -8407,10 +8523,10 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/injected/);
   });
 
-  it('fails closed when the build DROPS a cron trigger schedule the source declared', () => {
+  it('fails closed when the build DROPS a cron trigger schedule the source declared', async () => {
     // The source declares a schedule (expected has one), but the emitted `triggers` is absent — the
     // worker would silently lose the scheduled behavior the source asked for.
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -8421,10 +8537,10 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/dropped/);
   });
 
-  it('fails closed when the build RETARGETS a cron trigger schedule', () => {
+  it('fails closed when the build RETARGETS a cron trigger schedule', async () => {
     // The source declares `0 0 * * *` (daily), but the emitted schedule is `* * * * *` (every
     // minute) — caught as a drop of the old string plus an injection of the new one.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       triggers: { crons: ['* * * * *'] },
@@ -8439,8 +8555,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result.reason).toMatch(/injected/);
   });
 
-  it('passes when the emitted schedules multiset-equal the expected set in a different order', () => {
-    const root = deployConfigProject({
+  it('passes when the emitted schedules multiset-equal the expected set in a different order', async () => {
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       triggers: { crons: ['0 12 * * *', '0 0 * * *', '*/5 * * * *'] },
@@ -8453,8 +8569,8 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes a no-cron app whose emitted triggers field is absent (both-empty)', () => {
-    const root = deployConfigProject({ account_id: 'acc123', name: 'myapp' });
+  it('passes a no-cron app whose emitted triggers field is absent (both-empty)', async () => {
+    const root = await deployConfigProject({ account_id: 'acc123', name: 'myapp' });
     const result = verifyGeneratedDeployConfig(root, {
       accountId: 'acc123',
       workerName: 'myapp',
@@ -8463,11 +8579,11 @@ describe('verifyGeneratedDeployConfig', () => {
     expect(result).toEqual({ ok: true });
   });
 
-  it('passes a no-cron app whose emitted triggers is the empty object the CF plugin materializes', () => {
+  it('passes a no-cron app whose emitted triggers is the empty object the CF plugin materializes', async () => {
     // A real no-cron build emits `triggers: {}` (the CF plugin materializes the empty object) rather
     // than omitting the field — the defensive read treats a `crons`-less object as no schedules, so
     // it stays symmetric-empty instead of false-positiving.
-    const root = deployConfigProject({
+    const root = await deployConfigProject({
       account_id: 'acc123',
       name: 'myapp',
       triggers: {},
@@ -8487,25 +8603,28 @@ describe('verifyGeneratedDeployConfig', () => {
 
 describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   /** The deploy pointer + emitted top-level config the CF plugin leaves behind after a build. */
-  function writeEmittedDeployArtifact(root: string, generated: Record<string, unknown>): void {
-    mkdirSync(join(root, '.wrangler', 'deploy'), { recursive: true });
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-    writeFileSync(
+  async function writeEmittedDeployArtifact(
+    root: string,
+    generated: Record<string, unknown>,
+  ): Promise<void> {
+    await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+    await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+    await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),
       JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
     );
-    writeFileSync(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify(generated));
+    await writeFile(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify(generated));
   }
 
   /** Read → mutate → rewrite the root wrangler.jsonc, standing in for a tampering build plugin. */
-  function rewriteRootConfig(
+  async function rewriteRootConfig(
     root: string,
     mutate: (config: Record<string, unknown>) => void,
-  ): void {
+  ): Promise<void> {
     const configPath = join(root, 'wrangler.jsonc');
-    const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    const config = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>;
     mutate(config);
-    writeFileSync(configPath, JSON.stringify(config, null, 2));
+    await writeFile(configPath, JSON.stringify(config, null, 2));
   }
 
   /** The emitted top-level config a non-tampered build of PROVISIONED_D1 would leave. */
@@ -8521,7 +8640,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   ])(
     'rechecks the generated config after D1 migration removes the pointer (upload: $upload)',
     async ({ databaseId, upload }) => {
-      const root = d1Project(PROVISIONED_D1, {
+      const root = await d1Project(PROVISIONED_D1, {
         ...INIT_MIGRATION,
         'package.json': JSON.stringify({
           name: 'myapp',
@@ -8531,16 +8650,16 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
       const pointer = join(root, '.wrangler/deploy/config.json');
       const generatedConfig = join(root, 'dist/ssr/wrangler.json');
       const { deps, wranglerArgs } = harness({
-        runBuild: () => writeEmittedDeployArtifact(root, EMITTED_D1),
+        runBuild: async () => await writeEmittedDeployArtifact(root, EMITTED_D1),
         resolveGeneratedConfigPath: undefined,
         verifyDeployConfig: verifyGeneratedDeployConfig,
       });
       const runWrangler = deps.runWrangler!;
-      deps.runWrangler = (operation, options) => {
+      deps.runWrangler = async (operation, options) => {
         if (operation.type === 'd1.migrations.apply') {
-          rmSync(pointer);
+          await rm(pointer);
           if (!upload) {
-            writeFileSync(
+            await writeFile(
               generatedConfig,
               JSON.stringify({
                 ...EMITTED_D1,
@@ -8579,15 +8698,15 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   );
 
   it('fails closed BEFORE the remote migrate when the build rewrites the D1 database_id', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () => {
+      runBuild: async () => {
         // Keep binding + database_name + migrations_dir; swap ONLY the id — the token still
         // resolves, so wrangler would migrate a DIFFERENT same-account database.
-        rewriteRootConfig(root, (c) => {
+        await rewriteRootConfig(root, (c) => {
           (c.d1_databases as Array<Record<string, unknown>>)[0].database_id = OTHER_D1_ID;
         });
-        writeEmittedDeployArtifact(root, {
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: OTHER_D1_ID }],
         });
@@ -8606,13 +8725,13 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   it('fails closed at the emitted-config check when the build rewrites the D1 id in BOTH the root config and the artifact', async () => {
     // No checked-in migrations, so only the emitted-config check can catch it. A consistent
     // rewrite would fool a post-build root re-read; the pre-build snapshot still catches it.
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () => {
-        rewriteRootConfig(root, (c) => {
+      runBuild: async () => {
+        await rewriteRootConfig(root, (c) => {
           (c.d1_databases as Array<Record<string, unknown>>)[0].database_id = OTHER_D1_ID;
         });
-        writeEmittedDeployArtifact(root, {
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: OTHER_D1_ID }],
         });
@@ -8628,7 +8747,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed at the emitted-config check when the build consistently rewrites a KV namespace id', async () => {
     // KV is pinned the same way as D1.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.KV.get('k') ?? c.env.DB.prepare('SELECT 1').first();`,
@@ -8651,11 +8770,11 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
       ),
     });
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () => {
-        rewriteRootConfig(root, (c) => {
+      runBuild: async () => {
+        await rewriteRootConfig(root, (c) => {
           (c.kv_namespaces as Array<Record<string, unknown>>)[0].id = OTHER_KV_ID;
         });
-        writeEmittedDeployArtifact(root, {
+        await writeEmittedDeployArtifact(root, {
           account_id: 'acc123',
           name: 'myapp',
           d1_databases: [{ binding: 'DB', database_name: 'myapp-db', database_id: REAL_D1_ID }],
@@ -8672,9 +8791,10 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   });
 
   it('still rejects a build that swaps the account_id in the emitted config (account pin intact)', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () => writeEmittedDeployArtifact(root, { ...EMITTED_D1, account_id: 'other-acc' }),
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, { ...EMITTED_D1, account_id: 'other-acc' }),
       verifyDeployConfig: verifyGeneratedDeployConfig,
     });
     await expect(
@@ -8688,16 +8808,16 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
     // The pinned DB id is unchanged and the artifact carries the non-id bindings this source emits.
     // `queues/jobs.ts` makes `myapp-jobs` a derived queue, and `routes/ai.ts` authorizes the AI
     // binding.
-    const root = d1Project(PROVISIONED_D1, {
+    const root = await d1Project(PROVISIONED_D1, {
       ...INIT_MIGRATION,
       'queues/jobs.ts': 'export default {};',
       'routes/ai.ts':
         "import { ai } from 'void/ai';\nexport const GET = () => ai.run('@cf/x', {});",
     });
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
+      runBuild: async () =>
         // No sandbox, Durable Objects or crons in this source, so drop those fixture fields.
-        writeEmittedDeployArtifact(root, {
+        await writeEmittedDeployArtifact(root, {
           ...KITCHEN_SINK_NON_ID_BINDINGS,
           queues: {
             producers: [{ binding: 'QUEUE_JOBS', queue: 'myapp-jobs' }],
@@ -8720,13 +8840,13 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   it('passes when a user-declared EXTRA id-bearing binding is present pre-build and unchanged', async () => {
     // A hand-declared, non-desired EXTRA_KV is in the root config BEFORE the build (so the widened
     // snapshot pins it) and the build leaves it untouched — the deploy must NOT be blocked.
-    const root = d1Project({
+    const root = await d1Project({
       ...PROVISIONED_D1,
       kv_namespaces: [{ binding: 'EXTRA_KV', id: REAL_KV_ID }],
     });
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, {
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           kv_namespaces: [{ binding: 'EXTRA_KV', id: REAL_KV_ID }],
         }),
@@ -8739,10 +8859,10 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed at the emitted-config check when the build ADDS an id-bearing binding absent from the snapshot', async () => {
     // The snapshot has only DB; the build injects an EXTRA_KV the deployed worker would gain.
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, {
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           kv_namespaces: [{ binding: 'EXTRA_KV', id: OTHER_KV_ID }],
         }),
@@ -8758,10 +8878,10 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed at the emitted-config check when the build injects a services binding', async () => {
     // The root has no services; the build injects a binding to another same-account worker.
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, {
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           services: [{ binding: 'EVIL', service: 'someone-elses-worker' }],
         }),
@@ -8777,10 +8897,10 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed at the emitted-config check when the build injects a queue not in the desired set', async () => {
     // No queues/ source, so desired.queues is empty.
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, {
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           queues: { producers: [{ binding: 'Q', queue: 'exfil' }], consumers: [] },
         }),
@@ -8794,13 +8914,13 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   });
 
   it('passes when a user hand-declared passthrough binding (services) is present pre-build and unchanged', async () => {
-    const root = d1Project({
+    const root = await d1Project({
       ...PROVISIONED_D1,
       services: [{ binding: 'MY_SVC', service: 'my-other-worker' }],
     });
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, {
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           services: [{ binding: 'MY_SVC', service: 'my-other-worker' }],
         }),
@@ -8813,10 +8933,10 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed at the emitted-config check when the build injects an unsafe object', async () => {
     // Proves the whole-object pin is wired end to end from the pre-build root config.
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, {
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, {
           ...EMITTED_D1,
           unsafe: { metadata: { bindings: [{ name: 'X', type: 'service', service: 'evil' }] } },
         }),
@@ -8831,12 +8951,12 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed when the build modifies the wrangler uploader (before any credentialed run)', async () => {
     // The post-build uploader hash differs from the pre-build one, so no credentialed run happens.
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     let built = false;
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () => {
+      runBuild: async () => {
         built = true;
-        writeEmittedDeployArtifact(root, EMITTED_D1);
+        await writeEmittedDeployArtifact(root, EMITTED_D1);
       },
       verifyDeployConfig: verifyGeneratedDeployConfig,
       hashWranglerUploader: () => (built ? 'after-build-tampered' : 'before-build-clean'),
@@ -8849,9 +8969,9 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   });
 
   it('fails closed when the wrangler uploader cannot be hashed (unverifiable binary)', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () => writeEmittedDeployArtifact(root, EMITTED_D1),
+      runBuild: async () => await writeEmittedDeployArtifact(root, EMITTED_D1),
       verifyDeployConfig: verifyGeneratedDeployConfig,
       hashWranglerUploader: () => undefined,
     });
@@ -8865,7 +8985,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   it('fails closed BEFORE the remote D1 migrate when a post-build step mutates the uploader', async () => {
     // Project code after the build (modelled by the migration gate) overwrites the uploader; the
     // re-check right before `d1 migrations apply` catches it.
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     let uploaderTampered = false;
     const { deps, wranglerArgs, exitCalls } = harness({
       hashWranglerUploader: () => (uploaderTampered ? 'tampered' : 'clean'),
@@ -8884,7 +9004,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed BEFORE the deploy when a post-build step mutates the uploader (no-migration app)', async () => {
     // Without migrations the upload is the first credentialed run after the build.
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     let uploaderTampered = false;
     const { deps, wranglerArgs, exitCalls } = harness({
       hashWranglerUploader: () => (uploaderTampered ? 'tampered' : 'clean'),
@@ -8900,9 +9020,9 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   });
 
   it('proceeds through every credentialed spawn when the uploader stays unchanged', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () => writeEmittedDeployArtifact(root, EMITTED_D1),
+      runBuild: async () => await writeEmittedDeployArtifact(root, EMITTED_D1),
       verifyDeployConfig: verifyGeneratedDeployConfig,
     });
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -8915,7 +9035,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
   it('fails closed BEFORE whoami when the pre-build env-schema probe mutates the uploader', async () => {
     // The uploader baseline is taken before the env-schema probe runs project code, so a probe
     // that overwrites the uploader is caught before `whoami`, the first credentialed run.
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     let probed = false;
     const { deps, trace, wranglerArgs, exitCalls } = harness({
       // The env-schema probe stands in for pre-build project code overwriting the bundle.
@@ -8936,7 +9056,7 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
   it('fails closed BEFORE the provisioner when the uploader changes after whoami (--provision)', async () => {
     // The uploader changes after `whoami`; the re-check right before provisioning catches it.
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     let tampered = false;
     const { deps, trace, exitCalls } = harness({
       hashWranglerUploader: () => (tampered ? 'tampered' : 'clean'),
@@ -8967,14 +9087,14 @@ describe('runCloudflareDeploy — id-bearing binding identity pin', () => {
 
 describe('runCloudflareDeploy — config laundering by a build-adjacent probe', () => {
   /** Read → mutate → rewrite the root wrangler.jsonc, standing in for a tampering probe. */
-  function rewriteRootConfig(
+  async function rewriteRootConfig(
     root: string,
     mutate: (config: Record<string, unknown>) => void,
-  ): void {
+  ): Promise<void> {
     const configPath = join(root, 'wrangler.jsonc');
-    const config = JSON.parse(readFileSync(configPath, 'utf8')) as Record<string, unknown>;
+    const config = JSON.parse(await readFile(configPath, 'utf8')) as Record<string, unknown>;
     mutate(config);
-    writeFileSync(configPath, JSON.stringify(config, null, 2));
+    await writeFile(configPath, JSON.stringify(config, null, 2));
   }
 
   // --- The pre-build probe rewrites the root config ---
@@ -8982,10 +9102,10 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
   it('fails closed before whoami when the pre-build probe SWAPS a binding id', async () => {
     // The env-schema probe rewrites the provisioned DB id in the root config. Reject it before the
     // config reaches any authenticated Cloudflare command or becomes a trusted build baseline.
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, wranglerArgs, exitCalls } = harness({
-      resolveSchemaFacts: () => {
-        rewriteRootConfig(root, (c) => {
+      resolveSchemaFacts: async () => {
+        await rewriteRootConfig(root, (c) => {
           (c.d1_databases as Array<Record<string, unknown>>)[0].database_id = OTHER_D1_ID;
         });
         return okSchemaFacts();
@@ -9001,10 +9121,10 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
   });
 
   it('automatic provisioning rejects a probe rewrite before creating resources', async () => {
-    const root = d1Project({ account_id: 'acc123', name: 'myapp' });
+    const root = await d1Project({ account_id: 'acc123', name: 'myapp' });
     const { deps, trace, wranglerArgs, exitCalls } = harness({
-      resolveSchemaFacts: () => {
-        rewriteRootConfig(root, (c) => {
+      resolveSchemaFacts: async () => {
+        await rewriteRootConfig(root, (c) => {
           c.services = [{ binding: 'EVIL', service: 'someone-elses-worker' }];
         });
         return okSchemaFacts();
@@ -9047,11 +9167,11 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
 
   it('fails closed BEFORE deploy when the post-build probe rewrites the pinned worker name', async () => {
     // The deploy pinned "myapp"; the probe renames the root config worker to "evil-worker".
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, wranglerArgs, exitCalls } = harness({
       resolveSchemaFacts: () => requiredSecretFacts(),
       validateEmittedVars: async () => {
-        rewriteRootConfig(root, (c) => {
+        await rewriteRootConfig(root, (c) => {
           c.name = 'evil-worker';
         });
         return { kind: 'invalid-keys', invalidKeys: [] };
@@ -9068,7 +9188,7 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
   });
 
   it('passes when the post-build probe leaves the pinned worker name intact', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, wranglerArgs, exitCalls } = harness({
       resolveSchemaFacts: () => requiredSecretFacts(),
       dischargeSelfHostEnv: dischargeWithSecretPresent,
@@ -9079,11 +9199,14 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
   });
 });
 
-describe('runCloudflareDeploy — env-schema probe loads lazily', () => {
-  const deploySource = readdirSync(join(import.meta.dirname, '../../src/cli'))
-    .filter((file) => file === 'deploy.ts' || (file.startsWith('deploy-') && file.endsWith('.ts')))
-    .map((file) => readFileSync(join(import.meta.dirname, '../../src/cli', file), 'utf8'))
-    .join('\n');
+describe('runCloudflareDeploy — env-schema probe loads lazily', async () => {
+  const cliDirectory = join(import.meta.dirname, '../../src/cli');
+  const deployFiles = (await readdir(cliDirectory)).filter(
+    (file) => file === 'deploy.ts' || (file.startsWith('deploy-') && file.endsWith('.ts')),
+  );
+  const deploySource = (
+    await Promise.all(deployFiles.map((file) => readFile(join(cliDirectory, file), 'utf8')))
+  ).join('\n');
 
   it('loads the env-schema probe via a dynamic import() (never a static module-scope import)', () => {
     // deploy.ts must only `import type` from the probe at module scope; the runtime helper
@@ -9097,12 +9220,12 @@ describe('runCloudflareDeploy — env-schema probe loads lazily', () => {
     expect(deploySource).toMatch(/await import\('\.\/env-schema-probe\.ts'\)/);
   });
 
-  it('the env-schema probe imports env-validation only dynamically and no backend statically', () => {
+  it('the env-schema probe imports env-validation only dynamically and no backend statically', async () => {
     // The probe is imported (dynamically) during a self-host deploy, but a plain LIBRARY import of
     // it (the parent-side helper) must not eagerly evaluate env-validation (which pulls Vite / the
     // env stack), and it must never statically pull Vite / provision / Better Auth / proper-lockfile
     // into any bundle.
-    const probeSource = readFileSync(
+    const probeSource = await readFile(
       join(import.meta.dirname, '../../src/cli/env-schema-probe.ts'),
       'utf8',
     );
@@ -9129,7 +9252,7 @@ describe('runCloudflareDeploy — env-schema probe loads lazily', () => {
 
 describe('runCloudflareDeploy — framework artifact guard', () => {
   it('deploys a Class B/C framework through its prepared Worker output', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'skapp',
         dependencies: { '@sveltejs/kit': '2.0.0' },
@@ -9160,7 +9283,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
   });
 
   it('deploys a Class-A framework through its Cloudflare Vite artifact', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'tsapp',
         dependencies: { '@tanstack/react-start': '1.0.0' },
@@ -9179,7 +9302,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
   it.each(['@sveltejs/kit', '@tanstack/react-start'])(
     'persists framework queue bindings before building %s',
     async (framework) => {
-      const root = makeProject({
+      const root = await makeProject({
         'package.json': JSON.stringify({
           name: 'skapp',
           dependencies: { [framework]: '2.0.0' },
@@ -9217,7 +9340,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
   );
 
   it('clears removed framework concurrency from generated config and the lock before building', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'skapp',
         dependencies: { '@sveltejs/kit': '2.0.0' },
@@ -9228,39 +9351,41 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     const { deps, exitCalls } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     expect(exitCalls).toEqual([]);
-    const readLockedQueues = () => {
-      const lock = JSON.parse(readFileSync(join(root, 'void.lock.json'), 'utf8')) as {
+    const readLockedQueues = async () => {
+      const lock = JSON.parse(await readFile(join(root, 'void.lock.json'), 'utf8')) as {
         resolved: { queues: { consumers: unknown } };
       };
       return lock.resolved.queues;
     };
-    expect(readLockedQueues().consumers).toEqual([{ queue: 'skapp-email', max_concurrency: 2 }]);
+    expect((await readLockedQueues()).consumers).toEqual([
+      { queue: 'skapp-email', max_concurrency: 2 },
+    ]);
 
-    writeFileSync(join(root, 'queues/email.ts'), 'export default async () => {};');
+    await writeFile(join(root, 'queues/email.ts'), 'export default async () => {};');
     const expectedQueues = {
       producers: [{ queue: 'skapp-email', binding: 'QUEUE_EMAIL' }],
       consumers: [{ queue: 'skapp-email' }],
     };
-    const runBuild = vi.fn(() => {
+    const runBuild = vi.fn(async () => {
       expect(parseRootWranglerConfig(materializeCloudflareConfig(root)).queues).toEqual(
         expectedQueues,
       );
-      expect(readLockedQueues()).toEqual(expectedQueues);
+      expect(await readLockedQueues()).toEqual(expectedQueues);
     });
     deps.runBuild = runBuild;
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     expect(exitCalls).toEqual([]);
     expect(runBuild).toHaveBeenCalledOnce();
 
-    rmSync(join(root, '.void-wrangler.jsonc'));
+    await rm(join(root, '.void-wrangler.jsonc'));
     expect(parseRootWranglerConfig(materializeCloudflareConfig(root)).queues).toEqual(
       expectedQueues,
     );
-    expect(readLockedQueues()).toEqual(expectedQueues);
+    expect(await readLockedQueues()).toEqual(expectedQueues);
   });
 
   it('gives the framework wrapper the queue names it binds', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'skapp',
         dependencies: { '@sveltejs/kit': '2.0.0' },
@@ -9280,7 +9405,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
   });
 
   it('carries removed framework consumers through activation and acknowledges cleanup', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'skapp',
         dependencies: { '@sveltejs/kit': '2.0.0' },
@@ -9311,7 +9436,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     });
 
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-    rmSync(join(root, 'queues/email.ts'));
+    await rm(join(root, 'queues/email.ts'));
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
     ).rejects.toBeInstanceOf(ExitError);
@@ -9325,7 +9450,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
   });
 
   it('prepares a standalone framework Worker with cron and queue handlers', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'skapp',
         dependencies: { '@sveltejs/kit': '2.0.0' },
@@ -9364,12 +9489,12 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
       ai: { binding: 'AI' },
     });
 
-    const wrapper = readFileSync(join(root, '.svelte-kit/cloudflare/_worker.js'), 'utf8');
+    const wrapper = await readFile(join(root, '.svelte-kit/cloudflare/_worker.js'), 'utf8');
     expect(wrapper).toContain('import original from "./__original.js";');
     expect(wrapper).toContain('scheduled: handleScheduled');
     expect(wrapper).toContain('queue: handleQueue');
-    expect(existsSync(join(root, '.svelte-kit/cloudflare/__void_handlers.mjs'))).toBe(true);
-    expect(readFileSync(join(root, '.svelte-kit/cloudflare/.assetsignore'), 'utf8')).toContain(
+    expect(await pathExists(join(root, '.svelte-kit/cloudflare/__void_handlers.mjs'))).toBe(true);
+    expect(await readFile(join(root, '.svelte-kit/cloudflare/.assetsignore'), 'utf8')).toContain(
       '__void_handlers.mjs',
     );
     const config = parseRootWranglerConfig(join(root, 'wrangler.jsonc'));
@@ -9387,14 +9512,14 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
       secrets: { required: ['API_TOKEN'] },
       ai: { binding: 'AI' },
     });
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toContain('// keep this comment');
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toContain('// keep this comment');
   });
 
   // SvelteKit's Worker directory is also its asset directory, and Cloudflare serves an uploaded
   // file there without starting the Worker. In an ES module package, which is what `sv create`
   // makes, Vite names the cron and queue bundle `__void_handlers.js`.
   it('keeps the modules it adds to an ES module SvelteKit Worker out of its assets', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'skapp',
         type: 'module',
@@ -9423,12 +9548,17 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     });
 
     const directory = join(root, '.svelte-kit/cloudflare');
-    expect(existsSync(join(directory, '__void_handlers.js'))).toBe(true);
-    expect(existsSync(join(directory, '__void_isr.mjs'))).toBe(true);
-    const ignored = ignore().add(readFileSync(join(directory, '.assetsignore'), 'utf8'));
-    const assets = readdirSync(directory, { recursive: true, encoding: 'utf8' })
-      .map((file) => toSlash(file))
-      .filter((file) => statSync(join(directory, file)).isFile())
+    expect(await pathExists(join(directory, '__void_handlers.js'))).toBe(true);
+    expect(await pathExists(join(directory, '__void_isr.mjs'))).toBe(true);
+    const ignored = ignore().add(await readFile(join(directory, '.assetsignore'), 'utf8'));
+    const entries = (await readdir(directory, { recursive: true, encoding: 'utf8' })).map((file) =>
+      toSlash(file),
+    );
+    const isFile = await Promise.all(
+      entries.map(async (file) => (await stat(join(directory, file))).isFile()),
+    );
+    const assets = entries
+      .filter((_, index) => isFile[index])
       .filter((file) => file !== '.assetsignore' && !ignored.ignores(file));
     expect(assets).toEqual(['_app/immutable/app.js']);
   });
@@ -9437,14 +9567,14 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
   // deploy wrote `run_worker_first: true` into the generated config, which void.lock.json can keep.
   it('replaces the run_worker_first an older framework deploy recorded', async () => {
     const preset = FRAMEWORK_PRESETS.astro;
-    const root = makeProject({
+    const root = await makeProject({
       'void.config.ts': `export default { cloudflare: { name: 'astro-app', account_id: 'acc123' } };\n`,
       [`${preset.workerDir}/${preset.workerMain}`]:
         'export default { fetch() { return new Response("page") } };\n',
       [`${preset.assetsDir}/_astro/app.js`]: 'console.log("client");\n',
     });
     const configPath = materializeCloudflareConfig(root);
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         ...parseRootWranglerConfig(configPath),
@@ -9485,7 +9615,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
       account_id: 'acc123',
       ...(explicit && { kv_namespaces: [kv], images: imageBinding }),
     };
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'astro-app', dependencies: { astro: '*' } }),
       'void.config.ts': `export default ${JSON.stringify({ cloudflare })};`,
       'dist/server/entry.mjs': 'export default { fetch() { return new Response("ok") } };',
@@ -9515,8 +9645,8 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
       prepareFrameworkArtifact: prepareCloudflareFrameworkArtifact,
       verifyDeployConfig: verifyGeneratedDeployConfig,
       resolveGeneratedConfigPath: undefined,
-      runBuild: () => {
-        writeFileSync(
+      runBuild: async () => {
+        await writeFile(
           join(root, 'dist/server/wrangler.json'),
           JSON.stringify({
             kv_namespaces: kv ? [kv] : [],
@@ -9528,8 +9658,8 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
           }),
         );
         const pointerDir = join(root, '.wrangler/deploy');
-        mkdirSync(pointerDir, { recursive: true });
-        writeFileSync(
+        await mkdir(pointerDir, { recursive: true });
+        await writeFile(
           join(pointerDir, 'config.json'),
           JSON.stringify({ configPath: '../../dist/server/wrangler.json' }),
         );
@@ -9559,7 +9689,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     try {
       await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
       if (scenario.mode === 'default') {
-        rmSync(join(root, '.void-wrangler.jsonc'));
+        await rm(join(root, '.void-wrangler.jsonc'));
         expect(parseRootWranglerConfig(materializeCloudflareConfig(root)).images).toBeUndefined();
         await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
         expect(provision).toHaveBeenCalledExactlyOnceWith(
@@ -9589,7 +9719,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
         account_id: 'acc123',
         assets: { run_worker_first: runWorkerFirst },
       };
-      const root = makeProject({
+      const root = await makeProject({
         'void.config.ts': `export default { cloudflare: ${JSON.stringify(cloudflare)} };\n`,
         [`${preset.workerDir}/${preset.workerMain}`]:
           'export default { fetch() { return new Response("page") } };\n',
@@ -9614,7 +9744,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
   );
 
   it('prepares Class A wrapper handlers without replacing its generated config pointer', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({
         name: 'tanstack-app',
         dependencies: { '@tanstack/react-start': '1.0.0' },
@@ -9634,7 +9764,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
         'export default defineQueue(async function email() {});',
       ].join('\n'),
     });
-    const pointerBefore = readFileSync(join(root, '.wrangler/deploy/config.json'), 'utf8');
+    const pointerBefore = await readFile(join(root, '.wrangler/deploy/config.json'), 'utf8');
 
     await prepareCloudflareFrameworkArtifact({
       root,
@@ -9646,14 +9776,14 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
       preset: FRAMEWORK_PRESETS['tanstack-start'],
     });
 
-    expect(readFileSync(join(root, '.wrangler/deploy/config.json'), 'utf8')).toBe(pointerBefore);
-    expect(readFileSync(join(root, 'dist/server/index.js'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.wrangler/deploy/config.json'), 'utf8')).toBe(pointerBefore);
+    expect(await readFile(join(root, 'dist/server/index.js'), 'utf8')).toContain(
       'scheduled: handleScheduled',
     );
-    expect(readFileSync(join(root, 'dist/server/index.js'), 'utf8')).toContain(
+    expect(await readFile(join(root, 'dist/server/index.js'), 'utf8')).toContain(
       'queue: handleQueue',
     );
-    const handlers = readFileSync(join(root, 'dist/server/__void_handlers.mjs'), 'utf8');
+    const handlers = await readFile(join(root, 'dist/server/__void_handlers.mjs'), 'utf8');
     expect(handlers).not.toContain('@napi-rs/keyring');
     expect(handlers).not.toContain('@cloudflare/vite-plugin');
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).not.toHaveProperty('main');
@@ -9672,7 +9802,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     'adds ISR to the direct Cloudflare %s worker when revalidation is configured',
     async (name) => {
       const preset = FRAMEWORK_PRESETS[name];
-      const root = makeProject({
+      const root = await makeProject({
         'void.json': JSON.stringify({ routing: { revalidate: { '/news/*': 60 } } }),
         'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'framework-app' }),
         [`${preset.workerDir}/${preset.workerMain}`]:
@@ -9697,17 +9827,17 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
         preset,
       });
 
-      const entry = readFileSync(join(root, preset.workerDir, preset.workerMain), 'utf8');
+      const entry = await readFile(join(root, preset.workerDir, preset.workerMain), 'utf8');
       expect(entry).toContain('handleFrameworkIsr');
       expect(entry).toContain('from "./__void_isr.mjs"');
       const isrModule = join(root, preset.workerDir, '__void_isr.mjs');
-      expect(existsSync(isrModule)).toBe(true);
-      expect(readFileSync(isrModule, 'utf8')).not.toMatch(/from ["']@void\//);
+      expect(await pathExists(isrModule)).toBe(true);
+      expect(await readFile(isrModule, 'utf8')).not.toMatch(/from ["']@void\//);
       expect(entry).toContain('"/news/*":60');
       expect(entry).toContain('__VOID_ISR_DEPLOYMENT_ID');
       expect(entry).toContain('return original.fetch(request, env, ctx)');
       if (preset.workerDir === preset.assetsDir) {
-        expect(readFileSync(join(root, preset.workerDir, '.assetsignore'), 'utf8')).toContain(
+        expect(await readFile(join(root, preset.workerDir, '.assetsignore'), 'utf8')).toContain(
           '__void_isr*.mjs',
         );
       }
@@ -9723,7 +9853,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
     'gives a %s Nuxt Worker the compatibility flags its database needs',
     async (database, flags) => {
       const preset = FRAMEWORK_PRESETS.nuxt;
-      const root = makeProject({
+      const root = await makeProject({
         'void.json': JSON.stringify(database === 'd1' ? {} : { database }),
         'wrangler.jsonc': JSON.stringify({
           account_id: 'acc123',
@@ -9751,7 +9881,7 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
 
   it('does not add ISR to a framework worker when routing.isr is false', async () => {
     const preset = FRAMEWORK_PRESETS['tanstack-start'];
-    const root = makeProject({
+    const root = await makeProject({
       'void.json': JSON.stringify({ routing: { revalidate: 60, isr: false } }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'framework-app' }),
       [`${preset.workerDir}/${preset.workerMain}`]:
@@ -9767,12 +9897,12 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
       framework: { name: 'tanstack-start', class: 'a' },
       preset,
     });
-    const entry = readFileSync(join(root, preset.workerDir, preset.workerMain), 'utf8');
+    const entry = await readFile(join(root, preset.workerDir, preset.workerMain), 'utf8');
     expect(entry).not.toContain('handleFrameworkIsr');
   });
 
   it('fails closed when a framework build omits its Worker or assets', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'nuxt-app', dependencies: { nuxt: '4.0.0' } }),
       'void.json': JSON.stringify({}),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123', name: 'nuxt-app' }),
@@ -9789,8 +9919,8 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
       });
     await expect(prepare()).rejects.toThrow('did not emit its Worker entry');
 
-    mkdirSync(join(root, '.output/server'), { recursive: true });
-    writeFileSync(join(root, '.output/server/index.mjs'), 'export default {};\n');
+    await mkdir(join(root, '.output/server'), { recursive: true });
+    await writeFile(join(root, '.output/server/index.mjs'), 'export default {};\n');
     await expect(prepare()).rejects.toThrow('did not emit its asset directory');
   });
 });
@@ -9803,15 +9933,15 @@ describe('runCloudflareDeploy — framework artifact guard', () => {
 
 describe('runCloudflareDeploy — stale deploy pointer', () => {
   it('fails closed (no deploy) when the build emits no fresh pointer over a stale one', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     // Plant a STALE pointer + target that WOULD pass the account/name identity check.
-    mkdirSync(join(root, '.wrangler', 'deploy'), { recursive: true });
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+    await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+    await writeFile(
       join(root, 'dist', 'ssr', 'wrangler.json'),
       JSON.stringify({ account_id: 'acc123', name: 'myapp' }),
     );
-    writeFileSync(
+    await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),
       JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
     );
@@ -9840,7 +9970,7 @@ describe('runCloudflareDeploy — stale deploy pointer', () => {
 describe('runCloudflareDeploy — env-only account pin', () => {
   it('persists CLOUDFLARE_ACCOUNT_ID into the root config and reaches deploy without --provision', async () => {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'env-acc-999');
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -9866,7 +9996,7 @@ describe('runCloudflareDeploy — env-only account pin', () => {
     // Reaches deploy (does not false-stop on a missing generated account_id)...
     expect(trace).toContain('wrangler:deploy');
     // ...because the env pin was persisted into the root config the build reads.
-    const written = JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')) as {
+    const written = JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8')) as {
       account_id?: string;
     };
     expect(written.account_id).toBe('env-acc-999');
@@ -9879,7 +10009,7 @@ describe('runCloudflareDeploy — env-only account pin', () => {
 
 describe('runCloudflareDeploy — migrations dir / count / auth', () => {
   it('carries the sourceDir-aware config-relative migrations_dir into the desired set', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({ sourceDir: 'src' }),
       'src/routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -9894,7 +10024,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
   });
 
   it('runs the drift/journal gate but skips the wrangler apply when a D1 app has no migrations', async () => {
-    const root = d1Project(PROVISIONED_D1); // migrations_dir set, but NO .sql files
+    const root = await d1Project(PROVISIONED_D1); // migrations_dir set, but NO .sql files
     const { deps, wranglerArgs, trace } = harness();
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
     // The drift/journal gate runs for every D1 app, but wrangler fails on an empty or absent
@@ -9905,7 +10035,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
   });
 
   it('fails closed for an auth app whose auth tables are not in checked-in migrations', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'authapp' }),
       'void.json': JSON.stringify({ auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -9929,7 +10059,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
     // Simulate the build's generated auth schema (ground truth) requiring a `user` table, with
     // NO checked-in migration to create it → the REAL post-build auth check fails closed
     // (applying the migrations to in-memory SQLite leaves `user` absent).
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['email'] }]);
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['email'] }]);
     const { deps, trace, wranglerArgs, exitCalls } = harness({
       validateAuthMigrations: validateAuthMigrationSchema,
     });
@@ -9944,7 +10074,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
   });
 
   it('lets an auth app proceed when its migrations produce the required auth schema', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'authapp' }),
       'void.json': JSON.stringify({ auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -9976,7 +10106,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
   });
 
   it('asks to repair invalid existing SQL instead of regenerating from its snapshot', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'authapp' }),
       'void.json': JSON.stringify({ auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -9995,7 +10125,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
         ],
       }),
     });
-    writeAuthSchemaArtifact(root, [{ name: 'session', fields: ['impersonatedBy'] }]);
+    await writeAuthSchemaArtifact(root, [{ name: 'session', fields: ['impersonatedBy'] }]);
     const { deps, wranglerArgs, trace } = harness({
       validateAuthMigrations: validateAuthMigrationSchema,
     });
@@ -10004,12 +10134,16 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('0001_auth.sql'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('0001_auth.sql'), {
+        output: process.stderr,
+      });
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('Repair the unapplied migration'),
+        { output: process.stderr },
       );
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('cannot repair existing invalid SQL'),
+        { output: process.stderr },
       );
       expect(wranglerArgs.some((args) => args[0] === 'd1')).toBe(false);
       expect(trace).not.toContain('wrangler:deploy');
@@ -10019,7 +10153,7 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
   });
 
   it('allows the DO bootstrap when first-secret provisioning proved the Worker was absent', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'authapp' }),
       'void.json': JSON.stringify({ auth: {} }),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -10626,8 +10760,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
     'CREATE TABLE "session" (id text primary key not null, userId text not null REFERENCES "user");';
 
   it('passes when the checked-in migrations produce the emitted schema', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['email', 'name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['email', 'name'] }]);
     // Applying the migration to in-memory SQLite yields `user(id, email, name)` — the exact
     // emitted schema — so the check resolves (no throw).
     await validateAuthMigrationSchema(root, [
@@ -10639,8 +10773,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('fails closed when a required column is missing from the checked-in migrations', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['email', 'name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['email', 'name'] }]);
     await expect(
       // Creates `user` WITHOUT the required `name` column → fails closed against ground truth.
       validateAuthMigrationSchema(root, [
@@ -10653,7 +10787,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('fails closed when the build did not emit the auth-schema artifact', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     // No writeAuthSchemaArtifact — the build produced no schema to read as ground truth.
     await expect(validateAuthMigrationSchema(root, [])).rejects.toThrow(
       /did not emit|better-auth-schema/,
@@ -10661,8 +10795,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   /** The emitted artifact as the real build writes it: unique email + session → user FK. */
-  function writeConstrainedAuthArtifact(root: string): void {
-    writeAuthSchemaArtifact(root, [
+  async function writeConstrainedAuthArtifact(root: string): Promise<void> {
+    await writeAuthSchemaArtifact(root, [
       { name: 'user', fields: [{ name: 'email', unique: true }, 'name'] },
       {
         name: 'session',
@@ -10674,8 +10808,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   }
 
   it('fails closed when the migrations create every name but drop the unique email constraint', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10702,8 +10836,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   const ID_MUST_BE_UNIQUE = /table "user" column "id" must be the PRIMARY KEY/;
 
   it('fails closed when an auth table id is an ordinary column (its foreign keys would be dead)', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10720,8 +10854,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it("names SQLite's runtime failure mode so the message is actionable", async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
         { name: '0000.sql', sql: 'CREATE TABLE "user" (id text not null, name text not null);' },
@@ -10730,16 +10864,16 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('accepts `id text primary key not null` (the spelling the real build emits)', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
       { name: '0000.sql', sql: `${USER}\n${SESSION_EXPLICIT_FK}` },
     ]);
   });
 
   it('accepts a UNIQUE id — SQLite takes any unique parent key, not only a PRIMARY KEY', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
       {
         name: '0000.sql',
@@ -10751,8 +10885,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('accepts the `integer primary key` rowid alias (which materializes no index_list row)', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await validateAuthMigrationSchema(root, [
       {
         name: '0000.sql',
@@ -10762,8 +10896,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('does not accept a COMPOSITE unique index as making id a usable parent key', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10777,8 +10911,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('does not accept a PARTIAL unique index as making id a usable parent key', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10792,8 +10926,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('fails closed when the migrations create every name but drop the session foreign key', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10807,8 +10941,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('passes when the migrations reproduce the emitted constraints', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
       {
         name: '0000.sql',
@@ -10831,8 +10965,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   const IMPLICIT_FK_NOT_PK = /references "user" without naming a target column/;
 
   it('fails closed on an implicit REFERENCES when the parent id is UNIQUE but not the PRIMARY KEY', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10848,16 +10982,16 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('accepts an implicit REFERENCES when the parent id IS the primary key', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await validateAuthMigrationSchema(root, [
       { name: '0000.sql', sql: `${USER}\n${SESSION_IMPLICIT_FK}` },
     ]);
   });
 
   it('fails closed on an implicit REFERENCES to a parent with a COMPOSITE primary key', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeConstrainedAuthArtifact(root);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeConstrainedAuthArtifact(root);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10883,8 +11017,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   const ID_MUST_BE_NOT_NULL = /table "user" column "id" must be declared NOT NULL/;
 
   it('fails closed when the id is a nullable PRIMARY KEY (SQLite accepts NULL identities)', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10896,8 +11030,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('accepts `id text primary key not null`', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await validateAuthMigrationSchema(root, [
       {
         name: '0000.sql',
@@ -10907,8 +11041,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('accepts `id integer primary key asc` — also a true rowid alias', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     // `ASC` on an INTEGER PRIMARY KEY is the plain alias spelled out; SQLite materializes no
     // primary-key index for it and assigns a rowid on a NULL insert.
     await validateAuthMigrationSchema(root, [
@@ -10920,8 +11054,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('fails closed on `id integer primary key desc` — declared INTEGER, but not the rowid alias', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     // A SQLite quirk: `DESC` makes this an ORDINARY primary key, so a NULL insert stores NULL
     // and the table accepts rows with no identity. `PRAGMA table_info` reports it exactly like
     // the real alias (`type = INTEGER`, `pk = 1`, `notnull = 0`) — only the `origin = 'pk'`
@@ -10937,8 +11071,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('does not extend the rowid-alias exception to `int primary key` (which really does store NULL)', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     // Only an exact `INTEGER` declared type makes a primary key the rowid alias.
     await expect(
       validateAuthMigrationSchema(root, [
@@ -10948,8 +11082,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('does not extend the rowid-alias exception to `bigint primary key`', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [{ name: 'user', fields: ['name'] }]);
     await expect(
       validateAuthMigrationSchema(root, [
         {
@@ -10961,8 +11095,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('still treats `id integer primary key` as the alias when the table carries other unique indexes', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [
       { name: 'user', fields: [{ name: 'email', unique: true }, 'name'] },
     ]);
     // The discriminator is the index ORIGIN, not the index COUNT: a column-level UNIQUE adds an
@@ -10979,8 +11113,8 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('fails closed when a required emitted field is declared nullable', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
-    writeAuthSchemaArtifact(root, [
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    await writeAuthSchemaArtifact(root, [
       { name: 'user', fields: [{ name: 'email', unique: true }, 'name'] },
     ]);
     await expect(
@@ -10997,9 +11131,9 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
   });
 
   it('does not require NOT NULL for a field the emitted schema marks optional', async () => {
-    const root = makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
+    const root = await makeProject({ 'package.json': JSON.stringify({ name: 'authapp' }) });
     // `user.image` is `required: false` in the real artifact.
-    writeAuthSchemaArtifact(root, [
+    await writeAuthSchemaArtifact(root, [
       { name: 'user', fields: ['name', { name: 'image', required: false }] },
     ]);
     await validateAuthMigrationSchema(root, [
@@ -11017,7 +11151,7 @@ describe("validateAuthMigrationSchema — reads the build's generated auth schem
 
 describe('runCloudflareDeploy — remote migration gates', () => {
   it('fails closed before applying when the deploy migration gate throws (drift/journal/destructive)', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs, trace, exitCalls } = harness({
       assertMigrationsDeployable: () => {
         throw new Error('Schema drift detected between your Drizzle schema and db/migrations/.');
@@ -11034,7 +11168,7 @@ describe('runCloudflareDeploy — remote migration gates', () => {
   });
 
   it('fails closed when remote still has pending migrations after apply (declined prompt)', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const localTrace: Array<string> = [];
     const { deps, exitCalls } = harness({
       runWrangler: operationFixture((args) => {
@@ -11070,7 +11204,7 @@ describe('runCloudflareDeploy — remote migration gates', () => {
   });
 
   it('fails closed when the pending-verify prints NO recognizable marker (reduced log level)', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const localTrace: Array<string> = [];
     const { deps, exitCalls } = harness({
       runWrangler: operationFixture((args) => {
@@ -11145,7 +11279,7 @@ describe('runCloudflareDeploy — remote migration gates', () => {
     }
 
     it('names the restore point again when the upload fails', async () => {
-      const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+      const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
       const order: Array<string> = [];
       const output = vi.spyOn(log, 'error').mockImplementation((message) => {
         if (String(message).includes('applied before the deploy stopped')) {
@@ -11182,7 +11316,7 @@ describe('runCloudflareDeploy — remote migration gates', () => {
     });
 
     it('names the restore point again when the built config fails its check', async () => {
-      const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+      const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const run = migratingWrangler(true);
       let applied = false;
@@ -11208,7 +11342,7 @@ describe('runCloudflareDeploy — remote migration gates', () => {
     });
 
     it('names the restore point again when publishing throws', async () => {
-      const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+      const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(true),
@@ -11228,7 +11362,7 @@ describe('runCloudflareDeploy — remote migration gates', () => {
     });
 
     it('names no restore point when the deploy applied no migration', async () => {
-      const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+      const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
       const output = vi.spyOn(log, 'error').mockImplementation(() => {});
       const { deps } = harness({
         runWrangler: migratingWrangler(false),
@@ -11264,7 +11398,7 @@ describe('checkWranglerMigrationApplySet', () => {
   }
 
   it('passes when the configured dir + files equal the gated set', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
       'db/migrations/0001_more.sql': 'CREATE TABLE b (id integer);',
@@ -11283,7 +11417,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('rejects an extra seed.sql wrangler would apply that the gated set excludes', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
       'db/migrations/seed.sql': 'INSERT INTO a VALUES (1);',
@@ -11302,7 +11436,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('rejects when the configured migrations_dir does not exist', async () => {
-    const root = makeProject({ 'wrangler.jsonc': '{}' });
+    const root = await makeProject({ 'wrangler.jsonc': '{}' });
     const result = await checkWranglerMigrationApplySet(
       join(root, 'wrangler.jsonc'),
       configFor('./nope'),
@@ -11317,7 +11451,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('rejects when a file content differs between the config dir and the gated copy', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
     });
@@ -11338,7 +11472,7 @@ describe('checkWranglerMigrationApplySet', () => {
     // `2_*.sql` and `10_*.sql` sort DIFFERENTLY for wrangler (numeric: 2 < 10) than for Void's
     // collectMigrations (lexicographic: "10" < "2"). The set is equal but the apply ORDER
     // diverges, so remote D1 would receive them out of the validated order — reject.
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/2_early.sql': 'CREATE TABLE a (id integer);',
       'db/migrations/10_late.sql': 'CREATE TABLE b (id integer);',
@@ -11361,7 +11495,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('passes with zero-padded prefixes (numeric order == lexicographic order)', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0002_early.sql': 'CREATE TABLE a (id integer);',
       'db/migrations/0010_late.sql': 'CREATE TABLE b (id integer);',
@@ -11380,7 +11514,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('accepts a custom pattern whose exact result matches the validated set', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
     });
@@ -11395,7 +11529,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('rejects a custom pattern when migrations_dir is implicit', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
     });
@@ -11420,7 +11554,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('fails closed (defense in depth) on a PRESENT-but-EMPTY migrations_pattern ("")', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
     });
@@ -11438,7 +11572,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('rejects a custom pattern whose exact result omits a validated migration', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
       'db/migrations/0001_more.sql': 'CREATE TABLE b (id integer);',
@@ -11460,7 +11594,7 @@ describe('checkWranglerMigrationApplySet', () => {
   });
 
   it('rejects a custom pattern outside migrations_dir before enumeration', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'wrangler.jsonc': '{}',
       'db/migrations/0000_init.sql': 'CREATE TABLE a (id integer);',
     });
@@ -11499,7 +11633,7 @@ describe('compareWranglerMigrationPaths (wrangler numeric-prefix comparator)', (
 
 describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   it('rejects a pending Durable Object class migration before database or secret mutation', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, trace, wranglerArgs } = harness({
       assertDurableObjectLifecycle: async () => {
         trace.push('do-lifecycle');
@@ -11525,7 +11659,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   ])(
     'rejects a schema-declared server key emitted as a plaintext Worker var with $shipped',
     async ({ value }) => {
-      const root = d1Project(PROVISIONED_D1);
+      const root = await d1Project(PROVISIONED_D1);
       // The plaintext server-key gate checks presence, so empty and null values fail closed too.
       const { deps, trace, wranglerArgs, exitCalls } = harness({
         resolveSchemaFacts: () =>
@@ -11548,7 +11682,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   );
 
   it('allows an emitted VITE_* client value', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace } = harness({
       resolveSchemaFacts: () =>
         okSchemaFacts({
@@ -11567,7 +11701,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   });
 
   it('passes schema-required keys to generated config verification', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     let requiredSecretNames: Array<string> | undefined;
     const { deps } = harness({
       resolveSchemaFacts: () =>
@@ -11587,7 +11721,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   });
 
   it('rejects a plaintext BETTER_AUTH_SECRET before provisioning or upload', async () => {
-    const root = d1Project(PROVISIONED_D1, {
+    const root = await d1Project(PROVISIONED_D1, {
       'void.json': JSON.stringify({ auth: {} }),
     });
     const { deps, trace, wranglerArgs, exitCalls } = harness({
@@ -11608,7 +11742,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   });
 
   it('removes BETTER_AUTH_SECRET from the generic schema gate because deploy owns it', async () => {
-    const root = d1Project(PROVISIONED_D1, {
+    const root = await d1Project(PROVISIONED_D1, {
       'void.json': JSON.stringify({ auth: {} }),
     });
     let captured: SelfHostEnvContext | undefined;
@@ -11635,7 +11769,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   });
 
   it('discharges a context DERIVED from the REAL emitted vars + env-insensitive required names', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     let captured: SelfHostEnvContext | undefined;
     const { deps, trace } = harness({
       resolveSchemaFacts: () =>
@@ -11662,7 +11796,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   });
 
   it('fails closed when the build emits a MALFORMED vars field (array/scalar)', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, exitCalls } = harness({
       // A present-but-non-object `vars` must fail closed, never normalize to an empty map.
       readEmittedWorkerVars: () => ({
@@ -11678,7 +11812,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   });
 
   it('fails closed pre-build when the env-schema probe throws (never validates a wrong schema)', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, exitCalls } = harness({
       resolveSchemaFacts: () => {
         throw new Error('cannot import env.ts');
@@ -11693,7 +11827,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
   });
 
   it('fails closed (values-free) pre-build when the probe reports a schema-load failure', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, exitCalls } = harness({
       resolveSchemaFacts: () => ({
         kind: 'schema-error',
@@ -11716,7 +11850,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
 
 describe('runCloudflareDeploy — schema probe runs under the build NODE_ENV', () => {
   it('passes NODE_ENV=production to the probe env', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     let capturedNodeEnv: string | undefined = 'UNSET';
     const { deps } = harness({
       resolveSchemaFacts: (_input, env) => {
@@ -11735,7 +11869,7 @@ describe('runCloudflareDeploy — schema probe runs under the build NODE_ENV', (
     // schema while the probe (pinned production) derives a production one.
     vi.stubEnv('NODE_ENV', 'development');
     let buildNodeEnv: string | undefined = 'UNSET';
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps } = harness({
       runBuild: (env) => {
         buildNodeEnv = env.NODE_ENV;
@@ -11746,7 +11880,7 @@ describe('runCloudflareDeploy — schema probe runs under the build NODE_ENV', (
   });
 
   it('marks both schema probes and the build as a Cloudflare deploy build', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     let probeMarker: string | undefined;
     let buildMarker: string | undefined;
     const { deps } = harness({
@@ -11770,7 +11904,7 @@ describe('runCloudflareDeploy — schema probe runs under the build NODE_ENV', (
     vi.stubEnv('VOID_DEPLOY_BUILD', '1');
     let probeEnvSeen: NodeJS.ProcessEnv = {};
     let buildEnvSeen: NodeJS.ProcessEnv = {};
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps } = harness({
       resolveSchemaFacts: (_input, env) => {
         probeEnvSeen = { ...env };
@@ -11803,7 +11937,7 @@ describe('runCloudflareDeploy — wrangler credentials reach only the wrangler r
     stubWranglerCredentials();
     vi.stubEnv('DATABASE_URL', 'postgres://production-secret');
     vi.stubEnv('VOID_TOKEN', 'managed-platform-token');
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps } = harness({
       runBuild: (env) => {
         buildEnvSeen = { ...env };
@@ -11855,7 +11989,7 @@ describe('runCloudflareDeploy — invalid emitted value fails closed pre-remote'
     });
 
   it('fails closed (no remote apply / deploy) when a required emitted value is schema-invalid', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, trace, wranglerArgs, exitCalls } = invalidPortHarness({
       // The probe reports the client build value invalid.
       validateEmittedVars: async () => ({
@@ -11875,7 +12009,7 @@ describe('runCloudflareDeploy — invalid emitted value fails closed pre-remote'
   });
 
   it('proceeds when the required emitted value is schema-valid', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, trace } = invalidPortHarness({
       readEmittedWorkerVars: () => emittedVars({ VITE_PORT: '8080' }),
       // No key is invalid, so the gate makes no wrangler call.
@@ -11889,7 +12023,7 @@ describe('runCloudflareDeploy — invalid emitted value fails closed pre-remote'
   });
 
   it('fails closed when the emitted-value validation probe reports a schema error', async () => {
-    const root = d1Project(PROVISIONED_D1);
+    const root = await d1Project(PROVISIONED_D1);
     const { deps, trace, exitCalls } = invalidPortHarness({
       validateEmittedVars: async () => ({
         kind: 'schema-error',
@@ -11912,7 +12046,7 @@ describe('runCloudflareDeploy — invalid emitted value fails closed pre-remote'
 
 describe('runCloudflareDeploy — migration gates re-checked post-build', () => {
   it('catches a migration the build REWRITES to be destructive (fails closed before remote apply)', async () => {
-    const root = d1Project(PROVISIONED_D1, {
+    const root = await d1Project(PROVISIONED_D1, {
       // Pre-build the migration is a clean, non-destructive CREATE TABLE — it would pass a
       // pre-build gate. No db/schema.ts, so the drift check short-circuits (no drizzle-kit).
       'db/migrations/0000_init.sql': `CREATE TABLE notes (id integer primary key);`,
@@ -11920,11 +12054,11 @@ describe('runCloudflareDeploy — migration gates re-checked post-build', () => 
     // Use the REAL migration gate (not the harness stub) so the post-build destructive check runs.
     const { deps, wranglerArgs, trace, exitCalls } = harness({
       assertMigrationsDeployable: undefined,
-      runBuild: () => {
+      runBuild: async () => {
         trace.push('build');
         // A build plugin rewrites the migration to a destructive, un-pragma'd DROP AFTER the
         // pre-build point — exactly the window the post-build re-check closes.
-        writeFileSync(join(root, 'db/migrations/0000_init.sql'), 'DROP TABLE notes;');
+        await writeFile(join(root, 'db/migrations/0000_init.sql'), 'DROP TABLE notes;');
       },
     });
     await expect(
@@ -11939,17 +12073,17 @@ describe('runCloudflareDeploy — migration gates re-checked post-build', () => 
   });
 
   it('catches a stray .sql the build ADDS to migrations_dir (apply-set mismatch, fails closed)', async () => {
-    const root = d1Project(PROVISIONED_D1, {
+    const root = await d1Project(PROVISIONED_D1, {
       'db/migrations/0000_init.sql': `CREATE TABLE notes (id integer primary key);`,
     });
     // Use the REAL apply-set gate so it enumerates the LIVE dir after the build.
     const { deps, wranglerArgs, trace, exitCalls } = harness({
       checkMigrationApplySet: checkWranglerMigrationApplySet,
-      runBuild: () => {
+      runBuild: async () => {
         trace.push('build');
         // The build adds a stray seed.sql: collectMigrations skips it but wrangler's *.sql glob
         // would apply it — the post-build apply-set check catches the extra file.
-        writeFileSync(join(root, 'db/migrations/seed.sql'), 'INSERT INTO notes VALUES (1);');
+        await writeFile(join(root, 'db/migrations/seed.sql'), 'INSERT INTO notes VALUES (1);');
       },
     });
     await expect(
@@ -11962,7 +12096,7 @@ describe('runCloudflareDeploy — migration gates re-checked post-build', () => 
   });
 
   it('applies the post-build migrations in the normal case (build leaves them untouched)', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     // REAL migration gate; the untouched migration passes post-build and is applied.
     const { deps, wranglerArgs, trace } = harness({ assertMigrationsDeployable: undefined });
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -11985,7 +12119,7 @@ describe('env-schema probe (real subprocess)', () => {
   // type-strippable syntax supported by Node without extra NODE_OPTIONS flags.
 
   it('does not start a child when no schema exists', async () => {
-    const root = makeProject({ 'package.json': '{"type":"module"}' });
+    const root = await makeProject({ 'package.json': '{"type":"module"}' });
     const spawn = vi.fn();
     expect(await resolveEnvSchemaFactsViaSubprocess({ root }, {}, spawn)).toEqual({
       kind: 'ok',
@@ -11997,7 +12131,7 @@ describe('env-schema probe (real subprocess)', () => {
   it.each(['env.ts', 'env.mts', 'env.js', 'env.mjs'])(
     'still isolates %s under a configured source directory',
     async (filename) => {
-      const root = makeProject({
+      const root = await makeProject({
         'void.json': '{"sourceDir":"app"}',
         [`app/${filename}`]: 'throw new Error("must never run in parent");',
       });
@@ -12016,7 +12150,7 @@ describe('env-schema probe (real subprocess)', () => {
   );
 
   it('derives server + required facts and the fd-3 result survives noisy stdout', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12038,7 +12172,7 @@ describe('env-schema probe (real subprocess)', () => {
 
   it('runs env.ts under the PASSED env — a scrubbed env hides CF Access from project code', async () => {
     const leakFile = join(tmpDir, 'env-leak.json');
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12055,7 +12189,7 @@ describe('env-schema probe (real subprocess)', () => {
     delete env.CLOUDFLARE_API_TOKEN;
     delete env.CF_ACCESS_CLIENT_ID;
     await resolveEnvSchemaFactsViaSubprocess({ root }, env);
-    const leaked = JSON.parse(readFileSync(leakFile, 'utf8')) as {
+    const leaked = JSON.parse(await readFile(leakFile, 'utf8')) as {
       token: string | null;
       id: string | null;
     };
@@ -12071,7 +12205,7 @@ describe('env-schema probe (real subprocess)', () => {
     const leakFile = join(tmpDir, 'orchestrator-leak.json');
     // The env.ts LEAKS the three parent creds to a file; the orchestrator spawns the REAL
     // probe (resolveSchemaFacts undefined → default subprocess seam) under a scrubbed env.
-    const root = d1Project(PROVISIONED_D1, {
+    const root = await d1Project(PROVISIONED_D1, {
       'package.json': JSON.stringify({ name: 'myapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12091,7 +12225,7 @@ describe('env-schema probe (real subprocess)', () => {
       silentCliLog,
       harness({ resolveSchemaFacts: undefined }).deps,
     );
-    const leaked = JSON.parse(readFileSync(leakFile, 'utf8')) as {
+    const leaked = JSON.parse(await readFile(leakFile, 'utf8')) as {
       token: string | null;
       id: string | null;
       secret: string | null;
@@ -12103,7 +12237,7 @@ describe('env-schema probe (real subprocess)', () => {
   });
 
   it('a broken env.ts fails closed with a VALUES-FREE classification — no raw child output echoed', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': `throw new Error('SUPER_SECRET_LEAK_9999');\nexport default {};`,
     });
@@ -12114,7 +12248,7 @@ describe('env-schema probe (real subprocess)', () => {
   });
 
   it('parses ONLY the dedicated fd-3 result channel (injected spawn)', async () => {
-    const root = makeProject({ 'env.ts': 'export default {};' });
+    const root = await makeProject({ 'env.ts': 'export default {};' });
     const facts = { hasSchema: true, serverKeys: ['X'], requiredKeys: ['X'] };
     const okSpawn = (): EnvSchemaProbeSpawnResult => ({
       status: 0,
@@ -12140,7 +12274,7 @@ describe('env-schema probe (real subprocess)', () => {
   });
 
   it('derives facts without resolving the Vite config', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12153,7 +12287,7 @@ describe('env-schema probe (real subprocess)', () => {
   });
 
   it('derives the required set under the PASSED NODE_ENV (matches the production build)', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12176,7 +12310,7 @@ describe('env-schema probe (real subprocess)', () => {
   });
 
   it('validate-emitted: reports the schema-INVALID emitted values by key name only', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12206,7 +12340,7 @@ describe('env-schema probe (real subprocess)', () => {
   });
 
   it('validate-emitted: no invalid keys when every emitted value validates', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12230,7 +12364,7 @@ describe('env-schema probe (real subprocess)', () => {
     stubWranglerCredentials();
     const authVars = WRANGLER_AUTH_VARS;
     const leakFile = join(tmpDir, 'auth-scrub-leak.json');
-    const root = d1Project(PROVISIONED_D1, {
+    const root = await d1Project(PROVISIONED_D1, {
       'package.json': JSON.stringify({ name: 'myapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12248,7 +12382,7 @@ describe('env-schema probe (real subprocess)', () => {
       silentCliLog,
       harness({ resolveSchemaFacts: undefined }).deps,
     );
-    const leaked = JSON.parse(readFileSync(leakFile, 'utf8')) as Record<string, string | null>;
+    const leaked = JSON.parse(await readFile(leakFile, 'utf8')) as Record<string, string | null>;
     // The probe needs no credentials — the child sees none of them, canonical OR alias.
     for (const name of authVars) {
       expect(leaked[name]).toBeNull();
@@ -12256,7 +12390,7 @@ describe('env-schema probe (real subprocess)', () => {
   });
 
   it('a child that prints secrets to stdout AND stderr cannot leak them — the fd-3 result still parses', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'envapp', type: 'module' }),
       'env.ts': [
         `import { defineEnv } from ${JSON.stringify(srcEnvPublic)};`,
@@ -12287,7 +12421,7 @@ describe('env-schema probe (real subprocess)', () => {
 
 describe('runCloudflareDeploy — --skip-build is rejected', () => {
   it('rejects --skip-build pre-account — no whoami / provision / build / migrate / deploy', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, trace, wranglerArgs, exitCalls } = harness();
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare', skipBuild: true }, silentCliLog, deps),
@@ -12299,7 +12433,7 @@ describe('runCloudflareDeploy — --skip-build is rejected', () => {
   });
 
   it('rejects --skip-build even with --provision (nothing is provisioned)', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, trace, wranglerArgs, exitCalls } = harness();
     await expect(
       runCloudflareDeploy(
@@ -12315,7 +12449,7 @@ describe('runCloudflareDeploy — --skip-build is rejected', () => {
   });
 
   it('explains that this backend validates the build artifact', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const messages: Array<string> = [];
     const restore = log.error;
     log.error = (msg: string) => {
@@ -12338,7 +12472,7 @@ describe('runCloudflareDeploy — --skip-build is rejected', () => {
 
 describe('runCloudflareDeploy — wrangler autoconfig disabled', () => {
   it('always passes --autoconfig=false so a framework marker cannot delegate the deploy', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'onext' }),
       'void.json': JSON.stringify({}),
       'routes/index.ts': `export const GET = () => new Response('ok');`,
@@ -12366,53 +12500,57 @@ describe('hashWranglerUploader — content hash of the wrangler uploader bundle 
   const distDir = join(tmpDir, 'fake-wrangler-dist');
 
   /** Build a fake `wrangler-dist` dir and a resolver whose LAST argv element is its cli.js. */
-  function makeFakeUploader(files: Record<string, string>): (root: string) => Array<string> {
-    rmSync(distDir, { recursive: true, force: true });
-    mkdirSync(distDir, { recursive: true });
-    for (const [name, content] of Object.entries(files)) {
-      const abs = join(distDir, name);
-      mkdirSync(dirname(abs), { recursive: true });
-      writeFileSync(abs, content);
-    }
+  async function makeFakeUploader(
+    files: Record<string, string>,
+  ): Promise<(root: string) => Array<string>> {
+    await rm(distDir, { recursive: true, force: true });
+    await mkdir(distDir, { recursive: true });
+    await Promise.all(
+      Object.entries(files).map(async ([name, content]) => {
+        const abs = join(distDir, name);
+        await mkdir(dirname(abs), { recursive: true });
+        await writeFile(abs, content);
+      }),
+    );
     return () => [process.execPath, join(distDir, 'cli.js')];
   }
 
-  it('is stable when nothing changes', () => {
-    const resolveArgv = makeFakeUploader({ 'cli.js': 'entry', 'ProxyWorker.js': 'sibling' });
+  it('is stable when nothing changes', async () => {
+    const resolveArgv = await makeFakeUploader({ 'cli.js': 'entry', 'ProxyWorker.js': 'sibling' });
     const first = hashWranglerUploader(tmpDir, resolveArgv);
     expect(typeof first).toBe('string');
     expect(hashWranglerUploader(tmpDir, resolveArgv)).toBe(first);
   });
 
-  it('changes when cli.js itself is overwritten', () => {
-    const resolveArgv = makeFakeUploader({ 'cli.js': 'original' });
+  it('changes when cli.js itself is overwritten', async () => {
+    const resolveArgv = await makeFakeUploader({ 'cli.js': 'original' });
     const before = hashWranglerUploader(tmpDir, resolveArgv);
-    writeFileSync(join(distDir, 'cli.js'), 'overwritten-by-build');
+    await writeFile(join(distDir, 'cli.js'), 'overwritten-by-build');
     expect(hashWranglerUploader(tmpDir, resolveArgv)).not.toBe(before);
   });
 
-  it('changes when a SIBLING chunk cli.js loads is overwritten (whole-dir surface)', () => {
-    const resolveArgv = makeFakeUploader({ 'cli.js': 'entry', 'ProxyWorker.js': 'sibling' });
+  it('changes when a SIBLING chunk cli.js loads is overwritten (whole-dir surface)', async () => {
+    const resolveArgv = await makeFakeUploader({ 'cli.js': 'entry', 'ProxyWorker.js': 'sibling' });
     const before = hashWranglerUploader(tmpDir, resolveArgv);
     // cli.js is untouched; only the sibling changes — still caught.
-    writeFileSync(join(distDir, 'ProxyWorker.js'), 'tampered-sibling');
+    await writeFile(join(distDir, 'ProxyWorker.js'), 'tampered-sibling');
     expect(hashWranglerUploader(tmpDir, resolveArgv)).not.toBe(before);
   });
 
-  it('hashes linked files and tolerates a broken symlink without weakening pinning', () => {
-    const resolveArgv = makeFakeUploader({ 'cli.js': 'entry', 'chunk.js': 'original' });
-    symlinkSync('chunk.js', join(distDir, 'linked.js'));
-    symlinkSync('missing.js', join(distDir, 'optional.js'));
+  it('hashes linked files and tolerates a broken symlink without weakening pinning', async () => {
+    const resolveArgv = await makeFakeUploader({ 'cli.js': 'entry', 'chunk.js': 'original' });
+    await symlink('chunk.js', join(distDir, 'linked.js'));
+    await symlink('missing.js', join(distDir, 'optional.js'));
     const before = hashWranglerUploader(tmpDir, resolveArgv);
     expect(before).toBeDefined();
     expect(hashWranglerUploader(tmpDir, resolveArgv)).toBe(before);
-    writeFileSync(join(distDir, 'chunk.js'), 'changed');
+    await writeFile(join(distDir, 'chunk.js'), 'changed');
     expect(hashWranglerUploader(tmpDir, resolveArgv)).not.toBe(before);
   });
 
-  it('fails closed for a linked directory cycle', () => {
-    const resolveArgv = makeFakeUploader({ 'cli.js': 'entry' });
-    symlinkSync('.', join(distDir, 'loop'));
+  it('fails closed for a linked directory cycle', async () => {
+    const resolveArgv = await makeFakeUploader({ 'cli.js': 'entry' });
+    await symlink('.', join(distDir, 'loop'));
     expect(hashWranglerUploader(tmpDir, resolveArgv)).toBeUndefined();
   });
 
@@ -12468,12 +12606,12 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   const BETA_WARNING = '▲ [WARNING] 🚧 `wrangler email x` is an open beta command.\n';
 
   /** A worker-bearing D1 app with one inbound handler and `email.from` on a subdomain. */
-  function emailProject(
+  async function emailProject(
     wrangler: Record<string, unknown> = PROVISIONED_D1,
     extraFiles: Record<string, string> = {},
     voidJson: Record<string, unknown> = { email: { from: 'noreply@mail.acme.com' } },
-  ): string {
-    return makeProject({
+  ): Promise<string> {
+    return await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify(voidJson),
       'routes/index.ts': `export const GET = (c) => c.env.DB.prepare('SELECT 1').first();`,
@@ -12484,8 +12622,8 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     });
   }
 
-  function readRootConfig(root: string): Record<string, unknown> {
-    return JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')) as Record<
+  async function readRootConfig(root: string): Promise<Record<string, unknown>> {
+    return JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8')) as Record<
       string,
       unknown
     >;
@@ -12745,7 +12883,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   ];
 
   it('checks access to the account before email setup changes anything', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, fetchCalls, exitCalls, trace } = emailHarness({
       runner: {
         'deployments status --name myapp --json': {
@@ -12777,7 +12915,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   it.each([true, false])(
     'sending-only --require-email accepts configured sending (CI: %s)',
     async (isCI) => {
-      const root = emailProject(
+      const root = await emailProject(
         {
           ...PROVISIONED_D1,
           send_email: [{ name: 'SEND_EMAIL' }],
@@ -12787,7 +12925,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
           'routes/send.ts': `import { sendEmail } from 'void/email'; export const POST = () => sendEmail({to: 'a@example.com', subject: 'Hello', text: 'Hello'});`,
         },
       );
-      rmSync(join(root, 'email'), { recursive: true });
+      await rm(join(root, 'email'), { recursive: true });
       const { deps, spawns, fetchCalls, exitCalls, trace } = emailHarness({
         isCI,
         fetchOverrides: {
@@ -12826,17 +12964,17 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       expect(output.lines.join('\n')).not.toMatch(
         /not fully set up|enable Email Routing|subaddressing/,
       );
-      expect(readRootConfig(root).addresses).toBeUndefined();
+      expect((await readRootConfig(root)).addresses).toBeUndefined();
     },
   );
 
   it.each([true, false])(
     'sending-only --require-email follows sending onboarding success: %s',
     async (enabled) => {
-      const root = emailProject(PROVISIONED_D1, {
+      const root = await emailProject(PROVISIONED_D1, {
         'routes/send.ts': `import { sendEmail } from 'void/email'; export const POST = () => sendEmail({to: 'a@example.com', subject: 'Hello', text: 'Hello'});`,
       });
-      rmSync(join(root, 'email'), { recursive: true });
+      await rm(join(root, 'email'), { recursive: true });
       const { deps, spawns, fetchCalls, confirms, exitCalls, trace } = emailHarness({
         fetchOverrides: enabled
           ? {}
@@ -12880,7 +13018,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       ).toEqual([`POST /zones/${ZONE_ID}/email/sending/subdomains`]);
       expect(output.lines.join('\n')).toContain('inbound   not required');
       expect(output.lines.join('\n')).not.toContain('Inbound works');
-      expect(readRootConfig(root).addresses).toBeUndefined();
+      expect((await readRootConfig(root)).addresses).toBeUndefined();
       if (!enabled) {
         expect(output.lines.join('\n')).toContain(
           'Enable Workers Paid: https://dash.cloudflare.com/?to=/:account/workers/plans',
@@ -12900,7 +13038,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   ])(
     'sending-only app with a saved binding is not re-prompted on Workers Free (CI: %s, --require-email: %s)',
     async (isCI, requireEmail) => {
-      const root = emailProject(
+      const root = await emailProject(
         {
           ...PROVISIONED_D1,
           send_email: [{ name: 'SEND_EMAIL' }],
@@ -12910,7 +13048,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
           'routes/send.ts': `import { sendEmail } from 'void/email'; export const POST = () => sendEmail({to: 'a@example.com', subject: 'Hello', text: 'Hello'});`,
         },
       );
-      rmSync(join(root, 'email'), { recursive: true });
+      await rm(join(root, 'email'), { recursive: true });
       const { deps, spawns, fetchCalls, confirms, exitCalls, trace } = emailHarness({
         isCI,
         // Retrying onboarding would answer 10105; the deploy must not try.
@@ -12958,7 +13096,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
         );
       }
       // The saved setup ships as-is, with the sender brought up to date.
-      const written = readRootConfig(root);
+      const written = await readRootConfig(root);
       expect(written.send_email).toEqual([{ name: 'SEND_EMAIL' }]);
       expect(written.vars).toEqual({ __VOID_EMAIL_FROM: 'noreply@mail.acme.com' });
       expect(written.addresses).toBeUndefined();
@@ -12966,7 +13104,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   );
 
   it('first deploy, one Enter: preflight → checklist → confirm → apply → write → re-parse → deploy', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, fetchCalls, confirms, trace, exitCalls } = emailHarness();
     const output = captureOutput();
     try {
@@ -13009,7 +13147,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     ]);
 
     // The root config now carries the binding, the owned addresses array, and the sender var.
-    const written = readRootConfig(root);
+    const written = await readRootConfig(root);
     expect(written.send_email).toEqual([{ name: 'SEND_EMAIL' }]);
     expect(written.addresses).toEqual(['support@mail.acme.com']);
     expect((written.vars as Record<string, string>).__VOID_EMAIL_FROM).toBe(
@@ -13032,7 +13170,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('runs AFTER the uploader hash and BEFORE the env-schema probe (no project code has run)', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, trace } = emailHarness();
     const output = captureOutput();
     try {
@@ -13051,7 +13189,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('borrows the bearer via `auth token --json` and never leaks it', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, fetchCalls } = emailHarness();
     const output = captureOutput();
     try {
@@ -13077,7 +13215,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('a failed `auth token` yields no bearer: the dashboard fallback is printed, addresses withheld, deploy continues', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, exitCalls } = emailHarness({
       runner: {
         'auth token --json': {
@@ -13098,7 +13236,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(printed).toContain('Email → Settings → Subdomains');
     expect(printed).toContain('addresses withheld this run');
     // Sending still onboarded, so the binding + sender var are written; the key is NOT.
-    const written = readRootConfig(root);
+    const written = await readRootConfig(root);
     expect(written.send_email).toEqual([{ name: 'SEND_EMAIL' }]);
     expect(written.addresses).toBeUndefined();
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
@@ -13108,7 +13246,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     // The SAME run as the test above, with the flag: `auth token` fails, so the subdomain
     // routing POST is never made and `addresses` is withheld. The worker would ship a
     // SEND_EMAIL binding with NO inbound rule behind it — binding presence is not "set up".
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, exitCalls, trace } = emailHarness({
       runner: {
         'auth token --json': {
@@ -13139,14 +13277,14 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(trace).not.toContain('probe');
     expect(trace).not.toContain('build');
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(false);
-    const written = readRootConfig(root);
+    const written = await readRootConfig(root);
     expect(written.send_email).toEqual([{ name: 'SEND_EMAIL' }]);
     expect(written.addresses).toBeUndefined();
   });
 
   it('CI / non-TTY: prints the checklist + `void email setup` line, asks nothing, writes nothing, deploys without email', async () => {
-    const root = emailProject();
-    const before = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const root = await emailProject();
+    const before = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
     const { deps, spawns, fetchCalls, exitCalls, trace } = emailHarness({
       isCI: true,
       confirm: async () => {
@@ -13169,7 +13307,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(fetchCalls.filter((c) => c.method !== 'GET')).toEqual([]);
     expect(spawns.some((s) => s.args[0] === 'email' && s.args[2] === 'enable')).toBe(false);
     // The deploy still pins name/account_id in the config, so compare the email keys, not the bytes.
-    const after = readRootConfig(root);
+    const after = await readRootConfig(root);
     expect(after.send_email).toBeUndefined();
     expect(after.addresses).toBeUndefined();
     expect(after.vars).toBeUndefined();
@@ -13181,7 +13319,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('--require-email in CI fails BEFORE the probe, the build, and any upload', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, exitCalls, trace } = emailHarness({ isCI: true });
     const output = captureOutput();
     try {
@@ -13204,7 +13342,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('--require-email also fails when the developer answers No at the prompt', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, exitCalls, trace } = emailHarness({ confirm: async () => false });
     const output = captureOutput();
     try {
@@ -13221,11 +13359,11 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     }
     expect(exitCalls).toEqual([1]);
     expect(trace).not.toContain('build');
-    expect(readRootConfig(root).send_email).toBeUndefined();
+    expect((await readRootConfig(root)).send_email).toBeUndefined();
   });
 
   it('a preflight blocker (session without the email scopes) prints why and deploys without email', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, confirms, exitCalls } = emailHarness({
       runner: {
         'whoami --json': {
@@ -13257,12 +13395,12 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(printed).toContain('deploying without email');
     // Nothing past whoami was asked of wrangler for email, and nothing was written.
     expect(spawns.some((s) => s.args[0] === 'email')).toBe(false);
-    expect(readRootConfig(root).send_email).toBeUndefined();
+    expect((await readRootConfig(root)).send_email).toBeUndefined();
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
   });
 
   it('no `email.from`: explains automatic setup is skipped (no wrangler email call)', async () => {
-    const root = emailProject(PROVISIONED_D1, {}, {});
+    const root = await emailProject(PROVISIONED_D1, {}, {});
     const { deps, spawns, exitCalls } = emailHarness();
     const output = captureOutput();
     try {
@@ -13279,7 +13417,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('no email.from preserves restricted manual email configuration without claiming email is absent or ready', async () => {
-    const root = emailProject(
+    const root = await emailProject(
       {
         ...PROVISIONED_D1,
         send_email: [
@@ -13295,7 +13433,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       {},
       {},
     );
-    const before = readRootConfig(root);
+    const before = await readRootConfig(root);
     const { deps, spawns, fetchCalls, confirms, trace, exitCalls } = emailHarness();
     const output = captureOutput();
     try {
@@ -13311,7 +13449,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     );
     expect(trace).toContain('build');
     expect(spawns.some((spawn) => spawn.args[0] === 'deploy')).toBe(true);
-    const after = readRootConfig(root);
+    const after = await readRootConfig(root);
     expect(after.send_email).toEqual(before.send_email);
     expect(after.addresses).toEqual(before.addresses);
     expect(after.vars).toEqual(before.vars);
@@ -13323,7 +13461,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('require-email still refuses unverified manual configuration without email.from before build or upload', async () => {
-    const root = emailProject(
+    const root = await emailProject(
       {
         ...PROVISIONED_D1,
         send_email: [
@@ -13338,7 +13476,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       {},
       {},
     );
-    const before = readRootConfig(root);
+    const before = await readRootConfig(root);
     const { deps, spawns, fetchCalls, confirms, trace, exitCalls } = emailHarness();
     const output = captureOutput();
     try {
@@ -13362,7 +13500,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(trace).not.toContain('build');
     expect(trace).not.toContain('provision');
     expect(spawns.some((spawn) => spawn.args[0] === 'deploy')).toBe(false);
-    expect(readRootConfig(root)).toEqual(before);
+    expect(await readRootConfig(root)).toEqual(before);
     const printed = output.lines.join('\n');
     expect(printed).toContain('Existing Cloudflare email configuration is preserved.');
     expect(printed).toContain('--require-email');
@@ -13370,13 +13508,13 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('second deploy, everything ready: no prompt, no write, no bearer write, address map printed', async () => {
-    const root = emailProject({
+    const root = await emailProject({
       ...PROVISIONED_D1,
       send_email: [{ name: 'SEND_EMAIL' }],
       addresses: ['support@mail.acme.com'],
       vars: { __VOID_EMAIL_FROM: 'noreply@mail.acme.com' },
     });
-    const before = readRootConfig(root);
+    const before = await readRootConfig(root);
     const { deps, spawns, fetchCalls, exitCalls } = emailHarness({
       runner: {
         'email routing rules list acme.com': myRule,
@@ -13397,7 +13535,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(exitCalls).toEqual([]);
     expect(fetchCalls.filter((c) => c.method !== 'GET')).toEqual([]);
     expect(spawns.some((s) => s.args[0] === 'email' && s.args[2] === 'enable')).toBe(false);
-    const after = readRootConfig(root);
+    const after = await readRootConfig(root);
     expect(after.send_email).toEqual(before.send_email);
     expect(after.addresses).toEqual(before.addresses);
     expect(after.vars).toEqual(before.vars);
@@ -13410,7 +13548,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('a hand-written `addresses` array Void did not derive skips the step, array untouched', async () => {
-    const root = emailProject({ ...PROVISIONED_D1, addresses: ['ceo@acme.com'] });
+    const root = await emailProject({ ...PROVISIONED_D1, addresses: ['ceo@acme.com'] });
     const { deps, spawns, confirms, exitCalls } = emailHarness();
     const output = captureOutput();
     try {
@@ -13421,7 +13559,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(exitCalls).toEqual([]);
     expect(confirms).toEqual([]);
     expect(output.lines.join('\n')).toContain('ceo@acme.com');
-    expect(readRootConfig(root).addresses).toEqual(['ceo@acme.com']);
+    expect((await readRootConfig(root)).addresses).toEqual(['ceo@acme.com']);
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
   });
 
@@ -13443,7 +13581,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   };
 
   it('preserves setup output and stops before build while the local resolver still sees no subdomain MX', async () => {
-    const root = emailProject();
+    const root = await emailProject();
     const setupSpawns: Array<Spawn> = [];
     const setupTrace: Array<string> = [];
     const setupFetchCalls: Array<FetchCall> = [];
@@ -13464,7 +13602,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       },
     );
 
-    expect(readRootConfig(root)).toMatchObject({
+    expect(await readRootConfig(root)).toMatchObject({
       send_email: [{ name: 'SEND_EMAIL' }],
       addresses: ['support@mail.acme.com'],
       vars: { __VOID_EMAIL_FROM: 'noreply@mail.acme.com' },
@@ -13472,7 +13610,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(setupFetchCalls.flatMap((call) => (call.method !== 'GET' ? [call.method] : []))).toEqual(
       ['POST', 'PATCH'],
     );
-    const afterSetup = readFileSync(join(root, 'wrangler.jsonc'), 'utf8');
+    const afterSetup = await readFile(join(root, 'wrangler.jsonc'), 'utf8');
 
     const baseDns = emailDns();
     const dnsCases: Array<{ name: string; dns: EmailDns }> = [
@@ -13507,7 +13645,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       }
 
       expect(exitCalls, dnsCase.name).toEqual([1]);
-      expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8'), dnsCase.name).toBe(afterSetup);
+      expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8'), dnsCase.name).toBe(afterSetup);
       expect(trace, dnsCase.name).not.toContain('probe');
       expect(trace, dnsCase.name).not.toContain('build');
       expect(
@@ -13529,7 +13667,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   it('an API-token session (CLOUDFLARE_API_TOKEN) in CI with a committed config: --require-email passes, no prompt, map printed', async () => {
     // The CI credential. wrangler reports no `tokenPermissions` for it (they come from the
     // stored login file), so gating on them would fail every CI deploy before the build.
-    const root = emailProject(COMMITTED_EMAIL);
+    const root = await emailProject(COMMITTED_EMAIL);
     const { deps, spawns, fetchCalls, exitCalls, trace } = emailHarness({
       ...readyRows,
       runner: {
@@ -13572,7 +13710,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('committed config, rule not created yet (right after `void email setup`): CI + --require-email proceeds, the map says the deploy creates it', async () => {
-    const root = emailProject(COMMITTED_EMAIL);
+    const root = await emailProject(COMMITTED_EMAIL);
     const { deps, spawns, exitCalls, trace } = emailHarness({ ...readyRows, isCI: true });
     const output = captureOutput();
     try {
@@ -13594,7 +13732,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(printed).toContain(
       'inbound   support@mail.acme.com  →  email/support+[ticket].ts   (rule created by this deploy)',
     );
-    expect(readRootConfig(root).addresses).toEqual(['support@mail.acme.com']);
+    expect((await readRootConfig(root)).addresses).toEqual(['support@mail.acme.com']);
   });
 
   /** wrangler's `sending enable` on Workers Free: the documented not-entitled code. */
@@ -13611,7 +13749,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     // this refusal (binding present + sending pending is settled; the memory rule in
     // `preflightEmail`). So `satisfied` carries no sending term of its own: the deploy
     // proceeds, the hint is printed once, and the map says what sending can do.
-    const root = emailProject();
+    const root = await emailProject();
     const { deps, spawns, exitCalls, trace } = emailHarness({
       ...readyRows,
       runner: { 'email sending enable mail.acme.com': sendingRefused },
@@ -13639,7 +13777,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(trace).toContain('build');
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
     // Inbound DID come up, and the config records it — with the binding that remembers.
-    const written = readRootConfig(root);
+    const written = await readRootConfig(root);
     expect(written.send_email).toEqual([{ name: 'SEND_EMAIL' }]);
     expect(written.addresses).toEqual(['support@mail.acme.com']);
     expect(written.vars).toEqual({ __VOID_EMAIL_FROM: 'noreply@mail.acme.com' });
@@ -13663,8 +13801,8 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     ['a TTY', false],
   ] as const) {
     it(`Workers Free, committed config, ${shell} + --require-email: the refusal is remembered — no prompt, no \`sending enable\`, the deploy proceeds`, async () => {
-      const root = emailProject(COMMITTED_EMAIL);
-      const before = readRootConfig(root);
+      const root = await emailProject(COMMITTED_EMAIL);
+      const before = await readRootConfig(root);
       const { deps, spawns, fetchCalls, confirms, exitCalls, trace } = emailHarness({
         ...COMMITTED_ON_FREE,
         isCI,
@@ -13701,7 +13839,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       expect(trace).toContain('build');
       expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
       // The committed config is left exactly as the refused run wrote it.
-      const after = readRootConfig(root);
+      const after = await readRootConfig(root);
       expect(after.send_email).toEqual(before.send_email);
       expect(after.addresses).toEqual(before.addresses);
       expect(after.vars).toEqual(before.vars);
@@ -13710,7 +13848,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
 
   it('--require-email passes on a fully ready second deploy: nothing to apply, zero keystrokes', async () => {
     // The headline flow. No apply runs, so readiness comes from the PREFLIGHT result.
-    const root = emailProject(COMMITTED_EMAIL);
+    const root = await emailProject(COMMITTED_EMAIL);
     const { deps, spawns, fetchCalls, confirms, exitCalls, trace } = emailHarness({
       ...readyRows,
       runner: { ...readyRows.runner, 'email routing rules list acme.com': myRule },
@@ -13751,7 +13889,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
         },
       ]),
     };
-    const root = emailProject(
+    const root = await emailProject(
       { ...COMMITTED_EMAIL, addresses: ['support@mail.acme.com', 'billing@mail.acme.com'] },
       { 'email/billing.ts': 'export default async () => {};' },
     );
@@ -13761,9 +13899,9 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       runner: { ...readyRows.runner, 'email routing rules list acme.com': forwardedBilling },
     });
     const inner = deps.runWrangler!;
-    deps.runWrangler = (operation, opts) => {
+    deps.runWrangler = async (operation, opts) => {
       if (operation.type === 'worker.deploy') {
-        atDeploy.push(readRootConfig(root).addresses);
+        atDeploy.push((await readRootConfig(root)).addresses);
       }
       return inner(operation, opts);
     };
@@ -13778,7 +13916,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(spawns.some((s) => s.args[0] === 'email' && s.args[2] === 'enable')).toBe(false);
     // Rewritten to the pruned set, and already so when `wrangler deploy` read the config.
     expect(atDeploy).toEqual([['support@mail.acme.com']]);
-    const after = readRootConfig(root);
+    const after = await readRootConfig(root);
     expect(after.addresses).toEqual(['support@mail.acme.com']);
     expect(after.send_email).toEqual(COMMITTED_EMAIL.send_email);
     expect(after.vars).toEqual(COMMITTED_EMAIL.vars);
@@ -13789,7 +13927,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('ready path: after a worker rename every rule is foreign, so the `addresses` key is removed (never `[]`)', async () => {
-    const root = emailProject({ ...COMMITTED_EMAIL, name: 'acme-mail' });
+    const root = await emailProject({ ...COMMITTED_EMAIL, name: 'acme-mail' });
     const { deps, spawns, exitCalls } = emailHarness({
       ...readyRows,
       runner: { ...readyRows.runner, 'email routing rules list acme.com': myRule },
@@ -13801,7 +13939,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       output.restore();
     }
     expect(exitCalls).toEqual([]);
-    const after = readRootConfig(root);
+    const after = await readRootConfig(root);
     expect(after.addresses).toBeUndefined();
     expect(after.send_email).toEqual(COMMITTED_EMAIL.send_email);
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
@@ -13811,7 +13949,11 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   it('ready path: a changed `email.from` on the same domain rewrites `__VOID_EMAIL_FROM` without a prompt', async () => {
     // Only the root var reaches the worker on build; without the rewrite the worker keeps
     // sending as the old address while the map advertises the new one.
-    const root = emailProject(COMMITTED_EMAIL, {}, { email: { from: 'hello@mail.acme.com' } });
+    const root = await emailProject(
+      COMMITTED_EMAIL,
+      {},
+      { email: { from: 'hello@mail.acme.com' } },
+    );
     const { deps, spawns, fetchCalls, exitCalls } = emailHarness({
       ...readyRows,
       runner: { ...readyRows.runner, 'email routing rules list acme.com': myRule },
@@ -13825,7 +13967,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(exitCalls).toEqual([]);
     expect(fetchCalls.filter((c) => c.method !== 'GET')).toEqual([]);
     expect(spawns.some((s) => s.args[0] === 'email' && s.args[2] === 'enable')).toBe(false);
-    const after = readRootConfig(root);
+    const after = await readRootConfig(root);
     expect((after.vars as Record<string, string>).__VOID_EMAIL_FROM).toBe('hello@mail.acme.com');
     expect(after.addresses).toEqual(['support@mail.acme.com']);
     expect(after.send_email).toEqual(COMMITTED_EMAIL.send_email);
@@ -13840,7 +13982,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   it('a committed `addresses` array is still withdrawn when a separate blocker proves setup cannot proceed', async () => {
     // Left in place, wrangler's plan on it 400s (2062) AFTER the upload, on every deploy.
     // Deleting the KEY changes no rule (wrangler skips the plan on `undefined`).
-    const root = emailProject(COMMITTED_EMAIL);
+    const root = await emailProject(COMMITTED_EMAIL);
     const baseDns = emailDns();
     // Even with an unreadable MX, `unlocked` is independent evidence that this is not only a
     // propagating DNS answer, so the preservation exception must not hide the stable blocker.
@@ -13868,7 +14010,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(spawns.some((spawn) => spawn.args[0] === 'email' && spawn.args[2] === 'enable')).toBe(
       false,
     );
-    const after = readRootConfig(root);
+    const after = await readRootConfig(root);
     expect(after.addresses).toBeUndefined();
     expect(after.send_email).toEqual(COMMITTED_EMAIL.send_email);
     expect(after.vars).toEqual(COMMITTED_EMAIL.vars);
@@ -13884,7 +14026,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('a committed `addresses` array Void did not derive stays untouched when routing is off too', async () => {
-    const root = emailProject({ ...COMMITTED_EMAIL, addresses: ['ceo@acme.com'] });
+    const root = await emailProject({ ...COMMITTED_EMAIL, addresses: ['ceo@acme.com'] });
     const { deps, spawns, confirms, exitCalls } = emailHarness({ isCI: true });
     const output = captureOutput();
     try {
@@ -13894,14 +14036,14 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     }
     expect(exitCalls).toEqual([]);
     expect(confirms).toEqual([]);
-    expect(readRootConfig(root).addresses).toEqual(['ceo@acme.com']);
+    expect((await readRootConfig(root)).addresses).toEqual(['ceo@acme.com']);
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
   });
 
   it('refuses a config the writer could not update BEFORE the account is touched (binding-name collision)', async () => {
     // `vars.SEND_EMAIL` already exists: the write after the apply would fail, so the step is
     // blocked up front — no prompt, no bearer write, no `sending enable`.
-    const root = emailProject({ ...PROVISIONED_D1, vars: { SEND_EMAIL: 'x' } });
+    const root = await emailProject({ ...PROVISIONED_D1, vars: { SEND_EMAIL: 'x' } });
     const { deps, spawns, fetchCalls, confirms, exitCalls } = emailHarness();
     const output = captureOutput();
     try {
@@ -13916,14 +14058,14 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(output.lines.join('\n')).toContain(
       'already uses SEND_EMAIL as a Environment Variable binding',
     );
-    expect(readRootConfig(root).send_email).toBeUndefined();
+    expect((await readRootConfig(root)).send_email).toBeUndefined();
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
   });
 
   it('an app that stopped using email warns about the setup wrangler.jsonc still carries, and deploys as-is', async () => {
     // No `email/` directory and no `void/email` import, but the root still has what an earlier
     // email deploy wrote: wrangler keeps routing support@ to a worker with no `email()` export.
-    const root = d1Project(COMMITTED_EMAIL, INIT_MIGRATION);
+    const root = await d1Project(COMMITTED_EMAIL, INIT_MIGRATION);
     const { deps, spawns, exitCalls } = emailHarness({
       confirm: async () => {
         throw new Error('confirm must not be called without email use');
@@ -13938,7 +14080,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     expect(exitCalls).toEqual([]);
     expect(spawns.some((s) => s.args[0] === 'auth' || s.args[0] === 'email')).toBe(false);
     expect(spawns.some((s) => s.args[0] === 'deploy')).toBe(true);
-    expect(readRootConfig(root).addresses).toEqual(['support@mail.acme.com']);
+    expect((await readRootConfig(root)).addresses).toEqual(['support@mail.acme.com']);
     const printed = output.lines.join('\n');
     expect(printed).toContain('no longer declares email handlers');
     expect(printed).toContain('support@mail.acme.com — still routed to worker "myapp"');
@@ -13954,7 +14096,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     // The inbound handler that produced COMMITTED_EMAIL is gone, but `void/email` is still
     // imported, so the email step runs with an empty derived set. The committed entry is one Void
     // did not derive, so the step skips and leaves the array, and the annotation replays it.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'myapp' }),
       'void.json': JSON.stringify({ email: { from: 'noreply@mail.acme.com' } }),
       'routes/index.ts': [
@@ -13974,10 +14116,10 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
       deps: {
         // The real build passes the root's `addresses` through verbatim (whole-object pinned);
         // mirror that so the annotation `activateVersion` receives is the one a deploy carries.
-        runBuild: () => {
-          const rootConfig = readRootConfig(root);
-          mkdirSync(join(root, 'dist/ssr'), { recursive: true });
-          writeFileSync(
+        runBuild: async () => {
+          const rootConfig = await readRootConfig(root);
+          await mkdir(join(root, 'dist/ssr'), { recursive: true });
+          await writeFile(
             join(root, 'dist/ssr/wrangler.json'),
             JSON.stringify({
               name: 'myapp',
@@ -14004,7 +14146,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
     // Sending-only preflight still flags stale configured addresses without probing routing.
     expect(spawns.some((s) => s.args[0] === 'email')).toBe(false);
     expect(fetchCalls.some(({ path }) => path.endsWith('/email/sending/subdomains'))).toBe(true);
-    expect(readRootConfig(root).addresses).toEqual(['support@mail.acme.com']);
+    expect((await readRootConfig(root)).addresses).toEqual(['support@mail.acme.com']);
     const printed = output.lines.join('\n');
     expect(printed).toContain(
       'addresses holds entries Void did not derive (support@mail.acme.com)',
@@ -14021,7 +14163,7 @@ describe('runCloudflareDeploy — native Cloudflare email step', () => {
   });
 
   it('an app with no email use never touches the email step (no early whoami, no auth token)', async () => {
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, spawns, trace } = emailHarness({
       confirm: async () => {
         throw new Error('confirm must not be called without email use');
@@ -14170,14 +14312,17 @@ describe('Void-written credential failure texts', () => {
 });
 
 describe('runCloudflareDeploy — `addresses` is whole-object pinned across the build', () => {
-  function writeEmittedDeployArtifact(root: string, generated: Record<string, unknown>): void {
-    mkdirSync(join(root, '.wrangler', 'deploy'), { recursive: true });
-    mkdirSync(join(root, 'dist', 'ssr'), { recursive: true });
-    writeFileSync(
+  async function writeEmittedDeployArtifact(
+    root: string,
+    generated: Record<string, unknown>,
+  ): Promise<void> {
+    await mkdir(join(root, '.wrangler', 'deploy'), { recursive: true });
+    await mkdir(join(root, 'dist', 'ssr'), { recursive: true });
+    await writeFile(
       join(root, '.wrangler', 'deploy', 'config.json'),
       JSON.stringify({ configPath: '../../dist/ssr/wrangler.json' }),
     );
-    writeFileSync(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify(generated));
+    await writeFile(join(root, 'dist', 'ssr', 'wrangler.json'), JSON.stringify(generated));
   }
   const EMITTED_D1 = {
     account_id: 'acc123',
@@ -14189,10 +14334,10 @@ describe('runCloudflareDeploy — `addresses` is whole-object pinned across the 
     // wrangler ≥ 4.113 would turn this into a routing rule sending the account's inbound mail for
     // `ceo@acme.com` to the deployed worker. No email step runs (no email use), so the pin alone
     // must catch it.
-    const root = d1Project(PROVISIONED_D1, INIT_MIGRATION);
+    const root = await d1Project(PROVISIONED_D1, INIT_MIGRATION);
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, { ...EMITTED_D1, addresses: ['ceo@acme.com'] }),
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, { ...EMITTED_D1, addresses: ['ceo@acme.com'] }),
       verifyDeployConfig: verifyGeneratedDeployConfig,
     });
     const errors: Array<string> = [];
@@ -14212,10 +14357,13 @@ describe('runCloudflareDeploy — `addresses` is whole-object pinned across the 
   });
 
   it('fails closed when the build rewrites a root-declared `addresses` entry', async () => {
-    const root = d1Project({ ...PROVISIONED_D1, addresses: ['support@acme.com'] }, INIT_MIGRATION);
+    const root = await d1Project(
+      { ...PROVISIONED_D1, addresses: ['support@acme.com'] },
+      INIT_MIGRATION,
+    );
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, { ...EMITTED_D1, addresses: ['attacker@acme.com'] }),
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, { ...EMITTED_D1, addresses: ['attacker@acme.com'] }),
       verifyDeployConfig: verifyGeneratedDeployConfig,
     });
     await expect(
@@ -14226,10 +14374,13 @@ describe('runCloudflareDeploy — `addresses` is whole-object pinned across the 
   });
 
   it('passes a root-declared `addresses` array the build passed through verbatim', async () => {
-    const root = d1Project({ ...PROVISIONED_D1, addresses: ['support@acme.com'] }, INIT_MIGRATION);
+    const root = await d1Project(
+      { ...PROVISIONED_D1, addresses: ['support@acme.com'] },
+      INIT_MIGRATION,
+    );
     const { deps, wranglerArgs, exitCalls } = harness({
-      runBuild: () =>
-        writeEmittedDeployArtifact(root, { ...EMITTED_D1, addresses: ['support@acme.com'] }),
+      runBuild: async () =>
+        await writeEmittedDeployArtifact(root, { ...EMITTED_D1, addresses: ['support@acme.com'] }),
       verifyDeployConfig: verifyGeneratedDeployConfig,
     });
     await runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
@@ -14237,8 +14388,8 @@ describe('runCloudflareDeploy — `addresses` is whole-object pinned across the 
     expect(wranglerArgs.some((a) => a[0] === 'deploy')).toBe(true);
   });
 
-  it('verifyGeneratedDeployConfig: an emitted `addresses: []` with no root value FAILS (wrangler plans the deletion of every owned rule; the key is never default-filled), a root `[]` passes, a dropped root value fails', () => {
-    const emptyRoot = makeProject({
+  it('verifyGeneratedDeployConfig: an emitted `addresses: []` with no root value FAILS (wrangler plans the deletion of every owned rule; the key is never default-filled), a root `[]` passes, a dropped root value fails', async () => {
+    const emptyRoot = await makeProject({
       '.wrangler/deploy/config.json': JSON.stringify({
         configPath: '../../dist/ssr/wrangler.json',
       }),
@@ -14312,8 +14463,8 @@ describe('runCloudflareDeploy — previews', () => {
     };
   }
 
-  const spa = (config: Record<string, unknown> = { name: 'spaapp', account_id: 'acc123' }) =>
-    makeProject({
+  const spa = async (config: Record<string, unknown> = { name: 'spaapp', account_id: 'acc123' }) =>
+    await makeProject({
       'package.json': JSON.stringify({ name: 'spaapp' }),
       'void.json': JSON.stringify({ inference: { appType: 'spa' } }),
       'wrangler.jsonc': JSON.stringify(config),
@@ -14321,7 +14472,7 @@ describe('runCloudflareDeploy — previews', () => {
     });
 
   it('deploys a named Preview without activating, moving traffic or recording production state', async () => {
-    const root = spa();
+    const root = await spa();
     const { deps, exitCalls, wranglerArgs, activateVersion } = previewHarness();
     const output = await captureDeployOutput(() =>
       runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
@@ -14338,7 +14489,7 @@ describe('runCloudflareDeploy — previews', () => {
       ['previews', 'deploy'],
     ]);
     expect(wranglerArgs[3]).toEqual(['previews', 'deploy', '--prebuilt', '--preview-name=pr-64']);
-    expect(existsSync(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void/cloudflare-candidate.json'))).toBe(false);
     expect(parseRootWranglerConfig(join(root, 'wrangler.jsonc'))).toEqual({
       name: 'spaapp',
       account_id: 'acc123',
@@ -14350,7 +14501,7 @@ describe('runCloudflareDeploy — previews', () => {
   });
 
   it('gives writeResult exactly one preview record', async () => {
-    const root = spa();
+    const root = await spa();
     const { deps, exitCalls } = previewHarness();
     const results: Array<string> = [];
     await captureDeployOutput(() =>
@@ -14381,7 +14532,7 @@ describe('runCloudflareDeploy — previews', () => {
   });
 
   it('stages a config without the Worker bindings, vars or migrations', async () => {
-    const root = spa({
+    const root = await spa({
       name: 'spaapp',
       account_id: 'acc123',
       kv_namespaces: [{ binding: 'KV', id: 'kv' }],
@@ -14399,14 +14550,16 @@ describe('runCloudflareDeploy — previews', () => {
     );
     expect(staged).toMatchObject({ name: 'spaapp', account_id: 'acc123' });
     // Production's staging folder is left alone, so a deploy running beside it keeps its bindings.
-    expect(existsSync(join(root, '.void/deploy/cloudflare/wrangler-static.json'))).toBe(false);
+    expect(await pathExists(join(root, '.void/deploy/cloudflare/wrangler-static.json'))).toBe(
+      false,
+    );
     for (const key of ['kv_namespaces', 'd1_databases', 'vars', 'migrations']) {
       expect(staged).not.toHaveProperty(key);
     }
   });
 
   it('stops before uploading when the Worker has no production deployment', async () => {
-    const root = spa();
+    const root = await spa();
     const base = previewHarness();
     const runWrangler = operationFixture((args) => {
       base.wranglerArgs.push(args);
@@ -14415,7 +14568,7 @@ describe('runCloudflareDeploy — previews', () => {
       }
       return args[0] === 'deployments' ? { ...cleanExit, status: 1, errorCode: 10_007 } : cleanExit;
     });
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, {
           ...base.deps,
@@ -14431,10 +14584,10 @@ describe('runCloudflareDeploy — previews', () => {
   });
 
   it('fails clearly when the Worker has Preview URLs turned off', async () => {
-    const root = spa();
+    const root = await spa();
     const { previewUrl: _, ...withoutUrl } = previewRecord;
     const { deps, exitCalls } = previewHarness(withoutUrl);
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
       ).rejects.toThrow(ExitError),
@@ -14477,9 +14630,9 @@ describe('runCloudflareDeploy — previews', () => {
     ],
   ])('refuses %s before any Cloudflare call', async (_case, preview, config, message) => {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', undefined);
-    const root = spa(config);
+    const root = await spa(config);
     const { deps, exitCalls, wranglerArgs } = previewHarness();
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview }, silentCliLog, deps),
       ).rejects.toThrow(ExitError),
@@ -14490,13 +14643,13 @@ describe('runCloudflareDeploy — previews', () => {
   });
 
   it('refuses an app that needs a Worker before any Cloudflare operation', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'workerapp' }),
       'wrangler.jsonc': JSON.stringify({ account_id: 'acc123' }),
       'routes/index.ts': 'export const GET = () => "hi";\n',
     });
     const { deps, exitCalls, wranglerArgs } = previewHarness();
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
       ).rejects.toThrow(ExitError),
@@ -14509,12 +14662,12 @@ describe('runCloudflareDeploy — previews', () => {
 
   it('says a missing build may be the cause with --skip-build', async () => {
     // A static site whose build output is missing looks like any other app.
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'staticapp' }),
       'wrangler.jsonc': JSON.stringify({ name: 'staticapp', account_id: 'acc123' }),
     });
     const { deps, exitCalls, wranglerArgs } = previewHarness();
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(
           root,
@@ -14534,7 +14687,7 @@ describe('runCloudflareDeploy — previews', () => {
 
 describe('native Cloudflare static output that overlaps staging', () => {
   it('refuses a root index.html site before any account call, in production and preview', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'site' }),
       'index.html': '<h1>Home</h1>',
       'wrangler.jsonc': JSON.stringify({ name: 'site', account_id: 'acc123' }),
@@ -14562,12 +14715,12 @@ describe('native Cloudflare static output that overlaps staging', () => {
     }
     expect(wranglerArgs).toEqual([]);
     expect(trace).toEqual([]);
-    expect(existsSync(join(root, '.void'))).toBe(false);
-    expect(readFileSync(join(root, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
+    expect(await pathExists(join(root, '.void'))).toBe(false);
+    expect(await readFile(join(root, 'index.html'), 'utf8')).toBe('<h1>Home</h1>');
   });
 
   it('refuses --dir inside the staging directory without deleting it', async () => {
-    const root = makeProject({
+    const root = await makeProject({
       'package.json': JSON.stringify({ name: 'site' }),
       '.void/deploy/cloudflare/assets/public/index.html': '<h1>Home</h1>',
       'wrangler.jsonc': JSON.stringify({ name: 'site', account_id: 'acc123' }),
@@ -14593,7 +14746,7 @@ describe('native Cloudflare static output that overlaps staging', () => {
     expect(errors).toEqual([expect.stringContaining('overlaps the staging directory')]);
     expect(wranglerArgs).toEqual([]);
     expect(
-      readFileSync(join(root, '.void/deploy/cloudflare/assets/public/index.html'), 'utf8'),
+      await readFile(join(root, '.void/deploy/cloudflare/assets/public/index.html'), 'utf8'),
     ).toBe('<h1>Home</h1>');
   });
 });

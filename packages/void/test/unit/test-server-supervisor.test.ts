@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -42,23 +42,23 @@ describe.skipIf(process.platform === 'win32')('spawnTestServer', () => {
   let dir: string;
   const pids: Array<number> = [];
 
-  beforeEach(() => {
-    dir = mkdtempSync(join(tmpdir(), 'void-server-supervisor-'));
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'void-server-supervisor-'));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const pid of pids.splice(0)) {
       if (!isAlive(pid)) {
         continue;
       }
       process.kill(pid, 'SIGKILL');
     }
-    rmSync(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true });
   });
 
   it('stops the server tree when the test process is killed', async () => {
-    writeFileSync(join(dir, 'server.cjs'), server);
-    writeFileSync(
+    await writeFile(join(dir, 'server.cjs'), server);
+    await writeFile(
       join(dir, 'test-process.mjs'),
       `import { spawnTestServer } from ${JSON.stringify(helpers)};
 const child = spawnTestServer(process.execPath, ['server.cjs']);
