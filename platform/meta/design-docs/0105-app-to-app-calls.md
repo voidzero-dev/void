@@ -568,7 +568,8 @@ The inbox relays them into its own stream, where its tabs subscribe as to any in
 // inbox/src/live.ts
 export const live = defineLiveStream({
   id: 'app',
-  relay: { dashboard: ['presence', 'changed:*'] }, // inbox topics dashboard:presence, dashboard:changed:<email>
+  // Inbox topics dashboard:presence and dashboard:changed:<email>.
+  relay: { dashboard: { path: '/live', topics: ['presence', 'changed:*'] } },
   async onSubscribe(ctx) {
     if (ctx.topic === 'dashboard:presence') return;
     if (ctx.topic === `dashboard:changed:${ctx.user?.email}`) return;
@@ -577,6 +578,10 @@ export const live = defineLiveStream({
 });
 ```
 
+- **Topics and path.** The relay can't learn the dashboard's stream route, so `path` names it. In
+  `topics`, a whole `*` segment matches one segment, and a `*` at the end matches the rest of the
+  topic, so `'Person:*'` covers record topics whose ids contain `:`. (Changed in implementation:
+  the approved sketch was `relay: { dashboard: [...] }` with `*` matching one segment only.)
 - **One upstream per topic.** When the first inbox tab subscribes to a relayed topic, that topic's
   Durable Object opens one subscription to the dashboard: an SSE `callApp()` through
   `AppCallDispatcher`, with the usual checks. It fans each event out to every inbox tab on the
@@ -589,17 +594,23 @@ export const live = defineLiveStream({
   upgrade, so v1's refusal of upgrades stays. The relay doesn't use `callApp()`'s 5-second default
   timeout.
 - **Reconnects and revocation.** The relay reconnects with `void/live`'s backoff and resumes from
-  its last cursor, passing `missed: true` on when it can't tell what it missed. Every reconnect is
+  its last cursor, passing `missed: true` on when it can't tell what it missed: its tabs get a
+  `missed` event, and the client reports `live` with `missed: true` again. Every reconnect is
   checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
   `callers` or `allowApps` takes effect within 15 minutes plus the routing cache.
 - **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
-  subscriptions from one calling app; past that it refuses. Each upstream connection is metered as
-  one `app` request to the dashboard when it opens.
+  subscriptions from one calling app; past that it refuses with `SUBSCRIPTION_LIMIT`. A Durable
+  Object per stream and calling app counts them, since they're spread over one connection per
+  relayed topic. Each upstream connection is metered as one `app` request to the dashboard when it
+  opens, and its subscribe, a control request, as another.
 - **Cost.** A relay holds an outgoing stream, so its Durable Object stays in memory while any tab
   is subscribed: one per relayed topic.
 - **Tests.** `createTestApp().fetch('/live', { caller })` opens an app subscription through the
   built Worker. `testLiveApp()` from `void/testing` stands in for the dashboard's stream in
-  `createTestEnv({ apps })`, and its `publish()` sends events to the relay.
+  `createTestEnv({ apps })`, and its `publish()` sends events to whatever subscribed through
+  `callApp()`. `createTestApp()` takes no stand-in apps yet, so a built relay can't use it there.
+- **Records.** Per-record topics relay as the app alone too. The relaying app checks each tab in its
+  `onSubscribe`, which runs in the tab's request, with a `callApp()` that carries the tab's person.
 
 ### Local dev and tests
 
