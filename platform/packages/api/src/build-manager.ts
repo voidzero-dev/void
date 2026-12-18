@@ -5,9 +5,9 @@ import voidPackageJson from '../../../../packages/void/package.json' with { type
 import {
   DEPLOY_TOKEN_HARD_MAX_MINUTES,
   deployTokenTtlSecondsForBuildMinutes,
-  signDeployToken,
 } from './auth/deploy-token.ts';
 import { constantTimeEqual } from './auth/hmac.ts';
+import { issueProjectCredential } from './auth/project-credentials.ts';
 import { TERMINAL_STATUSES, isTerminalBuildStatus } from './build-status.ts';
 import { isContainerCapacityError } from './build-types.ts';
 import type { BuildConfig, BuildLogLine } from './build-types.ts';
@@ -1475,7 +1475,7 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
         await this.pokeScheduler();
         return;
       }
-      // else 'identical' → proceed to the coverage recheck + signDeployToken + start.
+      // else 'identical' → proceed to the coverage recheck + credential issue + start.
 
       // Just-in-time GitHub App installation coverage recheck BEFORE any token
       // mint / start. The enqueue path (`installationCoversRepoInTx`) verified
@@ -1642,19 +1642,16 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
       // max so even an "unlimited" custom plan can't mint an unbounded-life
       // token, then padded with a fixed margin so the token outlives the build.
       const ttlSeconds = deployTokenTtlSecondsForBuildMinutes(config.timeoutMinutes);
-      const voidToken = await signDeployToken(
-        {
-          projectId: config.projectId,
-          userId: config.userId,
-          login: config.login,
-          buildId: config.buildId,
-        },
-        this.env.JWT_SECRET,
-        { ttlSeconds },
-      );
-      // signDeployToken is asynchronous. A cancellation can commit the terminal
-      // row and finish its pre-launch teardown while signing is in flight; never
-      // continue from that revoked generation into source-token minting.
+      const { token: voidToken } = await issueProjectCredential(this.db(), {
+        projectId: config.projectId,
+        issuedBy: config.userId,
+        binding: { kind: 'build', buildId: config.buildId },
+        expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+      });
+      // Issuing the credential is asynchronous. A cancellation can commit the
+      // terminal row and finish its pre-launch teardown meanwhile; never continue
+      // from that revoked generation into source-token minting. The credential
+      // itself dies with the build, so it needs no cleanup here.
       if (!this.launchIsCurrent(launch)) {
         await this.pokeScheduler();
         return;
@@ -1919,7 +1916,7 @@ export class BuildManager extends Container<ApiEnv['Bindings']> {
         if (terminal) {
           const won = terminal.won;
           await this.broadcast({ type: 'status', status: 'failed' });
-          // Finalize the check-run here too: the run is created BEFORE signDeployToken /
+          // Finalize the check-run here too: the run is created BEFORE the build credential /
           // this.start() / the staging-misconfig check, so a throw in that window marks
           // the build `failed` HERE and no onStop ever finalizes it (force-stop →
           // onStop's terminal-status guard no-op). Without this the run is stranded

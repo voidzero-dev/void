@@ -14,7 +14,7 @@ export const adminCsrfMiddleware: MiddlewareHandler<ApiEnv> = async (context, ne
   const origin = context.req.header('Origin');
   if (origin) {
     if (parseOrigin(origin) !== expectedOrigin) {
-      return adminRequestRejected(context, 'Forbidden: invalid request origin.', 'text');
+      return adminRequestRejected(context, 'invalid_request_origin');
     }
     await next();
     return;
@@ -22,7 +22,7 @@ export const adminCsrfMiddleware: MiddlewareHandler<ApiEnv> = async (context, ne
 
   const referer = context.req.header('Referer');
   if (!referer || parseOrigin(referer) !== expectedOrigin) {
-    return adminRequestRejected(context, 'Forbidden: missing request origin.', 'text');
+    return adminRequestRejected(context, 'missing_request_origin');
   }
   await next();
 };

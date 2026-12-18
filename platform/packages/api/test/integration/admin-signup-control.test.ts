@@ -14,7 +14,6 @@ import {
   importLegacyAuthentication,
   stageLoginConfiguration,
 } from '../../src/auth/configuration.ts';
-import { createHumanSession } from '../../src/auth/sessions.ts';
 import { app } from '../../src/index.ts';
 import {
   invitations,
@@ -26,7 +25,7 @@ import {
   users,
 } from '../../src/schema.ts';
 import { adminPageValue } from './admin-page-data.ts';
-import { clearTables, createTestUser, setupEnv, teardownEnv } from './helpers.ts';
+import { clearTables, createTestUser, setupEnv, startTestSession, teardownEnv } from './helpers.ts';
 import type { TestEnv } from './helpers.ts';
 
 let env: TestEnv;
@@ -244,7 +243,7 @@ describe('company signup policy', () => {
   beforeEach(async () => {
     await importLegacyAuthentication(env.db, env);
     const [admin] = await env.db.select().from(users);
-    const session = await createHumanSession(env.db, env.JWT_SECRET, {
+    const session = await startTestSession(env.db, {
       userId: admin.id,
       connectionId: 'github',
       revision: 1,
@@ -427,7 +426,7 @@ describe('company signup policy', () => {
     );
     const [admin] = await env.db.select().from(users);
     const companyIdentity = { issuer: teamDomain, subject: 'employee-1' };
-    const session = await createHumanSession(env.db, env.JWT_SECRET, {
+    const session = await startTestSession(env.db, {
       userId: admin.id,
       connectionId: 'github',
       revision: 1,

@@ -1115,6 +1115,17 @@ export function assertPlatformRollbackCompatibility(
   if (target.manifestSha256 === source.manifestSha256) {
     throw new Error('platform: The rollback target is already the installed runtime artifact.');
   }
+  // Protocol 3 replaced signed bearers with random tokens stored hashed. An earlier runtime only
+  // reads the signed kind, so every login and project credential issued since the upgrade would
+  // stop working, and the sessions it can still read could no longer be ended.
+  if (
+    (source.manifest.authenticationProtocolVersion ?? 0) >= 3 &&
+    (target.manifest.authenticationProtocolVersion ?? 0) < 3
+  ) {
+    throw new Error(
+      'platform: The rollback target predates opaque sessions (authentication protocol 3), so it cannot read the logins and project credentials the installed runtime issued. Roll back to a runtime with authentication protocol 3 or later, or upgrade to a fixed release instead.',
+    );
+  }
   if (
     (target.manifest.authenticationProtocolVersion ?? 0) <
     Math.max(

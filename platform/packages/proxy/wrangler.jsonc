@@ -55,7 +55,8 @@
   // src/email-router.ts; mirrored to deployed user workers as the
   // __VOID_EMAIL_DOMAIN binding. Never defaulted in code.
   "vars": { "EMAIL_SENDER_DOMAIN": "mail.void.cloud" },
-  // Encrypted Worker secrets: JWT_SECRET, EMAIL_SIGNING_SECRET, CF_ACCOUNT_ID, CF_API_TOKEN
+  // Encrypted Worker secrets: PLATFORM_PROXY_KEY, EMAIL_SIGNING_SECRET, CF_ACCOUNT_ID, CF_API_TOKEN.
+  // PLATFORM_PROXY_KEY is ProxyKeyring.serialize(root): the proxy never holds the root key.
   "observability": {
     "logs": {
       "enabled": true,
@@ -66,7 +67,7 @@
   "env": {
     "production": {
       "name": "void-proxy",
-      "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
+      "secrets": { "required": ["EMAIL_SIGNING_SECRET", "PLATFORM_PROXY_KEY"] },
       "ai": { "binding": "AI" },
       "browser": { "binding": "BROWSER" },
       // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per
@@ -109,7 +110,7 @@
     },
     "staging": {
       "name": "void-proxy-staging",
-      "secrets": { "required": ["EMAIL_SIGNING_SECRET"] },
+      "secrets": { "required": ["EMAIL_SIGNING_SECRET", "PLATFORM_PROXY_KEY"] },
       "ai": { "binding": "AI" },
       "browser": { "binding": "BROWSER" },
       // Per-project Quick Action rate limits, matching Cloudflare's account limits: 30 per

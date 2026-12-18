@@ -9,8 +9,9 @@ import {
   lockNewProjectAiLoggingInputs,
   publishProjectAiLogging,
 } from '../ai-logging.ts';
-import { deployTokenTtlSecondsForBuildMinutes, signPrerenderToken } from '../auth/deploy-token.ts';
-import { hmacSignState } from '../auth/hmac.ts';
+import { apiError, apiErrorSentence } from '../api-error.ts';
+import { deployTokenTtlSecondsForBuildMinutes } from '../auth/deploy-token.ts';
+import { issueProjectCredential } from '../auth/project-credentials.ts';
 import { buildManagerNamespace } from '../build-namespace.ts';
 import { isTerminalBuildStatus } from '../build-status.ts';
 import { getPlatformCapabilities } from '../capabilities.ts';
@@ -64,12 +65,12 @@ import {
   upsertProjectDatabaseUrl,
   getProjectDatabaseUrl,
   tryCreateEmailDestination,
-  ACTIVE_BUILD_STATUSES,
 } from '../db.ts';
 import { databaseTimestampMs, publishRecentAssetDeployments } from '../deploy/recovery.ts';
 import { parseAssetManifest } from '../deploy/serving-assets.ts';
 import { isDevBypass } from '../env.ts';
 import type { ApiEnv } from '../env.ts';
+import { projectAccess } from '../middleware/project-access.ts';
 import { validateSubmittedExecutionPlans } from '../migrations/execution-plan.ts';
 import { ensureTrackingTable, queryD1, runRemoteMigrations } from '../migrations/remote-runner.ts';
 import { getProjectDeploymentWorkerName } from '../naming.ts';
@@ -148,7 +149,7 @@ import {
 } from '../zero-trust/routing.ts';
 import { publicProjectZeroTrustState } from '../zero-trust/state.ts';
 import { rollbackCfDestination } from './email.ts';
-import { requireProjectRouteCapability } from './project-access.ts';
+import { projectDeleting, requireProjectRouteCapability } from './project-access.ts';
 import { getRequestsDataset, queryAnalyticsEngine, queryProjectRequestOverview } from './usage.ts';
 
 /**
@@ -179,73 +180,103 @@ async function cappedAnalyticsQuery(
 const DESTRUCTIVE_PRAGMA = '-- void:allow-destructive';
 
 /**
- * Sentinel error used by the /rollback handler to signal an HTTP
- * response status from inside the row-locked transaction callback.
- * `db.transaction` rolls back on any throw, so we use this wrapper to
- * distinguish "user-facing 404/400" from unexpected exceptions that
- * should surface as 500. Handling is local to the /rollback handler.
+ * Sentinel error used by the /rollback handler to answer with `response`
+ * from inside the row-locked transaction callback. `db.transaction` rolls
+ * back on any throw, so we use this wrapper to distinguish a user-facing
+ * rejection from unexpected exceptions that should surface as 500. Handling
+ * is local to the /rollback handler.
  */
 class RollbackError extends Error {
-  constructor(
-    public readonly status: 400 | 403 | 404 | 409 | 501,
-    message: string,
-    /**
-     * For destructive-rollback rejections, we surface the server-computed
-     * diff as a structured field alongside the error string so
-     * programmatic callers (CLI retry, dashboard, MCP agent) can echo it
-     * back verbatim without re-parsing the human message. Migration names
-     * can contain arbitrary characters (see /rename which accepts any
-     * non-empty string), so human-readable hints built via string
-     * concatenation are not safe to copy-paste.
-     */
-    public readonly destructiveMigrations?: ReadonlyArray<string>,
-    public readonly userMessage?: string,
-  ) {
-    super(message);
+  constructor(readonly response: Response) {
+    super(`rollback rejected with status ${response.status}`);
     this.name = 'RollbackError';
   }
 }
 
-async function rollbackLimits(db: Db, plan: string, manifest: DeployManifest | null) {
+async function rollbackLimits(
+  context: Context<ApiEnv>,
+  db: Db,
+  plan: string,
+  manifest: DeployManifest | null,
+) {
   const limits = await resolvePlanLimits(db, plan);
   const error = workflowScheduleLimitError(manifest?.workflows, limits);
   if (error) {
-    throw new RollbackError(409, 'workflow schedule limit', undefined, error);
+    throw new RollbackError(apiError(context, 409, 'workflow_schedule_limit_exceeded', error));
   }
   return limits;
 }
 
-async function getProjectAccessErrorBody(
-  response: Response,
-): Promise<{ error: string; message: string }> {
-  const fallback =
-    response.status === 404
-      ? { error: 'project not found', message: PROJECT_PERMISSION_MESSAGES['not-found'] }
-      : {
-          error: 'forbidden',
-          message:
-            'You do not have permission for this action. Ask a project admin or owner to check your access.',
-        };
-  try {
-    const body: unknown = await response.json();
-    if (
-      typeof body === 'object' &&
-      body !== null &&
-      'error' in body &&
-      typeof body.error === 'string'
-    ) {
-      return {
-        error: body.error,
-        message:
-          'message' in body && typeof body.message === 'string' && body.message.trim()
-            ? body.message
-            : fallback.message,
-      };
-    }
-  } catch {
-    // Preserve the established fallback if a future access response is not JSON.
-  }
-  return fallback;
+/** Prose from helpers shared with other callers, as a sentence for an error message. */
+function deploymentNotFound(context: Context<ApiEnv>, deploymentId: string) {
+  return apiError(
+    context,
+    404,
+    'deployment_not_found',
+    `Deployment ${deploymentId} was not found in this project.`,
+  );
+}
+
+function deploymentNotRetained(context: Context<ApiEnv>, deploymentId: string) {
+  return apiError(
+    context,
+    400,
+    'deployment_not_retained',
+    `Deployment ${deploymentId} is no longer retained, so it cannot be rolled back to.`,
+  );
+}
+
+function sandboxRollbackUnavailable(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    501,
+    'capability_unavailable',
+    'This Void platform does not enable rollback to Sandbox deployments.',
+  );
+}
+
+function sandboxRedeployRequired(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    409,
+    'sandbox_redeploy_required',
+    'This deployment predates managed Sandbox controllers. Redeploy the app before rolling back to it.',
+  );
+}
+
+function invalidSince(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    400,
+    'invalid_since',
+    'Use a duration such as 15m, 2h or 3d, up to 7d, for since.',
+  );
+}
+
+function invalidLimit(context: Context<ApiEnv>) {
+  return apiError(context, 400, 'invalid_limit', 'Use a positive whole number for limit.');
+}
+
+function hyperdriveAlreadyProvisioned(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    409,
+    'hyperdrive_already_provisioned',
+    'Hyperdrive is already provisioned for this project. Use PUT /database-url to update it.',
+  );
+}
+
+function databaseUrlPersistFailed(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    500,
+    'database_url_persist_failed',
+    'Failed to persist database URL after Cloudflare accepted it. Run `void db set-url` again to re-sync.',
+  );
+}
+
+function noD1Database(context: Context<ApiEnv>) {
+  return apiError(context, 400, 'd1_database_not_found', 'This project has no D1 database.');
 }
 
 class DatabaseUrlPersistenceError extends Error {
@@ -336,17 +367,13 @@ function sortProjectList(a: ProjectListItem, b: ProjectListItem): number {
  * Resolve the proxy token to use when re-targeting routing/cron at a
  * historical deployment.
  *
- * Preferred path: fetch the EXACT `__VOID_PROXY_TOKEN` plain_text
- * binding baked into the target worker. Rotating `JWT_SECRET` after
- * that worker was deployed would make a fresh `hmacSignState` value
- * mismatch the worker and 401 every /__void/queue and /__void/scheduled
- * relay.
+ * Read the EXACT `__VOID_PROXY_TOKEN` plain_text binding baked into the
+ * target worker: it may hold an older generation than the issued one, and
+ * any other value would 401 every /__void/queue and /__void/scheduled relay.
  *
- * Legacy workers (deployed before the binding was introduced) report
- * `{kind: "missing"}`. Falling back to the current-secret derivation is
- * safe only if `JWT_SECRET` has not rotated since the worker was
- * deployed; the warning surfaces the risk to operators so they can
- * redeploy instead of relying on the fallback.
+ * Workers deployed before the binding existed report `{kind: "missing"}`.
+ * Their token was a generation-0 token, which the platform no longer mints,
+ * so rolling back to one fails and asks for a redeploy.
  *
  * Transient CF API failures MUST propagate. A silent null that becomes
  * a fallback can write a mismatched token into KV that will 401 the
@@ -372,11 +399,9 @@ async function resolveRollbackProxyToken(
       `rollback: could not read __VOID_PROXY_TOKEN from worker "${workerName}": ${lookup.error.message}`,
     );
   }
-  // lookup.kind === 'missing' — legacy worker.
-  console.warn(
-    `[rollback] worker "${workerName}" has no __VOID_PROXY_TOKEN binding; falling back to current-secret derivation. If JWT_SECRET has rotated since this deployment was live, you must redeploy the project instead.`,
+  throw new Error(
+    `rollback: worker "${workerName}" of project ${projectId} predates the __VOID_PROXY_TOKEN binding. Redeploy the project instead of rolling back to this deployment.`,
   );
-  return hmacSignState(projectId, env.JWT_SECRET);
 }
 
 /**
@@ -563,7 +588,7 @@ const app = new Hono<ApiEnv>()
   .get('/resolve', async (context) => {
     const slug = context.req.query('slug');
     if (!slug || slug.length > MAX_SLUG_LENGTH || !/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(slug)) {
-      return context.json({ error: 'valid slug is required' }, 400);
+      return apiError(context, 400, 'invalid_project_slug', 'A valid project slug is required.');
     }
 
     const access = await getAccessibleProjectBySlug(
@@ -591,11 +616,8 @@ const app = new Hono<ApiEnv>()
     createUserProject(context, await context.req.json<{ slug: string }>()),
   )
 
-  .get('/:id', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
     return context.json({
       ...projectWithUrl(access.project, context.env),
       role: access.role,
@@ -609,107 +631,44 @@ const app = new Hono<ApiEnv>()
   // Mint a narrowly scoped credential for deploy-time remote-binding access.
   // The built application receives this token while it runs under Miniflare,
   // so it must never inherit the caller's full API/deploy credential.
-  .post('/:id/prerender-token', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'deploy');
-    if (access instanceof Response) {
-      return access;
+  .post('/:id/prerender-token', projectAccess('deploy'), async (context) => {
+    // The prerender credential lives no longer than what minted it: it is bound to the presenting
+    // credential (a build or CI credential) or human session, and the proxy rechecks that parent on
+    // every request, so superseding the build or logging out ends it at once.
+    const parent = context.get('credential');
+    const humanSession = context.get('humanSession');
+    const binding = parent
+      ? ({ kind: 'prerender', parentCredentialId: parent.id } as const)
+      : humanSession && ({ kind: 'prerender', sessionId: humanSession.id } as const);
+    if (!binding) {
+      // Only the local development bypass authenticates without either.
+      return apiError(context, 401, 'unauthorized', 'Sign in to this platform before continuing.');
     }
-    const project = access.project;
-    const user = context.get('user');
-    const deployBuild = context.get('deployBuild');
-    const deployCredential = context.get('deployCredential');
-    const signToken = (buildId?: string) => {
-      const maximumTtl = deployTokenTtlSecondsForBuildMinutes(0);
-      const expiry = context.get('deployTokenExpiresAt');
-      const ttlSeconds =
-        buildId && expiry !== undefined
-          ? Math.min(maximumTtl, Math.floor(expiry - Date.now() / 1000))
-          : maximumTtl;
-      if (ttlSeconds <= 0) {
-        return context.json(
-          {
-            error: 'deploy token expired before prerendering',
-            message: 'Start a new build to obtain a valid deployment credential.',
-          },
-          401,
-        );
-      }
-      return signPrerenderToken(
-        {
-          projectId: project.id,
-          userId: user.id,
-          login: user.login,
-          buildId,
-          credentialId: deployCredential,
-        },
-        context.env.JWT_SECRET,
-        {
-          // Managed builds retain the deadline admitted by their scoped token,
-          // even if their account's plan changes while they are running. Manual
-          // prerenders use the existing bounded 65-minute ceiling.
-          ttlSeconds,
-        },
+    const maximumTtl = deployTokenTtlSecondsForBuildMinutes(0);
+    const ttlSeconds = parent
+      ? Math.min(maximumTtl, Math.floor((Date.parse(parent.expires_at) - Date.now()) / 1000))
+      : maximumTtl;
+    if (ttlSeconds <= 0) {
+      return apiError(
+        context,
+        401,
+        'deploy_token_expired',
+        'The deploy token expired before prerendering. Start a new build to obtain a valid deployment credential.',
       );
-    };
-
-    let token: string;
-    if (deployBuild) {
-      // The auth middleware checked this build before entering the route, but a
-      // supersede can race that check and token signing. Lock project first
-      // (the platform-wide lock order), then the build row, and revalidate while
-      // minting. Once this transaction releases, the proxy checks the same row
-      // on every request, so a later terminal transition revokes the derived
-      // credential immediately rather than merely waiting for JWT expiry.
-      const minted = await context.get('db').transaction(async (tx) => {
-        await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${project.id} FOR SHARE`);
-        await tx.execute(drizzleSql`SELECT id FROM builds WHERE id = ${deployBuild} FOR UPDATE`);
-        const lockedAccess = await requireProjectRouteCapability(context, project.id, 'deploy', tx);
-        if (lockedAccess instanceof Response) {
-          return lockedAccess;
-        }
-        const boundBuild = await getBuild(tx, deployBuild);
-        if (
-          lockedAccess.project.status === 'deleting' ||
-          !boundBuild ||
-          boundBuild.project_id !== project.id ||
-          !ACTIVE_BUILD_STATUSES.includes(boundBuild.status)
-        ) {
-          return null;
-        }
-        return signToken(deployBuild);
-      });
-      if (minted instanceof Response) {
-        return minted;
-      }
-      if (!minted) {
-        return context.json(
-          {
-            error: 'deploy token build is no longer active',
-            message:
-              'This build is no longer active. Start a new build to obtain a valid deployment credential.',
-          },
-          403,
-        );
-      }
-      token = minted;
-    } else {
-      const minted = await signToken();
-      if (minted instanceof Response) {
-        return minted;
-      }
-      token = minted;
     }
+    const { token } = await issueProjectCredential(context.get('db'), {
+      projectId: context.get('projectAccess').project.id,
+      issuedBy: context.get('user').id,
+      binding,
+      expiresAt: new Date(Date.now() + ttlSeconds * 1000),
+    });
     return context.json({ token });
   })
 
   // List deployments for a project
-  .get('/:id/deployments', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/deployments', projectAccess('read'), async (context) => {
+    const access = context.get('projectAccess');
+    const { project } = access;
 
     const deployments = await getProjectDeployments(context.get('db'), project.id, 20);
     // Deploy tokens run untrusted build code, and readers lack configure access.
@@ -743,13 +702,9 @@ const app = new Hono<ApiEnv>()
   })
 
   // Request cancellation of an active deployment
-  .post('/:id/deployments/:deploymentId/cancel', async (context) => {
-    const projectId = context.req.param('id');
+  .post('/:id/deployments/:deploymentId/cancel', projectAccess('deploy'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
     const deploymentId = context.req.param('deploymentId');
-    const access = await requireProjectRouteCapability(context, projectId, 'deploy');
-    if (access instanceof Response) {
-      return access;
-    }
 
     return context.get('db').transaction(async (tx) => {
       await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
@@ -760,14 +715,17 @@ const app = new Hono<ApiEnv>()
 
       const deployment = await getDeployment(tx, deploymentId);
       if (!deployment || deployment.project_id !== projectId) {
-        return context.json({ error: 'deployment not found' }, 404);
+        return deploymentNotFound(context, deploymentId);
       }
 
       const canceling = await cancelDeployment(tx, deploymentId, 'canceled by user');
       if (!canceling) {
-        return context.json(
-          { error: 'deployment already completed', status: deployment.status },
+        return apiError(
+          context,
           409,
+          'deployment_already_completed',
+          `Deployment ${deploymentId} already finished with status ${deployment.status}.`,
+          { status: deployment.status },
         );
       }
 
@@ -776,29 +734,37 @@ const app = new Hono<ApiEnv>()
   })
 
   // Rollback to a previous deployment
-  .post('/:id/rollback', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'deploy');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .post('/:id/rollback', projectAccess('deploy'), async (context) => {
+    const { project } = context.get('projectAccess');
+    const projectId = project.id;
 
     const { deploymentId, allowDestructive } = await context.req.json<{
       deploymentId: string;
       allowDestructive?: ReadonlyArray<string>;
     }>();
     if (!deploymentId) {
-      return context.json({ error: 'deploymentId is required' }, 400);
+      return apiError(context, 400, 'invalid_request', 'A deploymentId is required.');
     }
     if (allowDestructive !== undefined) {
       if (!Array.isArray(allowDestructive) || allowDestructive.some((m) => typeof m !== 'string')) {
-        return context.json(
-          { error: 'allowDestructive must be an array of migration name strings' },
+        return apiError(
+          context,
           400,
+          'invalid_request',
+          'allowDestructive must be an array of migration names.',
         );
       }
     }
+    const deploymentInProgress = (deployment: string | undefined) =>
+      new RollbackError(
+        apiError(
+          context,
+          409,
+          'deployment_in_progress',
+          'A deployment or rollback is in progress. Retry the rollback when it completes.',
+          { deployment },
+        ),
+      );
 
     // Returns the migrations the current active deployment has run that the
     // target does not include, once the caller has confirmed exactly that set.
@@ -855,9 +821,13 @@ const app = new Hono<ApiEnv>()
           // `destructiveMigrations` so programmatic callers echo the
           // authoritative array rather than re-parsing the message.
           throw new RollbackError(
-            400,
-            `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}. Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
-            diff,
+            apiError(
+              context,
+              400,
+              'destructive_rollback',
+              `Rollback is destructive: current deployment has migration(s) the target does not include: ${JSON.stringify(diff)}. Retry with \`allowDestructive: ${JSON.stringify(diff)}\` to confirm this exact set.`,
+              { destructiveMigrations: diff },
+            ),
           );
         }
       }
@@ -869,27 +839,18 @@ const app = new Hono<ApiEnv>()
     // the lock below against a freshly-read row.
     const preCheck = await getDeployment(context.get('db'), deploymentId);
     if (!preCheck || preCheck.project_id !== projectId) {
-      return context.json({ error: 'deployment not found' }, 404);
+      return deploymentNotFound(context, deploymentId);
     }
     if (!preCheck.retained) {
-      return context.json({ error: 'deployment not retained (worker script evicted)' }, 400);
+      return deploymentNotRetained(context, deploymentId);
     }
     if (preCheck.manifest) {
       const manifest = JSON.parse(preCheck.manifest) as DeployManifest;
       if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-        return context.json(
-          { error: 'This Void platform does not enable rollback to Sandbox deployments.' },
-          501,
-        );
+        return sandboxRollbackUnavailable(context);
       }
       if (manifest.sandbox && (!isManagedSandbox(manifest) || preCheck.admission_protocol < 3)) {
-        return context.json(
-          {
-            error:
-              'This deployment predates managed Sandbox controllers. Redeploy the app before rolling back to it.',
-          },
-          409,
-        );
+        return sandboxRedeployRequired(context);
       }
     }
 
@@ -920,7 +881,7 @@ const app = new Hono<ApiEnv>()
         !rollbackLeaseId ||
         !(await refreshRollbackLease(context.get('db'), rollbackLeaseId, rollbackOwnerId))
       ) {
-        throw new RollbackError(409, `deploy in progress: ${rollbackLeaseId}`);
+        throw deploymentInProgress(rollbackLeaseId);
       }
     };
 
@@ -948,29 +909,29 @@ const app = new Hono<ApiEnv>()
         await tx.execute(drizzleSql`SELECT id FROM projects WHERE id = ${projectId} FOR UPDATE`);
         const lockedAccess = await requireProjectRouteCapability(context, projectId, 'deploy', tx);
         if (lockedAccess instanceof Response) {
-          const denied = await getProjectAccessErrorBody(lockedAccess);
-          throw new RollbackError(
-            lockedAccess.status as 403 | 404,
-            denied.error,
-            undefined,
-            denied.message,
-          );
+          throw new RollbackError(lockedAccess);
         }
         const lockedProject = lockedAccess.project;
         if (lockedProject.status === 'deleting') {
-          throw new RollbackError(409, 'project is being deleted');
+          throw new RollbackError(
+            projectDeleting(
+              context,
+              409,
+              'Wait for deletion to finish before creating a replacement.',
+            ),
+          );
         }
         try {
           await requireNormalizedProject(tx, lockedProject);
         } catch (error) {
           if (error instanceof ProjectRequiresNormalizationError) {
-            throw new RollbackError(409, error.code, undefined, error.message);
+            throw new RollbackError(apiError(context, 409, error.code, error.message));
           }
           throw error;
         }
         const pendingOperation = await getPendingDeploymentOperation(tx, projectId);
         if (pendingOperation) {
-          throw new RollbackError(409, `deploy in progress: ${pendingOperation.id}`);
+          throw deploymentInProgress(pendingOperation.id);
         }
         const activeDeploy = await getActiveDeployment(tx, projectId);
         if (activeDeploy) {
@@ -998,12 +959,12 @@ const app = new Hono<ApiEnv>()
                   !Array.isArray(lease.migrationDiff) ||
                   !lease.migrationDiff.every((value) => typeof value === 'string')
                 ) {
-                  throw new RollbackError(409, `deploy in progress: ${activeDeploy.id}`);
+                  throw deploymentInProgress(activeDeploy.id);
                 }
                 const migrationDiff = lease.migrationDiff;
                 const released = await deleteRollbackLease(tx, activeDeploy.id, lease.ownerId);
                 if (!released) {
-                  throw new RollbackError(409, `deploy in progress: ${activeDeploy.id}`);
+                  throw deploymentInProgress(activeDeploy.id);
                 }
                 return {
                   id: activeDeploy.id,
@@ -1026,7 +987,7 @@ const app = new Hono<ApiEnv>()
                   lease.ownerId,
                 );
                 if (!adopted) {
-                  throw new RollbackError(409, `deploy in progress: ${activeDeploy.id}`);
+                  throw deploymentInProgress(activeDeploy.id);
                 }
                 return {
                   id: activeDeploy.id,
@@ -1039,7 +1000,7 @@ const app = new Hono<ApiEnv>()
               // Legacy/corrupt leases retain the normal in-progress behavior.
             }
           }
-          throw new RollbackError(409, `deploy in progress: ${activeDeploy.id}`);
+          throw deploymentInProgress(activeDeploy.id);
         }
         const lease = await createDeployment(
           tx,
@@ -1093,7 +1054,7 @@ const app = new Hono<ApiEnv>()
           const targetManifest = unlockedTarget.manifest
             ? (JSON.parse(unlockedTarget.manifest) as DeployManifest)
             : null;
-          await rollbackLimits(context.get('db'), rollbackLease.ownerPlan, targetManifest);
+          await rollbackLimits(context, context.get('db'), rollbackLease.ownerPlan, targetManifest);
           hostsMovedBeforeLock = true;
           await reconcileManagedDurableObjects(
             context.env,
@@ -1117,13 +1078,7 @@ const app = new Hono<ApiEnv>()
             tx,
           );
           if (lockedAccess instanceof Response) {
-            const denied = await getProjectAccessErrorBody(lockedAccess);
-            throw new RollbackError(
-              lockedAccess.status as 403 | 404,
-              denied.error,
-              undefined,
-              denied.message,
-            );
+            throw new RollbackError(lockedAccess);
           }
 
           // Re-read target INSIDE the lock. applied_migrations can be
@@ -1132,25 +1087,19 @@ const app = new Hono<ApiEnv>()
           // time-of-check / time-of-use hazard on this row.
           const target = await getDeployment(tx, deploymentId);
           if (!target || target.project_id !== projectId) {
-            throw new RollbackError(404, 'deployment not found');
+            throw new RollbackError(deploymentNotFound(context, deploymentId));
           }
           if (!target.retained) {
-            throw new RollbackError(400, 'deployment not retained (worker script evicted)');
+            throw new RollbackError(deploymentNotRetained(context, deploymentId));
           }
           if (target.manifest) {
             const manifest = JSON.parse(target.manifest) as DeployManifest;
             if (manifest.sandbox && !getPlatformCapabilities(context.env).sandbox) {
-              throw new RollbackError(
-                501,
-                'This Void platform does not enable rollback to Sandbox deployments.',
-              );
+              throw new RollbackError(sandboxRollbackUnavailable(context));
             }
             if (manifest.sandbox) {
               if (!isManagedSandbox(manifest) || target.admission_protocol < 3) {
-                throw new RollbackError(
-                  409,
-                  'This deployment predates managed Sandbox controllers. Redeploy the app before rolling back to it.',
-                );
+                throw new RollbackError(sandboxRedeployRequired(context));
               }
               try {
                 await verifySandboxController(
@@ -1162,8 +1111,14 @@ const app = new Hono<ApiEnv>()
                 );
               } catch (error) {
                 throw new RollbackError(
-                  409,
-                  error instanceof Error ? error.message : 'Sandbox controller is unavailable.',
+                  apiError(
+                    context,
+                    409,
+                    'sandbox_controller_unavailable',
+                    error instanceof Error
+                      ? apiErrorSentence(error.message)
+                      : 'The Sandbox controller is unavailable.',
+                  ),
                 );
               }
             }
@@ -1176,11 +1131,17 @@ const app = new Hono<ApiEnv>()
           // consistent with the exact row the flip will reference.
           const lockedProject = lockedAccess.project;
           if (lockedProject.status === 'deleting') {
-            throw new RollbackError(409, 'project is being deleted');
+            throw new RollbackError(
+              projectDeleting(
+                context,
+                409,
+                'Wait for deletion to finish before creating a replacement.',
+              ),
+            );
           }
           const pendingOperation = await getPendingDeploymentOperation(tx, projectId);
           if (pendingOperation) {
-            throw new RollbackError(409, `deploy in progress: ${pendingOperation.id}`);
+            throw deploymentInProgress(pendingOperation.id);
           }
           const activeDeploy = await getActiveDeployment(tx, projectId);
           let ownsRollbackLease = false;
@@ -1193,10 +1154,7 @@ const app = new Hono<ApiEnv>()
             }
           }
           if (!ownsRollbackLease) {
-            throw new RollbackError(
-              409,
-              `deploy in progress: ${activeDeploy?.id ?? rollbackLeaseId}`,
-            );
+            throw deploymentInProgress(activeDeploy?.id ?? rollbackLeaseId);
           }
 
           const diff = await confirmedMigrationDiff(tx, lockedProject.active_deployment_id, target);
@@ -1205,7 +1163,12 @@ const app = new Hono<ApiEnv>()
           const manifest: DeployManifest | null = target.manifest
             ? (JSON.parse(target.manifest) as DeployManifest)
             : null;
-          const currentLimits = await rollbackLimits(tx, lockedAccess.owner.plan, manifest);
+          const currentLimits = await rollbackLimits(
+            context,
+            tx,
+            lockedAccess.owner.plan,
+            manifest,
+          );
           const dispatchLimits = computeDispatchLimits(currentLimits, manifest?.limits);
           // Rollback external-write pass depends only on authoritative
           // persistent sources (pg deployments table for queue activation
@@ -1222,7 +1185,7 @@ const app = new Hono<ApiEnv>()
             (error: unknown) => {
               const message = zeroTrustNotReadyMessage(error);
               throw message
-                ? new RollbackError(409, 'zero trust not ready', undefined, message)
+                ? new RollbackError(apiError(context, 409, 'zero_trust_not_ready', message))
                 : error;
             },
           );
@@ -1246,7 +1209,14 @@ const app = new Hono<ApiEnv>()
           if (target.asset_hashes) {
             const assetManifest = parseAssetManifest(target.asset_hashes);
             if (!assetManifest) {
-              throw new RollbackError(400, 'target deployment has invalid asset metadata');
+              throw new RollbackError(
+                apiError(
+                  context,
+                  400,
+                  'invalid_asset_metadata',
+                  'The target deployment has invalid asset metadata. Deploy again instead of rolling back to it.',
+                ),
+              );
             }
             targetHasAssets = Object.keys(assetManifest).length > 0;
           }
@@ -1476,7 +1446,14 @@ const app = new Hono<ApiEnv>()
               const resource = queueResourceByName.get(name);
               if (!resource) {
                 if (targetQueueNames.has(name)) {
-                  throw new RollbackError(400, `target queue resource is missing: ${name}`);
+                  throw new RollbackError(
+                    apiError(
+                      context,
+                      400,
+                      'queue_resource_missing',
+                      `The target deployment binds queue ${name}, which has no provisioned resource.`,
+                    ),
+                  );
                 }
                 continue;
               }
@@ -1829,17 +1806,7 @@ const app = new Hono<ApiEnv>()
         }
       }
       if (!rollbackCommitted && err instanceof RollbackError) {
-        if (err.destructiveMigrations) {
-          rollbackErrorResponse = context.json(
-            { error: err.message, destructiveMigrations: err.destructiveMigrations },
-            err.status,
-          );
-        } else {
-          rollbackErrorResponse = context.json(
-            { error: err.message, ...(err.userMessage ? { message: err.userMessage } : {}) },
-            err.status,
-          );
-        }
+        rollbackErrorResponse = err.response;
       } else if (!rollbackCommitted) {
         rollbackErrorToThrow = err;
       }
@@ -1901,12 +1868,8 @@ const app = new Hono<ApiEnv>()
     });
   })
 
-  .get('/:id/migrations', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/migrations', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
 
     const resources = await getProjectResources(context.get('db'), project.id);
     const requestedDialect = context.req.query('dialect');
@@ -1916,7 +1879,12 @@ const app = new Hono<ApiEnv>()
       requestedDialect !== 'postgresql' &&
       requestedDialect !== 'mysql'
     ) {
-      return context.json({ error: 'invalid dialect, must be sqlite, postgresql, or mysql' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_dialect',
+        'Use one of sqlite, postgresql or mysql for dialect.',
+      );
     }
 
     if (
@@ -1985,7 +1953,12 @@ const app = new Hono<ApiEnv>()
           return busyResponse(context, err.retryAfterSeconds);
         }
         if (!isMissingTableError(err)) {
-          return context.json({ error: err instanceof Error ? err.message : String(err) }, 500);
+          return apiError(
+            context,
+            500,
+            'migration_status_failed',
+            apiErrorSentence(err instanceof Error ? err.message : String(err)),
+          );
         }
       }
     }
@@ -1997,12 +1970,8 @@ const app = new Hono<ApiEnv>()
   })
 
   // Apply migrations to a project's remote D1 database
-  .post('/:id/migrations/apply', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/migrations/apply', projectAccess('configure'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
 
     const body = await context.req.json<{
       migrations: Array<{ name: string; sql: string }>;
@@ -2010,21 +1979,28 @@ const app = new Hono<ApiEnv>()
       executionPlans?: ReadonlyArray<Record<string, unknown>>;
     }>();
     if (!body.migrations || !Array.isArray(body.migrations)) {
-      return context.json({ error: 'migrations array required' }, 400);
+      return apiError(context, 400, 'invalid_request', 'Send a `migrations` array.');
     }
     const invalidEntry = body.migrations.find(
       (m) => typeof m.name !== 'string' || !m.name || typeof m.sql !== 'string',
     );
     if (invalidEntry) {
-      return context.json(
-        { error: 'each migration must have a non-empty string "name" and string "sql"' },
+      return apiError(
+        context,
         400,
+        'invalid_request',
+        'Each migration needs a non-empty string "name" and a string "sql".',
       );
     }
     const nameSet = new Set<string>();
     for (const m of body.migrations) {
       if (nameSet.has(m.name)) {
-        return context.json({ error: `duplicate migration name: ${m.name}` }, 400);
+        return apiError(
+          context,
+          400,
+          'duplicate_migration_name',
+          `The migration name ${m.name} appears more than once.`,
+        );
       }
       nameSet.add(m.name);
     }
@@ -2033,7 +2009,12 @@ const app = new Hono<ApiEnv>()
       body.executionPlans,
     );
     if (planValidationError) {
-      return context.json({ error: planValidationError }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_execution_plan',
+        apiErrorSentence(planValidationError),
+      );
     }
 
     // Serialize /apply and /rename per project via a pg transaction-scoped
@@ -2045,7 +2026,7 @@ const app = new Hono<ApiEnv>()
     // overtaken by a /rename whose snapshot misses the unwritten row,
     // which would leave D1 and pg permanently diverged.
     try {
-      const outcome = await context.get('db').transaction(async (tx) => {
+      return await context.get('db').transaction(async (tx) => {
         // Per-project row lock. Must be the first statement so all
         // subsequent reads/writes serialize against any concurrent
         // /apply, /rename, or /rollback holding the same row.
@@ -2057,16 +2038,13 @@ const app = new Hono<ApiEnv>()
           tx,
         );
         if (lockedAccess instanceof Response) {
-          return {
-            status: lockedAccess.status as 403 | 404,
-            body: await getProjectAccessErrorBody(lockedAccess),
-          };
+          return lockedAccess;
         }
 
         const resources = await getProjectResources(tx, projectId);
         const d1Resource = resources.find((r) => r.type === 'd1');
         if (!d1Resource) {
-          return { status: 400 as const, body: { error: 'no D1 database found for this project' } };
+          return noD1Database(context);
         }
 
         // Filter to pending-only before validating destructive patterns
@@ -2079,13 +2057,13 @@ const app = new Hono<ApiEnv>()
 
         const violations = hasUnauthorizedDestructive(pending);
         if (violations.length > 0) {
-          return {
-            status: 400 as const,
-            body: {
-              ok: false,
-              error: `Destructive migrations without pragma: ${violations.join(', ')}. Add "${DESTRUCTIVE_PRAGMA}" to allow.`,
-            },
-          };
+          return apiError(
+            context,
+            400,
+            'destructive_migration_not_allowed',
+            `Destructive migrations without pragma: ${violations.join(', ')}. Add "${DESTRUCTIVE_PRAGMA}" to allow.`,
+            { ok: false },
+          );
         }
 
         const result = await runRemoteMigrations(
@@ -2137,75 +2115,67 @@ const app = new Hono<ApiEnv>()
           await appendAppliedMigrations(tx, locked.active_deployment_id, effectiveNames);
         }
 
-        type LegacyMigrationResponse = Pick<typeof result, 'applied' | 'skipped'> & {
-          ok: boolean;
-          error?: string;
-          failed?: NonNullable<typeof result.failed>;
-          migration_protocol?: 'legacy';
-          migration_stability?: 'legacy';
-          warnings?: Array<string>;
-        };
+        const legacyProtocol =
+          body.migrationProtocolVersion === 2
+            ? { migration_protocol: 'legacy' as const, migration_stability: 'legacy' as const }
+            : {};
         if (result.failed) {
-          const responseBody: LegacyMigrationResponse = {
-            ok: false,
-            error: `migration ${result.failed.name} failed: ${result.failed.error}`,
-            applied: result.applied,
-            skipped: result.skipped,
-            failed: result.failed,
-          };
-          if (body.migrationProtocolVersion === 2) {
-            responseBody.migration_protocol = 'legacy';
-            responseBody.migration_stability = 'legacy';
-          }
-          return {
-            status: 500 as const,
-            body: responseBody,
-          };
+          return apiError(
+            context,
+            500,
+            'migration_failed',
+            `Migration ${result.failed.name} failed: ${result.failed.error}`,
+            {
+              ok: false,
+              applied: result.applied,
+              skipped: result.skipped,
+              failed: result.failed,
+              ...legacyProtocol,
+            },
+          );
         }
 
-        const responseBody: LegacyMigrationResponse = {
+        return context.json({
           ok: true,
           applied: result.applied,
           skipped: result.skipped,
-        };
-        if (body.migrationProtocolVersion === 2) {
-          responseBody.migration_protocol = 'legacy';
-          responseBody.migration_stability = 'legacy';
-          responseBody.warnings = [
-            'Remote D1 REST migrations use the legacy compensating runner; deploy-time worker protocol v2 provides the stable migration contract.',
-          ];
-        }
-        return {
-          status: 200 as const,
-          body: responseBody,
-        };
+          ...legacyProtocol,
+          ...(body.migrationProtocolVersion === 2 && {
+            warnings: [
+              'Remote D1 REST migrations use the legacy compensating runner; deploy-time worker protocol v2 provides the stable migration contract.',
+            ],
+          }),
+        });
       });
-      return context.json(outcome.body, outcome.status);
     } catch (err) {
-      return context.json(
-        { ok: false, error: err instanceof Error ? err.message : String(err) },
+      return apiError(
+        context,
         500,
+        'migration_apply_failed',
+        apiErrorSentence(err instanceof Error ? err.message : String(err)),
+        { ok: false },
       );
     }
   })
 
   // Rename migration records in a project's remote D1 database
-  .post('/:id/migrations/rename', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
+  .post('/:id/migrations/rename', projectAccess('configure'), async (context) => {
+    const projectId = context.get('projectAccess').project.id;
 
     const body = await context.req.json<{ renames: Array<{ from: string; to: string }> }>();
     if (!body.renames || !Array.isArray(body.renames) || body.renames.length === 0) {
-      return context.json({ error: 'renames array required' }, 400);
+      return apiError(context, 400, 'invalid_request', 'Send a non-empty `renames` array.');
     }
     const invalidRename = body.renames.find(
       (r) => typeof r.from !== 'string' || !r.from || typeof r.to !== 'string' || !r.to,
     );
     if (invalidRename) {
-      return context.json({ error: 'each rename must have non-empty string "from" and "to"' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_request',
+        'Each rename needs non-empty string "from" and "to" names.',
+      );
     }
 
     // Batch-level validation: the remote UPDATEs are non-atomic, so any
@@ -2216,13 +2186,23 @@ const app = new Hono<ApiEnv>()
     const toSet = new Set<string>();
     for (const { from } of body.renames) {
       if (fromSet.has(from)) {
-        return context.json({ error: 'duplicate "from" in rename batch' }, 400);
+        return apiError(
+          context,
+          400,
+          'duplicate_migration_rename',
+          `The migration ${from} is renamed more than once in this batch.`,
+        );
       }
       fromSet.add(from);
     }
     for (const { to } of body.renames) {
       if (toSet.has(to)) {
-        return context.json({ error: 'duplicate "to" in rename batch' }, 400);
+        return apiError(
+          context,
+          400,
+          'duplicate_migration_rename',
+          `More than one migration in this batch is renamed to ${to}.`,
+        );
       }
       toSet.add(to);
     }
@@ -2232,12 +2212,11 @@ const app = new Hono<ApiEnv>()
     // requests and keeps this handler's execution path strictly linear.
     for (const { to } of body.renames) {
       if (fromSet.has(to)) {
-        return context.json(
-          {
-            error:
-              'rename "to" conflicts with another rename "from" in batch — chains not supported',
-          },
+        return apiError(
+          context,
           400,
+          'chained_migration_rename',
+          `The migration ${to} is both renamed and a rename target in this batch. Rename chains are not supported; split them into separate requests.`,
         );
       }
     }
@@ -2249,7 +2228,7 @@ const app = new Hono<ApiEnv>()
     // (missing the new row), and /apply finally appends the pre-rename
     // name to pg.
     try {
-      const outcome = await context.get('db').transaction(async (tx) => {
+      return await context.get('db').transaction(async (tx) => {
         // Per-project row lock. Must be the first statement so all
         // subsequent reads/writes serialize against any concurrent
         // /apply, /rename, or /rollback holding the same row.
@@ -2261,19 +2240,13 @@ const app = new Hono<ApiEnv>()
           tx,
         );
         if (lockedAccess instanceof Response) {
-          return {
-            status: lockedAccess.status as 403 | 404,
-            body: {
-              ok: false,
-              ...(await getProjectAccessErrorBody(lockedAccess)),
-            },
-          };
+          return lockedAccess;
         }
 
         const resources = await getProjectResources(tx, projectId);
         const d1Resource = resources.find((r) => r.type === 'd1');
         if (!d1Resource) {
-          return { status: 400 as const, body: { error: 'no D1 database found for this project' } };
+          return noD1Database(context);
         }
 
         // Ensure tracking table exists and upgrade legacy _migrations if needed.
@@ -2343,15 +2316,14 @@ const app = new Hono<ApiEnv>()
               ? false
               : await migrationRenameExists(tx, projectId, from, to);
             if (!stalePg && !auditLogged) {
-              return {
-                status: 400 as const,
-                body: {
-                  ok: false,
-                  error:
-                    `rename "${from}" → "${to}" is ambiguous: D1 already has "${to}" and no deployment ` +
-                    `metadata references "${from}". Refusing to rewrite metadata without corroboration.`,
-                },
-              };
+              return apiError(
+                context,
+                400,
+                'ambiguous_migration_rename',
+                `Rename "${from}" → "${to}" is ambiguous: D1 already has "${to}" and no deployment ` +
+                  `metadata references "${from}". Refusing to rewrite metadata without corroboration.`,
+                { ok: false },
+              );
             }
             // Already-landed rename — idempotent no-op, but still record the
             // pair so pg metadata gets rewritten if it is stale.
@@ -2365,16 +2337,20 @@ const app = new Hono<ApiEnv>()
           effective.push({ from, to });
         }
         if (missingFrom.length > 0) {
-          return {
-            status: 400 as const,
-            body: { error: `unknown "from" migration(s): ${missingFrom.join(', ')}` },
-          };
+          return apiError(
+            context,
+            400,
+            'migration_not_found',
+            `No applied migration matches: ${missingFrom.join(', ')}.`,
+          );
         }
         if (collidingTo.length > 0) {
-          return {
-            status: 400 as const,
-            body: { error: `"to" migration(s) already exist: ${collidingTo.join(', ')}` },
-          };
+          return apiError(
+            context,
+            400,
+            'migration_already_exists',
+            `These rename targets are already applied migrations: ${collidingTo.join(', ')}.`,
+          );
         }
 
         // After validation, no clean-DB batch can hit a PK collision. Network
@@ -2512,67 +2488,64 @@ const app = new Hono<ApiEnv>()
 
         if (pairFailure) {
           if (pairFailure.kind === 'conflict') {
-            return {
-              status: 409 as const,
-              body: {
-                ok: false,
-                error: `rename conflict: "${pairFailure.from}" was concurrently renamed to a different target`,
-                committed,
-              },
-            };
+            return apiError(
+              context,
+              409,
+              'migration_rename_conflict',
+              `"${pairFailure.from}" was concurrently renamed to a different target.`,
+              { ok: false, committed },
+            );
           }
-          return {
-            status: 500 as const,
-            body: {
-              ok: false,
-              error: `rename "${pairFailure.from}" → "${pairFailure.to}" failed: ${pairFailure.error}`,
-              committed,
-            },
-          };
+          return apiError(
+            context,
+            500,
+            'migration_rename_failed',
+            `Rename "${pairFailure.from}" → "${pairFailure.to}" failed: ${pairFailure.error}`,
+            { ok: false, committed },
+          );
         }
 
-        return { status: 200 as const, body: { ok: true } };
+        return context.json({ ok: true });
       });
-      return context.json(outcome.body, outcome.status);
     } catch (err) {
-      return context.json(
-        { ok: false, error: err instanceof Error ? err.message : String(err) },
+      return apiError(
+        context,
         500,
+        'migration_rename_failed',
+        apiErrorSentence(err instanceof Error ? err.message : String(err)),
+        { ok: false },
       );
     }
   })
 
   // List resources for a project
-  .get('/:id/resources', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/resources', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
     const resources = await getProjectResources(context.get('db'), project.id);
     return context.json(resources);
   })
 
-  .get('/:id/logs', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/logs', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
 
     const since = context.req.query('since') ?? '1h';
     const sinceMs = parseDuration(since);
     if (sinceMs === null) {
-      return context.json({ error: 'invalid since parameter, use format like 15m, 2h, 3d' }, 400);
+      return invalidSince(context);
     }
 
     const limit = parseAnalyticsLimit(context.req.query('limit'));
     if (limit === null) {
-      return context.json({ error: 'invalid limit parameter, use a positive integer' }, 400);
+      return invalidLimit(context);
     }
     const deploymentId = context.req.query('deploymentId');
     if (deploymentId && !/^dpl_[0-9a-z]+$/.test(deploymentId)) {
-      return context.json({ error: 'invalid deploymentId format' }, 400);
+      return apiError(
+        context,
+        400,
+        'invalid_deployment_id',
+        'Use a deployment ID such as dpl_abc123 for deploymentId.',
+      );
     }
 
     // Optional level filter applied at the AE SQL layer so sparse error rows
@@ -2586,11 +2559,11 @@ const app = new Hono<ApiEnv>()
     let level: LogLevel | null = null;
     if (levelParam !== undefined && levelParam !== 'all') {
       if (!(ALLOWED_LEVELS as ReadonlyArray<string>).includes(levelParam)) {
-        return context.json(
-          {
-            error: `invalid level parameter, must be one of: error, warn, info, log, debug, all`,
-          },
+        return apiError(
+          context,
           400,
+          'invalid_level',
+          'Use one of error, warn, info, log, debug or all for level.',
         );
       }
       level = levelParam as LogLevel;
@@ -2650,10 +2623,10 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[logs] query failed for project ${project.id} (${response.status}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
-        { error: 'log query failed', status: response.status, detail: responseText.slice(0, 500) },
-        502,
-      );
+      return apiError(context, 502, 'log_query_failed', 'The log query failed. Try again.', {
+        status: response.status,
+        detail: responseText.slice(0, 500),
+      });
     }
 
     // CF's Analytics Engine API normally returns JSON, but a 2xx response can
@@ -2677,13 +2650,12 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[logs] non-JSON response for project ${project.id} (${response.status} ${response.headers.get('content-type') ?? 'unknown'}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
-        {
-          error: 'log query returned non-JSON response',
-          status: response.status,
-          detail: responseText.slice(0, 500),
-        },
+      return apiError(
+        context,
         502,
+        'log_query_failed',
+        'The log query returned a response that is not JSON. Try again.',
+        { status: response.status, detail: responseText.slice(0, 500) },
       );
     }
 
@@ -2706,22 +2678,18 @@ const app = new Hono<ApiEnv>()
   // so it also surfaces 5xx that dispatch generated itself (missing manifest,
   // static-asset/SSR timeouts) and requests to static/SPA projects that never
   // invoke a worker.
-  .get('/:id/requests', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/requests', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
 
     const since = context.req.query('since') ?? '1h';
     const sinceMs = parseDuration(since);
     if (sinceMs === null) {
-      return context.json({ error: 'invalid since parameter, use format like 15m, 2h, 3d' }, 400);
+      return invalidSince(context);
     }
 
     const limit = parseAnalyticsLimit(context.req.query('limit'));
     if (limit === null) {
-      return context.json({ error: 'invalid limit parameter, use a positive integer' }, 400);
+      return invalidLimit(context);
     }
 
     // Optional status filter: a class like `5xx` (LIKE '5%') or an exact 3-digit
@@ -2736,9 +2704,11 @@ const app = new Hono<ApiEnv>()
         // matching nothing.
         statusFilter = `\n        AND blob4 = '${statusParam}'`;
       } else {
-        return context.json(
-          { error: 'invalid status parameter, use a class like 5xx or an exact code like 500' },
+        return apiError(
+          context,
           400,
+          'invalid_status',
+          'Use a status class such as 5xx or an exact code such as 500 for status.',
         );
       }
     }
@@ -2785,13 +2755,15 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[requests] query failed for project ${project.id} (${response.status}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
+      return apiError(
+        context,
+        502,
+        'request_query_failed',
+        'The request query failed. Try again.',
         {
-          error: 'request query failed',
           status: response.status,
           detail: responseText.slice(0, 500),
         },
-        502,
       );
     }
 
@@ -2814,13 +2786,12 @@ const app = new Hono<ApiEnv>()
       console.error(
         `[requests] non-JSON response for project ${project.id} (${response.status} ${response.headers.get('content-type') ?? 'unknown'}): ${responseText.slice(0, 500)}`,
       );
-      return context.json(
-        {
-          error: 'request query returned non-JSON response',
-          status: response.status,
-          detail: responseText.slice(0, 500),
-        },
+      return apiError(
+        context,
         502,
+        'request_query_failed',
+        'The request query returned a response that is not JSON. Try again.',
+        { status: response.status, detail: responseText.slice(0, 500) },
       );
     }
 
@@ -2842,12 +2813,8 @@ const app = new Hono<ApiEnv>()
   })
 
   // List recent builds for a project.
-  .get('/:id/builds', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/builds', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
     const rawLimit = Number(context.req.query('limit'));
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 100) : 20;
     const rows = await getProjectBuilds(context.get('db'), project.id, limit);
@@ -2856,15 +2823,16 @@ const app = new Hono<ApiEnv>()
   // Build logs for one of a project's builds. Fronts the
   // BuildManager DO for container builds; github_actions builds return their
   // external GitHub Actions URL (no DO log store exists for them).
-  .get('/:id/builds/:buildId/logs', async (context) => {
-    const access = await requireProjectRouteCapability(context, context.req.param('id'), 'read');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .get('/:id/builds/:buildId/logs', projectAccess('read'), async (context) => {
+    const { project } = context.get('projectAccess');
     const build = await getBuild(context.get('db'), context.req.param('buildId'));
     if (!build || build.project_id !== project.id) {
-      return context.json({ error: 'build not found' }, 404);
+      return apiError(
+        context,
+        404,
+        'build_not_found',
+        `Build ${context.req.param('buildId')} was not found in this project.`,
+      );
     }
 
     const raw = Number(context.req.query('since'));
@@ -2931,17 +2899,14 @@ const app = new Hono<ApiEnv>()
   })
 
   // Provision Hyperdrive for an external database project
-  .post('/:id/database', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .post('/:id/database', projectAccess('configure'), async (context) => {
+    const access = context.get('projectAccess');
+    const { project } = access;
+    const projectId = project.id;
     // Fast rejection; the transaction below rechecks status and capability
     // under the project lock before touching Cloudflare.
     if (project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return projectDeleting(context, 409);
     }
 
     const { connectionString } = await context.req.json<{ connectionString: string }>();
@@ -2949,10 +2914,7 @@ const app = new Hono<ApiEnv>()
     const existing = await getProjectResources(context.get('db'), projectId);
     const found = existing.find((r) => r.type === 'hyperdrive');
     if (found) {
-      return context.json(
-        { error: 'Hyperdrive already provisioned. Use PUT /database-url to update.' },
-        409,
-      );
+      return hyperdriveAlreadyProvisioned(context);
     }
 
     const resourceName = getHyperdriveResourceName(projectId);
@@ -2980,17 +2942,14 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return context.json({ error: 'Project is being deleted' }, 409);
+          return projectDeleting(context, 409);
         }
 
         // Re-read after acquiring the lock. Membership changes, teardown, and
         // a competing database provision all serialize on this project row.
         const lockedResources = await getProjectResources(tx, projectId);
         if (lockedResources.some((resource) => resource.type === 'hyperdrive')) {
-          return context.json(
-            { error: 'Hyperdrive already provisioned. Use PUT /database-url to update.' },
-            409,
-          );
+          return hyperdriveAlreadyProvisioned(context);
         }
 
         try {
@@ -2998,9 +2957,9 @@ const app = new Hono<ApiEnv>()
           hyperdriveId = hd.id;
           hyperdriveCreatedByUs = hd.created;
         } catch (err: unknown) {
-          const response = toDatabaseProvisioningError(err);
+          const response = databaseProvisioningErrorResponse(context, err);
           if (response) {
-            return context.json(response.body, response.status);
+            return response;
           }
           throw err;
         }
@@ -3038,13 +2997,7 @@ const app = new Hono<ApiEnv>()
         ).catch(() => {});
       }
       if (err instanceof DatabaseUrlPersistenceError) {
-        return context.json(
-          {
-            error:
-              'Failed to persist database URL after Cloudflare accepted it. Run `void db set-url` again to re-sync.',
-          },
-          500,
-        );
+        return databaseUrlPersistFailed(context);
       }
       throw err;
     }
@@ -3052,16 +3005,13 @@ const app = new Hono<ApiEnv>()
   })
 
   // Update external database connection string (updates Hyperdrive config)
-  .put('/:id/database-url', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
-    const project = access.project;
+  .put('/:id/database-url', projectAccess('configure'), async (context) => {
+    const access = context.get('projectAccess');
+    const { project } = access;
+    const projectId = project.id;
     // Fast rejection; the transaction below performs the authoritative check.
     if (project.status === 'deleting') {
-      return context.json({ error: 'Project is being deleted' }, 409);
+      return projectDeleting(context, 409);
     }
 
     const { connectionString } = await context.req.json<{ connectionString: string }>();
@@ -3087,7 +3037,7 @@ const app = new Hono<ApiEnv>()
           return lockedAccess;
         }
         if (lockedAccess.project.status === 'deleting') {
-          return context.json({ error: 'Project is being deleted' }, 409);
+          return projectDeleting(context, 409);
         }
 
         // Resolve the resource only after taking the lock. This prevents two
@@ -3105,9 +3055,9 @@ const app = new Hono<ApiEnv>()
               resourceName,
             );
           } catch (err: unknown) {
-            const response = toDatabaseProvisioningError(err);
+            const response = databaseProvisioningErrorResponse(context, err);
             if (response) {
-              return context.json(response.body, response.status);
+              return response;
             }
             throw err;
           }
@@ -3120,9 +3070,9 @@ const app = new Hono<ApiEnv>()
               createdHyperdriveId = hd.id;
             }
           } catch (err: unknown) {
-            const response = toDatabaseProvisioningError(err);
+            const response = databaseProvisioningErrorResponse(context, err);
             if (response) {
-              return context.json(response.body, response.status);
+              return response;
             }
             throw err;
           }
@@ -3161,13 +3111,7 @@ const app = new Hono<ApiEnv>()
         ).catch(() => {});
       }
       if (err instanceof DatabaseUrlPersistenceError) {
-        return context.json(
-          {
-            error:
-              'Failed to persist database URL after Cloudflare accepted it. Run `void db set-url` again to re-sync.',
-          },
-          500,
-        );
+        return databaseUrlPersistFailed(context);
       }
       throw err;
     }
@@ -3176,28 +3120,20 @@ const app = new Hono<ApiEnv>()
   })
 
   // Retrieve the stored (encrypted-at-rest) external database connection string
-  .get('/:id/database-url', async (context) => {
-    const projectId = context.req.param('id');
-    const access = await requireProjectRouteCapability(context, projectId, 'configure');
-    if (access instanceof Response) {
-      return access;
-    }
+  .get('/:id/database-url', projectAccess('configure'), async (context) => {
+    const access = context.get('projectAccess');
+    const projectId = access.project.id;
     if (access.role !== 'owner') {
-      return context.json(
-        { error: 'forbidden', message: PROJECT_PERMISSION_MESSAGES['database-url'] },
-        403,
-      );
+      return apiError(context, 403, 'forbidden', PROJECT_PERMISSION_MESSAGES['database-url']);
     }
 
     const row = await getProjectDatabaseUrl(context.get('db'), projectId);
     if (!row) {
-      return context.json(
-        {
-          error: 'database_url_not_stored',
-          message:
-            "This project's database URL is not stored on the platform yet. Run `void db set-url` once to populate it.",
-        },
+      return apiError(
+        context,
         404,
+        'database_url_not_stored',
+        "This project's database URL is not stored on the platform yet. Run `void db set-url` once to populate it.",
       );
     }
 
@@ -3287,24 +3223,23 @@ function getHyperdriveResourceName(projectId: string): string {
   return `${projectId}-hyperdrive`.toLowerCase().replaceAll('_', '-');
 }
 
-function toDatabaseProvisioningError(
+function databaseProvisioningErrorResponse(
+  context: Context<ApiEnv>,
   error: unknown,
-): { body: { detail?: string; error: string }; status: 400 | 502 } | null {
+): Response | null {
   if (error instanceof CloudflareApiError) {
-    return {
-      body: {
-        error: 'Failed to provision Hyperdrive',
-        detail: error.message.replace(/^Cloudflare API error:\s*/, ''),
-      },
-      status: 502,
-    };
+    const detail = error.message.replace(/^Cloudflare API error:\s*/, '');
+    return apiError(
+      context,
+      502,
+      'hyperdrive_provision_failed',
+      `Failed to provision Hyperdrive: ${apiErrorSentence(detail)}`,
+      { detail },
+    );
   }
 
   if (error instanceof InvalidHyperdriveConnectionStringError) {
-    return {
-      body: { error: error.message },
-      status: 400,
-    };
+    return apiError(context, 400, 'invalid_connection_string', error.message);
   }
 
   return null;
@@ -3481,12 +3416,21 @@ function isSyntheticProviderEmail(email: string): boolean {
 
 export default app;
 
+function projectSlugTaken(context: Context<ApiEnv>) {
+  return apiError(
+    context,
+    409,
+    'project_slug_taken',
+    'This project slug is already taken. Choose another slug.',
+  );
+}
+
 export async function createUserProject(
   context: Context<ApiEnv>,
   body: { slug: string },
 ): Promise<Response> {
   if (!body.slug) {
-    return context.json({ error: 'slug is required' }, 400);
+    return apiError(context, 400, 'invalid_project_slug', 'A project slug is required.');
   }
 
   // Lowercase alphanumeric with dashes, short enough to fit in front of `+noreply@`
@@ -3494,15 +3438,17 @@ export async function createUserProject(
   // re-promptable.
   const nameError = projectNameError(body.slug, 'slug', context.env);
   if (nameError) {
-    return context.json({ error: nameError }, 400);
+    return apiError(context, 400, 'invalid_project_slug', apiErrorSentence(nameError));
   }
 
   // Preserve short-slug eligibility when an administrator copies or renames a plan.
   if (body.slug.length <= 5) {
     if (!(await resolvePlan(context.get('db'), context.get('user').plan)).allowShortSlugs) {
-      return context.json(
-        { error: 'the selected plan does not permit short slugs (5 characters or fewer)' },
+      return apiError(
+        context,
         403,
+        'project_slug_too_short',
+        'The selected plan does not permit short slugs (5 characters or fewer).',
       );
     }
   }
@@ -3513,11 +3459,16 @@ export async function createUserProject(
     (await getProjectBySlug(context.get('db'), body.slug)) ??
     (await getProjectByEmailAlias(context.get('db'), body.slug));
   if (existing) {
-    return context.json({ error: 'slug already taken' }, 409);
+    return projectSlugTaken(context);
   }
   const heldUntil = await projectNameHeldUntil(context.get('db'), body.slug, context.get('user'));
   if (heldUntil) {
-    return context.json({ error: heldProjectNameMessage(heldUntil) }, 409);
+    return apiError(
+      context,
+      409,
+      'project_slug_held',
+      apiErrorSentence(heldProjectNameMessage(heldUntil)),
+    );
   }
 
   const userId = context.get('user').id;
@@ -3613,29 +3564,33 @@ export async function createUserProject(
     // Only the configuration lock above throws this here: the uninstall
     // record exists.
     if (err instanceof AiLoggingPublishError) {
-      return context.json(
-        { error: 'The AI logging setting for the new project could not be applied. Retry.' },
+      return apiError(
+        context,
         503,
+        'ai_logging_publish_failed',
+        'The AI logging setting for the new project could not be applied. Retry.',
       );
     }
     if (err instanceof ProjectLimitError) {
-      return context.json(
-        {
-          error: `Your plan allows ${err.limit} projects. Delete one, or ask a platform administrator for a plan with a higher limit.`,
-        },
+      return apiError(
+        context,
         403,
+        'project_limit_reached',
+        `Your plan allows ${err.limit} projects. Delete one, or ask a platform administrator for a plan with a higher limit.`,
       );
     }
     if (err instanceof ZeroTrustUnavailableError) {
-      return context.json(
-        { error: 'The platform is being uninstalled, so new projects cannot be created.' },
+      return apiError(
+        context,
         err.status,
+        'platform_uninstalling',
+        'The platform is being uninstalled, so new projects cannot be created.',
       );
     }
     // Unique constraint violation: the slug, or an alias with that name, was
     // taken between check and insert.
     if (hasSqlState(err, '23505')) {
-      return context.json({ error: 'slug already taken' }, 409);
+      return projectSlugTaken(context);
     }
     throw err;
   }

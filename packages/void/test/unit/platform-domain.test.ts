@@ -7,13 +7,56 @@ import {
 } from '@void/platform';
 import type { PlatformInstallationManifest } from '@void/platform';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { note } from '../../src/cli/output.ts';
 import type { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
 import {
   activatePlatformDomain,
   applyPlatformDomain,
   platformDomainTarget,
+  runPlatformDomainCommand,
 } from '../../src/cli/platform-domain.ts';
+import { resolveInstalledPlatformManifest } from '../../src/cli/platform-management.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
+
+vi.mock(import('../../src/cli/output.ts'), async (original) => ({
+  ...(await original()),
+  note: vi.fn(),
+}));
+vi.mock(import('../../src/cli/platform-auth.ts'), async (original) => ({
+  ...(await original()),
+  resolvePlatformCloudflareCredential: vi.fn(async () => ({
+    token: 'token',
+    source: 'environment' as const,
+  })),
+}));
+vi.mock(import('../../src/cli/platform-management.ts'), async (original) => ({
+  ...(await original()),
+  resolveInstalledPlatformManifest: vi.fn(),
+}));
+vi.mock(import('../../src/cli/platform-cloudflare.ts'), async (original) => ({
+  ...(await original()),
+  // Only the planner's reads, for an account with nothing else on it.
+  PlatformCloudflareClient: class {
+    listAccounts = async () => [{ id: 'account', name: 'Account' }];
+    getWorkersSubdomain = async () => 'test';
+    hasActiveCertificateForHostname = async () => true;
+    getKvValue = async () => null;
+    findZone = async () => null;
+    findZoneForHostname = async () => null;
+    getR2Object = async () => null;
+    getWorkerPlainTextBindings = async () => ({});
+    listAiGateways = async () => [];
+    listDnsRecords = async () => [];
+    listKvNamespaces = async () => [];
+    listR2Buckets = async () => [];
+    listQueues = async () => [];
+    listDispatchNamespaces = async () => [];
+    listHyperdriveConfigs = async () => [];
+    listWorkerNames = async () => [];
+    listWorkerDomains = async () => [];
+    listWorkerRoutes = async () => [];
+  } as never,
+}));
 
 function fixture() {
   const application = {
@@ -261,6 +304,43 @@ describe('platform domain activation handoff', () => {
 
     await expect(activatePlatformDomain(f.target, f.manifest)).rejects.toThrow(
       `void platform upgrade ${f.manifest.id}`,
+    );
+  });
+});
+
+describe('platform domain set plan', () => {
+  async function planNote(controlPlane: Record<string, string>, domain: string, zone: string) {
+    const { manifest } = fixture();
+    vi.mocked(resolveInstalledPlatformManifest).mockResolvedValue({
+      ...manifest,
+      // A fresh account: the planner would otherwise look for the recorded routing namespace.
+      resources: [],
+      deployment: createPlatformDeploymentManifest({ ...manifest.deployment, controlPlane }),
+    });
+    vi.mocked(note).mockClear();
+    await runPlatformDomainCommand({
+      subcommand: 'domain',
+      domain,
+      selector: manifest.id,
+      zone,
+      dedicatedZone: false,
+      plan: true,
+      yes: false,
+    });
+    return vi.mocked(note).mock.calls.find(([, title]) => title === 'Application domain plan')![0];
+  }
+
+  it('warns when the new domain puts apps on the API or dashboard site', async () => {
+    const api = { apiHostname: 'api.example.com' };
+    expect(await planNote(api, 'example.org', 'example.org')).not.toContain('Warning');
+    expect(await planNote(api, 'example.com', 'example.com')).toContain(
+      "Warning: The API at api.example.com shares example.com with your apps. Apps can set cookies the platform receives, and browsers treat them as the same site. Move the platform to a domain apps don't use.",
+    );
+    // The API stays on workers.dev, where the apps' existing URLs keep working.
+    expect(
+      await planNote({ dashboardUrl: 'https://dash.example.com' }, 'example.com', 'example.com'),
+    ).toMatch(
+      /Warning: The API at \S+\.test\.workers\.dev shares test\.workers\.dev and the dashboard at dash\.example\.com shares example\.com with your apps\./,
     );
   });
 });

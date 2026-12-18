@@ -42,7 +42,11 @@ the project prompt, so choose the project before `void deploy`: set `VOID_PROJEC
 pass `--project <slug>`, or commit `.void/project.json` from `void project link`.
 New apps ignore `.void` in `.gitignore`; to commit the link, replace that line
 with `.void/*` and `!.void/project.json`. Rotate with `void project token renew <id>` and revoke with
-`void project token revoke <id>`. A human login token is not a CI credential.
+`void project token revoke <id>`.
+
+Don't put your own login token in CI. It can act on everything your account can,
+and it ends when you log out. A project token reaches only one project, can be
+revoked on its own, and expires within 90 days.
 
 If Cloudflare Access protects the platform, Access proof and the project
 credential are both required; the service token does not grant Void user or

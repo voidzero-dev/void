@@ -1,8 +1,9 @@
 import type { Context } from 'hono';
-import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { getCookie, deleteCookie } from 'hono/cookie';
 import { defineHandler } from 'void';
 import { fetchApi, getApiErrorMessage, readApiJson } from '../../lib/api.ts';
 import { isLocalDashboardHost } from '../../lib/origin.ts';
+import { writeSessionToken } from '../../lib/session-cookie.ts';
 
 function loginUrl(context: Context): string {
   return `${requestOrigin(context)}/login`;
@@ -28,16 +29,10 @@ function hasMatchingNonce(context: Context): boolean {
   return true;
 }
 
-function setSessionCookie(context: Context, token: string, secure: boolean): void {
+function setSessionCookie(context: Context, token: string): void {
   deleteCookie(context, 'void_auth_nonce', { path: '/' });
   deleteCookie(context, 'void_auth_nonce', { path: '/auth' });
-  setCookie(context, 'void_token', token, {
-    httpOnly: true,
-    secure,
-    sameSite: 'Lax',
-    path: '/',
-    maxAge: 30 * 24 * 60 * 60,
-  });
+  writeSessionToken(context, token);
 }
 
 export const loader = defineHandler(async (context) => {
@@ -87,7 +82,7 @@ export const loader = defineHandler(async (context) => {
       return context.redirect(loginUrl(context));
     }
     deleteCookie(context, 'void_auth_pkce', { path: '/auth/callback' });
-    setSessionCookie(context, exchange.token, !isLocal);
+    setSessionCookie(context, exchange.token);
     return context.redirect(homeUrl);
   }
 
@@ -103,7 +98,7 @@ export const loader = defineHandler(async (context) => {
     if (!hasMatchingNonce(context)) {
       return context.redirect(loginUrl(context));
     }
-    setSessionCookie(context, token, false);
+    setSessionCookie(context, token);
     return context.redirect(homeUrl);
   }
 

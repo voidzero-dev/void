@@ -119,7 +119,7 @@ describe('Zero Trust deploy admission and recovery', () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
       event: 'error',
-      error: 'zero trust not ready',
+      error: 'zero_trust_not_ready',
       message: expect.stringContaining('void project zero-trust reconcile'),
     });
     expect(fetch).not.toHaveBeenCalled();
@@ -150,7 +150,7 @@ describe('Zero Trust deploy admission and recovery', () => {
 
     expect(response.status).toBe(409);
     expect(await response.json()).toEqual({
-      error: 'zero trust not ready',
+      error: 'zero_trust_not_ready',
       message: expect.stringContaining('void project zero-trust reconcile'),
     });
   });

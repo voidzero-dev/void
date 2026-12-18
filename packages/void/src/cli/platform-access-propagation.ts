@@ -15,7 +15,8 @@ export async function isAccessDefaultDeny(response: Response): Promise<boolean> 
     .clone()
     .text()
     .catch(() => '');
-  return body.includes('Default-Deny') && /errorCode:\s*1050\b/.test(body);
+  // 1050 is Cloudflare's code for a request its account Default-Deny policy blocked.
+  return /errorCode:\s*1050\b/.test(body);
 }
 
 function isAccessLoginRedirect(response: Response): boolean {

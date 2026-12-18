@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { apiError } from '../api-error.ts';
 import type { ApiEnv } from '../env.ts';
 import {
   GitHubWebhookRequestError,
@@ -23,7 +24,12 @@ app.post('/', async (context) => {
     !webhookSecret ||
     ingressSecret === webhookSecret
   ) {
-    return context.json({ error: 'github webhook ingress not configured' }, 503);
+    return apiError(
+      context,
+      503,
+      'github_webhook_ingress_not_configured',
+      'The GitHub webhook ingress is not configured on this platform.',
+    );
   }
 
   let raw: Uint8Array;
@@ -38,7 +44,7 @@ app.post('/', async (context) => {
     raw = await readBoundedGitHubWebhookBody(context.req.raw);
   } catch (error) {
     if (error instanceof GitHubWebhookRequestError) {
-      return context.json({ error: error.code }, error.status);
+      return apiError(context, error.status, error.code, error.message);
     }
     throw error;
   }
@@ -52,14 +58,24 @@ app.post('/', async (context) => {
     body: raw,
   });
   if (!proofIsValid) {
-    return context.json({ error: 'invalid ingress proof' }, 401);
+    return apiError(
+      context,
+      401,
+      'invalid_ingress_proof',
+      'The GitHub webhook ingress proof is missing, expired or invalid.',
+    );
   }
 
   // Verify GitHub independently at the API boundary. The ingress also performs
   // this check before spending a service-binding call, but its assertion is not
   // substituted for the API's own trust decision.
   if (!(await verifyGithubWebhookSignature(raw, signature, webhookSecret))) {
-    return context.json({ error: 'invalid signature' }, 401);
+    return apiError(
+      context,
+      401,
+      'invalid_signature',
+      'The webhook signature does not match the configured GitHub webhook secret.',
+    );
   }
 
   // The processing handler receives the already-verified raw bytes; no body is

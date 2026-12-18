@@ -427,7 +427,7 @@ describe('project Zero Trust with a public request', () => {
     const blockers = { count: 1, ids: ['F-12'] };
     post = () =>
       Response.json(
-        { error: 'security public request has urgent findings', blockers },
+        { error: 'security_public_request_has_urgent_findings', blockers },
         { status: 409 },
       );
     await expect(runProjectZeroTrustCommand(root, args, { interactive: false })).rejects.toThrow(

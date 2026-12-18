@@ -104,7 +104,7 @@ export async function assertPublicStepAllowed(
   refusal: string,
 ): Promise<void> {
   if (byProjectMember && (await publicApprovalRequired(tx))) {
-    throw new ProjectAccessDeniedError('platform administrator required', refusal);
+    throw new ProjectAccessDeniedError('platform_administrator_required', refusal);
   }
 }
 

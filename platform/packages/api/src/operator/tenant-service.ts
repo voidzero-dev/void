@@ -80,7 +80,7 @@ import {
   builds,
   deployments,
   githubConnections,
-  projectDeployCredentials,
+  projectCredentials,
   projectInvitations,
   projectMembers,
   projectOwnershipPeriods,
@@ -698,13 +698,10 @@ async function commitOwnershipTransfer(
       .returning({ id: projectOwnershipPeriods.id, startsAt: projectOwnershipPeriods.starts_at });
     const transferredAt = newPeriod.startsAt;
     await tx
-      .update(projectDeployCredentials)
+      .update(projectCredentials)
       .set({ revoked_at: transferBoundary })
       .where(
-        and(
-          eq(projectDeployCredentials.project_id, projectId),
-          isNull(projectDeployCredentials.revoked_at),
-        ),
+        and(eq(projectCredentials.project_id, projectId), isNull(projectCredentials.revoked_at)),
       );
     const [updatedProject] = await tx
       .update(projects)

@@ -146,7 +146,7 @@ export async function enableInstallationServices(input: {
       const action = platformWorkerAction(workerActions, key);
       // The Worker exists and its versions keep their secrets. Send only rotated
       // ones, so a live version uploaded earlier can be promoted.
-      const workerSecrets = platformWorkerSecretPayload(
+      const workerSecrets = await platformWorkerSecretPayload(
         key,
         workerDeploymentSecrets,
         plan.account.id,
@@ -186,6 +186,8 @@ export async function enableInstallationServices(input: {
             // verified against its own staged checkpoint, so none may be reused.
             reuseMatchingVersion: false,
             runner: runPinnedPlatformWrangler,
+            // No secret policy: deploying Workers already gave the proxy keys derived from this
+            // root and removed the root itself, and every version built on that inherits both.
             workerExisted: true,
           });
       if (rollback) {

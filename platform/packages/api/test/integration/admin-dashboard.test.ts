@@ -266,7 +266,8 @@ describe('auth middleware', () => {
     const query = fateQuery('usersPage', '/admin/users', ['id', 'users']);
 
     expect((await req('/admin/fate', undefined, query)).status).toBe(302);
-    expect((await req('/admin/fate', regular.adminJwt, query)).status).toBe(403);
+    // No administrator session survives for an account without the role: it is signed out.
+    expect((await req('/admin/fate', regular.adminJwt, query)).status).toBe(302);
     expect(
       (
         await req('/admin/fate', admin.adminJwt, {
@@ -393,14 +394,13 @@ describe('auth middleware', () => {
     expect(res.headers.get('Location')).toBe('/admin/login');
   });
 
-  test('returns 403 for non-admin user', async () => {
+  // Sign-in shows the administrator-required page (platform-login tests); an administrator session
+  // held by an account that lost the role is simply over.
+  test('signs out a non-admin user holding an administrator session', async () => {
     const user = await createTestUser(env.db, 'regular');
     const res = await req('/admin/', user.adminJwt);
-    expect(res.status).toBe(403);
-    const html = await res.text();
-    expect(html).toContain('Sign in with an administrator account for this platform.');
-    expect(html).toContain('href="/admin/logout"');
-    expect(html).not.toContain('suspended');
+    expect(res.status).toBe(302);
+    expect(res.headers.get('Location')).toBe('/admin/login');
   });
 
   test('allows admin user', async () => {
@@ -416,7 +416,7 @@ describe('auth middleware', () => {
       expect(signedOut.status).toBe(302);
       expect(signedOut.headers.get('Location')).toBe('/admin/login');
       const user = await createTestUser(env.db, 'regular');
-      expect((await req(path, user.adminJwt)).status).toBe(403);
+      expect((await req(path, user.adminJwt)).headers.get('Location')).toBe('/admin/login');
     },
   );
 
@@ -789,7 +789,7 @@ describe('auth middleware', () => {
     const html = await res.text();
     expect(html).toContain('Administrator access suspended');
     expect(html).toContain('Contact another platform administrator to restore access.');
-    expect(html).toContain('href="/admin/logout"');
+    expect(html).toContain('action="/admin/logout"');
     expect(html).not.toContain('admin_suspended');
   });
 
@@ -1673,8 +1673,10 @@ describe('GET /admin/ (dashboard)', () => {
             const patternHeight = await pattern.evaluate(
               (input) => input.parentElement!.getBoundingClientRect().height,
             );
+            // The identity grant form below has its own Note field; compare the pattern form's.
             const noteHeight = await page
               .getByRole('textbox', { name: 'Note', exact: true })
+              .first()
               .evaluate((input) => input.parentElement!.getBoundingClientRect().height);
             expect(Math.abs(patternHeight - noteHeight)).toBeLessThan(1);
             await pattern.fill('alice\nbob\ncarol');
@@ -3387,7 +3389,8 @@ describe('GET /admin/login', () => {
       const callback = await app.fetch(
         new Request(
           `http://localhost/auth/callback?code=test-code&state=${encodeURIComponent(state)}`,
-          { headers: { Cookie: browserCookie }, redirect: 'manual' },
+          // A browser navigation, which is what gets the HTML page.
+          { headers: { Cookie: browserCookie, Accept: 'text/html' }, redirect: 'manual' },
         ),
         env,
       );
@@ -3399,7 +3402,7 @@ describe('GET /admin/login', () => {
       expect(errors).toHaveBeenCalledWith('[auth] login failed', {
         code: 'github_redirect_uri_mismatch',
         purpose: 'admin',
-        provider: 'github',
+        connectionId: 'github',
       });
     } finally {
       errors.mockRestore();
@@ -3467,11 +3470,11 @@ describe('GET /admin/login', () => {
   );
 });
 
-describe('GET /admin/logout', () => {
+describe('POST /admin/logout', () => {
   test('clears cookie and redirects', async () => {
     const admin = await createTestUser(env.db, 'admin9', 'github', undefined, 'free', 'admin');
-    const res = await req('/admin/logout', admin.adminJwt);
-    expect(res.status).toBe(302);
+    const res = await req('/admin/logout', admin.adminJwt, { method: 'POST' });
+    expect(res.status).toBe(303);
     expect(res.headers.get('Location')).toBe('/admin/login');
     const setCookie = res.headers.get('Set-Cookie');
     expect(setCookie).toContain('admin_token=');

@@ -21,7 +21,7 @@ import {
 import type { SecurityProviderKey } from './provider-keys.ts';
 
 const DEFAULT_GATEWAY_ID = 'void';
-const SECURITY_PROVIDER_KEY_REJECTED = 'security provider key rejected';
+const SECURITY_PROVIDER_KEY_REJECTED = 'security_provider_key_rejected';
 
 export type SecurityProviderKeyRequest = Readonly<{
   host: SecurityThirdPartyHost;
