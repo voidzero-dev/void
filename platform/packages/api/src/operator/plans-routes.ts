@@ -1,4 +1,4 @@
-import { PLAN_EDITABLE_LIMIT_KEYS, parsePlatformPlanId } from '@void/platform/plans';
+import { editablePlanLimitKeys, parsePlatformPlanId } from '@void/platform/plans';
 import { planSecurityCap } from '@void/platform/security-policy';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -15,11 +15,9 @@ import {
 
 export const planOperatorRoutes = new Hono<ApiEnv>();
 
-/** Limits an operator can change; the Images limit only while Images is on. */
+/** Limits an operator can change: those whose capability, if any, is on. */
 function editableLimits(context: Context<ApiEnv>) {
-  return getPlatformCapabilities(context.env).images === true
-    ? PLAN_EDITABLE_LIMIT_KEYS
-    : PLAN_EDITABLE_LIMIT_KEYS.filter((key) => key !== 'imageTransformationsPerMonth');
+  return editablePlanLimitKeys(getPlatformCapabilities(context.env));
 }
 
 planOperatorRoutes.get('/config/plans', async (context) =>

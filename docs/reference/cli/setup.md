@@ -66,7 +66,7 @@ The wizard configures TypeScript and environment declarations. If you skip sign-
 
 For coding agents, a new project gets an `AGENTS.md` that points to `node_modules/void/docs/`. In an existing project, interactive setup asks before editing that file. CI and other non-interactive runs leave it alone. Void also links skills for the agents it detects. See [Coding Agents](../../integrations/agents.md).
 
-Outside an existing repository or workspace package, Void offers to initialize Git. Use `--git` to initialize without a prompt or `--no-git` to skip it. CI requires `--git` to initialize. Workspace packages do not accept these flags.
+Outside an existing repository or workspace package, Void offers to initialize Git. Use `--git` to initialize without a prompt or `--no-git` to skip it. CI requires `--git` to initialize. Workspace packages do not accept these flags. Under `vp create void`, Vite+ asks about Git and initializes the repository itself, so Void does not ask again.
 
 Run selected setup steps with:
 

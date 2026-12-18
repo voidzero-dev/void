@@ -4,13 +4,18 @@ import { AI_LOGGING_MODES, parsePlanAiLoggingInput } from '@void/platform/ai-log
 import type { AiLoggingMode } from '@void/platform/ai-logging';
 import {
   PLAN_EDITABLE_LIMIT_KEYS,
+  PLAN_LIMIT_FIELDS,
   PLAN_LIMITS,
   parsePlanLimitsPatch,
   parsePlanName,
   parseBuildInstanceType,
   parsePlatformPlanId,
 } from '@void/platform/plans';
-import type { PlatformPlanCatalog, PlatformPlanDefinition } from '@void/platform/plans';
+import type {
+  EditablePlanLimit,
+  PlatformPlanCatalog,
+  PlatformPlanDefinition,
+} from '@void/platform/plans';
 import {
   formatPlanSecurityCap,
   parsePlanSecurityCapInput,
@@ -85,40 +90,20 @@ function assertPlanAiLoggingSupported(listing: Listing, body: Record<string, unk
   }
 }
 
-const limitLabels: Record<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number], string> = {
-  requestsPerMonth: 'Requests per billing month',
-  cpuMsPerRequest: 'Default CPU per request (ms)',
-  maxCpuMsPerRequest: 'Maximum app CPU per request (ms)',
-  subRequestsPerInvocation: 'Subrequests per invocation',
-  deploysPerDay: 'Deployments per day',
-  aiNeuronsPerMonth: 'AI neurons per billing month',
-  retainedDeployments: 'Retained Worker deployments',
-  sandboxRuntimeSecondsPerMonth: 'Sandbox runtime per billing month (seconds)',
-  sandboxMaxConcurrentInstances: 'Concurrent Sandbox instances',
-  sandboxMaxSnapshots: 'Sandbox snapshots per project',
-  sandboxMaxSnapshotBytes: 'Sandbox snapshot storage per project (bytes)',
-  workflowsPerProject: 'Workflow definitions per project',
-  workflowSchedulesPerProject: 'Recurring Workflow schedules per project',
-  workflowMaxConcurrentInstances: 'Concurrent Workflow instances per project',
-  browserRuntimeSecondsPerMonth: 'Browser Run time per billing month (seconds)',
-  imageTransformationsPerMonth: 'Image transformations per billing month',
-  browserRequestsPer10Seconds: 'Browser Run requests per app in 10 seconds (0, 1 or 300)',
-  concurrentBuilds: 'Concurrent builds',
-  buildTimeoutMinutes: 'Build timeout (minutes)',
-  maxProjects: 'Projects per account',
-  resourcesPerProject: 'D1, KV, R2 and Queue resources per project',
-};
+/** The CLI asks for the Browser Run rate as text, so its label lists the accepted values. */
+function limitLabel(key: EditablePlanLimit): string {
+  const { label } = PLAN_LIMIT_FIELDS[key];
+  return key === 'browserRequestsPer10Seconds' ? label + ' (0, 1 or 300)' : label;
+}
 
 /** The limits the API returned; an older platform omits limits added after it. */
-function planLimitKeys(
-  ...plans: ReadonlyArray<PlatformPlanDefinition>
-): Array<(typeof PLAN_EDITABLE_LIMIT_KEYS)[number]> {
+function planLimitKeys(...plans: ReadonlyArray<PlatformPlanDefinition>): Array<EditablePlanLimit> {
   return PLAN_EDITABLE_LIMIT_KEYS.filter((key) =>
     plans.every((plan) => typeof plan.limits[key] === 'number'),
   );
 }
 
-function limitValue(value: number, key?: (typeof PLAN_EDITABLE_LIMIT_KEYS)[number]): string {
+function limitValue(value: number, key?: EditablePlanLimit): string {
   if (value === 0 && key === 'buildTimeoutMinutes') {
     return 'platform maximum (60 minutes)';
   }
@@ -155,7 +140,7 @@ function writePlanDiff(
   for (const key of planLimitKeys(from, to)) {
     if (from.limits[key] !== to.limits[key]) {
       write(
-        `${limitLabels[key]}: ${limitValue(from.limits[key], key)} → ${limitValue(to.limits[key], key)}`,
+        `${limitLabel(key)}: ${limitValue(from.limits[key], key)} → ${limitValue(to.limits[key], key)}`,
       );
     }
   }
@@ -224,7 +209,7 @@ function showPreview(
     if (!previous) {
       write(`Add ${label(plan)}; build size ${plan.buildInstanceType}`);
       for (const key of planLimitKeys(plan)) {
-        write(`  ${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
+        write(`  ${limitLabel(key)}: ${limitValue(plan.limits[key], key)}`);
       }
       write(`  Short project slugs: ${shortSlugsLabel(plan.allowShortSlugs)}`);
       if (afterAiLogging) {
@@ -383,7 +368,7 @@ async function changesInput(
           .filter((key) => listing?.editableLimits?.includes(key) ?? true)
           .map((key) => ({
             value: key,
-            label: `${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`,
+            label: `${limitLabel(key)}: ${limitValue(plan.limits[key], key)}`,
           })),
         { value: 'buildInstanceType', label: 'Build instance size' },
         ...(aiLogging
@@ -444,10 +429,10 @@ async function changesInput(
       ),
     };
   }
-  const current = plan.limits[field as (typeof PLAN_EDITABLE_LIMIT_KEYS)[number]];
+  const current = plan.limits[field as EditablePlanLimit];
   const input = value(
     await text({
-      message: `${limitLabels[field as (typeof PLAN_EDITABLE_LIMIT_KEYS)[number]]} (${field === 'buildTimeoutMinutes' ? '0 uses the platform maximum of 60 minutes' : '0 means unlimited'}):`,
+      message: `${limitLabel(field as EditablePlanLimit)} (${field === 'buildTimeoutMinutes' ? '0 uses the platform maximum of 60 minutes' : '0 means unlimited'}):`,
       initialValue: String(current),
       validate: (value) =>
         /^\d+$/.test(value ?? '') && Number.isSafeInteger(Number(value))
@@ -733,7 +718,7 @@ export async function runPlatformPlansConfig(args: PlatformPlansArgs): Promise<v
           if (editable && !editable.includes(key)) {
             continue;
           }
-          console.log(`${limitLabels[key]}: ${limitValue(plan.limits[key], key)}`);
+          console.log(`${limitLabel(key)}: ${limitValue(plan.limits[key], key)}`);
         }
         if (typeof result.aiLogging === 'string') {
           console.log(`AI Gateway logging: ${stripVTControlCharacters(result.aiLogging)}`);

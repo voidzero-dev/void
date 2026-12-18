@@ -10,6 +10,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'pathslas
 import {
   MATERIALIZED_CLOUDFLARE_FILE,
   materializeCloudflareConfig,
+  readCloudflareConfig,
   VOID_LOCK_FILE,
 } from '../cloudflare-config.ts';
 import { createProjectTsconfig, ensureProjectTsconfig } from '../codegen/project-tsconfig.ts';
@@ -1060,22 +1061,9 @@ function setupTsconfig(
   }
 }
 
-/** The project's Cloudflare config, or null when it is missing, unreadable or invalid. */
-function readProjectWranglerConfig(root: string): JsonObject | null {
-  const configPath = materializeCloudflareConfig(root);
-  if (!existsSync(configPath)) {
-    return null;
-  }
-  try {
-    return parseJsoncFile(configPath);
-  } catch {
-    // Unreadable. Callers fall back to their defaults.
-    return null;
-  }
-}
-
 function readProjectWranglerCompatDate(root: string): string | undefined {
-  const date = readProjectWranglerConfig(root)?.compatibility_date;
+  // Read without materializing: the Vite plugin generates .void-wrangler.jsonc when needed.
+  const date = readCloudflareConfig(root)?.compatibility_date;
   return typeof date === 'string' ? date : undefined;
 }
 
@@ -1091,7 +1079,7 @@ function setupWranglerConfig(root: string, framework: DetectedFramework, report:
   // Without void.config.ts, this is the root Wrangler config, which may not exist yet.
   const configExisted = existsSync(materializeCloudflareConfig(root));
   const lockExisted = existsSync(join(root, VOID_LOCK_FILE));
-  const before = readProjectWranglerConfig(root);
+  const before = readCloudflareConfig(root);
   const result = writeProvisionedWranglerConfig(root, {
     compatibilityDate: LATEST_KNOWN_COMPAT_DATE,
     compatibilityFlags: ['nodejs_als'],

@@ -1,6 +1,6 @@
 import { createPlatformDeploymentManifest } from '@void/platform';
 import { expect, it } from 'vite-plus/test';
-import { assertPlatformStorageSupported } from '../../src/cli/platform-storage.ts';
+import { assertPlatformRuntimeSupportsDeployment } from '../../src/cli/platform-features.ts';
 
 it('rejects runtimes that would ignore the configured storage location', () => {
   const deployment = createPlatformDeploymentManifest({
@@ -9,11 +9,13 @@ it('rejects runtimes that would ignore the configured storage location', () => {
     installationSlug: 'example',
     storageLocationHint: 'apac',
   });
-  expect(() => assertPlatformStorageSupported(deployment, {})).toThrow('storage location hint');
+  expect(() => assertPlatformRuntimeSupportsDeployment(deployment, {})).toThrow(
+    'platform: This runtime cannot apply the storage location hint. Upgrade Void or use a current platform runtime.',
+  );
   expect(() =>
-    assertPlatformStorageSupported(deployment, { storageLocationHint: 1 }),
+    assertPlatformRuntimeSupportsDeployment(deployment, { storageLocationHint: 1 }),
   ).not.toThrow();
   expect(() =>
-    assertPlatformStorageSupported({ ...deployment, storageLocationHint: undefined }, {}),
+    assertPlatformRuntimeSupportsDeployment({ ...deployment, storageLocationHint: undefined }, {}),
   ).not.toThrow();
 });

@@ -995,14 +995,14 @@ describe('platform lifecycle management', () => {
       resolvePlatformRuntimeTokenToPreflight(
         updatePlan,
         { cloudflareApiToken: 'runtime-token', workerSecretUpdates: {} },
-        { enablingArtifacts: true },
+        { enabling: ['artifacts'] },
       ),
     ).toBe('runtime-token');
     expect(() =>
       resolvePlatformRuntimeTokenToPreflight(
         updatePlan,
         { cloudflareApiToken: '', workerSecretUpdates: {} },
-        { enablingArtifacts: true },
+        { enabling: ['artifacts'] },
       ),
     ).toThrow('Account → Artifacts → Write');
   });

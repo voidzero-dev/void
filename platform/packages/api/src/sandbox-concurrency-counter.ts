@@ -10,7 +10,7 @@ import type {
 } from './cloudflare-read-budget-store.ts';
 import type { ApiEnv } from './env.ts';
 import { ensureUsageSigningKey, signUsageEvent } from './usage-auth.ts';
-import type { UsageEvent } from './usage-counter.ts';
+import type { UsageEvent } from './usage-auth.ts';
 
 export const RECONCILE_INTERVAL_MS = 60_000;
 
