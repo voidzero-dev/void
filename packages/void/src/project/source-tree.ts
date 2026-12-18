@@ -2,7 +2,8 @@ import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join, toSlash } from 'pathslash';
 import { isPathInside } from '../path-inside.ts';
 
-type EntryKind = 'file' | 'directory' | 'linked-directory';
+/** `unreadable` is neither a file nor a directory: a link whose target is gone, a socket, a pipe. */
+type EntryKind = 'file' | 'directory' | 'linked-directory' | 'unreadable';
 
 /** A directory's entries by name, or null when it doesn't exist. */
 type DirectoryEntries = Map<string, EntryKind> | null;
@@ -28,14 +29,14 @@ function readEntries(dir: string): DirectoryEntries {
       entries.set(dirent.name, 'file');
     } else if (dirent.isDirectory()) {
       entries.set(dirent.name, 'directory');
-    } else if (dirent.isSymbolicLink()) {
-      // A link whose target is gone is neither, and is left out.
-      const target = statSync(join(dir, dirent.name), { throwIfNoEntry: false });
-      if (target?.isFile()) {
-        entries.set(dirent.name, 'file');
-      } else if (target?.isDirectory()) {
-        entries.set(dirent.name, 'linked-directory');
-      }
+    } else {
+      const target = dirent.isSymbolicLink()
+        ? statSync(join(dir, dirent.name), { throwIfNoEntry: false })
+        : undefined;
+      entries.set(
+        dirent.name,
+        target?.isFile() ? 'file' : target?.isDirectory() ? 'linked-directory' : 'unreadable',
+      );
     }
   }
   return entries;
@@ -90,7 +91,7 @@ export function listSourceFiles(dir: string): Array<string> {
         files.push(path);
         continue;
       }
-      if (SKIPPED_DIRECTORIES.has(name)) {
+      if (kind === 'unreadable' || SKIPPED_DIRECTORIES.has(name)) {
         continue;
       }
       const child = join(absolute, name);
@@ -110,11 +111,18 @@ export function listSourceFiles(dir: string): Array<string> {
   return files.sort();
 }
 
-/** The files directly inside `dir`, sorted by name. */
-export function listDirectoryFiles(dir: string): Array<string> {
+/**
+ * The files directly inside `dir`, sorted by name. An entry that is neither a file nor a
+ * directory, such as a link whose target is gone, is left out, as a convention scan wants. With
+ * `includeUnreadable`, it is listed too, so a caller that must read every file fails on it.
+ */
+export function listDirectoryFiles(
+  dir: string,
+  options?: { includeUnreadable: boolean },
+): Array<string> {
   const files: Array<string> = [];
   for (const [name, kind] of entriesOf(toSlash(dir)) ?? []) {
-    if (kind === 'file') {
+    if (kind === 'file' || (kind === 'unreadable' && options?.includeUnreadable)) {
       files.push(name);
     }
   }
