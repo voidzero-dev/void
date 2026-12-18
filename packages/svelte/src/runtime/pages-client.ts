@@ -77,6 +77,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
         queryStore.set(routeQuery);
         layoutsStore.set(layouts);
         pageStore.set(component);
+        return tick();
       },
       onDeferredUpdate(props) {
         propsStore.set({ ...props });

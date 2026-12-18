@@ -1,4 +1,11 @@
-import { createMemo, onCleanup, onMount, splitProps, useContext } from 'solid-js';
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  splitProps,
+  useContext,
+} from 'solid-js';
 import type { Accessor, JSX } from 'solid-js';
 import {
   handleLinkClick,
@@ -7,7 +14,9 @@ import {
   linkStatusEquals,
   getResolvedLinkStatus,
   linkPrefetchStrategies,
-  observeLinkVisible,
+  createLinkIntentPrefetch,
+  resolveLinkPrefetchUrl,
+  setupLinkPrefetch,
   prefetchLink,
   resolveLink,
 } from 'void/pages-client';
@@ -110,73 +119,64 @@ export function Link(props: LinkProps): JSX.Element {
     return children as JSX.Element;
   }
 
-  function doPrefetch() {
-    prefetchLink(router, link().href, local.cacheFor);
-  }
+  const prefetchHref = createMemo(() =>
+    strategies().length ? resolveLinkPrefetchUrl(router, link().href) : undefined,
+  );
 
   function onClick(event: MouseEvent) {
     callHandler(local.onClick, event);
     handleLinkClick(event, router, link(), local);
   }
 
-  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
-  let stopObserving: (() => void) | null = null;
-  let el: HTMLElement | undefined;
+  const requestPrefetch = () => prefetchLink(router, prefetchHref(), local.cacheFor);
+  const intentPrefetch = createLinkIntentPrefetch(router?._hoverDelay ?? 75);
+  const [element, setElement] = createSignal<HTMLElement>();
 
   function onMouseEnter(event: MouseEvent) {
     callHandler(local.onMouseEnter, event);
     if (event.defaultPrevented) {
       return;
     }
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-    }
-    hoverTimer = setTimeout(doPrefetch, router?._hoverDelay ?? 75);
+    intentPrefetch.startHover(requestPrefetch);
   }
 
   function onMouseLeave(event: MouseEvent) {
     callHandler(local.onMouseLeave, event);
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-      hoverTimer = null;
-    }
+    intentPrefetch.cancelHover();
   }
 
   function onFocus(event: FocusEvent) {
     callHandler(local.onFocus, event);
     if (!event.defaultPrevented) {
-      doPrefetch();
+      intentPrefetch.request(requestPrefetch);
     }
   }
 
   function onMouseDown(event: MouseEvent) {
     callHandler(local.onMouseDown, event);
     if (!event.defaultPrevented) {
-      doPrefetch();
+      intentPrefetch.request(requestPrefetch);
     }
   }
 
   function onTouchStart(event: TouchEvent) {
     callHandler(local.onTouchStart, event);
     if (!event.defaultPrevented) {
-      doPrefetch();
+      intentPrefetch.request(requestPrefetch);
     }
   }
 
-  onMount(() => {
-    if (strategies().includes('mount')) {
-      doPrefetch();
-    }
-    if (strategies().includes('visible') && el) {
-      stopObserving = observeLinkVisible(el, doPrefetch);
-    }
-  });
-
-  onCleanup(() => {
-    if (hoverTimer) {
-      clearTimeout(hoverTimer);
-    }
-    stopObserving?.();
+  createEffect(() => {
+    onCleanup(
+      setupLinkPrefetch({
+        element: element(),
+        router,
+        href: prefetchHref(),
+        cacheFor: local.cacheFor,
+        strategies: strategies(),
+        intentPrefetch,
+      }),
+    );
   });
 
   const eventHandlers = createMemo(() => {
@@ -210,9 +210,7 @@ export function Link(props: LinkProps): JSX.Element {
     <>
       {link().isGet ? (
         <a
-          ref={(r) => {
-            el = r;
-          }}
+          ref={setElement}
           href={link().href}
           {...attributes()}
           {...rest}
@@ -223,9 +221,7 @@ export function Link(props: LinkProps): JSX.Element {
         </a>
       ) : (
         <button
-          ref={(r) => {
-            el = r;
-          }}
+          ref={setElement}
           type="button"
           {...attributes()}
           {...rest}
