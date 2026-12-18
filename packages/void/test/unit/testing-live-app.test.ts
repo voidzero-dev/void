@@ -127,6 +127,62 @@ describe('testLiveApp() in createTestEnv', () => {
     }
   });
 
+  describe('a relay whose upstream fails', () => {
+    /** A stand-in for the dashboard that answers every call with this `Void-App-Error` code. */
+    async function failingRelay(code: 'refused' | 'unavailable') {
+      const calls: Array<string> = [];
+      const dashboard = Object.assign(
+        (request: Request) => {
+          calls.push(`${request.method} ${new URL(request.url).pathname}`);
+          return new Response(null, {
+            status: code === 'refused' ? 403 : 503,
+            headers: { [VoidHeader.AppError.name]: code },
+          });
+        },
+        { publish: () => 0 },
+      );
+      const env = await createTestEnv({ root, apps: { dashboard } });
+      envs.push(env);
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      cleanups.push(() => vi.useRealTimers());
+      let relay!: LiveRelay;
+      await env.run(() => {
+        relay = new LiveRelay(
+          { app: 'dashboard', path: '/live', topic: 'presence' },
+          { onEvent: () => {}, onMissed: () => {} },
+          { recovering: false },
+        );
+      });
+      cleanups.push(() => relay.close());
+      // Fake timers fire from the call that advances them, so that call runs where the relay's
+      // timers would, inside the request scope that reaches the stand-in.
+      const advance = (ms: number) => env.run(() => vi.advanceTimersByTimeAsync(ms));
+      await advance(0);
+      return { calls, relay, advance };
+    }
+
+    it('stops at a refusal instead of backing off forever', async () => {
+      const { calls, relay, advance } = await failingRelay('refused');
+      expect(calls).toEqual(['GET /live']);
+      // Past every backoff step, up to the 30-second cap, many times over.
+      await advance(10 * 60_000);
+      expect(calls).toEqual(['GET /live']);
+      expect(relay.refused).toBe(true);
+    });
+
+    it('backs off while the other app is unavailable, and stops once closed', async () => {
+      const { calls, relay, advance } = await failingRelay('unavailable');
+      await advance(5 * 60_000);
+      expect(calls.length).toBeGreaterThan(3);
+      expect(relay.refused).toBe(false);
+      relay.close();
+      const before = calls.length;
+      await advance(10 * 60_000);
+      expect(calls.length).toBe(before);
+    });
+  });
+
   it('takes a subscription through raw callApp() requests, as the guide shows', async () => {
     const dashboard = testLiveApp();
     const env = await createTestEnv({ root, apps: { dashboard } });

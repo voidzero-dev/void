@@ -219,6 +219,8 @@ function routerWorker(targets: Record<string, string>, standIn: string) {
           type: 'esm',
           contents: `let target = 'current';
 let open = 0;
+// Every call the inbox makes to the dashboard, refused or not.
+let attempts = 0;
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -227,8 +229,9 @@ export default {
       return new Response(target);
     }
     if (url.pathname === '/__open') {
-      return Response.json({ open });
+      return Response.json({ open, attempts });
     }
+    attempts++;
     // As dispatch does: a grant becomes the person it names.
     const headers = new Headers(request.headers);
     const grant = headers.get(${JSON.stringify(VoidHeader.PersonAuth.name)});
@@ -236,6 +239,13 @@ export default {
     if (grant) {
       const payload = JSON.parse(atob(grant.split('.')[0].replaceAll('-', '+').replaceAll('_', '/')));
       headers.set(${JSON.stringify(VoidHeader.CallerEmail.name)}, payload.email);
+    }
+    if (target === 'down') {
+      // As dispatch answers for a callee that is suspended or has no deployment.
+      return new Response(null, {
+        status: 503,
+        headers: { ${JSON.stringify(VoidHeader.AppError.name)}: 'unavailable' },
+      });
     }
     const forwarded = new Request(request, { headers });
     const response =
@@ -386,6 +396,7 @@ describe('live subscriptions between two built apps', () => {
     }) as {
       connects: number;
       open: number;
+      attempts: number;
       subscribes: Array<{
         topic: string;
         caller: unknown;
@@ -579,6 +590,46 @@ describe('live subscriptions between two built apps', () => {
     expect(await publish('Person:org:4', { name: 'gone' })).toBe('published');
     await delay(300);
     expect(tab.events).toEqual([]);
+  }, 60_000);
+
+  it('stops calling an unavailable dashboard once its only tab closes', async () => {
+    expect(await route('down')).toBe('down');
+    onTestFinished(() => route('current').then(() => {}));
+    const start = (await stats()).attempts;
+    const tab = openTab(inboxUrl.href);
+    await tab.subscribe('dashboard:presence');
+    await waitFor(stats, (s) => s.attempts > start + 1, 'the relay to back off');
+    tab.client.close();
+    // The inbox notices the closed stream at its next keep-alive, within 15 seconds, and then
+    // drops the tab and the relay with it.
+    await delay(16_000);
+    const after = (await stats()).attempts;
+    // A relay still backing off would try again within its 30-second cap.
+    await delay(31_000);
+    expect((await stats()).attempts).toBe(after);
+  }, 90_000);
+
+  it('stays stopped after a refusal while tabs remain, and tries again on the next subscribe', async () => {
+    expect(await route('rebuilt')).toBe('rebuilt');
+    onTestFinished(() => route('current').then(() => {}));
+    const start = (await stats()).attempts;
+    // Alice's record check is one call, and the refused relay at least one more.
+    await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:refused');
+    await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
+    await delay(500);
+    const refused = (await stats()).attempts;
+    await delay(6000);
+    expect((await stats()).attempts).toBe(refused);
+    // The dashboard allows the inbox again; the next tab's subscribe opens the relay.
+    expect(await route('current')).toBe('current');
+    const second = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:refused');
+    await waitFor(stats, (s) => s.open >= 1, 'the relay to open again');
+    expect(await publish('Person:refused', { name: 'back' })).toBe('published');
+    await waitFor(
+      () => second.events.length,
+      (n) => n === 1,
+      'the event',
+    );
   }, 60_000);
 
   it('relays a testLiveApp() publish to the tabs', async () => {

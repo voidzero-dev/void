@@ -597,7 +597,11 @@ export const live = defineLiveStream({
   its last cursor, passing `missed: true` on when it can't tell what it missed: its tabs get a
   `missed` event, and the client reports `live` with `missed: true` again. Every reconnect is
   checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
-  `callers` or `allowApps` takes effect within 15 minutes plus the routing cache.
+  `callers` or `allowApps` takes effect within 15 minutes plus the routing cache. A refusal, from
+  the gate or from the dashboard's `onSubscribe` or limit, stops the relay until a tab subscribes to
+  the topic again: only the dashboard's deploy changes the answer, and each retry would be a
+  request it pays for. The relay backs off only while the dashboard is unavailable or the stream
+  dropped, and stops once its last tab leaves.
 - **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
   subscriptions from one calling app; past that it refuses with `SUBSCRIPTION_LIMIT`. A Durable
   Object per stream and calling app counts them, since they're spread over one connection per
