@@ -218,4 +218,28 @@ describe('Cloudflare static deployment', () => {
     expect(readFileSync(join(destinationDirectory, '_headers'), 'utf8')).toBe(headers);
     expect(existsSync(join(destinationDirectory, '_redirects'))).toBe(false);
   });
+
+  it('leaves out the files the caller excludes, by path relative to the source', () => {
+    const root = mkdtempSync(join(tmpdir(), 'void-static-assets-'));
+    const sourceDirectory = join(root, 'public');
+    const destinationDirectory = join(root, '.void/deploy/cloudflare/assets');
+    mkdirSync(join(sourceDirectory, 'docs/.git'), { recursive: true });
+    writeFileSync(join(sourceDirectory, 'index.html'), '<h1>Home</h1>');
+    writeFileSync(join(sourceDirectory, 'docs/index.html'), '<h1>Docs</h1>');
+    writeFileSync(join(sourceDirectory, 'docs/.git/HEAD'), 'ref: refs/heads/main');
+    const seen: Array<string> = [];
+
+    stageCloudflareStaticAssets({
+      sourceDirectory,
+      destinationDirectory,
+      exclude: (path) => {
+        seen.push(path);
+        return path === 'docs/.git';
+      },
+    });
+
+    expect(seen.sort()).toEqual(['docs', 'docs/.git', 'docs/index.html', 'index.html']);
+    expect(existsSync(join(destinationDirectory, 'docs/index.html'))).toBe(true);
+    expect(existsSync(join(destinationDirectory, 'docs/.git'))).toBe(false);
+  });
 });

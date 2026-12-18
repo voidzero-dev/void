@@ -12,7 +12,12 @@ import {
 import { createDeployment } from '../../src/db.ts';
 import { getProject } from '../../src/db.ts';
 import app from '../../src/index.ts';
-import { builds, deployments } from '../../src/schema.ts';
+import {
+  builds,
+  deployments,
+  projectCredentials,
+  projectDeployCredentials,
+} from '../../src/schema.ts';
 import {
   cfSuccess,
   clearTables,
@@ -471,6 +476,45 @@ describe('deploy token scope enforcement', () => {
 
   // A signed deploy token names no revocable row unless it carries a CI credential, so build-token
   // JWTs from before opaque credentials are refused rather than trusted until they expire.
+  it('honours a revocation the previous runtime records after the credential copy', async () => {
+    const user = await createTestUser(env.db, 'legacy-ci');
+    const project = await createTestProject(env.db, user.id, 'legacy-ci');
+    // A CI token from before opaque credentials, as the upgrade migration copies it.
+    const row = {
+      id: 'legacy_ci_credential',
+      project_id: project.id,
+      issued_by: user.id,
+      name: 'CI',
+      expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+    };
+    await env.db.insert(projectDeployCredentials).values(row);
+    await env.db.insert(projectCredentials).values({ ...row, kind: 'ci', scopes: ['deploy'] });
+    const token = await signLegacyTestJwt({
+      sub: user.id,
+      aud: 'deploy',
+      project: project.id,
+      credential: row.id,
+    });
+    const read = () =>
+      app.fetch(
+        new Request(`http://localhost/projects/${project.id}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        }),
+        env,
+      );
+    expect((await read()).status).toBe(200);
+
+    // The previous API Worker still serves requests until the new one is live, and revokes there.
+    await env.db
+      .update(projectDeployCredentials)
+      .set({ revoked_at: new Date().toISOString() })
+      .where(eq(projectDeployCredentials.id, row.id));
+
+    const res = await read();
+    expect(res.status).toBe(401);
+    expect(await res.json()).toMatchObject({ error: 'deploy credential revoked or expired' });
+  });
+
   it('rejects a signed deploy token without a credential claim', async () => {
     const user = await createTestUser(env.db);
     const project = await createTestProject(env.db, user.id, 'build-unbound');

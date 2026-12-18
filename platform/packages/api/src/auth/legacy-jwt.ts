@@ -6,7 +6,7 @@
  * more. A bearer passes only if its signature, audience and expiry hold and its database row is still
  * live; `authenticateBearer` does the row checks, exactly as for opaque bearers.
  */
-import { PlatformKey } from '@void/platform/platform-key';
+import { fromBase64Url, PlatformKey } from '@void/platform/platform-key';
 
 /** What an old bearer names: a session row, or a CI credential row. */
 export type LegacyBearerClaim =
@@ -22,18 +22,6 @@ export type LegacyBearerClaim =
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const verifyKeys = new Map<string, Promise<CryptoKey>>();
-
-function base64UrlBytes(value: string): Uint8Array<ArrayBuffer> | null {
-  if (!/^[A-Za-z0-9_-]+$/.test(value)) {
-    return null;
-  }
-  try {
-    const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
-    return Uint8Array.from(binary, (character) => character.charCodeAt(0));
-  } catch {
-    return null;
-  }
-}
 
 function rootVerifyKey(root: string): Promise<CryptoKey> {
   let key = verifyKeys.get(root);
@@ -78,9 +66,9 @@ export async function readLegacyBearer(
     return null;
   }
   const [header, body, signature] = parts as [string, string, string];
-  const headerBytes = base64UrlBytes(header);
-  const bodyBytes = base64UrlBytes(body);
-  const signatureBytes = base64UrlBytes(signature);
+  const headerBytes = fromBase64Url(header);
+  const bodyBytes = fromBase64Url(body);
+  const signatureBytes = fromBase64Url(signature);
   if (!headerBytes || !bodyBytes || signatureBytes?.byteLength !== 32) {
     return null;
   }
@@ -116,8 +104,7 @@ export async function readLegacyBearer(
       adminSessionGeneration: claims.adminSessionGeneration || null,
     };
   }
-  // `project-secrets` is the audience of scoped CI credentials on platforms that had them.
-  if ((claims.aud === 'deploy' || claims.aud === 'project-secrets') && project && credential) {
+  if (claims.aud === 'deploy' && project && credential) {
     return { kind: 'credential', sub, project, credential };
   }
   return null;
@@ -140,7 +127,7 @@ export async function verifyInstallerSignature(
   if (await PlatformKey.verify(root, purpose, message, signature)) {
     return true;
   }
-  const bytes = base64UrlBytes(signature);
+  const bytes = fromBase64Url(signature);
   if (bytes?.byteLength !== 32) {
     return false;
   }

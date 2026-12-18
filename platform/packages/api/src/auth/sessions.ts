@@ -1,4 +1,6 @@
+import { toBase64Url } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, or, sql } from 'drizzle-orm';
+import type { SQL } from 'drizzle-orm';
 import type { Db } from '../db.ts';
 import {
   platformHumanSessions,
@@ -21,18 +23,20 @@ import { hashLoginProof } from './proofs.ts';
 export type { CompanyIdentity } from './identity-types.ts';
 export type PlatformHumanSession = typeof platformHumanSessions.$inferSelect;
 
+/** A session row read with its account and login connection. */
+export type HumanSessionSnapshot = Readonly<{
+  session: PlatformHumanSession;
+  user: typeof users.$inferSelect;
+  connection: typeof platformLoginConnections.$inferSelect;
+}>;
+
 /** Prefix of every session bearer, so a leaked one is recognizable and never mistaken for another kind. */
 export const SESSION_BEARER_PREFIX = 'void_s_';
 
 /** A new bearer: the prefix and 32 random bytes, base64url. Only its hash is stored. */
 export async function newBearer(prefix: string): Promise<{ token: string; hash: string }> {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const token =
-    prefix +
-    btoa(String.fromCharCode(...bytes))
-      .replaceAll('+', '-')
-      .replaceAll('/', '_')
-      .replace(/=+$/, '');
+  const token = prefix + toBase64Url(bytes);
   return { token, hash: await hashLoginProof(token) };
 }
 
@@ -181,6 +185,26 @@ export async function validateHumanSession(
   if (!payload.sid) {
     return false;
   }
+  const { settings, row } = await readHumanSessionSnapshot(
+    db,
+    and(
+      eq(platformHumanSessions.id, payload.sid),
+      eq(platformHumanSessions.user_id, payload.sub),
+      eq(platformHumanSessions.audience, payload.aud),
+      eq(platformLoginConnections.enabled, true),
+      eq(platformHumanSessions.generation, platformLoginConnections.generation),
+      isNull(platformHumanSessions.revoked_at),
+      gt(platformHumanSessions.expires_at, new Date().toISOString()),
+    ),
+  );
+  return validHumanSessionSnapshot(payload, settings, row, companyIdentity);
+}
+
+/** A session that matches `condition`, with its account and login connection, and the settings that judge it. */
+export async function readHumanSessionSnapshot(
+  db: Db,
+  condition: SQL | undefined,
+): Promise<{ settings: AuthSettings | null; row: HumanSessionSnapshot | null }> {
   const sessionQuery = db
     .select({ session: platformHumanSessions, user: users, connection: platformLoginConnections })
     .from(platformHumanSessions)
@@ -189,19 +213,9 @@ export async function validateHumanSession(
       eq(platformLoginConnections.id, platformHumanSessions.connection_id),
     )
     .innerJoin(users, eq(users.id, platformHumanSessions.user_id))
-    .where(
-      and(
-        eq(platformHumanSessions.id, payload.sid),
-        eq(platformHumanSessions.user_id, payload.sub),
-        eq(platformHumanSessions.audience, payload.aud),
-        eq(platformLoginConnections.enabled, true),
-        eq(platformHumanSessions.generation, platformLoginConnections.generation),
-        isNull(platformHumanSessions.revoked_at),
-        gt(platformHumanSessions.expires_at, new Date().toISOString()),
-      ),
-    );
+    .where(condition);
   const [settings, [row]] = await Promise.all([readAuthSettings(db), sessionQuery]);
-  return validHumanSessionSnapshot(payload, settings, row ?? null, companyIdentity);
+  return { settings, row: row ?? null };
 }
 
 /**
@@ -211,11 +225,7 @@ export async function validateHumanSession(
 export function validHumanSessionSnapshot(
   payload: HumanSessionClaim,
   settings: AuthSettings | null,
-  row: {
-    session: PlatformHumanSession;
-    user: typeof users.$inferSelect;
-    connection: typeof platformLoginConnections.$inferSelect;
-  } | null,
+  row: HumanSessionSnapshot | null,
   companyIdentity?: CompanyIdentity,
 ): boolean {
   if (!payload.sid) {

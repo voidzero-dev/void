@@ -37,7 +37,9 @@ export function writeSessionCookie(
     httpOnly: true,
     secure: true,
     sameSite: 'Lax',
-    // `__Host-` cookies must have `Path=/`, so `void_oauth_user` can no longer be limited to `/oauth`.
+    // The `__Host-` prefix forces `Path=/`, so `void_oauth_user`, an api session bearer, can no
+    // longer be limited to `/oauth` and goes with every request to the API origin. The prefix is
+    // worth it: it stops a sibling subdomain from planting or shadowing the cookie.
     path: '/',
     maxAge,
     prefix: 'host',

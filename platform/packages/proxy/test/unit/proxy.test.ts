@@ -1316,7 +1316,7 @@ describe('proxy worker', () => {
           model: 'm',
           inputs: {},
           projectId: 'proj_000000000001',
-          aiToken: 'invalid-token',
+          aiToken: 'invalid_token',
         }),
         createEnv(),
       );
@@ -1645,7 +1645,7 @@ describe('proxy worker', () => {
           model: 'test-model',
           inputs: {},
           projectId: 'proj_000000000001',
-          aiToken: 'invalid-token',
+          aiToken: 'invalid_token',
         }),
         env,
       );

@@ -54,19 +54,6 @@ const DEPLOY_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'POST', segments: ['projects', null, 'deploy'] },
 ];
 
-/**
- * A secrets credential writes one project's secrets. It can find the project and list secret names,
- * and never reads a stored value or deploys.
- */
-const SECRETS_ROUTES: ReadonlyArray<CredentialRoute> = [
-  { method: 'GET', segments: ['projects'] },
-  { method: 'GET', segments: ['projects', 'resolve'] },
-  { method: 'GET', segments: ['projects', null] },
-  { method: 'GET', segments: ['projects', null, 'secrets'] },
-  { method: 'PUT', segments: ['projects', null, 'secrets', ':name'] },
-  { method: 'DELETE', segments: ['projects', null, 'secrets', ':name'] },
-];
-
 /** A publish approval uploads and finalizes the one approved deployment, then reads its receipt. */
 const PUBLISH_ROUTES: ReadonlyArray<CredentialRoute> = [
   { method: 'GET', segments: ['projects', null] },
@@ -80,7 +67,6 @@ const CREDENTIAL_SCOPE_ROUTES: Readonly<
   Record<ProjectCredentialScope, ReadonlyArray<CredentialRoute>>
 > = {
   deploy: DEPLOY_ROUTES,
-  secrets: SECRETS_ROUTES,
   publish: PUBLISH_ROUTES,
   bindings: [],
 };
@@ -251,9 +237,7 @@ export const authMiddleware: MiddlewareHandler<ApiEnv> = async (context, next) =
       'forbidden',
       credential.kind === 'approval'
         ? 'This credential permits only the approved deployment.'
-        : credential.scopes.includes('secrets')
-          ? "This is a secrets credential: it can write this project's secrets but cannot deploy or read them. Use a deploy credential to deploy."
-          : 'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.',
+        : 'This credential can only deploy to its assigned project. Use a credential issued for the selected project, or sign in with your account to manage project settings and members.',
     );
   }
   context.set('credential', credential);
