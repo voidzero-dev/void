@@ -1749,14 +1749,13 @@ ${envValidateCall}${remoteEnvSwap}  const userEnv = __filterInternalBindings(env
   const entryImport = `import { WorkerEntrypoint } from "cloudflare:workers";\n`;
   const fetchDeclaration = `const __voidFetch = ${fetchHandler};`;
   // Another Worker's `__VOID_APP_<NAME>` service binding (record 0105). The binding's props name the
-  // caller; the gate checks it and the route before the app runs, as dispatch does on a platform.
+  // caller, which `serveAppCall` checks against `callers` before the route gate checks the route.
   const appCallEntrypoint =
     acceptsAppCalls && !dev
-      ? `import { admitAppCall as __admitAppCall, deliverInProcessAppCall as __deliverInProcessAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
+      ? `import { serveAppCall as __serveAppCall } from ${JSON.stringify(ROUTING_RUNTIME_PATH)};
 export class VoidAppCall extends WorkerEntrypoint {
-  async fetch(request) {
-    const call = __admitAppCall(__voidAppCallers, this.ctx.props.caller, request, "");
-    return call instanceof Response ? call : __voidFetch(__deliverInProcessAppCall(request, call), this.env, this.ctx);
+  fetch(request) {
+    return __serveAppCall(__voidAppCallers, this.ctx.props.caller, request, (delivered) => __voidFetch(delivered, this.env, this.ctx));
   }
 }
 `

@@ -10,8 +10,10 @@ import {
   appCallErrorResponse,
   readAppCallDepth,
   readAppCallPerson,
+  stripAppCallClientHeaders,
 } from '@void/edge/app-call';
 import type { DeliveredAppCall } from '@void/edge/app-call';
+import { deliverInProcessAppCall } from './entry.ts';
 
 /**
  * Checks a call from `caller` (a project in this app's `callers`: a native Worker name, or on
@@ -35,4 +37,28 @@ export function admitAppCall(
     return appCallErrorResponse('refused');
   }
   return { target, app, depth, person: readAppCallPerson(request.headers) };
+}
+
+/**
+ * The native `VoidAppCall` entrypoint: admits a call from the Worker named `caller`, hands it to
+ * `fetch` (the Worker's own) without the headers that name a client, and answers without the
+ * callee's `Set-Cookie`, since the caller never holds a session with this app. Dispatch does the
+ * same on a platform.
+ */
+export async function serveAppCall(
+  callers: AppCallGate['callers'],
+  caller: string | undefined,
+  request: Request,
+  fetch: (request: Request) => Promise<Response>,
+): Promise<Response> {
+  const call = admitAppCall(callers, caller, request, '');
+  if (call instanceof Response) {
+    return call;
+  }
+  const headers = new Headers(request.headers);
+  stripAppCallClientHeaders(headers);
+  const response = await fetch(deliverInProcessAppCall(new Request(request, { headers }), call));
+  const answer = new Response(response.body, response);
+  answer.headers.delete('Set-Cookie');
+  return answer;
 }
