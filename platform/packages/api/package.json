@@ -13,6 +13,7 @@
     "./asset-index-records": "./src/asset-index-records.ts",
     "./isr-store": "./src/isr-store.ts",
     "./usage-auth": "./src/usage-auth.ts",
+    "./person-grant-key": "./src/person-grant-key.ts",
     "./proxy-token": "./src/proxy-token.ts",
     "./platform-gate": "./src/platform-gate.ts"
   },
