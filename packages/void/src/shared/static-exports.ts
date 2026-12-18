@@ -1,14 +1,6 @@
-import { parseSync } from 'vite';
-import { bindingNames } from './ast-bindings.ts';
-import { asAstProgram, isIdentifier, isLiteral, moduleExportName } from './ast.ts';
-import type {
-  AstExportAllDeclaration,
-  AstExportNamedDeclaration,
-  AstLiteral,
-  AstNode,
-  AstProgram,
-  AstVariableDeclaration,
-} from './ast.ts';
+import { isLiteral } from './ast.ts';
+import type { AstLiteral, AstNode } from './ast.ts';
+import type { ModuleExports } from './module-exports.ts';
 
 /** How a module exports some names, as far as its source shows without running it. */
 export type StaticExports = {
@@ -60,80 +52,27 @@ export function mayExportAll(source: string): boolean {
   return false;
 }
 
-const VALUE_DECLARATIONS = new Set([
-  'FunctionDeclaration',
-  'ClassDeclaration',
-  'TSEnumDeclaration',
-]);
-
-/** Read how a parsed module exports `names` without evaluating user code. Type-only exports are skipped. */
-export function staticExports(program: AstProgram, names: ReadonlySet<string>): StaticExports {
+/** Read how a module exports `names` without evaluating user code. Type-only exports are skipped. */
+export function staticExports(
+  moduleExports: ModuleExports,
+  names: ReadonlySet<string>,
+): StaticExports {
   const result: StaticExports = {
     initializers: new Map(),
     unreadable: new Set(),
-    exportsAll: false,
+    exportsAll: moduleExports.starSources.length > 0,
   };
-  const markUnreadable = (name: string | undefined): void => {
-    if (name !== undefined && names.has(name)) {
+  for (const { name, typeOnly, form } of moduleExports.exports) {
+    if (typeOnly || !names.has(name) || form.type === 'default') {
+      continue;
+    }
+    if (form.type === 'variable' && form.kind === 'const' && form.identifier && form.init) {
+      result.initializers.set(name, form.init);
+    } else {
       result.unreadable.add(name);
-    }
-  };
-  for (const statement of program.body ?? []) {
-    if (statement.type === 'ExportAllDeclaration') {
-      const exported = statement as AstExportAllDeclaration;
-      if (exported.exportKind === 'type') {
-        continue;
-      }
-      if (exported.exported) {
-        markUnreadable(moduleExportName(exported.exported));
-      } else {
-        result.exportsAll = true;
-      }
-      continue;
-    }
-    if (statement.type !== 'ExportNamedDeclaration') {
-      continue;
-    }
-    const exported = statement as AstExportNamedDeclaration;
-    if (exported.exportKind === 'type') {
-      continue;
-    }
-    for (const specifier of exported.specifiers ?? []) {
-      if (specifier.exportKind !== 'type') {
-        markUnreadable(moduleExportName(specifier.exported));
-      }
-    }
-    const declaration = exported.declaration;
-    if (declaration?.type === 'VariableDeclaration') {
-      const variables = declaration as AstVariableDeclaration;
-      for (const variable of variables.declarations ?? []) {
-        if (variables.kind === 'const' && isIdentifier(variable.id) && variable.init) {
-          if (names.has(variable.id.name)) {
-            result.initializers.set(variable.id.name, variable.init);
-          }
-          continue;
-        }
-        for (const name of bindingNames(variable.id)) {
-          markUnreadable(name);
-        }
-      }
-    } else if (declaration && VALUE_DECLARATIONS.has(declaration.type)) {
-      const id = declaration.id as AstNode | undefined;
-      markUnreadable(isIdentifier(id) ? id.name : undefined);
     }
   }
   return result;
-}
-
-/** Parse a module and read how it exports `names` without evaluating user code. */
-export function readStaticExports(
-  filename: string,
-  source: string,
-  names: ReadonlySet<string>,
-): StaticExports & { parseErrors: boolean } {
-  const { program, errors } = parseSync(filename, source);
-  // The parser recovers from errors, so a half-typed file reads as if it exported less.
-  return { ...staticExports(asAstProgram(program), names), parseErrors: errors.length > 0 };
 }
 
 export function unwrapStaticExpression(node: AstNode | undefined): AstNode | undefined {

@@ -12,6 +12,7 @@ import {
 import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { mapPool } from '@void/deploy-core/async';
 import { dirname, join, extname, relative, toSlash } from 'pathslash';
 import { build } from 'vite';
 import { findEnvFile } from '../codegen/env-types.ts';
@@ -274,20 +275,6 @@ export async function generateWrapper(
 // (default 4, https://docs.libuv.org/en/v1.x/threadpool.html). More reads in flight only queue.
 const FILE_READ_CONCURRENCY = Number(process.env.UV_THREADPOOL_SIZE) || 4;
 
-/** Read `paths` with at most FILE_READ_CONCURRENCY reads in flight, keeping their order. */
-async function readFilesInOrder(paths: ReadonlyArray<string>): Promise<Array<Buffer>> {
-  const contents: Array<Buffer> = [];
-  let next = 0;
-  const reader = async () => {
-    while (next < paths.length) {
-      const index = next++;
-      contents[index] = await readFile(paths[index]);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(FILE_READ_CONCURRENCY, paths.length) }, reader));
-  return contents;
-}
-
 /**
  * Digest of the Worker's files, with the original entry in place of the wrapper. The
  * wrapper keys the ISR cache by it when the Worker has no version metadata binding, so
@@ -306,7 +293,9 @@ async function hashWorkerFiles(
     .map((entry) => toSlash(join(entry.parentPath, entry.name)))
     .filter((path) => !skipped.has(path) && !path.endsWith('.tmp'))
     .sort();
-  const [entry, ...contents] = await readFilesInOrder([entryPath, ...files]);
+  const [entry, ...contents] = await mapPool([entryPath, ...files], (path) => readFile(path), {
+    concurrency: FILE_READ_CONCURRENCY,
+  });
   const hash = createHash('sha256')
     .update(JSON.stringify([policy.revalidate, policy.queryAllowlist]))
     .update('\0')

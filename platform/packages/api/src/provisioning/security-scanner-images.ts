@@ -1,3 +1,4 @@
+import { sleep } from '@void/deploy-core/async';
 /**
  * Copy a digest-pinned Engine A/C scanner image into the operator's own Cloudflare
  * registry and prepare it (design doc 0095 M13b, spike S1b option A). A container app
@@ -386,9 +387,7 @@ async function prepare(target: ScannerImageTarget, ref: string, clock: Clock): P
     if (left <= PREPARE_POLL_MS) {
       throw new ImageStepError('pending', 'Cloudflare is still preparing the scanner image.');
     }
-    await new Promise((resolve) => {
-      setTimeout(resolve, PREPARE_POLL_MS);
-    });
+    await sleep(PREPARE_POLL_MS);
   }
 }
 

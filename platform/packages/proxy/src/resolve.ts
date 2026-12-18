@@ -1,15 +1,21 @@
 import { isRecord } from '@void/deploy-core';
 import type { FLAGS_BINDING } from '@void/deploy-core';
+import { isolateCache } from '@void/deploy-core/async';
 import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '@voidcloud/api/proxy-token';
 import { hmacSign } from './hmac.ts';
 
-// In-memory cache: resource mappings are stable (only change on deploy).
-// Persists across requests within the same CF worker isolate.
-const cache = new Map<string, string>();
+// Resource mappings are stable (they only change on deploy), so each isolate
+// keeps the ones it has resolved. A binding the project lacks now may exist
+// after its next deploy, so a missing one weighs too much to keep.
+const RESOLVED_RESOURCES = {
+  max: 4096,
+  weight: { of: (resourceId: string | null) => (resourceId ? 0 : Infinity), max: 0 },
+};
+let resolvedResources = isolateCache<string, string | null>(RESOLVED_RESOURCES);
 
 /** @internal Exposed for testing only. */
 export function clearResolveCache() {
-  cache.clear();
+  resolvedResources = isolateCache(RESOLVED_RESOURCES);
 }
 
 /**
@@ -39,11 +45,18 @@ export async function resolveResource(
   bindingName: string,
 ): Promise<string | null> {
   const cacheKey = `${projectId}:${type}:${bindingName}`;
-  const cached = cache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
+  return resolvedResources.get(cacheKey, () =>
+    fetchResourceId(api, jwtSecret, projectId, type, bindingName),
+  );
+}
 
+async function fetchResourceId(
+  api: Fetcher,
+  jwtSecret: string,
+  projectId: string,
+  type: 'd1' | 'kv' | 'r2' | 'flagship',
+  bindingName: string,
+): Promise<string | null> {
   const res = await api.fetch(`https://api/internal/resolve-resource/${projectId}`, {
     method: 'POST',
     headers: {
@@ -69,7 +82,6 @@ export async function resolveResource(
   if (type === 'flagship' && (!isRecord(data) || typeof data.cf_id !== 'string' || !data.cf_id)) {
     throw new Error('Invalid response while resolving the FLAGS binding');
   }
-  cache.set(cacheKey, data.cf_id);
   return data.cf_id;
 }
 

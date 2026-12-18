@@ -1,5 +1,6 @@
 /** Inbound email actions after the gateway resolves an authoritative route. */
 
+import { BodyTooLarge, deadline, readBytes } from '@void/deploy-core/async';
 import { isReservedEmailSlug } from '@voidcloud/api/reserved-slugs';
 import { EmailMessage } from 'cloudflare:email';
 import { validate as isValidEmailSyntax } from 'email-validator';
@@ -133,13 +134,6 @@ const MAX_REPLY_BYTES = 5 * 1024 * 1024;
 /** Limit total reply MIME bytes in one delivery. */
 const MAX_REPLY_BYTES_TOTAL = 8 * 1024 * 1024;
 const INBOUND_STREAM_DEADLINE_MS = 15_000;
-
-class InboundTooLargeError extends Error {
-  constructor(public readonly size: number) {
-    super(`inbound message exceeds ${MAX_INBOUND_BYTES} bytes (got ${size})`);
-    this.name = 'InboundTooLargeError';
-  }
-}
 
 class InboundTooManyHeadersError extends Error {
   constructor() {
@@ -323,7 +317,7 @@ export async function routeInbound(
       envelope.viaDomain = receivedDomain;
     }
   } catch (e) {
-    if (e instanceof InboundTooLargeError) {
+    if (e instanceof BodyTooLarge) {
       message.setReject(`${label}: message too large (max ${MAX_INBOUND_BYTES} bytes)`);
       return;
     }
@@ -632,7 +626,12 @@ async function buildEnvelope(message: ForwardableEmailMessage): Promise<EmailEnv
     }
     entries.push(entry);
   }
-  const raw = await readStreamToBytes(message.raw);
+  const raw = await readBytes(message.raw, {
+    limit: MAX_INBOUND_BYTES,
+    signal: deadline(INBOUND_STREAM_DEADLINE_MS, {
+      reason: () => new Error('inbound message stream timed out'),
+    }),
+  });
   // Plain objects serialize through tenant dispatch; fromEntries also keeps
   // a `__proto__` header as an own data property.
   const headers: Record<string, string> = Object.fromEntries(entries);
@@ -643,61 +642,6 @@ async function buildEnvelope(message: ForwardableEmailMessage): Promise<EmailEnv
     raw,
     rawSize: message.rawSize ?? raw.byteLength,
   };
-}
-
-async function readStreamToBytes(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  const reader = stream.getReader();
-  const chunks: Array<Uint8Array> = [];
-  let total = 0;
-  const deadline = Date.now() + INBOUND_STREAM_DEADLINE_MS;
-  try {
-    for (;;) {
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) {
-        throw new Error('inbound message stream timed out');
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const { value, done } = await Promise.race([
-        reader.read(),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(
-            () => reject(new Error('inbound message stream timed out')),
-            remaining,
-          );
-        }),
-      ]).finally(() => {
-        if (timer !== undefined) {
-          clearTimeout(timer);
-        }
-      });
-      if (done) {
-        break;
-      }
-      total += value.byteLength;
-      if (total > MAX_INBOUND_BYTES) {
-        throw new InboundTooLargeError(total);
-      }
-      chunks.push(value);
-    }
-  } catch (error) {
-    // Do not let an uncooperative source extend the read deadline while its
-    // cancellation algorithm runs.
-    void reader.cancel().catch(() => {});
-    throw error;
-  } finally {
-    try {
-      reader.releaseLock();
-    } catch {
-      // A timed-out read may still be settling after cancellation.
-    }
-  }
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    out.set(c, offset);
-    offset += c.byteLength;
-  }
-  return out;
 }
 
 /**

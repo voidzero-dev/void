@@ -1,5 +1,6 @@
 import { runCloudflareAuthCommand } from './cloudflare-auth.ts';
 import type { CloudflareAuthRunner } from './cloudflare-auth.ts';
+import { catchInterrupt } from './interrupt.ts';
 import { PlatformCloudflareApiError } from './platform-cloudflare.ts';
 import type { CloudflareAccount, PlatformCloudflareClient } from './platform-cloudflare.ts';
 import {
@@ -231,7 +232,8 @@ export async function resolvePlatformCloudflareCredentialWithInput<T>(
     const input = await readInput();
     // The prompt handles Ctrl+C while reading. Once it restores cooked input,
     // handle SIGINT ourselves so cancelling auth prints a useful message.
-    process.once('SIGINT', cancel);
+    using interrupt = catchInterrupt();
+    interrupt.signal.addEventListener('abort', cancel);
     const result = await pending;
     assertNotCancelled();
     if (!result.ok) {
@@ -253,7 +255,6 @@ export async function resolvePlatformCloudflareCredentialWithInput<T>(
     }
     return { input, credential };
   } finally {
-    process.removeListener('SIGINT', cancel);
     // Cancelling the input also stops the child process. The background work
     // cannot launch a browser, even if it settles after this function exits.
     controller.abort();

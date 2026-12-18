@@ -1,12 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join, relative, toSlash } from 'pathslash';
-import { globSync } from 'tinyglobby';
 import { applyBindingOverrides } from './application-features.ts';
 import { inferBindingsFromSource, mergeBindings } from './inference/walk.ts';
 import type { InferredBindings } from './inference/walk.ts';
 import { pageFileEnvironment } from './pages/scan.ts';
+import { isPathInside } from './path-inside.ts';
 import { readProjectPaths } from './project-paths.ts';
 import type { ProjectPaths } from './project-paths.ts';
+import { hasDotSegment, listSourceFiles } from './project/source-tree.ts';
 import {
   isRouteEnabledForEnvironment,
   parseRouteFilename,
@@ -14,17 +15,30 @@ import {
 } from './router/parse-filename.ts';
 import type { RouteEnvironment } from './router/parse-filename.ts';
 import { isWebSocketPatternFile } from './router/websocket.ts';
-import { conventionFileGlobs, isRouteFile } from './shared/convention-files.ts';
+import { isRouteFile } from './shared/convention-files.ts';
 import {
   COMMONJS_EXTENSIONS,
-  DECLARATION_GLOB,
+  isDeclarationFile,
   ROUTE_EXTENSIONS,
 } from './shared/file-extensions.ts';
 import { deriveFromSource } from './shared/source-analysis-cache.ts';
 import { getSsrServerEntryPath } from './ssr/entry.ts';
 import { scanWorkflowModules } from './workflows/scan.ts';
 
-const SOURCE_GLOB = `**/*.{${ROUTE_EXTENSIONS.join(',')},astro}`;
+const SOURCE_EXTENSIONS = [...ROUTE_EXTENSIONS, 'astro'];
+
+/** Whether `file` is under `prefix` and a glob `<prefix>**\/*.{extensions}` would match it. */
+function isConventionSource(
+  file: string,
+  prefix: string,
+  extensions: ReadonlyArray<string>,
+): boolean {
+  return (
+    file.startsWith(prefix) &&
+    !hasDotSegment(file.slice(prefix.length)) &&
+    extensions.some((extension) => file.endsWith(`.${extension}`))
+  );
+}
 
 /** Framework class determines integration depth. */
 type FrameworkClass = 'a' | 'b' | 'c';
@@ -161,6 +175,11 @@ function inferBindingsFromFile(file: string, code: string): InferredBindings {
   return inferBindingsFromSource(frontmatter, virtualFilename);
 }
 
+/** The bindings one source file uses, kept until the file changes. */
+export function inferFileBindings(file: string): InferredBindings {
+  return deriveFromSource(file, 'bindings', (code) => inferBindingsFromFile(file, code));
+}
+
 /**
  * Synchronously infer which Cloudflare bindings the project needs
  * by scanning route/middleware files and optional src/main.ssr.ts with oxc-parser.
@@ -187,18 +206,28 @@ export function inferProjectBindings(
   const pagesDir = toSlash(paths.pagesDir);
   const pagesPrefix = pagesDir.endsWith('/') ? pagesDir : `${pagesDir}/`;
   const workflowsDir = join(root, 'workflows');
+  // Source files in `dirPath`, with the routes' .well-known files and, when workflows/ is
+  // active and inside it, CommonJS Workflow modules.
   const scanSourceFiles = (dirPath: string): Array<string> => {
-    const patterns = conventionFileGlobs(dirPath, SOURCE_GLOB, paths.routesDir);
-    const withinWorkflows = dirPath === workflowsDir || dirPath.startsWith(`${workflowsDir}/`);
-    const prefix = withinWorkflows ? '' : relative(dirPath, workflowsDir);
-    if (hasWorkflows && prefix !== '..' && !prefix.startsWith('../')) {
-      patterns.push(join(prefix, `**/*.{${COMMONJS_EXTENSIONS.join(',')}}`));
-    }
-    return globSync(patterns, {
-      cwd: dirPath,
-      absolute: true,
-      ignore: ['**/node_modules/**', DECLARATION_GLOB],
-    });
+    const routesPrefix = relative(dirPath, paths.routesDir);
+    const wellKnown = isPathInside(dirPath, paths.routesDir)
+      ? join(routesPrefix, '.well-known') + '/'
+      : undefined;
+    const withinWorkflows = isPathInside(workflowsDir, dirPath);
+    const workflowsPrefix = withinWorkflows ? '' : relative(dirPath, workflowsDir);
+    const commonJsPrefix =
+      hasWorkflows && (withinWorkflows || isPathInside(dirPath, workflowsDir))
+        ? workflowsPrefix && `${workflowsPrefix}/`
+        : undefined;
+    return listSourceFiles(dirPath).flatMap((file) =>
+      !isDeclarationFile(file) &&
+      (isConventionSource(file, '', SOURCE_EXTENSIONS) ||
+        (wellKnown !== undefined && isConventionSource(file, wellKnown, SOURCE_EXTENSIONS)) ||
+        (commonJsPrefix !== undefined &&
+          isConventionSource(file, commonJsPrefix, COMMONJS_EXTENSIONS)))
+        ? [join(dirPath, file)]
+        : [],
+    );
   };
   const addFile = (file: string): void => {
     const normalizedFile = toSlash(file);
@@ -224,9 +253,7 @@ export function inferProjectBindings(
       }
     }
 
-    allBindings.push(
-      deriveFromSource(file, 'bindings', (code) => inferBindingsFromFile(file, code)),
-    );
+    allBindings.push(inferFileBindings(file));
   };
 
   for (const dir of dirs) {

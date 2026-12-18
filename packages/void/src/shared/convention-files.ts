@@ -1,11 +1,5 @@
-import { join, relative } from 'pathslash';
-import { globSync } from 'tinyglobby';
-import {
-  DECLARATION_GLOB,
-  isDeclarationFile,
-  ROUTE_EXTENSIONS,
-  SCRIPT_EXTENSIONS,
-} from './file-extensions.ts';
+import { listSourceFiles } from '../project/source-tree.ts';
+import { isDeclarationFile, ROUTE_EXTENSIONS, SCRIPT_EXTENSIONS } from './file-extensions.ts';
 
 const WELL_KNOWN_DIR = '.well-known';
 
@@ -13,20 +7,6 @@ const WELL_KNOWN_DIR = '.well-known';
 export const DIRECTORY_MIDDLEWARE_FILES: ReadonlySet<string> = new Set(
   ROUTE_EXTENSIONS.map((extension) => `_middleware.${extension}`),
 );
-
-/** Include the convention directory's .well-known files when it is inside the scan directory. */
-export function conventionFileGlobs(
-  scanDir: string,
-  pattern: string,
-  conventionDir: string = scanDir,
-): Array<string> {
-  const patterns = [pattern];
-  const conventionRelative = relative(scanDir, conventionDir);
-  if (conventionRelative !== '..' && !conventionRelative.startsWith('../')) {
-    patterns.push(join(conventionRelative, WELL_KNOWN_DIR, pattern));
-  }
-  return patterns;
-}
 
 function isConventionPath(filePath: string): boolean {
   return filePath
@@ -50,11 +30,12 @@ export function isRouteFile(filePath: string): boolean {
 
 /** Handler files under `dir`, relative to it, skipping paths with a `_`-prefixed segment. */
 function listFilesWithExtensions(dir: string, extensions: ReadonlyArray<string>): Array<string> {
-  const suffix = `*.{${extensions.join(',')}}`;
-  return globSync(conventionFileGlobs(dir, `**/${suffix}`), {
-    cwd: dir,
-    ignore: [DECLARATION_GLOB],
-  }).filter(isConventionPath);
+  return listSourceFiles(dir).filter(
+    (file) =>
+      isConventionPath(file) &&
+      !isDeclarationFile(file) &&
+      extensions.some((extension) => file.endsWith(`.${extension}`)),
+  );
 }
 
 /** Cron and queue handlers with .ts, .mts, .js, or .mjs extensions. */

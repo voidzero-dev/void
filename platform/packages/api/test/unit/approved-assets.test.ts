@@ -3,6 +3,7 @@ import {
   APPROVED_ASSETS_OUT_OF_TIME,
   verifyApprovedAssets,
 } from '../../src/deploy/approved-assets.ts';
+import { InvocationBudget } from '../../src/invocation-budget.ts';
 
 describe('verifyApprovedAssets', () => {
   it('stops at the run deadline when an asset read never answers', async () => {
@@ -19,7 +20,7 @@ describe('verifyApprovedAssets', () => {
           ['a'.repeat(32), 1],
           ['b'.repeat(32), 1],
         ]),
-        deadline: Date.now() + 20,
+        budget: new InvocationBudget(20),
       }),
     ).rejects.toThrow(APPROVED_ASSETS_OUT_OF_TIME);
     expect(get).toHaveBeenCalledTimes(2);
@@ -43,7 +44,7 @@ describe('verifyApprovedAssets', () => {
         ['b'.repeat(32), 1],
       ]),
       // Far enough that only a pool still waiting on the hung read reaches it.
-      deadline: Date.now() + 50,
+      budget: new InvocationBudget(50),
     });
     await expect(verified).rejects.toEqual(new Error('Approved asset is missing.'));
     expect(get).toHaveBeenCalledTimes(2);
@@ -69,7 +70,7 @@ describe('verifyApprovedAssets', () => {
         projectId: 'project',
         manifest: { '/a.html': { hash: 'a'.repeat(32), size: 2 } },
         declaredSizeByHash: new Map([['a'.repeat(32), 2]]),
-        deadline: Date.now() + 20,
+        budget: new InvocationBudget(20),
       }),
     ).rejects.toThrow(APPROVED_ASSETS_OUT_OF_TIME);
     expect(canceled).toHaveLength(1);

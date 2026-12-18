@@ -1,3 +1,4 @@
+import { mapPool } from '@void/deploy-core/async';
 import {
   denormalizeIsrPath,
   isrCacheKey,
@@ -9,7 +10,7 @@ import {
 } from '@void/isr';
 import { platformProjectHostnames, readPlatformApplication } from '@void/platform';
 import type { Context } from 'hono';
-import { R2_CONCURRENCY, uploadPool } from './concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import { getDomainsByProjectId } from './db.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
@@ -164,7 +165,9 @@ export async function runRevalidate(
               });
             }
           }
-          await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+          await mapPool(listed.keys, (key) => cache.delete(key.name), {
+            concurrency: R2_CALLS_AWAITING_HEADERS,
+          });
           await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants]);
         }
         cursor = listed.list_complete ? undefined : listed.cursor;
@@ -206,7 +209,9 @@ export async function runRevalidate(
               }
             }
           }
-          await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+          await mapPool(listed.keys, (key) => cache.delete(key.name), {
+            concurrency: R2_CALLS_AWAITING_HEADERS,
+          });
           await purgeEdgeCache(context, [...pageDirect.values(), ...pageVariants]);
         }
         legacyCursor = listed.list_complete ? undefined : listed.cursor;
@@ -247,7 +252,9 @@ export async function runRevalidate(
               const variantToken = key.name.slice(variantPrefix.length);
               edgeTargets.push({ host: hostname, pathname: path, deploymentId, variantToken });
             }
-            await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+            await mapPool(listed.keys, (key) => cache.delete(key.name), {
+              concurrency: R2_CALLS_AWAITING_HEADERS,
+            });
           }
           cursor = listed.list_complete ? undefined : listed.cursor;
         } while (cursor);
@@ -295,7 +302,9 @@ export async function runRevalidate(
               edgeTargets.push({ host, pathname: path, deploymentId, variantToken });
             }
           }
-          await uploadPool(listed.keys, R2_CONCURRENCY, (key) => cache.delete(key.name));
+          await mapPool(listed.keys, (key) => cache.delete(key.name), {
+            concurrency: R2_CALLS_AWAITING_HEADERS,
+          });
         }
         cursor = listed.list_complete ? undefined : listed.cursor;
       } while (cursor);

@@ -6,6 +6,7 @@ import { updateDeploymentStatus, setAppliedMigrations, appendProjectMigrations }
 import type { Db } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import { generateId } from '../id.ts';
+import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 import type { provisionBindings } from '../provisioning/provision.ts';
 import { DispatchLimitError, getDeployTimeWorker } from '../routing-limits.ts';
@@ -20,7 +21,7 @@ import {
   dispatchStableAuthMigration,
   CF_MIGRATION_RETRY,
   MIGRATION_OUT_OF_TIME,
-  migrationTimeoutMs,
+  migrationSignal,
   normalizeUserWorkerMigrationResult,
 } from './migrations.ts';
 import type { UserWorkerMigrationResult } from './migrations.ts';
@@ -64,8 +65,8 @@ export async function migrateDeploymentWorker(input: {
   readonly actor: ApiEnv['Variables']['user'];
   /** The owner's plan limits; the probes run under them, as requests do, and migrations without. */
   readonly planLimits: Readonly<PlanLimits>;
-  /** When the uploads of a queued deployment run must end (epoch ms); undefined outside one. */
-  readonly deadline: number | undefined;
+  /** What is left for the uploads of a queued deployment run; undefined outside one. */
+  readonly budget: InvocationBudget | undefined;
 }) {
   const {
     manifest,
@@ -80,7 +81,7 @@ export async function migrateDeploymentWorker(input: {
     workerName,
     actor,
     planLimits,
-    deadline,
+    budget,
   } = input;
   const limitSource = { planLimits, manifestLimits: manifest.limits };
   const probeWorker = () =>
@@ -250,7 +251,7 @@ export async function migrateDeploymentWorker(input: {
             attemptId,
             deployment.id,
             logger,
-            deadline,
+            budget,
           );
           const confirmed = [
             ...(appResult.confirmedApplied ?? []),
@@ -285,7 +286,7 @@ export async function migrateDeploymentWorker(input: {
           // Persist the remotely committed app result before auth runs, and
           // release the project lock before this request's 300-second timeout.
           await context.get('db').transaction(lockProjectForDeploy);
-          await dispatchStableAuthMigration(migrationWorker(), proxyToken, deadline);
+          await dispatchStableAuthMigration(migrationWorker(), proxyToken, budget);
         }
       } else {
         const result = await context.get('db').transaction(async (tx) => {
@@ -295,11 +296,12 @@ export async function migrateDeploymentWorker(input: {
               const attemptStart = Date.now();
               const maxAttempts = CF_MIGRATION_RETRY.maxRetries + 1;
               const userWorker = migrationWorker();
+              using signal = migrationSignal(budget);
               const migrateResponse = await userWorker.fetch(
                 new Request('https://internal/__void/migrate', {
                   method: 'POST',
                   headers: { 'x-void-internal': proxyToken },
-                  signal: AbortSignal.timeout(migrationTimeoutMs(deadline)),
+                  signal,
                 }),
               );
 
@@ -364,7 +366,7 @@ export async function migrateDeploymentWorker(input: {
       await runMigrations();
     } catch (err) {
       // A request cut off by the run deadline fails with a generic abort.
-      if (deadline !== undefined && deadline - Date.now() < 1000) {
+      if (budget !== undefined && budget.remainingMs() < 1000) {
         throw new Error(MIGRATION_OUT_OF_TIME, { cause: err });
       }
       throw err;

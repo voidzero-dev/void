@@ -26,7 +26,7 @@ describe('prewarmPages', () => {
     const prewarmed: Array<string> = [];
     await prewarmPages({
       targets: ['/a', '/b', '/c', '/d', '/e'].map((pathname) => ({ pathname, ttl: 60 })),
-      deadline: Date.now() + 40,
+      runSignal: AbortSignal.timeout(40),
       emit: (event) => events.push(event),
       prewarm: async ({ pathname }, signal) => {
         if (pathname === '/a') {
@@ -59,7 +59,7 @@ describe('prewarmPages', () => {
     const events: Array<DeployEvent> = [];
     await prewarmPages({
       targets: Array.from({ length: 6 }, (_, index) => ({ pathname: `/${index}`, ttl: 60 })),
-      deadline: undefined,
+      runSignal: undefined,
       emit: (event) => events.push(event),
       prewarm: async ({ pathname }) => {
         vi.setSystemTime(Date.now() + 2000);
