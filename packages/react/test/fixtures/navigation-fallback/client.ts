@@ -118,12 +118,19 @@ function SignalPage() {
 }
 
 // Holds a draft in component state and posts it to an action on the same page.
-function DraftPage() {
+function DraftPage({ saveOnMount }: { saveOnMount?: boolean }) {
+  const pageRouter = useRouter();
+  React.useLayoutEffect(() => {
+    if (saveOnMount) {
+      void pageRouter.visit('/draft', { method: 'POST', data: {} }).catch(() => {});
+    }
+  }, [pageRouter, saveOnMount]);
   const [draft, setDraft] = React.useState('');
   return React.createElement(
     'main',
     null,
     React.createElement('h1', null, 'Draft page'),
+    React.createElement('output', null, pageRouter.path),
     React.createElement('input', {
       'aria-label': 'Draft',
       value: draft,

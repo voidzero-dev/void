@@ -161,10 +161,12 @@ function renderedRouteUrl(page: RenderedReactPage, url: string): string {
 const RouteView = React.memo(function RouteView({
   view,
   onRendered,
+  onHydrated,
   config,
 }: {
   view: ReactPagesView;
   onRendered: (view: ReactPagesView) => void;
+  onHydrated: () => void;
   config: ReactPagesConfig;
 }): React.ReactNode {
   // A visit still loading at the next paint suspends here, so the navigation fallback shows
@@ -174,9 +176,11 @@ const RouteView = React.memo(function RouteView({
   }
   const { page, url } = view;
   const outerRouter = React.useContext(RouterContext);
-  useLayoutEffect(() => {
+  // Record the commit before a child's layout effect can start another visit.
+  useInsertionEffect(() => {
     onRendered(view);
   }, [onRendered, view]);
+  useLayoutEffect(onHydrated, [onHydrated]);
 
   const { pageData } = page;
   const routeParams = pageData.params ?? EMPTY_PARAMS;
@@ -417,9 +421,10 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
       const { resolve } = pendingRender;
       pendingRender = null;
       resolve(true);
-      return;
     }
-    if (page === initialPage && !initialRenderCommitted) {
+  };
+  const onHydrated = () => {
+    if (viewOnScreen.page === initialPage && !initialRenderCommitted) {
       initialRenderCommitted = true;
       appEl.setAttribute('data-hydrated', 'true');
       // A transition waits for Suspense boundaries that are still dehydrated, where an urgent
@@ -478,7 +483,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
                 ? React.createElement(NavigationFallback, { initialPageData })
                 : null,
           },
-          React.createElement(RouteView, { view, onRendered, config }),
+          React.createElement(RouteView, { view, onRendered, onHydrated, config }),
         ),
       ),
     );

@@ -458,3 +458,34 @@ it('keeps the page and its draft when an action answers while the next page is s
     await page.close();
   }
 });
+
+it('commits the destination when its layout effect starts an action that fails', async () => {
+  const page = await browser.newPage();
+  try {
+    await page.route('**/draft', async (route) => {
+      await route.fulfill(
+        route.request().method() === 'POST'
+          ? { status: 409, contentType: 'text/plain', body: 'Conflict' }
+          : {
+              status: 200,
+              contentType: 'application/json',
+              headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+              body: JSON.stringify({
+                component: 'draft',
+                props: { saveOnMount: true },
+                url: '/draft',
+              }),
+            },
+      );
+    });
+    await page.goto(`${base}?fallback=off`);
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+    const conflict = page.waitForResponse((r) => r.status() === 409);
+    await page.evaluate(() => window.__visit('/draft'));
+    await conflict;
+    await expect.poll(() => new URL(page.url()).pathname, { timeout: 1500 }).toBe('/draft');
+    expect(await page.locator('output').textContent()).toBe('/draft');
+  } finally {
+    await page.close();
+  }
+});
