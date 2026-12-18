@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createLogger, createServer } from 'vite';
 import { expect, it, vi } from 'vite-plus/test';
@@ -10,32 +10,35 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import { voidPlugin } from '../../src/index.ts';
 
-function createApp(node: boolean) {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), 'pages-middleware-');
+async function createApp(node: boolean) {
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    'pages-middleware-',
+  );
   const pages = join(root, 'src', 'pages', 'admin');
   const routes = join(root, 'src', 'routes');
-  mkdirSync(pages, { recursive: true });
-  mkdirSync(routes, { recursive: true });
-  writeFileSync(join(root, 'package.json'), '{"type":"module"}');
-  writeFileSync(
+  await mkdir(pages, { recursive: true });
+  await mkdir(routes, { recursive: true });
+  await writeFile(join(root, 'package.json'), '{"type":"module"}');
+  await writeFile(
     join(root, 'void.json'),
     JSON.stringify({ sourceDir: 'src', ...(node && { target: 'node' }) }),
   );
-  writeFileSync(join(routes, 'ready.ts'), 'export const GET = () => new Response("ready");');
+  await writeFile(join(routes, 'ready.ts'), 'export const GET = () => new Response("ready");');
   return { root, pages };
 }
 
 it.each(['node', 'cloudflare'])(
   'warns about misplaced middleware and keeps serving on %s',
   async (target) => {
-    const { root, pages } = createApp(target === 'node');
+    const { root, pages } = await createApp(target === 'node');
     const cwd = vi.spyOn(process, 'cwd').mockReturnValue(root);
     const logger = createLogger('silent');
     const warn = vi.spyOn(logger, 'warn');
     try {
-      writeFileSync(join(pages, '_middleware.ts'), 'export {};');
-      writeFileSync(join(pages, '_middleware.css'), '');
-      writeFileSync(join(pages, '_middleware.test.ts'), 'export {};');
+      await writeFile(join(pages, '_middleware.ts'), 'export {};');
+      await writeFile(join(pages, '_middleware.css'), '');
+      await writeFile(join(pages, '_middleware.test.ts'), 'export {};');
       const server = await createServer({
         root,
         configFile: false,
@@ -58,7 +61,7 @@ it.each(['node', 'cloudflare'])(
         expect(diagnostics()).toHaveLength(1);
         expect(diagnostics()[0]).toContain('src/pages/admin/_middleware.ts');
         expect(diagnostics()[0]).not.toMatch(/\.css|\.test\./);
-        writeFileSync(join(pages, '_middleware.tsx'), 'export {};');
+        await writeFile(join(pages, '_middleware.tsx'), 'export {};');
         await vi.waitFor(() =>
           expect(diagnostics().some((message) => message.includes('_middleware.tsx'))).toBe(true),
         );
@@ -68,19 +71,19 @@ it.each(['node', 'cloudflare'])(
       }
     } finally {
       cwd.mockRestore();
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   },
 );
 
 it('warns and finishes the next watch build after adding misplaced middleware', async () => {
-  const { root, pages } = createApp(true);
+  const { root, pages } = await createApp(true);
   try {
-    writeFileSync(
+    await writeFile(
       join(root, 'vite.config.mts'),
       "import { voidPlugin } from '../../../dist/index.mjs'; export default { plugins: [voidPlugin()] };",
     );
-    writeFileSync(join(root, 'index.html'), '<!doctype html><title>Watch fixture</title>');
+    await writeFile(join(root, 'index.html'), '<!doctype html><title>Watch fixture</title>');
     const child = spawnTestServer('vp', ['build', '--watch', '--configLoader', 'native'], {
       cwd: root,
       env: { ...process.env, NO_COLOR: '1' },
@@ -93,7 +96,7 @@ it('warns and finishes the next watch build after adding misplaced middleware', 
         { timeout: 10_000 },
       );
       const before = output().length;
-      writeFileSync(join(pages, '_middleware.mts'), 'export {};');
+      await writeFile(join(pages, '_middleware.mts'), 'export {};');
       await vi.waitFor(
         () => {
           const next = output().slice(before);
@@ -106,6 +109,6 @@ it('warns and finishes the next watch build after adding misplaced middleware', 
       await killChild(child);
     }
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 }, 30_000);

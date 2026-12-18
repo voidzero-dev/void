@@ -1333,12 +1333,12 @@ describe('proxy token rotation', () => {
     const limited = await job(fx.projectId);
     expect(limited.attempts).toBe(0);
     expect(limited.payload.cursor).toBe('');
-    const [due] = await env.db
-      .execute<{ inWindow: boolean }>(
-        sql`SELECT next_attempt_at BETWEEN now() + interval '100 seconds' AND now() + interval '140 seconds' AS "inWindow"
+    const {
+      rows: [due],
+    } = await env.db.execute<{ inWindow: boolean }>(
+      sql`SELECT next_attempt_at BETWEEN now() + interval '100 seconds' AND now() + interval '140 seconds' AS "inWindow"
         FROM project_cleanup_jobs WHERE target = ${proxyTokenRotationTarget(fx.projectId)}`,
-      )
-      .then((result) => result.rows);
+    );
     expect(due.inWindow).toBe(true);
     // The step's transaction rolled back: the project row is free.
     await env.db.transaction(async (tx) => {

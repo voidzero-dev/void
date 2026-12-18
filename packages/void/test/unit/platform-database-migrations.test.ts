@@ -1,4 +1,4 @@
-import { cpSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cp, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
@@ -200,9 +200,9 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
 
   it('runs the migration SQL it verified even if the file changes afterwards', async () => {
     database = await createTestPostgres();
-    const directory = mkdtempSync(join(tmpdir(), 'void-runtime-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-runtime-'));
     try {
-      cpSync(join(getPlatformRuntimeDirectory(), 'drizzle'), join(directory, 'drizzle'), {
+      await cp(join(getPlatformRuntimeDirectory(), 'drizzle'), join(directory, 'drizzle'), {
         recursive: true,
       });
       const { database: target } = readPlatformRuntimeManifest();
@@ -220,7 +220,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
         query: async (sql: string, values?: Array<unknown>) => {
           if (!replaced) {
             replaced = true;
-            writeFileSync(
+            await writeFile(
               join(directory, 'drizzle', `${migrations[0].tag}.sql`),
               'CREATE TABLE "replaced" ("id" integer)',
             );
@@ -240,7 +240,7 @@ describe('platform database migrations', { timeout: 20_000 }, () => {
         first.schemaDigest,
       );
     } finally {
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 });

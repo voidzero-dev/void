@@ -1,10 +1,10 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -37,6 +37,7 @@ import {
   registerSharedLiveStatusDevTest,
   writeLiveStatusFixture,
 } from '../../../../test/pages-live-contract.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 declare global {
   interface Window {
@@ -101,12 +102,14 @@ export default function FormResultPage() {
 `,
 };
 
-function writeFormResultFixture(root: string): void {
+async function writeFormResultFixture(root: string): Promise<void> {
   const dir = join(root, 'pages/form-result');
-  mkdirSync(dir);
-  for (const [file, source] of Object.entries(FORM_RESULT_PAGE)) {
-    writeFileSync(join(dir, file), source);
-  }
+  await mkdir(dir);
+  await Promise.all(
+    Object.entries(FORM_RESULT_PAGE).map(async ([file, source]) => {
+      await writeFile(join(dir, file), source);
+    }),
+  );
 }
 // Both server groups build and serve one isolated copy of the playground, never its source.
 let fixture: IsolatedPlayground;
@@ -116,18 +119,18 @@ let PREVIEW_BASE: string;
 let browser: Browser;
 
 beforeAll(async () => {
-  fixture = createIsolatedPlayground(ROOT, 'playground/solid-pages');
-  writeHeadOverrideFixture(fixture.root, 'solid');
-  writePageIdentityFixture(fixture.root, 'solid');
-  writeFormContractFixtures(fixture.root, 'solid');
-  writeLiveStatusFixture(fixture.root, 'solid');
-  writeFormResultFixture(fixture.root);
+  fixture = await createIsolatedPlayground(ROOT, 'playground/solid-pages');
+  await writeHeadOverrideFixture(fixture.root, 'solid');
+  await writePageIdentityFixture(fixture.root, 'solid');
+  await writeFormContractFixtures(fixture.root, 'solid');
+  await writeLiveStatusFixture(fixture.root, 'solid');
+  await writeFormResultFixture(fixture.root);
   browser = await launchPagesBrowser();
 });
 
 afterAll(async () => {
   await browser?.close();
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
 function defineClientTests(getBase: () => string, coverage: 'smoke' | 'full' = 'full') {
@@ -314,17 +317,17 @@ describe('solid-pages client (dev)', () => {
     }
   });
 
-  it('dev: does not prebundle @void/solid in the worker environment', () => {
+  it('dev: does not prebundle @void/solid in the worker environment', async () => {
     const workerDepsDir = join(fixture.root, 'node_modules/.vite/deps_void_worker');
     const metadataPath = join(workerDepsDir, '_metadata.json');
 
-    expect(existsSync(metadataPath)).toBe(true);
-    const metadata = JSON.parse(readFileSync(metadataPath, 'utf8')) as {
+    expect(await pathExists(metadataPath)).toBe(true);
+    const metadata = JSON.parse(await readFile(metadataPath, 'utf8')) as {
       optimized?: Record<string, unknown>;
     };
 
     expect(metadata.optimized).not.toHaveProperty('@void/solid');
-    expect(existsSync(join(workerDepsDir, '@void_solid.js'))).toBe(false);
+    expect(await pathExists(join(workerDepsDir, '@void_solid.js'))).toBe(false);
   });
 
   registerSharedDevSsrTest({ getBase: () => DEV_BASE, framework: 'Solid' });
@@ -365,8 +368,8 @@ describe('solid-pages client (preview)', { retry: 2 }, () => {
   let child: ChildProcess | undefined;
 
   beforeAll(async () => {
-    execFileSync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
-    assertPagesClientBuild(fixture.root);
+    await execFileAsync('vp', ['run', 'build'], { cwd: fixture.root, stdio: 'pipe' });
+    await assertPagesClientBuild(fixture.root);
 
     const server = await startServer(
       (port) => (child = spawnFixtureServer(fixture.root, 'preview', port)),

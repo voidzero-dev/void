@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -35,7 +35,7 @@ type TestIslandForm = {
 
 // The unit project has no Svelte plugin and resolves `svelte` to its server entry, so compile
 // the rune module and a host component here and point them at Svelte's browser entries.
-const TMP = packageFixturePath(import.meta.dirname, '.tmp-use-form');
+const TMP = await packageFixturePath(import.meta.dirname, '.tmp-use-form');
 const require = createRequire(import.meta.url);
 const svelteDir = dirname(require.resolve('svelte/package.json'));
 const svelteExports: Record<string, string | { browser?: string; default: string }> =
@@ -47,8 +47,8 @@ function svelteBrowserUrl(specifier: string): string {
   return pathToFileURL(join(svelteDir, file)).href;
 }
 
-function writeCompiled(file: string, code: string): void {
-  writeFileSync(
+async function writeCompiled(file: string, code: string): Promise<void> {
+  await writeFile(
     join(TMP, file),
     code
       .replaceAll(
@@ -73,11 +73,11 @@ const mounted: Array<ReturnType<typeof import('svelte').mount>> = [];
 
 beforeAll(async () => {
   svelte = await import(/* @vite-ignore */ svelteBrowserUrl('svelte'));
-  mkdirSync(TMP, { recursive: true });
+  await mkdir(TMP, { recursive: true });
   for (const name of ['form-binding', 'use-form', 'use-island-form']) {
     const source = join(import.meta.dirname, `../../src/runtime/${name}.svelte.ts`);
-    const { code } = await transformWithOxc(readFileSync(source, 'utf8'), source);
-    writeCompiled(
+    const { code } = await transformWithOxc(await readFile(source, 'utf8'), source);
+    await writeCompiled(
       `${name}.svelte.js`,
       compileModule(code, { filename: source, generate: 'client' }).js.code,
     );
@@ -87,22 +87,25 @@ beforeAll(async () => {
   let { defaults, options, onform } = $props();
   onform(useForm('/notes?create', defaults, options));
 </script>`;
-  writeCompiled('Host.js', compile(host, { filename: 'Host.svelte', generate: 'client' }).js.code);
+  await writeCompiled(
+    'Host.js',
+    compile(host, { filename: 'Host.svelte', generate: 'client' }).js.code,
+  );
   Host = (await import(pathToFileURL(join(TMP, 'Host.js')).href)).default;
   const islandHost = `<script>
   import { useIslandForm } from './use-island-form.svelte.js';
   let { defaults, onform } = $props();
   onform(useIslandForm(defaults));
 </script>`;
-  writeCompiled(
+  await writeCompiled(
     'IslandHost.js',
     compile(islandHost, { filename: 'IslandHost.svelte', generate: 'client' }).js.code,
   );
   IslandHost = (await import(pathToFileURL(join(TMP, 'IslandHost.js')).href)).default;
 });
 
-afterAll(() => {
-  rmSync(TMP, { recursive: true, force: true });
+afterAll(async () => {
+  await rm(TMP, { recursive: true, force: true });
 });
 
 afterEach(() => {

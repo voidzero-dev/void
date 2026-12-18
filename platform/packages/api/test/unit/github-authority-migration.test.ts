@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { platformDatabaseSchemaDigest } from '@void/platform/installer';
@@ -10,31 +10,33 @@ const MIGRATION = '0052_github_connection_authority';
 
 type JournalEntry = { tag: string; idx: number; when: number };
 
-function readJournal(): Array<JournalEntry> {
+async function readJournal(): Promise<Array<JournalEntry>> {
   return (
-    JSON.parse(readFileSync(resolve(root, 'meta/_journal.json'), 'utf8')) as {
+    JSON.parse(await readFile(resolve(root, 'meta/_journal.json'), 'utf8')) as {
       entries: Array<JournalEntry>;
     }
   ).entries;
 }
 
-it('allows upgrading the 0.21.9 schema to the GitHub connection authority migration', () => {
-  const compatibility = JSON.parse(readFileSync(resolve(root, 'compatibility.json'), 'utf8')) as {
+it('allows upgrading the 0.21.9 schema to the GitHub connection authority migration', async () => {
+  const compatibility = JSON.parse(await readFile(resolve(root, 'compatibility.json'), 'utf8')) as {
     lineage: string;
     rollbackSafeFrom: Array<{ platformVersion: string; schemaDigest: string }>;
   };
-  const previous = readJournal().filter((entry) => entry.idx <= 51);
+  const previous = (await readJournal()).filter((entry) => entry.idx <= 51);
   expect(previous.at(-1)?.tag).toBe('0051_icy_psylocke');
   const schemaDigest = platformDatabaseSchemaDigest(
     compatibility.lineage,
-    previous.map((entry) => ({
-      index: entry.idx,
-      tag: entry.tag,
-      timestampMillis: entry.when,
-      sha256: createHash('sha256')
-        .update(readFileSync(resolve(root, `${entry.tag}.sql`)))
-        .digest('hex'),
-    })),
+    await Promise.all(
+      previous.map(async (entry) => ({
+        index: entry.idx,
+        tag: entry.tag,
+        timestampMillis: entry.when,
+        sha256: createHash('sha256')
+          .update(await readFile(resolve(root, `${entry.tag}.sql`)))
+          .digest('hex'),
+      })),
+    ),
   );
   expect(schemaDigest).toBe('ac70deb5847c71ece9938edd27e5dbc50ce41e16771926c78e757850baf15bfa');
   expect(compatibility.rollbackSafeFrom).toContainEqual({
@@ -44,7 +46,7 @@ it('allows upgrading the 0.21.9 schema to the GitHub connection authority migrat
 });
 
 it('keeps only GitHub connections and memberships that current authority rules accept', async () => {
-  const journal = readJournal();
+  const journal = await readJournal();
   const target = journal.find((entry) => entry.tag === MIGRATION);
   expect(target?.idx).toBe(52);
   const db = new PGlite();
@@ -53,7 +55,7 @@ it('keeps only GitHub connections and memberships that current authority rules a
       if (entry.idx >= 52) {
         break;
       }
-      await db.exec(readFileSync(resolve(root, `${entry.tag}.sql`), 'utf8'));
+      await db.exec(await readFile(resolve(root, `${entry.tag}.sql`), 'utf8'));
     }
     await db.exec(`
       INSERT INTO users (id, provider_id, login) VALUES
@@ -101,7 +103,7 @@ it('keeps only GitHub connections and memberships that current authority rules a
         ('b-non-member', 'p-org-non-member', 'other', 'github_actions', 'deploying', NULL);
     `);
 
-    for (let statement of readFileSync(resolve(root, `${MIGRATION}.sql`), 'utf8').split(
+    for (let statement of (await readFile(resolve(root, `${MIGRATION}.sql`), 'utf8')).split(
       '--> statement-breakpoint',
     )) {
       statement = statement.trim();

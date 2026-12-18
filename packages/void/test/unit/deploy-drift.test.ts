@@ -1,17 +1,10 @@
-import { execFileSync } from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { generateVoidAuthDrizzleSchema } from '../../src/auth/drizzle.ts';
 import { getDeploySchemaDriftMessage, hasDeploySchemaDrift } from '../../src/cli/deploy-drift.ts';
 import { validateAuthMigrationSchema } from '../../src/cli/deploy-migrations.ts';
@@ -28,50 +21,50 @@ const tempDirs: Array<string> = [];
 // over five seconds even when every operation succeeds; keep that budget local to this suite.
 const driftTestTimeout = process.platform === 'win32' ? 30_000 : 10_000;
 describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
-  it('returns false when schema and migrations are already in sync', () => {
-    const root = createTempApp();
-    writeSqliteSchema(root);
-    generateMigrations(root);
+  it('returns false when schema and migrations are already in sync', async () => {
+    const root = await createTempApp();
+    await writeSqliteSchema(root);
+    await generateMigrations(root);
 
-    const before = snapshotDir(join(root, 'db', 'migrations'));
+    const before = await snapshotDir(join(root, 'db', 'migrations'));
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
-    expect(snapshotDir(join(root, 'db', 'migrations'))).toEqual(before);
-    expect(existsSync(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await snapshotDir(join(root, 'db', 'migrations'))).toEqual(before);
+    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
   });
 
-  it('returns true for schema drift without mutating db/migrations', () => {
-    const root = createTempApp();
-    writeSqliteSchema(root);
-    generateMigrations(root);
+  it('returns true for schema drift without mutating db/migrations', async () => {
+    const root = await createTempApp();
+    await writeSqliteSchema(root);
+    await generateMigrations(root);
 
     const migrationsDir = join(root, 'db', 'migrations');
-    const before = snapshotDir(migrationsDir);
+    const before = await snapshotDir(migrationsDir);
 
-    writeSqliteSchema(root, { includeEmail: true });
+    await writeSqliteSchema(root, { includeEmail: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(true);
-    expect(snapshotDir(migrationsDir)).toEqual(before);
-    expect(existsSync(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await snapshotDir(migrationsDir)).toEqual(before);
+    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
     expect(getDeploySchemaDriftMessage(root)).toContain(
       'Run `void db generate`, review the generated migration',
     );
   });
 
-  it('keeps generated Better Auth tables in the deploy drift check', () => {
-    const root = createTempApp();
-    writeSqliteSchema(root);
-    writeAuthSchema(root);
-    generateMigrations(root, { includeAuth: true });
+  it('keeps generated Better Auth tables in the deploy drift check', async () => {
+    const root = await createTempApp();
+    await writeSqliteSchema(root);
+    await writeAuthSchema(root);
+    await generateMigrations(root, { includeAuth: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
-    expect(existsSync(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
   });
 
   it.each([
@@ -83,10 +76,10 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
         compilerOptions: { paths: { '@auth-schema': ['./.void/better-auth-schema.ts'] } },
       },
     ],
-  ])('resolves @auth-schema when the app tsconfig %s', (_, tsconfig) => {
-    const root = createTempApp();
-    writeAuthSchema(root);
-    writeFileSync(
+  ])('resolves @auth-schema when the app tsconfig %s', async (_, tsconfig) => {
+    const root = await createTempApp();
+    await writeAuthSchema(root);
+    await writeFile(
       join(root, 'db', 'schema.ts'),
       [
         'import { sqliteTable, text } from "drizzle-orm/sqlite-core";',
@@ -99,35 +92,35 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
         '',
       ].join('\n'),
     );
-    writeFileSync(join(root, 'tsconfig.json'), JSON.stringify(tsconfig));
+    await writeFile(join(root, 'tsconfig.json'), JSON.stringify(tsconfig));
     ensureProjectTsconfig(root);
-    generateMigrations(root, { includeAuth: true });
+    await generateMigrations(root, { includeAuth: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 
-  it('checks auth-only migration history without requiring an application schema', () => {
-    const root = createTempApp();
-    writeAuthSchema(root);
-    generateMigrations(root, { includeAuth: true });
+  it('checks auth-only migration history without requiring an application schema', async () => {
+    const root = await createTempApp();
+    await writeAuthSchema(root);
+    await generateMigrations(root, { includeAuth: true });
 
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
 
-    writeAuthSchema(root, { includeDisplayName: true });
+    await writeAuthSchema(root, { includeDisplayName: true });
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(true);
   });
 
   it('generates SQL that satisfies the production Better Auth deploy gate', async () => {
-    const root = createTempApp();
+    const root = await createTempApp();
     const outDir = join(root, '.void');
-    mkdirSync(outDir, { recursive: true });
+    await mkdir(outDir, { recursive: true });
     const generated = generateVoidAuthDrizzleSchema({
       dialect: 'sqlite',
       providers: ['email'],
     }).replace('"void/schema-d1"', '"drizzle-orm/sqlite-core"');
-    writeFileSync(join(outDir, 'better-auth-schema.ts'), generated);
+    await writeFile(join(outDir, 'better-auth-schema.ts'), generated);
 
-    generateMigrations(root, { includeAuth: true });
+    await generateMigrations(root, { includeAuth: true });
 
     const migrations = collectMigrations(join(root, 'db', 'migrations'));
     expect(migrations).toHaveLength(1);
@@ -137,13 +130,13 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
   });
 
-  it('loads the schema for drizzle-kit and for triggers without any wrangler auth credential', () => {
-    const root = createTempApp();
+  it('loads the schema for drizzle-kit and for triggers without any wrangler auth credential', async () => {
+    const root = await createTempApp();
     const leakFile = join(root, 'leaked-env.json');
     // drizzle-kit and the trigger probe each import the user's schema module, so this side
     // effect runs inside each child and records exactly what it can read. Generating
     // migrations authenticates against nothing, so none of these may be visible.
-    writeFileSync(
+    await writeFile(
       join(root, 'db', 'schema.ts'),
       [
         'import { appendFileSync } from "node:fs";',
@@ -164,8 +157,8 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     );
 
     // With the tables in sync, the check goes on to load the schema's triggers too.
-    generateMigrations(root);
-    rmSync(leakFile);
+    await generateMigrations(root);
+    await rm(leakFile);
 
     const saved: Record<string, string | undefined> = {};
     for (const name of WRANGLER_AUTH_CREDENTIAL_ENV_VARS) {
@@ -174,7 +167,7 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     }
     try {
       expect(hasDeploySchemaDrift(root, 'sqlite')).toBe(false);
-      const loads = readFileSync(leakFile, 'utf8')
+      const loads = (await readFile(leakFile, 'utf8'))
         .trim()
         .split('\n')
         .map((line) => JSON.parse(line) as Record<string, string | null>);
@@ -195,11 +188,11 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     }
   });
 
-  it('links to the repair guide when SQL migrations have no Drizzle metadata', () => {
-    const root = createTempApp();
-    writeSqliteSchema(root);
-    mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-    writeFileSync(
+  it('links to the repair guide when SQL migrations have no Drizzle metadata', async () => {
+    const root = await createTempApp();
+    await writeSqliteSchema(root);
+    await mkdir(join(root, 'db', 'migrations'), { recursive: true });
+    await writeFile(
       join(root, 'db', 'migrations', '001_create_users.sql'),
       'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);\n',
     );
@@ -212,21 +205,21 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     );
   });
 
-  it('names the migrations folder under sourceDir in the drift message', () => {
-    const root = createTempApp();
+  it('names the migrations folder under sourceDir in the drift message', async () => {
+    const root = await createTempApp();
     expect(getDeploySchemaDriftMessage(root)).toContain(
       'Schema drift detected between your Drizzle schema and db/migrations/.',
     );
 
-    writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+    await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
     expect(getDeploySchemaDriftMessage(root)).toContain(
       'Schema drift detected between your Drizzle schema and src/db/migrations/.',
     );
   });
 
-  it('throws when drizzle-kit cannot evaluate the schema', () => {
-    const root = createTempApp();
-    writeFileSync(
+  it('throws when drizzle-kit cannot evaluate the schema', async () => {
+    const root = await createTempApp();
+    await writeFile(
       join(root, 'db', 'schema.ts'),
       [
         'import { missingTable } from "missing-drizzle-schema-package";',
@@ -239,22 +232,25 @@ describe('hasDeploySchemaDrift', { timeout: driftTestTimeout }, () => {
     expect(() => hasDeploySchemaDrift(root, 'sqlite')).toThrow(
       'Failed to check Drizzle schema drift during deploy.',
     );
-    expect(existsSync(join(root, '.void', 'deploy-drift-check'))).toBe(false);
+    expect(await pathExists(join(root, '.void', 'deploy-drift-check'))).toBe(false);
   });
 });
 
-function createTempApp(): string {
-  const root = mkdtempSync(
-    packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-deploy-drift-'),
+async function createTempApp(): Promise<string> {
+  const root = await mkdtemp(
+    await packageFixturePath(join(packageRoot, 'test/unit'), '.tmp-deploy-drift-'),
   );
   tempDirs.push(root);
-  mkdirSync(join(root, 'db'), { recursive: true });
+  await mkdir(join(root, 'db'), { recursive: true });
   return root;
 }
 
-function writeSqliteSchema(root: string, options?: { includeEmail?: boolean }): void {
+async function writeSqliteSchema(
+  root: string,
+  options?: { includeEmail?: boolean },
+): Promise<void> {
   const extraColumn = options?.includeEmail ? '  email: text("email"),\n' : '';
-  writeFileSync(
+  await writeFile(
     join(root, 'db', 'schema.ts'),
     [
       'import { integer, sqliteTable, text } from "drizzle-orm/sqlite-core";',
@@ -271,11 +267,14 @@ function writeSqliteSchema(root: string, options?: { includeEmail?: boolean }): 
   );
 }
 
-function writeAuthSchema(root: string, options?: { includeDisplayName?: boolean }): void {
+async function writeAuthSchema(
+  root: string,
+  options?: { includeDisplayName?: boolean },
+): Promise<void> {
   const outDir = join(root, '.void');
-  mkdirSync(outDir, { recursive: true });
+  await mkdir(outDir, { recursive: true });
   const extraColumn = options?.includeDisplayName ? '  displayName: text("display_name"),\n' : '';
-  writeFileSync(
+  await writeFile(
     join(outDir, 'better-auth-schema.ts'),
     [
       'import { sqliteTable, text } from "drizzle-orm/sqlite-core";',
@@ -291,34 +290,43 @@ function writeAuthSchema(root: string, options?: { includeDisplayName?: boolean 
   );
 }
 
-function generateMigrations(root: string, options?: { includeAuth?: boolean }): void {
+async function generateMigrations(
+  root: string,
+  options?: { includeAuth?: boolean },
+): Promise<void> {
   const authSchemaPath = join(root, '.void', 'better-auth-schema.ts');
   const configPath = writeDrizzleConfig(root, ':memory:', 'sqlite', {
     additionalSchemas: options?.includeAuth ? [authSchemaPath] : undefined,
   });
-  execFileSync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
+  await execFileAsync(process.execPath, [drizzleKitBin, 'generate', '--config', configPath], {
     cwd: root,
     stdio: 'pipe',
   });
 }
 
-function snapshotDir(root: string): Record<string, string> {
-  if (!existsSync(root)) {
+async function snapshotDir(root: string): Promise<Record<string, string>> {
+  if (!(await pathExists(root))) {
     return {};
   }
 
   const snapshot: Record<string, string> = {};
-  collectFiles(root, root, snapshot);
+  await collectFiles(root, root, snapshot);
   return snapshot;
 }
 
-function collectFiles(current: string, root: string, snapshot: Record<string, string>): void {
-  for (const entry of readdirSync(current, { withFileTypes: true })) {
-    const fullPath = join(current, entry.name);
-    if (entry.isDirectory()) {
-      collectFiles(fullPath, root, snapshot);
-      continue;
-    }
-    snapshot[relative(root, fullPath)] = readFileSync(fullPath, 'utf8');
-  }
+async function collectFiles(
+  current: string,
+  root: string,
+  snapshot: Record<string, string>,
+): Promise<void> {
+  await Promise.all(
+    (await readdir(current, { withFileTypes: true })).map(async (entry) => {
+      const fullPath = join(current, entry.name);
+      if (entry.isDirectory()) {
+        await collectFiles(fullPath, root, snapshot);
+        return;
+      }
+      snapshot[relative(root, fullPath)] = await readFile(fullPath, 'utf8');
+    }),
+  );
 }

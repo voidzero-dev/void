@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile, realpath } from 'node:fs/promises';
 import { request } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -36,16 +36,16 @@ describe('dev server with the dev-trigger secret guard', () => {
   beforeAll(async () => {
     // `.native` expands Windows 8.3 names such as `RUNNER~1` in the CI temp dir;
     // Vite refuses to serve any file under a short-name path.
-    root = realpathSync.native(mkdtempSync(join(tmpdir(), 'void-dev-secret-')));
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(join(root, 'index.html'), '<!doctype html><title>app</title>');
-    writeFileSync(join(root, '.void', 'dev-trigger-token'), TOKEN);
-    writeFileSync(join(root, '.void', 'routes.d.ts'), 'export {};\n');
+    root = await realpath(await mkdtemp(join(tmpdir(), 'void-dev-secret-')));
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(join(root, 'index.html'), '<!doctype html><title>app</title>');
+    await writeFile(join(root, '.void', 'dev-trigger-token'), TOKEN);
+    await writeFile(join(root, '.void', 'routes.d.ts'), 'export {};\n');
     // Astro writes its background dev server output, startup hint included, here.
-    mkdirSync(join(root, '.astro'), { recursive: true });
-    writeFileSync(join(root, '.astro', 'dev.log'), `x-void-dev-trigger: ${TOKEN}\n`);
+    await mkdir(join(root, '.astro'), { recursive: true });
+    await writeFile(join(root, '.astro', 'dev.log'), `x-void-dev-trigger: ${TOKEN}\n`);
     // Older CLI versions left the database URL of `void db push` / `db studio` here.
-    writeFileSync(
+    await writeFile(
       join(root, '.void', 'drizzle.config.json'),
       JSON.stringify({ dialect: 'postgresql', dbCredentials: { url: DATABASE_URL } }),
     );
@@ -64,7 +64,7 @@ describe('dev server with the dev-trigger secret guard', () => {
   afterAll(async () => {
     await server?.close();
     if (root) {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 

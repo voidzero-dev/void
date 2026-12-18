@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,14 +21,16 @@ const profile = sqliteTable('profile', {
   name: text('name').notNull(),
 });
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 async function loadGeneratedDb(bindingName: string): Promise<typeof runtimeDb> {
-  const root = mkdtempSync(join(tmpdir(), 'void-db-session-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-db-session-'));
   roots.push(root);
   const plugin = drizzlePlugin(root, false, 'sqlite', {
     d1BindingName: bindingName,
@@ -36,7 +38,7 @@ async function loadGeneratedDb(bindingName: string): Promise<typeof runtimeDb> {
   });
   const load = getHookHandler(plugin.load) as (id: string) => string;
   const path = join(root, 'db.mjs');
-  writeFileSync(
+  await writeFile(
     path,
     load('\0virtual:void-db')
       .replace(

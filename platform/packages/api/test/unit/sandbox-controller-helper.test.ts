@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -10,7 +10,7 @@ import {
   root,
 } from './sandbox-workers.ts';
 
-const temporary = mkdtempSync(join(tmpdir(), 'void-controller-lifecycle-'));
+const temporary = await mkdtemp(join(tmpdir(), 'void-controller-lifecycle-'));
 const outbound: Array<string> = [];
 let runtime: { dispatchFetch(url: string): Promise<Response>; dispose(): Promise<void> };
 
@@ -19,7 +19,7 @@ const call = async (path: string) =>
 
 describe('managed Sandbox helper installation through actual Workers RPC', () => {
   beforeAll(async () => {
-    writeFileSync(
+    await writeFile(
       join(temporary, 'controller.ts'),
       `
 import { SandboxService as Service, SandboxController } from ${JSON.stringify(join(root, 'platform/packages/api/src/sandbox-controller-runtime.ts'))};
@@ -67,7 +67,7 @@ export class SandboxService extends Service {
 }
 `,
     );
-    writeFileSync(
+    await writeFile(
       join(temporary, 'application.ts'),
       `
 import { getSandbox } from ${JSON.stringify(join(root, 'packages/void/src/runtime/sandbox/index.ts'))};
@@ -125,7 +125,7 @@ export default { async fetch(request, env) {
   }, 30_000);
   afterAll(async () => {
     await runtime?.dispose();
-    rmSync(temporary, { recursive: true, force: true });
+    await rm(temporary, { recursive: true, force: true });
   });
 
   // Runs first: the controller keeps the helper for the rest of its isolate.

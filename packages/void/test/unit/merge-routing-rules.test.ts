@@ -1,29 +1,29 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { mergeRoutingRules } from '../../src/cli/headers.ts';
 
-const tmpDir = packageFixturePath(import.meta.dirname, '.tmp-merge-routing-rules');
+const tmpDir = await packageFixturePath(import.meta.dirname, '.tmp-merge-routing-rules');
 
-function setup(files: { redirects?: string; headers?: string } = {}) {
-  rmSync(tmpDir, { recursive: true, force: true });
-  mkdirSync(tmpDir, { recursive: true });
+async function setup(files: { redirects?: string; headers?: string } = {}) {
+  await rm(tmpDir, { recursive: true, force: true });
+  await mkdir(tmpDir, { recursive: true });
   if (files.redirects !== undefined) {
-    writeFileSync(join(tmpDir, '_redirects'), files.redirects);
+    await writeFile(join(tmpDir, '_redirects'), files.redirects);
   }
   if (files.headers !== undefined) {
-    writeFileSync(join(tmpDir, '_headers'), files.headers);
+    await writeFile(join(tmpDir, '_headers'), files.headers);
   }
 }
 
-afterEach(() => {
-  rmSync(tmpDir, { recursive: true, force: true });
+afterEach(async () => {
+  await rm(tmpDir, { recursive: true, force: true });
 });
 
 describe('mergeRoutingRules', () => {
-  it('returns empty tables when neither file nor config has rules', () => {
-    setup();
+  it('returns empty tables when neither file nor config has rules', async () => {
+    await setup();
     const result = mergeRoutingRules({ dir: tmpDir, routing: undefined });
     expect(result.headerRules).toEqual([]);
     expect(result.redirectRules).toEqual([]);
@@ -40,11 +40,11 @@ describe('mergeRoutingRules', () => {
     expect(result.redirectRules[0]).toMatchObject({ source: '/a', destination: '/b', status: 200 });
   });
 
-  it('skips file reads when dir is null but still merges config rules', () => {
+  it('skips file reads when dir is null but still merges config rules', async () => {
     // `dir: null` corresponds to Vite `publicDir: false` — file-based
     // `_redirects`/`_headers` must not be read even if they exist at the
     // default `<root>/public`, but config-based rules still apply.
-    setup({
+    await setup({
       redirects: '/from-file /to-file 301',
       headers: '/file-scope\n  X-File: 1',
     });
@@ -58,8 +58,8 @@ describe('mergeRoutingRules', () => {
     expect(result.headerRules[0]).toMatchObject({ pattern: '/cfg-scope' });
   });
 
-  it('buckets _redirects entries by phase: 3xx + 200! → redirects, plain 200 → fallbacks', () => {
-    setup({
+  it('buckets _redirects entries by phase: 3xx + 200! → redirects, plain 200 → fallbacks', async () => {
+    await setup({
       redirects: [
         '/old           /new          301',
         '/docs/*        /handbook/:splat  200!',
@@ -86,8 +86,8 @@ describe('mergeRoutingRules', () => {
     });
   });
 
-  it('orders void.json rules before file rules so first-match-wins lets config override', () => {
-    setup({
+  it('orders void.json rules before file rules so first-match-wins lets config override', async () => {
+    await setup({
       redirects: '/docs/*   /en/docs/:splat   200!',
     });
     const result = mergeRoutingRules({
@@ -102,8 +102,8 @@ describe('mergeRoutingRules', () => {
     expect(result.redirectRules[1].destination).toBe('/en/docs/:splat');
   });
 
-  it('merges fallbacks from both sources in config-first order', () => {
-    setup({
+  it('merges fallbacks from both sources in config-first order', async () => {
+    await setup({
       redirects: '/app/*   /app.html   200',
     });
     const result = mergeRoutingRules({
@@ -116,8 +116,8 @@ describe('mergeRoutingRules', () => {
     expect(result.fallbackRules![1].source).toBe('/app/*');
   });
 
-  it('merges _headers file entries before routing.headers config entries', () => {
-    setup({
+  it('merges _headers file entries before routing.headers config entries', async () => {
+    await setup({
       headers: ['/assets/*', '  Cache-Control: public, max-age=31536000, immutable'].join('\n'),
     });
     const result = mergeRoutingRules({
@@ -130,8 +130,8 @@ describe('mergeRoutingRules', () => {
     expect(result.headerRules[1].headers).toEqual([['X-Frame-Options', 'DENY']]);
   });
 
-  it('surfaces redundantForceOn3xx count from the parsed _redirects file', () => {
-    setup({
+  it('surfaces redundantForceOn3xx count from the parsed _redirects file', async () => {
+    await setup({
       redirects: ['/old   /new   301!', '/gone  /     302!'].join('\n'),
     });
     const result = mergeRoutingRules({ dir: tmpDir, routing: undefined });
@@ -147,8 +147,8 @@ describe('mergeRoutingRules', () => {
   // `routing.rewrites`, the redirect wins under first-match-wins. Pin the
   // ordering here so a refactor of `mergeRoutingRules` can't silently flip
   // which entry takes precedence.
-  it('orders routing.redirects before routing.rewrites so same-source redirects override rewrites', () => {
-    setup();
+  it('orders routing.redirects before routing.rewrites so same-source redirects override rewrites', async () => {
+    await setup();
     const result = mergeRoutingRules({
       dir: tmpDir,
       routing: {
@@ -170,8 +170,8 @@ describe('mergeRoutingRules', () => {
     });
   });
 
-  it('leaves fallbackRules undefined when no fallbacks exist in either source', () => {
-    setup({
+  it('leaves fallbackRules undefined when no fallbacks exist in either source', async () => {
+    await setup({
       redirects: '/old   /new   301',
     });
     const result = mergeRoutingRules({

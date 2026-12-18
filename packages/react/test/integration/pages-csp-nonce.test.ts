@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -92,7 +92,7 @@ describe('suspended page', () => {
   let renderer: Awaited<ReturnType<typeof loadPagesRenderer>> | undefined;
 
   beforeAll(async () => {
-    root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '.tmp-csp-streamed-');
+    root = await createPackageFixtureDir(join(import.meta.dirname, '../..'), '.tmp-csp-streamed-');
     renderer = await loadPagesRenderer({
       root,
       mode: 'production',
@@ -104,7 +104,7 @@ describe('suspended page', () => {
 
   afterAll(async () => {
     await renderer?.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   });
 
   it('gives useNonce() the nonce after the component resumes', async () => {

@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { encodeCloudflareVersionMessage } from '@void/deploy-cloudflare';
@@ -763,7 +763,7 @@ describe('platform Workers changed outside Void', () => {
       events.push('upload');
       uploads.push({
         operation,
-        config: JSON.parse(readFileSync(String(operation.configPath), 'utf8')),
+        config: JSON.parse(await readFile(String(operation.configPath), 'utf8')),
       });
       return { status: 0, stdout: '', stderr: '' };
     });
@@ -806,7 +806,7 @@ describe('platform Workers changed outside Void', () => {
         events.push('upload');
         uploads.push({
           operation,
-          config: JSON.parse(readFileSync(String(operation.configPath), 'utf8')),
+          config: JSON.parse(await readFile(String(operation.configPath), 'utf8')),
         });
         sources.set(names.apiWorker, 'cf_cli');
         return { status: 0, stdout: '', stderr: '' };
@@ -869,11 +869,11 @@ describe('installer upload after the operator agrees', () => {
     replaceOutsideChanges: boolean,
     readCloudflare?: (path: string) => Promise<unknown>,
   ) {
-    const directory = mkdtempSync(join(tmpdir(), 'void-outside-change-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-outside-change-'));
     const commands: Array<string> = [];
     try {
       const main = join(directory, 'worker.js');
-      writeFileSync(main, 'export default { fetch() { return new Response("void"); } };');
+      await writeFile(main, 'export default { fetch() { return new Response("void"); } };');
       const config = {
         account_id: 'account',
         compatibility_date: '2026-09-30',
@@ -930,34 +930,36 @@ describe('installer upload after the operator agrees', () => {
             throw new Error(`Unexpected command: ${operation.type}`);
         }
       };
-      const error = await deployPlatformWorker(
-        config,
-        { SECRET: 'value' },
-        {
-          apiBaseUrl: 'https://api.cloudflare.com/client/v4',
-          inspectNewWorker: async () => 'owned',
-          managedRoutes: [],
-          onStaged: async () => {},
-          onTrafficPublished: async () => {},
-          onUnsafeTraffic: async () => {},
-          preservedRoutes: [],
-          previousConfig: config,
-          previousPublicEndpoints: true,
-          publishCustomDomains: async () => {},
-          publishRoutes: async () => {},
-          ...(readCloudflare ? { readCloudflare } : {}),
-          retainNewWorker: async () => {},
-          ...(replaceOutsideChanges ? { replaceOutsideChanges } : {}),
-          runner,
-          workerExisted: true,
-        },
-      ).then(
-        () => null,
-        (failure: unknown) => failure as Error,
-      );
+      let error: Error | null = null;
+      try {
+        await deployPlatformWorker(
+          config,
+          { SECRET: 'value' },
+          {
+            apiBaseUrl: 'https://api.cloudflare.com/client/v4',
+            inspectNewWorker: async () => 'owned',
+            managedRoutes: [],
+            onStaged: async () => {},
+            onTrafficPublished: async () => {},
+            onUnsafeTraffic: async () => {},
+            preservedRoutes: [],
+            previousConfig: config,
+            previousPublicEndpoints: true,
+            publishCustomDomains: async () => {},
+            publishRoutes: async () => {},
+            ...(readCloudflare ? { readCloudflare } : {}),
+            retainNewWorker: async () => {},
+            ...(replaceOutsideChanges ? { replaceOutsideChanges } : {}),
+            runner,
+            workerExisted: true,
+          },
+        );
+      } catch (failure) {
+        error = failure as Error;
+      }
       return { commands, error };
     } finally {
-      rmSync(directory, { force: true, recursive: true });
+      await rm(directory, { force: true, recursive: true });
     }
   }
 

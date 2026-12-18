@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { parseConnectArgs } from '../../src/cli/connect-args.ts';
 import { runConnectCommand } from '../../src/cli/connect.ts';
 import { promptPlatformUrl } from '../../src/cli/platform-cmd.ts';
@@ -51,9 +52,9 @@ const discovery = {
   authenticationProviders: ['github'],
 };
 let root: string;
-beforeEach(() => {
+beforeEach(async () => {
   vi.clearAllMocks();
-  root = mkdtempSync(join(tmpdir(), 'void-connect-test-'));
+  root = await mkdtemp(join(tmpdir(), 'void-connect-test-'));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, 'registry'));
   vi.stubEnv('VOID_TOKEN', '');
   vi.stubEnv('VOID_API_URL', '');
@@ -63,17 +64,17 @@ beforeEach(() => {
   mocks.login.mockResolvedValue('browser-token');
   mocks.whoami.mockResolvedValue({ login: 'developer' });
 });
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllEnvs();
-  rmSync(root, { force: true, recursive: true });
+  await rm(root, { force: true, recursive: true });
 });
 function projectFile(): string {
   return join(root, '.void', 'project.json');
 }
-function seedProject(value: unknown): string {
-  mkdirSync(join(root, '.void'), { recursive: true });
+async function seedProject(value: unknown): Promise<string> {
+  await mkdir(join(root, '.void'), { recursive: true });
   const raw = JSON.stringify(value);
-  writeFileSync(projectFile(), raw);
+  await writeFile(projectFile(), raw);
   return raw;
 }
 
@@ -124,7 +125,7 @@ describe('connect workflow', () => {
     await runConnectCommand(root, parseConnectArgs([discovery.apiUrl]), true);
     expect(mocks.login).toHaveBeenCalledWith(root, discovery);
     expect(getActivePlatformConnection()?.apiUrl).toBe(discovery.apiUrl);
-    expect(JSON.parse(readFileSync(projectFile(), 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(projectFile(), 'utf8'))).toEqual({
       platform: 'void',
       platformUrl: discovery.apiUrl,
       applicationDomain: discovery.applicationDomain,
@@ -133,29 +134,29 @@ describe('connect workflow', () => {
     expect(mocks.cloudflare).not.toHaveBeenCalled();
   });
   it('preserves a project linked to another platform while logging in to the new one', async () => {
-    const original = seedProject({
+    const original = await seedProject({
       platform: 'void',
       projectId: 'old-project',
       slug: 'old',
       platformUrl: 'https://old.example.com',
     });
     await runConnectCommand(root, parseConnectArgs([discovery.apiUrl]), true);
-    expect(readFileSync(projectFile(), 'utf8')).toBe(original);
+    expect(await readFile(projectFile(), 'utf8')).toBe(original);
     expect(mocks.login).toHaveBeenCalledWith(root, discovery);
     expect(getActivePlatformConnection()?.apiUrl).toBe(discovery.apiUrl);
   });
   it('requires relinking an unscoped legacy project after connecting', async () => {
-    seedProject({ projectId: 'old-project', slug: 'old' });
+    await seedProject({ projectId: 'old-project', slug: 'old' });
     await runConnectCommand(root, parseConnectArgs([discovery.apiUrl]), true);
-    const saved = JSON.parse(readFileSync(projectFile(), 'utf8'));
+    const saved = JSON.parse(await readFile(projectFile(), 'utf8'));
     expect(saved.platformUrl).toBe(discovery.apiUrl);
     expect(saved.projectId).toBeUndefined();
     expect(saved.slug).toBeUndefined();
   });
   it('preserves a project id on the same platform', async () => {
-    seedProject({ projectId: 'project', slug: 'app', platformUrl: discovery.apiUrl });
+    await seedProject({ projectId: 'project', slug: 'app', platformUrl: discovery.apiUrl });
     await runConnectCommand(root, parseConnectArgs([discovery.apiUrl]), true);
-    expect(JSON.parse(readFileSync(projectFile(), 'utf8'))).toMatchObject({
+    expect(JSON.parse(await readFile(projectFile(), 'utf8'))).toMatchObject({
       projectId: 'project',
       slug: 'app',
       platformUrl: discovery.apiUrl,
@@ -185,7 +186,7 @@ describe('connect workflow', () => {
     ).rejects.toThrow('unavailable');
     expect(mocks.login).not.toHaveBeenCalled();
     expect(getActivePlatformConnection()).toBeNull();
-    expect(existsSync(projectFile())).toBe(false);
+    expect(await pathExists(projectFile())).toBe(false);
   });
   it('authenticates headless runs using an explicitly scoped environment token', async () => {
     vi.stubEnv('VOID_TOKEN', 'ci-token');
@@ -221,14 +222,14 @@ describe('connect workflow', () => {
     await expect(
       runConnectCommand(root, parseConnectArgs([discovery.apiUrl]), true),
     ).rejects.toThrow('cancelled');
-    expect(existsSync(projectFile())).toBe(false);
+    expect(await pathExists(projectFile())).toBe(false);
     expect(getActivePlatformConnection()).toBeNull();
   });
   it('saves Cloudflare while retaining an existing Void project link', async () => {
-    seedProject({ projectId: 'project', slug: 'app', platformUrl: discovery.apiUrl });
+    await seedProject({ projectId: 'project', slug: 'app', platformUrl: discovery.apiUrl });
     await runConnectCommand(root, parseConnectArgs(['--platform', 'cloudflare']), true);
     expect(mocks.cloudflare).toHaveBeenCalledWith(root, true);
-    expect(JSON.parse(readFileSync(projectFile(), 'utf8'))).toMatchObject({
+    expect(JSON.parse(await readFile(projectFile(), 'utf8'))).toMatchObject({
       platform: 'cloudflare',
       projectId: 'project',
       platformUrl: discovery.apiUrl,
@@ -236,12 +237,12 @@ describe('connect workflow', () => {
     expect(mocks.login).not.toHaveBeenCalled();
   });
   it('does not change the saved target after Cloudflare authentication fails', async () => {
-    const original = seedProject({ platform: 'void' });
+    const original = await seedProject({ platform: 'void' });
     mocks.cloudflare.mockRejectedValueOnce(new Error('cancelled'));
     await expect(
       runConnectCommand(root, parseConnectArgs(['--platform', 'cloudflare']), true),
     ).rejects.toThrow('cancelled');
-    expect(readFileSync(projectFile(), 'utf8')).toBe(original);
+    expect(await readFile(projectFile(), 'utf8')).toBe(original);
   });
   it('offers both targets interactively', async () => {
     mocks.select.mockResolvedValueOnce('cloudflare');

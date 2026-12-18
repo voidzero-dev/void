@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
@@ -49,23 +49,25 @@ afterAll(async () => {
   await state.pg?.close();
   state.pg = null;
 });
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
-function project(pg = false) {
-  const root = mkdtempSync(join(tmpdir(), 'void-export-'));
+async function project(pg = false) {
+  const root = await mkdtemp(join(tmpdir(), 'void-export-'));
   roots.push(root);
-  writeFileSync(join(root, 'void.json'), JSON.stringify(pg ? { database: 'pg' } : {}));
-  writeFileSync(join(root, '.env'), 'DATABASE_URL=postgres://unused:unused@localhost/isolated');
+  await writeFile(join(root, 'void.json'), JSON.stringify(pg ? { database: 'pg' } : {}));
+  await writeFile(join(root, '.env'), 'DATABASE_URL=postgres://unused:unused@localhost/isolated');
   return root;
 }
 
 describe('SQL export restore', () => {
   it('rejects PostgreSQL schema objects the exporter cannot restore', async () => {
     const pg = state.pg!;
-    const root = project(true);
+    const root = await project(true);
     await pg.exec(
       'CREATE TABLE entries (id integer); CREATE VIEW entry_ids AS SELECT id FROM entries;',
     );
@@ -76,14 +78,14 @@ describe('SQL export restore', () => {
 
   it('preserves PostgreSQL column modifiers and generated columns', async () => {
     const pg = state.pg!;
-    const root = project(true);
+    const root = await project(true);
     await pg.exec(`CREATE TABLE products (
       code varchar(8) NOT NULL,
       price numeric(9,2) NOT NULL,
       display text GENERATED ALWAYS AS (code || ':' || price::text) STORED
     ); INSERT INTO products (code, price) VALUES ('widget', 12.50);`);
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     await pg.exec('DROP TABLE products');
     await pg.exec(dump);
     expect((await pg.query('SELECT display FROM products')).rows).toEqual([
@@ -102,12 +104,12 @@ describe('SQL export restore', () => {
 
   it('preserves PostgreSQL identity columns and their next value', async () => {
     const pg = state.pg!;
-    const root = project(true);
+    const root = await project(true);
     await pg.exec(
       "CREATE TABLE entries (id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY, title text); INSERT INTO entries (title) VALUES ('first');",
     );
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     expect(dump).toContain('setval');
     await pg.exec('DROP TABLE entries');
     await pg.exec(dump);
@@ -118,9 +120,9 @@ describe('SQL export restore', () => {
   });
 
   it('restores SQLite indexes, triggers, and views after data', async () => {
-    const root = project();
+    const root = await project();
     const { databasePath } = getLocalD1Target(root);
-    mkdirSync(join(databasePath, '..'), { recursive: true });
+    await mkdir(join(databasePath, '..'), { recursive: true });
     const source = new Database(databasePath);
     source.exec(`CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT);
       CREATE TABLE audit (title TEXT);
@@ -130,7 +132,7 @@ describe('SQL export restore', () => {
       INSERT INTO notes VALUES (1, 'first');`);
     source.close();
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     const restored = new Database(':memory:');
     try {
       restored.exec(dump);
@@ -150,9 +152,9 @@ describe('SQL export restore', () => {
   });
 
   it('exports SQLite app tables and views whose names start with an underscore', async () => {
-    const root = project();
+    const root = await project();
     const { databasePath } = getLocalD1Target(root);
-    mkdirSync(join(databasePath, '..'), { recursive: true });
+    await mkdir(join(databasePath, '..'), { recursive: true });
     const source = new Database(databasePath);
     source.exec(`CREATE TABLE _drafts (id INTEGER PRIMARY KEY, title TEXT);
       CREATE VIEW _draft_titles AS SELECT title FROM _drafts;
@@ -161,7 +163,7 @@ describe('SQL export restore', () => {
       INSERT INTO _drafts VALUES (1, 'draft');`);
     source.close();
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     expect(dump).not.toContain('_void_migrations');
     expect(dump).not.toContain('_cf_METADATA');
     const restored = new Database(':memory:');
@@ -175,13 +177,13 @@ describe('SQL export restore', () => {
 
   it('exports PostgreSQL app tables whose names start with an underscore', async () => {
     const pg = state.pg!;
-    const root = project(true);
+    const root = await project(true);
     await pg.exec(`CREATE TABLE _drafts (id integer PRIMARY KEY, title text);
       CREATE TABLE posts (id integer PRIMARY KEY, draft_id integer REFERENCES _drafts(id));
       CREATE TABLE _void_migrations (name text PRIMARY KEY, applied_at text NOT NULL);
       INSERT INTO _drafts VALUES (1, 'draft'); INSERT INTO posts VALUES (1, 1);`);
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     expect(dump).not.toContain('_void_migrations');
     await pg.exec('DROP SCHEMA public CASCADE; CREATE SCHEMA public');
     await pg.exec(dump);
@@ -191,22 +193,22 @@ describe('SQL export restore', () => {
   });
 
   it('writes an export to an absolute --output path', async () => {
-    const root = project();
-    const outDir = mkdtempSync(join(tmpdir(), 'void-export-out-'));
+    const root = await project();
+    const outDir = await mkdtemp(join(tmpdir(), 'void-export-out-'));
     roots.push(outDir);
     const { databasePath } = getLocalD1Target(root);
-    mkdirSync(join(databasePath, '..'), { recursive: true });
+    await mkdir(join(databasePath, '..'), { recursive: true });
     const source = new Database(databasePath);
     source.exec('CREATE TABLE notes (id INTEGER PRIMARY KEY)');
     source.close();
     await runDbCommand(root, { action: 'export', output: join(outDir, 'dump.sql') });
-    expect(readFileSync(join(outDir, 'dump.sql'), 'utf8')).toContain('CREATE TABLE notes');
+    expect(await readFile(join(outDir, 'dump.sql'), 'utf8')).toContain('CREATE TABLE notes');
   });
 
   it('round-trips SQLite blobs and generated columns', async () => {
-    const root = project();
+    const root = await project();
     const { databasePath } = getLocalD1Target(root);
-    mkdirSync(join(databasePath, '..'), { recursive: true });
+    await mkdir(join(databasePath, '..'), { recursive: true });
     const source = new Database(databasePath);
     source.exec(
       'CREATE TABLE files (id INTEGER PRIMARY KEY, payload BLOB, label TEXT GENERATED ALWAYS AS (hex(payload)) STORED)',
@@ -218,7 +220,7 @@ describe('SQL export restore', () => {
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
     const restored = new Database(':memory:');
     try {
-      restored.exec(readFileSync(join(root, 'dump.sql'), 'utf8'));
+      restored.exec(await readFile(join(root, 'dump.sql'), 'utf8'));
       expect(restored.prepare('SELECT id, payload, label FROM files').all()).toEqual([
         { id: 1, payload: Buffer.from([0, 255, 39]), label: '00FF27' },
       ]);
@@ -232,7 +234,7 @@ describe('SQL export restore', () => {
 
   it('round-trips generated PostgreSQL timestamp defaults without locale or time-zone conversion', async () => {
     const pg = state.pg!;
-    const root = project(true);
+    const root = await project(true);
     await pg.exec(`CREATE TABLE users (
       id SERIAL PRIMARY KEY, name text NOT NULL,
       created_at timestamp NOT NULL DEFAULT now(), updated_at timestamp NOT NULL DEFAULT now()
@@ -241,7 +243,7 @@ describe('SQL export restore', () => {
     const select = 'SELECT id, name, created_at::text, updated_at::text FROM users';
     const original = await pg.query(select);
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     await pg.exec('DROP TABLE users');
     await pg.exec(dump);
     expect((await pg.query(select)).rows).toEqual(original.rows);
@@ -249,12 +251,12 @@ describe('SQL export restore', () => {
 
   it('restores a schema-only PostgreSQL export with a fresh serial counter', async () => {
     const pg = state.pg!;
-    const root = project(true);
+    const root = await project(true);
     await pg.exec(
       "CREATE TABLE users(id SERIAL PRIMARY KEY); SELECT setval('users_id_seq', 100, true);",
     );
     await runDbCommand(root, { action: 'export', output: 'dump.sql', noData: true });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     await pg.exec('DROP TABLE users');
     await pg.exec(dump);
     expect((await pg.query('INSERT INTO users DEFAULT VALUES RETURNING id')).rows).toEqual([
@@ -264,10 +266,10 @@ describe('SQL export restore', () => {
 
   it('preserves an unused PostgreSQL sequence without skipping its first value', async () => {
     const pg = state.pg!;
-    const root = project(true);
+    const root = await project(true);
     await pg.exec('CREATE TABLE users(id BIGSERIAL PRIMARY KEY);');
     await runDbCommand(root, { action: 'export', output: 'dump.sql' });
-    const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+    const dump = await readFile(join(root, 'dump.sql'), 'utf8');
     await pg.exec('DROP TABLE users');
     await pg.exec(dump);
     expect(
@@ -278,9 +280,9 @@ describe('SQL export restore', () => {
   it.each([{}, { table: 'users' }, { noSchema: true }])(
     'restores SQLite autoincrement and its high-water mark (%j)',
     async (options) => {
-      const root = project();
+      const root = await project();
       const { databasePath } = getLocalD1Target(root);
-      mkdirSync(join(databasePath, '..'), { recursive: true });
+      await mkdir(join(databasePath, '..'), { recursive: true });
       const source = new Database(databasePath);
       const schema =
         'CREATE TABLE users (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);';
@@ -290,7 +292,7 @@ describe('SQL export restore', () => {
       );
       source.close();
       await runDbCommand(root, { action: 'export', output: 'dump.sql', ...options });
-      const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+      const dump = await readFile(join(root, 'dump.sql'), 'utf8');
       const restored = new Database(':memory:');
       try {
         if ('noSchema' in options) {
@@ -310,14 +312,14 @@ describe('SQL export restore', () => {
     'restores PostgreSQL serial sequences and their state (%j)',
     async (options) => {
       const pg = state.pg!;
-      const root = project(true);
+      const root = await project(true);
       const schema = 'CREATE TABLE users (id SERIAL PRIMARY KEY, name text NOT NULL);';
       await pg.exec(
         schema +
           "INSERT INTO users(name) VALUES ('Alice'); SELECT setval('users_id_seq', 100, true);",
       );
       await runDbCommand(root, { action: 'export', output: 'dump.sql', ...options });
-      const dump = readFileSync(join(root, 'dump.sql'), 'utf8');
+      const dump = await readFile(join(root, 'dump.sql'), 'utf8');
       await pg.exec('DROP TABLE users;');
       if ('noSchema' in options) {
         await pg.exec(schema);

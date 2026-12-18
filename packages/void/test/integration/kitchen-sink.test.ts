@@ -1,11 +1,11 @@
-import { execFileSync } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getWorkerConfigPath } from '@cloudflare/build-output-utils';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { describe, expect, it, beforeAll, afterAll } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -54,10 +54,10 @@ describe('playground/kitchen-sink', () => {
   beforeAll(async () => {
     // Build first so every dependency is resolved before the server starts;
     // dev-mode dependency optimization makes browser checks unreliable.
-    fixture = createIsolatedPlayground(ROOT, 'playground/kitchen-sink');
+    fixture = await createIsolatedPlayground(ROOT, 'playground/kitchen-sink');
     const pg = fixture.root;
-    execFileSync('vp', ['run', 'build'], { cwd: pg, stdio: 'pipe' });
-    const previewDatabaseId = preparePreviewWranglerConfig(pg);
+    await execFileAsync('vp', ['run', 'build'], { cwd: pg, stdio: 'pipe' });
+    const previewDatabaseId = await preparePreviewWranglerConfig(pg);
 
     // Start preview server — pre-built assets, no lazy optimization.
     const server = await startServer(
@@ -86,7 +86,7 @@ describe('playground/kitchen-sink', () => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
   it('serves SSR home page and hydrates', async () => {
@@ -436,9 +436,9 @@ describe('playground/kitchen-sink', () => {
 
 // Preview runs without Cloudflare credentials: containers need a local Docker build and Workers AI
 // is remote-only, so turn both off. kitchen-sink-build.test.ts covers them.
-function preparePreviewWranglerConfig(pg: string): string {
+async function preparePreviewWranglerConfig(pg: string): Promise<string> {
   const wranglerPath = join(pg, 'dist', 'ssr', 'wrangler.json');
-  const wranglerConfig = JSON.parse(readFileSync(wranglerPath, 'utf8')) as {
+  const wranglerConfig = JSON.parse(await readFile(wranglerPath, 'utf8')) as {
     dev?: Record<string, unknown>;
     ai?: unknown;
     d1_databases?: Array<{ binding?: unknown; database_id?: unknown }>;
@@ -460,12 +460,12 @@ function preparePreviewWranglerConfig(pg: string): string {
     BETTER_AUTH_SECRET: 'void-preview-test-secret-1234567890',
   };
   delete wranglerConfig.ai;
-  writeFileSync(wranglerPath, `${JSON.stringify(wranglerConfig, null, 2)}\n`);
+  await writeFile(wranglerPath, `${JSON.stringify(wranglerConfig, null, 2)}\n`);
   // Preview needs the same fixture bindings in the native Worker config.
   const nativePath = getWorkerConfigPath(pg);
-  const native = JSON.parse(readFileSync(nativePath, 'utf8'));
+  const native = JSON.parse(await readFile(nativePath, 'utf8'));
   native.env.BETTER_AUTH_SECRET = { type: 'text', value: 'void-preview-test-secret-1234567890' };
   delete native.env.AI;
-  writeFileSync(nativePath, JSON.stringify(native));
+  await writeFile(nativePath, JSON.stringify(native));
   return databaseId;
 }

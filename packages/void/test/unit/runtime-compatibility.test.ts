@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cloneWithoutVoidPages } from '@void/isr/runtime';
@@ -32,13 +32,13 @@ describe('cloneWithoutVoidPages', () => {
   });
 });
 
-it('keeps the deprecated CSS import helper compatible', () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-compat-css-'));
+it('keeps the deprecated CSS import helper compatible', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'void-compat-css-'));
   try {
     const path = join(root, 'page.tsx');
-    writeFileSync(path, "import './real.css';");
+    await writeFile(path, "import './real.css';");
     expect(extractCssImports(path)).toBe('@import "./real.css";');
   } finally {
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

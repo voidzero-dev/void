@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
@@ -78,12 +78,15 @@ function clientDocument(slug: string | null): string {
 }
 
 it('keeps useParams reactive without notifying unchanged values', async () => {
-  const root = createPackageFixtureDir(join(import.meta.dirname, '../..'), '.tmp-use-params-');
+  const root = await createPackageFixtureDir(
+    join(import.meta.dirname, '../..'),
+    '.tmp-use-params-',
+  );
   const pages = join(root, 'pages');
-  mkdirSync(join(pages, 'posts'), { recursive: true });
-  writeFileSync(join(pages, 'layout.tsx'), LAYOUT);
-  writeFileSync(join(pages, 'posts', '[slug].tsx'), PAGE);
-  writeFileSync(join(pages, 'about.tsx'), PAGE);
+  await mkdir(join(pages, 'posts'), { recursive: true });
+  await writeFile(join(pages, 'layout.tsx'), LAYOUT);
+  await writeFile(join(pages, 'posts', '[slug].tsx'), PAGE);
+  await writeFile(join(pages, 'about.tsx'), PAGE);
 
   const browser = await chromium.launch();
   const server = await createServer({
@@ -180,6 +183,6 @@ it('keeps useParams reactive without notifying unchanged values', async () => {
   } finally {
     await server.close();
     await browser.close();
-    rmSync(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true });
   }
 });

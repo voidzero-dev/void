@@ -1,13 +1,6 @@
 import type { execFile } from 'node:child_process';
 import childProcess from 'node:child_process';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, realpath, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { syncBuiltinESMExports } from 'node:module';
 import { connect } from 'node:net';
@@ -26,6 +19,7 @@ import {
 import { BuildOutputContainerConfigSchema } from '@cloudflare/config';
 import type { CloudflareCommandResult } from '@void/deploy-cloudflare';
 import { describe, expect, it as serialIt, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { cloudflareCommandDiagnostic } from '../../../deploy-cloudflare/src/diagnostics.ts';
 import {
   activateCloudflareVersion,
@@ -150,13 +144,13 @@ serialIt.each([false, true])(
   'matches cf package versions and honors the opt-out when preserving secrets (atomic=%s)',
   async (atomic) => {
     const activeVersionId = '11111111-1111-4111-8111-111111111111';
-    const root = mkdtempSync(join(tmpdir(), 'void-cf-package-context-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-cf-package-context-'));
     roots.push(root);
     const worker = join(root, 'dist/ssr');
     const dependency = join(root, 'node_modules/example-framework');
-    mkdirSync(worker, { recursive: true });
-    mkdirSync(dependency, { recursive: true });
-    writeFileSync(
+    await mkdir(worker, { recursive: true });
+    await mkdir(dependency, { recursive: true });
+    await writeFile(
       join(root, 'package.json'),
       JSON.stringify({
         name: 'example-app',
@@ -173,41 +167,48 @@ serialIt.each([false, true])(
         devDependencies: { 'example-tool': '~3.2.0' },
       }),
     );
-    writeFileSync(
+    await writeFile(
       join(dependency, 'package.json'),
       '{"name":"example-framework","version":"1.2.3","exports":"./index.cjs"}',
     );
-    writeFileSync(join(dependency, 'index.cjs'), '');
-    for (const [name, pkg] of Object.entries({
-      '@example/esm-framework': { version: '2.0.1', exports: { '.': { import: './index.js' } } },
-      'example-tool': {
-        name: 'example-toolchain',
-        version: '8.0.0',
-        bundledVersions: { 'example-tool': '3.2.1' },
-      },
-      'local-workspace': { version: '1.0.0' },
-      'local-catalog': { version: '1.0.0' },
-      'local-file': { version: '1.0.0' },
-      'local-link': { version: '1.0.0' },
-    })) {
-      const path = join(root, 'node_modules', name);
-      mkdirSync(path, { recursive: true });
-      writeFileSync(join(path, 'package.json'), JSON.stringify({ name, ...pkg }));
-      writeFileSync(join(path, 'index.js'), '');
-    }
+    await writeFile(join(dependency, 'index.cjs'), '');
+    await Promise.all(
+      Object.entries({
+        '@example/esm-framework': { version: '2.0.1', exports: { '.': { import: './index.js' } } },
+        'example-tool': {
+          name: 'example-toolchain',
+          version: '8.0.0',
+          bundledVersions: { 'example-tool': '3.2.1' },
+        },
+        'local-workspace': { version: '1.0.0' },
+        'local-catalog': { version: '1.0.0' },
+        'local-file': { version: '1.0.0' },
+        'local-link': { version: '1.0.0' },
+      }).map(async ([name, pkg]) => {
+        const path = join(root, 'node_modules', name);
+        await mkdir(path, { recursive: true });
+        await writeFile(join(path, 'package.json'), JSON.stringify({ name, ...pkg }));
+        await writeFile(join(path, 'index.js'), '');
+      }),
+    );
     const extraPackages = atomic
       ? Array.from({ length: 201 }, (_, index) => `example-extra-${index}`)
       : [];
-    const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-    for (const name of extraPackages) {
-      pkg.dependencies[name] = '^1.0.0';
-      const path = join(root, 'node_modules', name);
-      mkdirSync(path, { recursive: true });
-      writeFileSync(join(path, 'package.json'), JSON.stringify({ name, version: '1.0.1' }));
-    }
-    writeFileSync(join(root, 'package.json'), JSON.stringify(pkg));
-    writeFileSync(join(worker, 'index.js'), 'export default { fetch: () => new Response("ok") };');
-    writeFileSync(
+    const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+    await Promise.all(
+      extraPackages.map(async (name) => {
+        pkg.dependencies[name] = '^1.0.0';
+        const path = join(root, 'node_modules', name);
+        await mkdir(path, { recursive: true });
+        await writeFile(join(path, 'package.json'), JSON.stringify({ name, version: '1.0.1' }));
+      }),
+    );
+    await writeFile(join(root, 'package.json'), JSON.stringify(pkg));
+    await writeFile(
+      join(worker, 'index.js'),
+      'export default { fetch: () => new Response("ok") };',
+    );
+    await writeFile(
       join(worker, 'wrangler.json'),
       JSON.stringify({
         name: 'void-test',
@@ -515,7 +516,7 @@ async function verifyPinnedUpload(atomic: boolean): Promise<void> {
         { name: 'KEY', type: 'secret_key' },
       ]),
     ).toBe(true);
-    const worker = JSON.parse(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8'));
+    const worker = JSON.parse(await readFile(getWorkerConfigPath(prepared.directory), 'utf8'));
     expect(worker.env.AUTH_SECRET).toEqual({ type: 'secret' });
     worker.exports = {
       ...worker.exports,
@@ -529,8 +530,8 @@ async function verifyPinnedUpload(atomic: boolean): Promise<void> {
         transferFrom: 'source-worker',
       },
     };
-    writeFileSync(getWorkerConfigPath(prepared.directory), JSON.stringify(worker));
-    const originalWorkerConfig = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
+    await writeFile(getWorkerConfigPath(prepared.directory), JSON.stringify(worker));
+    const originalWorkerConfig = await readFile(getWorkerConfigPath(prepared.directory), 'utf8');
     expect(prepared.activeSecrets).toEqual({
       versionId: activeVersionId,
       bindings: [
@@ -707,7 +708,7 @@ async function verifyPinnedUpload(atomic: boolean): Promise<void> {
       },
       ExportOnlyJob: { type: 'workflow', name: 'export-only-workflow', limits: { steps: 3 } },
     });
-    expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(
+    expect(await readFile(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(
       originalWorkerConfig,
     );
     expect(worker.exports.LocalJob).toEqual({
@@ -827,7 +828,7 @@ it(
   async () => {
     const activeVersionId = '11111111-1111-4111-8111-111111111111';
     const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
-    const worker = JSON.parse(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8'));
+    const worker = JSON.parse(await readFile(getWorkerConfigPath(prepared.directory), 'utf8'));
     worker.exports = {
       Job: {
         type: 'workflow',
@@ -850,7 +851,7 @@ it(
         transferFrom: 'source-worker',
       },
     };
-    writeFileSync(getWorkerConfigPath(prepared.directory), JSON.stringify(worker));
+    await writeFile(getWorkerConfigPath(prepared.directory), JSON.stringify(worker));
     const uploads: Array<{ path: string; exports: unknown; apiDate: string | undefined }> = [];
     const server = createServer(async (request, response) => {
       const chunks: Array<Buffer> = [];
@@ -993,14 +994,14 @@ it.each(
         prepared.forwardAssetRedirects = true;
       }
       if (headers !== undefined) {
-        writeFileSync(join(getWorkerAssetsDir(prepared.directory), '_headers'), headers);
+        await writeFile(join(getWorkerAssetsDir(prepared.directory), '_headers'), headers);
       }
       if (forwardAssetRedirects || kind === 'plain Worker redirects') {
-        writeFileSync(
+        await writeFile(
           join(getWorkerAssetsDir(prepared.directory), '.assetsignore'),
           'private.txt\n!/_headers\n!/_redirects\n!/.assetsignore\n',
         );
-        writeFileSync(join(getWorkerAssetsDir(prepared.directory), '_redirects'), redirects);
+        await writeFile(join(getWorkerAssetsDir(prepared.directory), '_redirects'), redirects);
       }
       await pinActiveWorkerSecrets({
         output: prepared,
@@ -1082,7 +1083,7 @@ it('fails a pinned upload when prepared _headers cannot be read', async () => {
     assets: { directory: '../client', binding: 'ASSETS' },
   });
   try {
-    mkdirSync(join(getWorkerAssetsDir(prepared.directory), '_headers'));
+    await mkdir(join(getWorkerAssetsDir(prepared.directory), '_headers'));
     await pinActiveWorkerSecrets({
       output: prepared,
       activeVersionId: '11111111-1111-4111-8111-111111111111',
@@ -1189,7 +1190,7 @@ it('uploads Worker limits, placement and cache with pinned secrets', async () =>
       { capture: true },
     );
     expect(uploaded.status, uploaded.stderr).toBe(0);
-    expect(existsSync(join(getWorkerBundleDir(prepared.directory), name))).toBe(false);
+    expect(await pathExists(join(getWorkerBundleDir(prepared.directory), name))).toBe(false);
     expect(uploads).toHaveLength(1);
     expect(uploads[0]).toMatchObject({
       annotations: { 'workers/message': reference },
@@ -1228,7 +1229,7 @@ it('keeps every Build Output binding when uploading with pinned secrets', async 
       requiredNames: ['AUTH_SECRET'],
     });
     const workerPath = getWorkerConfigPath(prepared.directory);
-    const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
+    const worker = JSON.parse(await readFile(workerPath, 'utf8'));
     worker.env = {
       ...worker.env,
       EVENTS: { type: 'pipeline', streamId: 'stream-id' },
@@ -1252,7 +1253,7 @@ it('keeps every Build Output binding when uploading with pinned secrets', async 
         dev: { plugin: { package: 'future-dev', name: 'FutureProduct' } },
       },
     };
-    writeFileSync(workerPath, JSON.stringify(worker));
+    await writeFile(workerPath, JSON.stringify(worker));
     const uploads: Array<Record<string, unknown>> = [];
     const server = createServer(async (request, response) => {
       const chunks: Array<Buffer> = [];
@@ -1378,13 +1379,13 @@ async function uploadTargeted(
       atomic,
       verifyUploader: () => true,
     });
-    return {
-      result: await upload.then(
-        (value) => ({ value }),
-        (error: unknown) => ({ error }),
-      ),
-      uploads,
-    };
+    let result: { value: Awaited<typeof upload>; error?: undefined } | { error: unknown };
+    try {
+      result = { value: await upload };
+    } catch (error) {
+      result = { error };
+    }
+    return { result, uploads };
   } finally {
     await prepared.dispose();
   }
@@ -1457,7 +1458,7 @@ serialIt.each(['missing name', 'duplicate name', 'external collision', 'class co
         requiredNames: ['AUTH_SECRET'],
       });
       const path = getWorkerConfigPath(prepared.directory);
-      const worker = JSON.parse(readFileSync(path, 'utf8'));
+      const worker = JSON.parse(await readFile(path, 'utf8'));
       worker.exports = { Job: { type: 'workflow', name: mode === 'missing name' ? '' : 'jobs' } };
       if (mode === 'duplicate name') {
         worker.exports.OtherJob = { type: 'workflow', name: 'jobs' };
@@ -1470,7 +1471,7 @@ serialIt.each(['missing name', 'duplicate name', 'external collision', 'class co
           exportName: mode === 'external collision' ? 'Job' : 'OtherJob',
         };
       }
-      writeFileSync(path, JSON.stringify(worker));
+      await writeFile(path, JSON.stringify(worker));
       const fetch = vi.spyOn(globalThis, 'fetch');
       await expect(
         uploadPinnedCloudflareVersion({
@@ -1588,7 +1589,7 @@ serialIt.each([
         }),
       ).toBe(true);
       const workerPath = getWorkerConfigPath(prepared.directory);
-      const worker = JSON.parse(readFileSync(workerPath, 'utf8'));
+      const worker = JSON.parse(await readFile(workerPath, 'utf8'));
       if (mode === 'streaming tail consumers') {
         worker.experimental = { streamingTailConsumers: [{ worker: 'streaming-tail-worker' }] };
       }
@@ -1601,7 +1602,7 @@ serialIt.each([
       if (mode === 'explicit secret collision') {
         worker.env.AUTH_SECRET = { type: 'ai' };
       }
-      writeFileSync(workerPath, JSON.stringify(worker));
+      await writeFile(workerPath, JSON.stringify(worker));
       if (mode === 'scheduler Container') {
         await writeContainerConfig({
           root: prepared.directory,
@@ -1617,7 +1618,7 @@ serialIt.each([
           ? join(outputRoot(prepared), 'secrets.json')
           : undefined;
       if (secretsFilePath) {
-        writeFileSync(secretsFilePath, JSON.stringify({ AUTH_SECRET: 'private-secret' }));
+        await writeFile(secretsFilePath, JSON.stringify({ AUTH_SECRET: 'private-secret' }));
       }
       const fetch = vi.spyOn(globalThis, 'fetch');
       const runCf = vi.fn();
@@ -2300,7 +2301,7 @@ it.each([false, true])(
           };
         }
         expect(args).toEqual(['workers', 'triggers', 'deploy', '--prebuilt']);
-        const config = JSON.parse(readFileSync(getWorkerConfigPath(options.cwd), 'utf8'));
+        const config = JSON.parse(await readFile(getWorkerConfigPath(options.cwd), 'utf8'));
         expect(active).toBe(next);
         expect(config.domains).toEqual([domain]);
         expect(config.workersDev).toBe(false);
@@ -2387,16 +2388,16 @@ it('refuses to pin when a required secret is absent from the live version', asyn
 it(
   'does not delegate credentialed commands to a project-local cf',
   async () => {
-    const root = mkdtempSync(join(tmpdir(), 'void-cf-pinned-command-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-cf-pinned-command-'));
     roots.push(root);
     const local = join(root, 'node_modules', 'cf');
-    mkdirSync(local, { recursive: true });
-    writeFileSync(join(root, 'package.json'), '{}');
-    writeFileSync(
+    await mkdir(local, { recursive: true });
+    await writeFile(join(root, 'package.json'), '{}');
+    await writeFile(
       join(local, 'package.json'),
       JSON.stringify({ name: 'cf', version: '0.0.0', bin: { cf: 'fake.cjs' } }),
     );
-    writeFileSync(join(local, 'fake.cjs'), 'console.log("UNPINNED_PROJECT_CF_EXECUTED");');
+    await writeFile(join(local, 'fake.cjs'), 'console.log("UNPINNED_PROJECT_CF_EXECUTED");');
     const env = {
       PATH: process.env.PATH,
       CI: 'true',
@@ -2424,13 +2425,13 @@ it(
   async () => {
     // cf picks a profile per working directory. Activation runs cf from the build output, so a
     // binding there must not switch the deploy to another Cloudflare user.
-    const home = mkdtempSync(join(tmpdir(), 'void-cf-profile-home-'));
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'void-cf-profile-project-')));
+    const home = await mkdtemp(join(tmpdir(), 'void-cf-profile-home-'));
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'void-cf-profile-project-')));
     roots.push(home, root);
     const output = join(root, '.cloudflare', 'output');
-    mkdirSync(output, { recursive: true });
-    mkdirSync(join(home, 'cloudflare', 'profiles'), { recursive: true });
-    writeFileSync(
+    await mkdir(output, { recursive: true });
+    await mkdir(join(home, 'cloudflare', 'profiles'), { recursive: true });
+    await writeFile(
       join(home, 'cloudflare', 'profiles', 'directory-bindings.json'),
       JSON.stringify({ [root]: 'personal', [output]: 'work' }),
     );
@@ -2463,10 +2464,10 @@ serialIt.each([
 ])(
   'does not classify buffered diagnostics from a terminated real cf process ($diagnostic)',
   async ({ diagnostic, args }) => {
-    const root = mkdtempSync(join(tmpdir(), 'void-cf-interrupted-command-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-cf-interrupted-command-'));
     roots.push(root);
     const preload = join(root, 'interrupt.cjs');
-    writeFileSync(
+    await writeFile(
       preload,
       `process.stderr.write(${JSON.stringify(diagnostic + '\n')});\n` +
         `setInterval(() => {}, 1 << 30);\n`,
@@ -2532,7 +2533,7 @@ it('preserves interruption provenance before interpreting an empty cf deployment
 });
 
 it('uses the configured HTTP proxy for direct cf activation reads', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'void-cf-proxy-read-'));
+  const root = await mkdtemp(join(tmpdir(), 'void-cf-proxy-read-'));
   roots.push(root);
   const requests: Array<string> = [];
   const respond = (
@@ -2895,7 +2896,7 @@ it.each([
 it('applies the immutable trigger snapshot through a private cf output copy', async () => {
   const prepared = await output();
   const triggerConfig = join(roots[0], 'trigger.json');
-  writeFileSync(
+  await writeFile(
     triggerConfig,
     JSON.stringify({
       name: 'void-test',
@@ -2922,8 +2923,8 @@ it('applies the immutable trigger snapshot through a private cf output copy', as
       { capture: false },
     );
     expect(result.status).toBe(0);
-    expect(existsSync(privateDirectory)).toBe(false);
-    expect(existsSync(prepared.directory)).toBe(true);
+    expect(await pathExists(privateDirectory)).toBe(false);
+    expect(await pathExists(prepared.directory)).toBe(true);
   } finally {
     await prepared.dispose();
   }
@@ -2963,9 +2964,9 @@ it.each(['restore', 'remove', 'rename'] as const)(
           }
           return { status: 0, stdout: '', stderr: '' };
         },
-        runCf: (args, { cwd }) => {
+        runCf: async (args, { cwd }) => {
           calls.push(args);
-          const worker = JSON.parse(readFileSync(getWorkerConfigPath(cwd), 'utf8'));
+          const worker = JSON.parse(await readFile(getWorkerConfigPath(cwd), 'utf8'));
           if (operation === 'remove') {
             expect(worker.exports.Job).toBeUndefined();
             expect(worker.env.JOB).toBeUndefined();
@@ -3009,7 +3010,7 @@ it.each(['restore', 'remove', 'rename'] as const)(
       expect(result.status).toBe(0);
       expect(calls).toEqual([['workers', 'triggers', 'deploy', '--prebuilt']]);
       expect(removedNames).toEqual(operation === 'restore' ? [] : ['void-job']);
-      const original = JSON.parse(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8'));
+      const original = JSON.parse(await readFile(getWorkerConfigPath(prepared.directory), 'utf8'));
       expect(original.exports.Job?.schedules).toEqual(
         operation === 'restore' ? ['0 * * * *'] : undefined,
       );
@@ -3036,7 +3037,7 @@ it(
       preview_urls: false,
       workflows: [workflow],
     });
-    const original = readFileSync(getWorkerConfigPath(prepared.directory), 'utf8');
+    const original = await readFile(getWorkerConfigPath(prepared.directory), 'utf8');
     const uploaded: Array<unknown> = [];
     const registered: Array<unknown> = [];
     const paths: Array<string> = [];
@@ -3124,7 +3125,7 @@ it(
         registration,
         { ...registration, schedules: [{ cron: schedules[0] }] },
       ]);
-      expect(readFileSync(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(original);
+      expect(await readFile(getWorkerConfigPath(prepared.directory), 'utf8')).toBe(original);
     } finally {
       await prepared.dispose();
     }
@@ -3227,7 +3228,7 @@ it.each([
 it('uses cf for Queue triggers, consumer cleanup, and version binding reads', async () => {
   const prepared = await output();
   const triggerConfig = join(outputRoot(prepared), 'legacy-trigger.json');
-  writeFileSync(
+  await writeFile(
     triggerConfig,
     JSON.stringify({ name: 'void-test', queues: { consumers: [{ queue: 'jobs' }] } }),
   );
@@ -3356,7 +3357,7 @@ it.each(['r2', 'queue'] as const)(
         : {}),
     });
     const triggerConfig = join(outputRoot(prepared), 'triggers.json');
-    writeFileSync(triggerConfig, JSON.stringify({ name: 'void-test', workers_dev: true }));
+    await writeFile(triggerConfig, JSON.stringify({ name: 'void-test', workers_dev: true }));
     const cfCalls: Array<Array<string>> = [];
     const runCf = (args: Array<string>) => {
       cfCalls.push(args);
@@ -3562,7 +3563,7 @@ describe('session credential failures', () => {
   it('keeps the helper child status and crash for the settings publisher', async () => {
     const prepared = await output();
     const triggerConfig = join(outputRoot(prepared), 'trigger.json');
-    writeFileSync(
+    await writeFile(
       triggerConfig,
       JSON.stringify({ name: 'void-test', observability: { enabled: true } }),
     );
@@ -3778,7 +3779,7 @@ describe('settings credential before activation', () => {
     );
     const prepared = await output();
     const triggerConfig = join(outputRoot(prepared), 'trigger.json');
-    writeFileSync(
+    await writeFile(
       triggerConfig,
       JSON.stringify({ name: 'void-test', observability: { enabled: true } }),
     );

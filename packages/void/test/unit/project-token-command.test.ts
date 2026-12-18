@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -8,7 +8,7 @@ import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
 const roots: Array<string> = [];
 
-afterEach(() => {
+afterEach(async () => {
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -17,13 +17,15 @@ afterEach(() => {
   delete process.env.VOID_ACCESS_ORIGIN;
   delete process.env.CF_ACCESS_CLIENT_ID;
   delete process.env.CF_ACCESS_CLIENT_SECRET;
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
-function projectRoot() {
-  const root = mkdtempSync(join(tmpdir(), 'void-project-token-'));
+async function projectRoot() {
+  const root = await mkdtemp(join(tmpdir(), 'void-project-token-'));
   roots.push(root);
   process.env.VOID_PLATFORM_REGISTRY_DIR = join(root, 'registry');
   savePlatformConnection({
@@ -35,8 +37,8 @@ function projectRoot() {
     kind: 'connected',
     proxyUrl: 'https://proxy.example.test',
   });
-  mkdirSync(join(root, '.void'));
-  writeFileSync(
+  await mkdir(join(root, '.void'));
+  await writeFile(
     join(root, '.void/project.json'),
     JSON.stringify({
       platform: 'void',
@@ -50,7 +52,7 @@ function projectRoot() {
 
 describe('project token command', () => {
   it('creates a project credential with human auth and origin-scoped Access proof', async () => {
-    const root = projectRoot();
+    const root = await projectRoot();
     process.env.VOID_TOKEN = 'human-token';
     process.env.VOID_API_URL = 'https://api.example.test';
     process.env.VOID_ACCESS_ORIGIN = 'https://api.example.test';

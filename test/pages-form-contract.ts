@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Browser, Locator, Page } from 'playwright';
 import { assert, beforeAll, it } from 'vite-plus/test';
@@ -335,11 +335,14 @@ export default function NestedIslandForm() {
 };
 
 /** Write the `/form-contract/*` pages that {@link registerSharedFormTests} uses. */
-export function writeFormContractFixtures(root: string, framework: PagesFramework): void {
+export async function writeFormContractFixtures(
+  root: string,
+  framework: PagesFramework,
+): Promise<void> {
   const files = { 'errors.server.ts': ERRORS_SERVER, ...FORM_CONTRACT_PAGES[framework] };
   for (const [file, source] of Object.entries(files)) {
     const path = join(root, 'pages/form-contract', file);
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, source);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, source);
   }
 }

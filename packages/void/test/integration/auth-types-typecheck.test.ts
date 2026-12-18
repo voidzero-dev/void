@@ -1,7 +1,7 @@
-import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
 import { createIsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { generateAuthTypes } from '../../src/codegen/auth-types.ts';
@@ -12,18 +12,20 @@ const roots: Array<string> = [];
 // change the inputs of the workspace build and of other test files.
 let playground: IsolatedPlayground;
 
-beforeAll(() => {
-  playground = createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
+beforeAll(async () => {
+  playground = await createIsolatedPlayground(workspaceRoot, 'playground/kitchen-sink');
 });
 
-afterAll(() => {
-  playground?.cleanup();
+afterAll(async () => {
+  await playground?.cleanup();
 });
 
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 /**
@@ -31,21 +33,21 @@ afterEach(() => {
  * `void` only, the way pnpm lays it out: the app has no `better-auth` of its own.
  * An `auth.js` config is left out of `files`, as in a TS app without `allowJs`.
  */
-function typecheck(
+async function typecheck(
   authSource: string,
   handlerSource: string,
   paths: Record<string, Array<string>>,
   authFileName = 'auth.ts',
 ) {
-  const root = mkdtempSync(join(playground.root, '.tmp-auth-types-'));
+  const root = await mkdtemp(join(playground.root, '.tmp-auth-types-'));
   roots.push(root);
   const authFile = join(root, authFileName);
   const outDir = join(root, '.void');
-  mkdirSync(outDir);
-  writeFileSync(authFile, authSource);
-  writeFileSync(join(outDir, 'auth.d.ts'), generateAuthTypes(authFile, outDir).dts);
-  writeFileSync(join(root, 'handler.ts'), handlerSource);
-  writeFileSync(
+  await mkdir(outDir);
+  await writeFile(authFile, authSource);
+  await writeFile(join(outDir, 'auth.d.ts'), generateAuthTypes(authFile, outDir).dts);
+  await writeFile(join(root, 'handler.ts'), handlerSource);
+  await writeFile(
     join(root, 'tsconfig.json'),
     JSON.stringify({
       compilerOptions: {
@@ -64,7 +66,7 @@ function typecheck(
       ],
     }),
   );
-  return spawnSync(
+  return await spawnAsync(
     process.execPath,
     [join(workspaceRoot, 'node_modules/tsrs/bin/tsrs'), '--project', root],
     { encoding: 'utf8' },
@@ -72,12 +74,12 @@ function typecheck(
 }
 
 describe('generated auth types in a consumer project', () => {
-  it('types plugin fields and additionalFields on user, session, and context', () => {
+  it('types plugin fields and additionalFields on user, session, and context', async () => {
     // Only auth.ts's own plugin import needs a mapping; the generated file
     // reaches better-auth through void/auth.
     const betterAuthPkg = join(workspaceRoot, 'packages/void/node_modules/better-auth');
     const adminTypes = join(betterAuthPkg, 'dist/plugins/admin/index.d.mts');
-    const result = typecheck(
+    const result = await typecheck(
       'import { admin } from "better-auth/plugins/admin";\n' +
         'import { defineAuth } from "void/auth";\n' +
         'export default defineAuth(({ defaults }) => ({\n' +
@@ -117,8 +119,8 @@ describe('generated auth types in a consumer project', () => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
-  it('keeps fields every branch shares when auth.ts returns different shapes', () => {
-    const result = typecheck(
+  it('keeps fields every branch shares when auth.ts returns different shapes', async () => {
+    const result = await typecheck(
       'import { defineAuth } from "void/auth";\n' +
         'const plan = { type: "string", required: true } as const;\n' +
         'const trialDays = { type: "number", required: true } as const;\n' +
@@ -137,8 +139,8 @@ describe('generated auth types in a consumer project', () => {
     expect(result.status, result.stdout + result.stderr).toBe(0);
   });
 
-  it('keeps Better Auth base types when a JS auth config cannot be typed', () => {
-    const result = typecheck(
+  it('keeps Better Auth base types when a JS auth config cannot be typed', async () => {
+    const result = await typecheck(
       'import { defineAuth } from "void/auth";\n' +
         'export default defineAuth({\n' +
         '  user: { additionalFields: { plan: { type: "string", required: true } } },\n' +

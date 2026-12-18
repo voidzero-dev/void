@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { join } from 'node:path';
 import type { UserConfig } from 'vite';
@@ -11,7 +11,7 @@ import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pagesPlugin } from '../../src/plugin-pages.ts';
 import { patchProps } from '../../src/runtime/patch-props.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_pages_plugin__');
 const PAGES_DIR = join(TMP, 'pages');
 
 type HookWithHandler<T> = { handler: T };
@@ -40,10 +40,10 @@ function getHookHandler<T>(hook: T | HookWithHandler<T> | undefined): T {
   throw new Error('Expected Vite hook handler.');
 }
 
-function writePage(relativePath: string, source: string): void {
+async function writePage(relativePath: string, source: string): Promise<void> {
   const full = join(PAGES_DIR, relativePath);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, source);
+  await mkdir(join(full, '..'), { recursive: true });
+  await writeFile(full, source);
 }
 
 type PatchProps = (comp: Vue.Component, props: Record<string, unknown>) => void;
@@ -99,12 +99,12 @@ function setupWatcher(plugin: PagesPluginHooks, logError = vi.fn(), invalidateMo
 }
 
 describe('pagesPlugin generated patchProps', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('preserves runtime object props declarations in SSR and client bundles', async () => {
-    writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    await writePage('index.vue', '<template><h1>Home</h1></template>\n');
 
     const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
       | PagesPluginHooks
@@ -139,7 +139,7 @@ describe('pagesPlugin generated patchProps', () => {
   });
 
   it('registers prop keys when the component has no runtime props declaration', async () => {
-    writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    await writePage('index.vue', '<template><h1>Home</h1></template>\n');
 
     const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
       | PagesPluginHooks
@@ -162,7 +162,7 @@ describe('pagesPlugin generated patchProps', () => {
 const props = defineProps<{ title: string; note?: string }> /* keep */ (/* props */);
 </script>
 <template><div><h1>{{ props.title }}</h1><p>{{ props.note }}</p></div></template>`;
-    writePage('index.vue', source);
+    await writePage('index.vue', source);
     const plugin = pagesPlugin(PAGES_DIR).find(
       (p) => p.name === 'void-vue:pages',
     ) as PagesPluginHooks;
@@ -187,7 +187,7 @@ type Props = { title: string } extends infer Result ? Result : never;
 const props = defineProps<Props>() as Readonly<Props>;
 </script>
 <template><h1>{{ props.title }}</h1></template>`);
-    writePage('index.vue', '<template><h1>Home</h1></template>');
+    await writePage('index.vue', '<template><h1>Home</h1></template>');
     const plugin = pagesPlugin(PAGES_DIR).find(
       (p) => p.name === 'void-vue:pages',
     ) as PagesPluginHooks;
@@ -232,7 +232,7 @@ const props = defineProps<{ title: string }>();
 const draft = defineModel('draft', { type: String, default: 'Draft' });
 </script>
 <template><h1>{{ props.title }}</h1><p>{{ draft }}</p></template>`;
-      writePage('index.vue', source);
+      await writePage('index.vue', source);
       const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
         | PagesPluginHooks
         | undefined;
@@ -257,7 +257,7 @@ const draft = defineModel('draft', { type: String, default: 'Draft' });
     });
 
     it(`keeps array declarations when registering additional loader props in ${virtualId.slice(1)}`, async () => {
-      writePage('index.vue', '<template><h1>Home</h1></template>');
+      await writePage('index.vue', '<template><h1>Home</h1></template>');
       const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
         | PagesPluginHooks
         | undefined;
@@ -298,12 +298,12 @@ describe('pagesPlugin transform paths', () => {
 });
 
 describe('pagesPlugin dev HMR', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('names Vue for the client and its server renderer for the Worker in dev', async () => {
-    writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    await writePage('index.vue', '<template><h1>Home</h1></template>\n');
 
     const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
       | PagesPluginHooks
@@ -322,7 +322,7 @@ describe('pagesPlugin dev HMR', () => {
   });
 
   it('rescans dev renderer loads after adding a page file', async () => {
-    writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    await writePage('index.vue', '<template><h1>Home</h1></template>\n');
 
     const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
       | PagesPluginHooks
@@ -334,7 +334,7 @@ describe('pagesPlugin dev HMR', () => {
     await getHookHandler(plugin.buildStart).call({});
     const handlers = setupWatcher(plugin);
 
-    writePage('test.vue', '<template><h1>Test</h1></template>\n');
+    await writePage('test.vue', '<template><h1>Test</h1></template>\n');
     for (const handler of handlers.get('add') ?? []) {
       await handler(join(PAGES_DIR, 'test.vue'));
     }
@@ -346,7 +346,7 @@ describe('pagesPlugin dev HMR', () => {
   });
 
   it('logs a page scan error from the watcher and keeps the last scan', async () => {
-    writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    await writePage('index.vue', '<template><h1>Home</h1></template>\n');
 
     const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
       | PagesPluginHooks
@@ -365,7 +365,7 @@ describe('pagesPlugin dev HMR', () => {
       }
     };
 
-    writePage('about.md', '---\nlayout: docs\n---\n# About\n');
+    await writePage('about.md', '---\nlayout: docs\n---\n# About\n');
     await emitAdd('about.md');
 
     expect(logError).toHaveBeenCalledTimes(1);
@@ -375,7 +375,7 @@ describe('pagesPlugin dev HMR', () => {
     expect(renderer).toContain('["index", () => import');
     expect(renderer).not.toContain('"about"');
 
-    writePage('_layouts/docs.vue', '<template><main><slot /></main></template>\n');
+    await writePage('_layouts/docs.vue', '<template><main><slot /></main></template>\n');
     await emitAdd('_layouts/docs.vue');
 
     expect(logError).toHaveBeenCalledTimes(1);
@@ -386,15 +386,15 @@ describe('pagesPlugin dev HMR', () => {
 });
 
 describe('pagesPlugin environment suffixes', () => {
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('leaves .dev pages out of the build renderer and client entry', async () => {
-    writePage('index.vue', '<template><h1>Home</h1></template>\n');
-    writePage('debug.dev.vue', '<template><h1>Debug</h1></template>\n');
-    writePage('home.dev.vue', '<template><h1>Dev</h1></template>\n');
-    writePage('home.prod.vue', '<template><h1>Prod</h1></template>\n');
+    await writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    await writePage('debug.dev.vue', '<template><h1>Debug</h1></template>\n');
+    await writePage('home.dev.vue', '<template><h1>Dev</h1></template>\n');
+    await writePage('home.prod.vue', '<template><h1>Prod</h1></template>\n');
 
     const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
       | PagesPluginHooks
@@ -415,10 +415,10 @@ describe('pagesPlugin environment suffixes', () => {
   });
 
   it('keeps .dev pages and leaves out .prod pages in serve', async () => {
-    writePage('index.vue', '<template><h1>Home</h1></template>\n');
-    writePage('debug.dev.vue', '<template><h1>Debug</h1></template>\n');
-    writePage('home.dev.vue', '<template><h1>Dev</h1></template>\n');
-    writePage('home.prod.vue', '<template><h1>Prod</h1></template>\n');
+    await writePage('index.vue', '<template><h1>Home</h1></template>\n');
+    await writePage('debug.dev.vue', '<template><h1>Debug</h1></template>\n');
+    await writePage('home.dev.vue', '<template><h1>Dev</h1></template>\n');
+    await writePage('home.prod.vue', '<template><h1>Prod</h1></template>\n');
 
     const plugin = pagesPlugin(PAGES_DIR).find((p) => p.name === 'void-vue:pages') as
       | PagesPluginHooks
@@ -447,7 +447,7 @@ describe('pagesPlugin environment suffixes', () => {
     }
     expect(getHookHandler(plugin.config)({}, { command: 'serve' })).toBeUndefined();
 
-    writePage('debug.dev.vue', '<template><h1>Debug</h1></template>\n');
+    await writePage('debug.dev.vue', '<template><h1>Debug</h1></template>\n');
     await getHookHandler(plugin.buildStart).call({});
     const renderer = await getHookHandler(plugin.load)('\0virtual:void-pages-renderer');
 

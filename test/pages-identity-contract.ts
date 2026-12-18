@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Page } from 'playwright';
 import { beforeAll, describe, expect, it } from 'vite-plus/test';
@@ -124,11 +124,14 @@ const PAGE_FILE: Record<PagesFramework, string> = {
 };
 
 /** Write the `/identity/[id]` page that {@link registerPageIdentityTests} navigates. */
-export function writePageIdentityFixture(root: string, framework: PagesFramework): void {
+export async function writePageIdentityFixture(
+  root: string,
+  framework: PagesFramework,
+): Promise<void> {
   const dir = join(root, 'pages/identity/[id]');
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, 'index.server.ts'), IDENTITY_SERVER);
-  writeFileSync(join(dir, PAGE_FILE[framework]), identityPage(framework));
+  await mkdir(dir, { recursive: true });
+  await writeFile(join(dir, 'index.server.ts'), IDENTITY_SERVER);
+  await writeFile(join(dir, PAGE_FILE[framework]), identityPage(framework));
 }
 
 declare global {

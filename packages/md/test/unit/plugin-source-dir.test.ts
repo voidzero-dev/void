@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Plugin, UserConfig } from 'vite';
@@ -7,15 +7,15 @@ import { voidMarkdown } from '../../src/plugin.ts';
 
 const tempDirs: Array<string> = [];
 
-function createTempRoot(): string {
+async function createTempRoot(): Promise<string> {
   const root = join(
     tmpdir(),
     `void-md-source-dir-${Date.now()}-${Math.random().toString(36).slice(2)}`,
   );
   tempDirs.push(root);
-  mkdirSync(root, { recursive: true });
-  writeFileSync(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
-  mkdirSync(join(root, 'src', 'pages', 'posts'), { recursive: true });
+  await mkdir(root, { recursive: true });
+  await writeFile(join(root, 'void.json'), JSON.stringify({ sourceDir: 'src' }));
+  await mkdir(join(root, 'src', 'pages', 'posts'), { recursive: true });
   return root;
 }
 
@@ -35,15 +35,15 @@ function createPlugin(): Plugin {
 }
 
 describe('voidMarkdown sourceDir support', () => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
   it('scans markdown pages under sourceDir', async () => {
-    const root = createTempRoot();
-    writeFileSync(
+    const root = await createTempRoot();
+    await writeFile(
       join(root, 'src', 'pages', 'posts', 'hello.md'),
       '<script>\ndocument.body.dataset.md = "ready";\n</script>\n\n# Hello\n',
     );
@@ -95,14 +95,14 @@ describe('voidMarkdown sourceDir support', () => {
   }
 
   it('lists .dev markdown pages without the suffix only on the dev server', async () => {
-    const root = createTempRoot();
+    const root = await createTempRoot();
     const pagesDir = join(root, 'src', 'pages');
-    writeFileSync(
+    await writeFile(
       join(pagesDir, 'debug.dev.md'),
       '<script>\ndocument.body.dataset.md = "debug";\n</script>\n\n# Debug\n',
     );
-    writeFileSync(join(pagesDir, 'index.dev.md'), '# Dev home\n');
-    writeFileSync(join(pagesDir, 'posts', 'hello.md'), '# Hello\n');
+    await writeFile(join(pagesDir, 'index.dev.md'), '# Dev home\n');
+    await writeFile(join(pagesDir, 'posts', 'hello.md'), '# Hello\n');
 
     const serve = await scanForCommand(root, 'serve');
     expect(serve.paths).toEqual(['/', '/debug', '/posts/hello']);
@@ -114,18 +114,20 @@ describe('voidMarkdown sourceDir support', () => {
   });
 
   it('lists .prod markdown pages only in builds', async () => {
-    const root = createTempRoot();
-    writeFileSync(join(root, 'src', 'pages', 'posts', 'stats.prod.md'), '# Stats\n');
+    const root = await createTempRoot();
+    await writeFile(join(root, 'src', 'pages', 'posts', 'stats.prod.md'), '# Stats\n');
 
     expect((await scanForCommand(root, 'serve')).paths).toEqual([]);
     expect((await scanForCommand(root, 'build')).paths).toEqual(['/posts/stats']);
   });
 
-  function buildConfigFor(pages: Record<string, string>) {
-    const root = createTempRoot();
-    for (const [file, content] of Object.entries(pages)) {
-      writeFileSync(join(root, 'src', 'pages', file), content);
-    }
+  async function buildConfigFor(pages: Record<string, string>) {
+    const root = await createTempRoot();
+    await Promise.all(
+      Object.entries(pages).map(async ([file, content]) => {
+        await writeFile(join(root, 'src', 'pages', file), content);
+      }),
+    );
     const config = getHookHandler(createPlugin().config) as (
       config: { root: string },
       env: { command: 'build' },

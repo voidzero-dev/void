@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative } from 'node:path';
 import { toSlash } from 'pathslash';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { getMiniflareDatabasePath, openSqliteDatabase } from '../../src/migrations/runner.ts';
 import {
   buildPrerenderBindings,
@@ -17,8 +18,8 @@ import { INTERNAL_ENV_KEYS, stripInternalEnvKeys } from '../../src/shared/env.ts
 
 const tempDirs: Array<string> = [];
 
-function createTempWorkerDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'void-prerender-'));
+async function createTempWorkerDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'void-prerender-'));
   tempDirs.push(dir);
   return dir;
 }
@@ -59,27 +60,27 @@ describe('stripInternalEnvKeys', () => {
 });
 
 describe('collectPrerenderWorkerModules', () => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
-  it('collects supported modules and keeps the entry first', () => {
-    const workerDir = createTempWorkerDir();
+  it('collects supported modules and keeps the entry first', async () => {
+    const workerDir = await createTempWorkerDir();
 
-    mkdirSync(join(workerDir, '.vite'), { recursive: true });
-    mkdirSync(join(workerDir, 'assets'), { recursive: true });
+    await mkdir(join(workerDir, '.vite'), { recursive: true });
+    await mkdir(join(workerDir, 'assets'), { recursive: true });
 
-    writeFileSync(join(workerDir, 'wrangler.json'), '{}');
-    writeFileSync(join(workerDir, '.vite', 'manifest.json'), '{}');
-    writeFileSync(join(workerDir, 'index.js'), 'export default {};');
-    writeFileSync(join(workerDir, 'pages-client.js'), 'export const client = true;');
-    writeFileSync(join(workerDir, 'assets', 'chunk.js'), 'export const chunk = true;');
-    writeFileSync(join(workerDir, 'assets', 'legacy.cjs'), 'module.exports = {};');
-    writeFileSync(join(workerDir, 'assets', 'module.wasm'), 'wasm');
-    writeFileSync(join(workerDir, 'assets', 'message.txt'), 'hello');
-    writeFileSync(join(workerDir, 'assets', 'blob.bin'), 'data');
+    await writeFile(join(workerDir, 'wrangler.json'), '{}');
+    await writeFile(join(workerDir, '.vite', 'manifest.json'), '{}');
+    await writeFile(join(workerDir, 'index.js'), 'export default {};');
+    await writeFile(join(workerDir, 'pages-client.js'), 'export const client = true;');
+    await writeFile(join(workerDir, 'assets', 'chunk.js'), 'export const chunk = true;');
+    await writeFile(join(workerDir, 'assets', 'legacy.cjs'), 'module.exports = {};');
+    await writeFile(join(workerDir, 'assets', 'module.wasm'), 'wasm');
+    await writeFile(join(workerDir, 'assets', 'message.txt'), 'hello');
+    await writeFile(join(workerDir, 'assets', 'blob.bin'), 'data');
 
     const modules = collectPrerenderWorkerModules(workerDir, 'index.js');
 
@@ -99,9 +100,9 @@ describe('collectPrerenderWorkerModules', () => {
     ]);
   });
 
-  it('throws when the configured worker entry is missing', () => {
-    const workerDir = createTempWorkerDir();
-    writeFileSync(join(workerDir, 'pages-client.js'), 'export const client = true;');
+  it('throws when the configured worker entry is missing', async () => {
+    const workerDir = await createTempWorkerDir();
+    await writeFile(join(workerDir, 'pages-client.js'), 'export const client = true;');
 
     expect(() => collectPrerenderWorkerModules(workerDir, 'index.js')).toThrow(
       "Worker entry 'index.js' not found",
@@ -111,12 +112,12 @@ describe('collectPrerenderWorkerModules', () => {
 
 describe('collectPrerenderPathsNode', () => {
   it('scrubs orchestrator credentials and ignores production dotenv before importing the built app', async () => {
-    const root = createTempWorkerDir();
+    const root = await createTempWorkerDir();
     const ssrDir = join(root, 'dist', 'ssr');
-    mkdirSync(ssrDir, { recursive: true });
-    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
-    writeFileSync(join(root, '.env.production'), 'PUBLIC_VALUE=visible\n');
-    writeFileSync(
+    await mkdir(ssrDir, { recursive: true });
+    await writeFile(join(root, 'package.json'), '{"type":"module"}\n');
+    await writeFile(join(root, '.env.production'), 'PUBLIC_VALUE=visible\n');
+    await writeFile(
       join(ssrDir, 'app.js'),
       `
 const sensitive = [
@@ -157,17 +158,17 @@ export default {
           process.env[name] = value;
         }
       }
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   });
 
-  function nodeAppFixture(app: string) {
-    const root = createTempWorkerDir();
+  async function nodeAppFixture(app: string) {
+    const root = await createTempWorkerDir();
     const ssrDir = join(root, 'dist', 'ssr');
     const clientDir = join(root, 'dist', 'client');
-    mkdirSync(ssrDir, { recursive: true });
-    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
-    writeFileSync(join(ssrDir, 'app.js'), app);
+    await mkdir(ssrDir, { recursive: true });
+    await writeFile(join(root, 'package.json'), '{"type":"module"}\n');
+    await writeFile(join(ssrDir, 'app.js'), app);
     return { root, ssrDir, clientDir };
   }
 
@@ -197,7 +198,7 @@ export default {
   }
 
   it('keeps app stdout out of the prerender result', async () => {
-    const options = nodeAppFixture(
+    const options = await nodeAppFixture(
       `console.log('module scope log');\n` +
         pagesApp(['/'], `console.log('collect log'); console.log('render log', pathname);`),
     );
@@ -211,18 +212,18 @@ export default {
       });
     } finally {
       stdout.restore();
-      rmSync(options.root, { recursive: true, force: true });
+      await rm(options.root, { recursive: true, force: true });
     }
     expect(stdout.text()).toContain('module scope log');
     expect(stdout.text()).toContain('render log /');
   });
 
   it('reports a nonzero exit code set by the app', async () => {
-    const options = nodeAppFixture('process.exitCode = 7;\n' + pagesApp(['/'], ''));
+    const options = await nodeAppFixture('process.exitCode = 7;\n' + pagesApp(['/'], ''));
     try {
       await expect(collectPrerenderPathsNode(options)).rejects.toThrow('exit code 7');
     } finally {
-      rmSync(options.root, { recursive: true, force: true });
+      await rm(options.root, { recursive: true, force: true });
     }
   });
 
@@ -230,7 +231,7 @@ export default {
     'keeps overlapping path collections in the same project independent',
     { timeout: 20_000 },
     async () => {
-      const first = nodeAppFixture(`
+      const first = await nodeAppFixture(`
       import { existsSync, writeFileSync } from 'node:fs';
       // The first result is ready. Let the second runner finish reading and cleaning up.
       process.on('exit', () => {
@@ -242,29 +243,32 @@ export default {
       ${pagesApp(['/first'], '')}
     `);
       const ssrDir = join(first.root, 'second');
-      mkdirSync(ssrDir);
-      writeFileSync(join(ssrDir, 'app.js'), pagesApp(['/second'], ''));
+      await mkdir(ssrDir);
+      await writeFile(join(ssrDir, 'app.js'), pagesApp(['/second'], ''));
       const pending = collectPrerenderPathsNode(first);
       try {
-        await vi.waitFor(() => expect(existsSync(join(first.root, 'first-exiting'))).toBe(true), {
-          timeout: 10_000,
-        });
+        await vi.waitFor(
+          async () => expect(await pathExists(join(first.root, 'first-exiting'))).toBe(true),
+          {
+            timeout: 10_000,
+          },
+        );
         await expect(collectPrerenderPathsNode({ root: first.root, ssrDir })).resolves.toEqual([
           '/second',
         ]);
       } finally {
-        writeFileSync(join(first.root, 'release-first'), '');
+        await writeFile(join(first.root, 'release-first'), '');
         try {
           expect(await pending).toEqual(['/first']);
         } finally {
-          rmSync(first.root, { recursive: true, force: true });
+          await rm(first.root, { recursive: true, force: true });
         }
       }
     },
   );
 
   it('forwards app stderr written just before the runner exits', async () => {
-    const options = nodeAppFixture(
+    const options = await nodeAppFixture(
       pagesApp(['/'], `process.stderr.write('e'.repeat(4 * 1024 * 1024) + 'stderr end marker');`),
     );
     const stderr = captureOutput(process.stderr);
@@ -272,26 +276,26 @@ export default {
       await expect(prerenderPagesNode(options)).resolves.toMatchObject({ rendered: ['/'] });
     } finally {
       stderr.restore();
-      rmSync(options.root, { recursive: true, force: true });
+      await rm(options.root, { recursive: true, force: true });
     }
     expect(stderr.text()).toContain('stderr end marker');
   });
 
   it('forwards more than 10 MB of app logs', async () => {
     const paths = Array.from({ length: 12 }, (_, index) => `/page-${index}`);
-    const options = nodeAppFixture(pagesApp(paths, `console.log('x'.repeat(1024 * 1024));`));
+    const options = await nodeAppFixture(pagesApp(paths, `console.log('x'.repeat(1024 * 1024));`));
     const stdout = captureOutput(process.stdout);
     try {
       await expect(prerenderPagesNode(options)).resolves.toMatchObject({ rendered: paths });
     } finally {
       stdout.restore();
-      rmSync(options.root, { recursive: true, force: true });
+      await rm(options.root, { recursive: true, force: true });
     }
     expect(stdout.text().length).toBeGreaterThan(12 * 1024 * 1024);
   });
 
   it('finishes when the app keeps a timer alive', { timeout: 10_000 }, async () => {
-    const options = nodeAppFixture(`
+    const options = await nodeAppFixture(`
 setInterval(() => {}, 1000);
 export default {
   fetch(request, env) {
@@ -302,26 +306,26 @@ export default {
     try {
       await expect(collectPrerenderPathsNode(options)).resolves.toEqual(['/']);
     } finally {
-      rmSync(options.root, { recursive: true, force: true });
+      await rm(options.root, { recursive: true, force: true });
     }
   });
 });
 
 describe.each(['cloudflare', 'node'] as const)('static 404 pages (%s)', (target) => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
-  function fixture(paths: Array<string> = []) {
-    const root = createTempWorkerDir();
+  async function fixture(paths: Array<string> = []) {
+    const root = await createTempWorkerDir();
     const workerDir = join(root, 'dist', 'ssr');
     const clientDir = join(root, 'dist', 'client');
     const customPage = '<!doctype html><h1>Custom not found page</h1>';
-    mkdirSync(workerDir, { recursive: true });
-    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await writeFile(join(root, 'package.json'), '{"type":"module"}\n');
+    await writeFile(
       join(workerDir, 'wrangler.json'),
       JSON.stringify({ main: 'index.js', compatibility_date: '2026-07-01' }),
     );
@@ -338,8 +342,8 @@ export default {
   },
 };
 `;
-    writeFileSync(join(workerDir, 'index.js'), app);
-    writeFileSync(join(workerDir, 'app.js'), app);
+    await writeFile(join(workerDir, 'index.js'), app);
+    await writeFile(join(workerDir, 'app.js'), app);
     const options = {
       root,
       workerDir,
@@ -355,36 +359,36 @@ export default {
   }
 
   it('does not emit a 404 when there are no pages to prerender', async () => {
-    const { clientDir, render } = fixture();
+    const { clientDir, render } = await fixture();
     expect(await render()).toEqual({ paths: [], rendered: [], failed: [] });
-    expect(existsSync(join(clientDir, '404.html'))).toBe(false);
+    expect(await pathExists(join(clientDir, '404.html'))).toBe(false);
   });
 
   it('emits the default 404 when there are pages to prerender', async () => {
-    const { clientDir, render } = fixture(['/']);
+    const { clientDir, render } = await fixture(['/']);
     await render();
-    expect(readFileSync(join(clientDir, '404.html'), 'utf8')).toBe(renderDefaultNotFoundPage());
+    expect(await readFile(join(clientDir, '404.html'), 'utf8')).toBe(renderDefaultNotFoundPage());
   });
 
   it('preserves an existing custom 404', async () => {
-    const { clientDir, customPage, render } = fixture(['/']);
-    mkdirSync(clientDir, { recursive: true });
-    writeFileSync(join(clientDir, '404.html'), customPage);
+    const { clientDir, customPage, render } = await fixture(['/']);
+    await mkdir(clientDir, { recursive: true });
+    await writeFile(join(clientDir, '404.html'), customPage);
     await render();
-    expect(readFileSync(join(clientDir, '404.html'), 'utf8')).toBe(customPage);
+    expect(await readFile(join(clientDir, '404.html'), 'utf8')).toBe(customPage);
   });
 
   it('preserves the application page prerendered at /404', async () => {
-    const { clientDir, customPage, render } = fixture(['/404']);
+    const { clientDir, customPage, render } = await fixture(['/404']);
     expect(await render()).toEqual({ paths: ['/404'], rendered: ['/404'], failed: [] });
-    expect(readFileSync(join(clientDir, '404.html'), 'utf8')).toBe(customPage);
+    expect(await readFile(join(clientDir, '404.html'), 'utf8')).toBe(customPage);
   });
 });
 
 describe('prerender (Cloudflare target)', () => {
-  afterEach(() => {
+  afterEach(async () => {
     while (tempDirs.length > 0) {
-      rmSync(tempDirs.pop()!, { recursive: true, force: true });
+      await rm(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
@@ -397,13 +401,13 @@ describe('prerender (Cloudflare target)', () => {
   // table exactly where the runner writes it and asks the real bundled Miniflare
   // (resolved through wrangler like prerender.ts does) to read it back.
   it('opens the D1 database the local migration runner wrote', async () => {
-    const root = createTempWorkerDir();
+    const root = await createTempWorkerDir();
     const persistDir = join(root, '.void');
     const workerDir = join(root, 'dist', 'ssr');
-    mkdirSync(workerDir, { recursive: true });
+    await mkdir(workerDir, { recursive: true });
 
     const dbPath = getMiniflareDatabasePath(persistDir, 'local');
-    mkdirSync(dirname(dbPath), { recursive: true });
+    await mkdir(dirname(dbPath), { recursive: true });
     const db = await openSqliteDatabase(dbPath);
     try {
       db.exec('CREATE TABLE pages (path TEXT NOT NULL)');
@@ -412,7 +416,7 @@ describe('prerender (Cloudflare target)', () => {
       db.close();
     }
 
-    writeFileSync(
+    await writeFile(
       join(workerDir, 'wrangler.json'),
       JSON.stringify({
         main: 'index.js',
@@ -420,7 +424,7 @@ describe('prerender (Cloudflare target)', () => {
         d1_databases: [{ binding: 'DB', database_name: 'default', database_id: 'local' }],
       }),
     );
-    writeFileSync(
+    await writeFile(
       join(workerDir, 'index.js'),
       `
 export default {
@@ -443,10 +447,10 @@ export default {
 
   // Prerendered pages and images can render through void/image.
   it('provides the Browser Run binding of the built Worker', async () => {
-    const root = createTempWorkerDir();
+    const root = await createTempWorkerDir();
     const workerDir = join(root, 'dist', 'ssr');
-    mkdirSync(workerDir, { recursive: true });
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await writeFile(
       join(workerDir, 'wrangler.json'),
       JSON.stringify({
         main: 'index.js',
@@ -454,7 +458,7 @@ export default {
         browser: { binding: 'BROWSER' },
       }),
     );
-    writeFileSync(
+    await writeFile(
       join(workerDir, 'index.js'),
       `
 export default {
@@ -474,11 +478,11 @@ export default {
     ).resolves.toEqual(['/browser']);
   }, 60_000);
 
-  function rateLimitedWorker(limitedPath: string) {
-    const root = createTempWorkerDir();
+  async function rateLimitedWorker(limitedPath: string) {
+    const root = await createTempWorkerDir();
     const workerDir = join(root, 'dist', 'ssr');
-    mkdirSync(workerDir, { recursive: true });
-    writeFileSync(
+    await mkdir(workerDir, { recursive: true });
+    await writeFile(
       join(workerDir, 'wrangler.json'),
       JSON.stringify({
         main: 'index.js',
@@ -487,7 +491,7 @@ export default {
         ratelimits: [{ name: 'LIMITER', namespace_id: '1001', simple: { limit: 10, period: 60 } }],
       }),
     );
-    writeFileSync(
+    await writeFile(
       join(workerDir, 'index.js'),
       `
 export default {
@@ -522,18 +526,18 @@ export default {
   }
 
   it('provides rate limit bindings during path discovery', async () => {
-    const options = rateLimitedWorker('/__void/prerender-paths');
+    const options = await rateLimitedWorker('/__void/prerender-paths');
     await expect(collectPrerenderPaths(options)).resolves.toEqual(['/limited']);
   }, 60_000);
 
   it('provides rate limit bindings when rendering a page', async () => {
-    const options = rateLimitedWorker('/limited');
+    const options = await rateLimitedWorker('/limited');
     expect(await prerenderPages(options)).toEqual({
       paths: ['/limited'],
       rendered: ['/limited'],
       failed: [],
     });
-    expect(readFileSync(join(options.clientDir, 'limited.html'), 'utf8')).toBe(
+    expect(await readFile(join(options.clientDir, 'limited.html'), 'utf8')).toBe(
       '<h1>Rate-limited page</h1>',
     );
   }, 60_000);

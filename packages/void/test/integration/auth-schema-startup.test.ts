@@ -1,8 +1,8 @@
-import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { afterEach, expect, it } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -20,41 +20,43 @@ afterEach(async () => {
     await killChild(child);
     child = undefined;
   }
-  fixture?.cleanup();
+  await fixture?.cleanup();
 });
 
-function freshAuthApp() {
-  fixture = createIsolatedPlayground(repository, 'playground/kitchen-sink');
-  for (const path of [
-    'pages',
-    'routes',
-    'middleware',
-    'db',
-    'crons',
-    'queues',
-    'email',
-    'lib',
-    'env.ts',
-    'index.html',
-  ]) {
-    rmSync(join(fixture.root, path), { recursive: true, force: true });
-  }
-  const write = (path: string, source: string) => {
+async function freshAuthApp() {
+  fixture = await createIsolatedPlayground(repository, 'playground/kitchen-sink');
+  await Promise.all(
+    [
+      'pages',
+      'routes',
+      'middleware',
+      'db',
+      'crons',
+      'queues',
+      'email',
+      'lib',
+      'env.ts',
+      'index.html',
+    ].map(async (path) => {
+      await rm(join(fixture.root, path), { recursive: true, force: true });
+    }),
+  );
+  const write = async (path: string, source: string) => {
     const file = join(fixture.root, path);
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(join(file, '..'), { recursive: true });
+    await writeFile(file, source);
   };
-  write(
+  await write(
     'vite.config.ts',
     // No tsconfig `paths` and no `resolve.tsconfigPaths`: Void provides `@auth-schema` itself.
     "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
   );
-  write('void.config.ts', "export default { auth: { providers: ['email'] } };");
-  write(
+  await write('void.config.ts', "export default { auth: { providers: ['email'] } };");
+  await write(
     'tsconfig.json',
     JSON.stringify({ extends: './.void/tsconfig.json', include: ['**/*.ts'] }),
   );
-  write(
+  await write(
     'auth.ts',
     `import { defineAuth } from 'void/auth';
 export default defineAuth(({ defaults }) => ({
@@ -73,14 +75,14 @@ export default defineAuth(({ defaults }) => ({
   } } } },
 }));`,
   );
-  write(
+  await write(
     'lib/users.ts',
     `import { userTable } from '@auth-schema';
 import { getTableConfig } from 'void/schema-d1';
 export const authFields = () => Object.keys(userTable);
 export const authIndexes = () => getTableConfig(userTable).indexes.map((index) => index.config.name);`,
   );
-  write(
+  await write(
     'db/schema.ts',
     `import { userTable } from '@auth-schema';
 import { sqliteTable, text } from 'void/schema-d1';
@@ -89,7 +91,7 @@ export const postTable = sqliteTable('post', {
   authorId: text('author_id').references(() => userTable.id),
 });`,
   );
-  write(
+  await write(
     'routes/index.ts',
     `import 'void/db';
 import { env } from 'cloudflare:workers';
@@ -104,20 +106,24 @@ export const GET = async () => Response.json({
   );
 }
 
-it('prepares a fresh app whose auth hooks lazily import the generated schema', () => {
-  freshAuthApp();
-  execFileSync(process.execPath, [join(repository, 'packages/void/dist/cli/cli.mjs'), 'prepare'], {
-    cwd: fixture.root,
-    stdio: 'pipe',
-    timeout: 30_000,
-  });
-  expect(readFileSync(join(fixture.root, '.void/better-auth-schema.ts'), 'utf8')).toContain(
+it('prepares a fresh app whose auth hooks lazily import the generated schema', async () => {
+  await freshAuthApp();
+  await execFileAsync(
+    process.execPath,
+    [join(repository, 'packages/void/dist/cli/cli.mjs'), 'prepare'],
+    {
+      cwd: fixture.root,
+      stdio: 'pipe',
+      timeout: 30_000,
+    },
+  );
+  expect(await readFile(join(fixture.root, '.void/better-auth-schema.ts'), 'utf8')).toContain(
     '"nickname"',
   );
 });
 
 it('starts a fresh Cloudflare app with auth table imports without running prepare first', async () => {
-  freshAuthApp();
+  await freshAuthApp();
   const server = await startServer(
     (port) => {
       child = spawnTestServer(

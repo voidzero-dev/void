@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -19,7 +19,7 @@ function unsignedJwt(payload: Record<string, unknown>): string {
 it.each(['none', 'batch', 'single-file'] as const)(
   'keeps the create-only precondition on the bundled uploader query (assets: %s)',
   async (assets) => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-worker-upload-contract-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-worker-upload-contract-'));
     const sessionJwt = unsignedJwt({
       exp: Math.floor(Date.now() / 1000) + 3600,
       ...(assets === 'single-file' ? { wrangler_single_asset_uploads: true } : {}),
@@ -90,16 +90,16 @@ it.each(['none', 'batch', 'single-file'] as const)(
     });
     const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}/client/v4`;
     try {
-      writeFileSync(
+      await writeFile(
         join(directory, 'worker.mjs'),
         'export default { fetch() { return new Response("local test"); } };',
       );
       if (assets !== 'none') {
-        mkdirSync(join(directory, 'public'));
-        writeFileSync(join(directory, 'public', 'client.js'), 'console.log("admin");');
+        await mkdir(join(directory, 'public'));
+        await writeFile(join(directory, 'public', 'client.js'), 'console.log("admin");');
       }
       const config = join(directory, 'wrangler.json');
-      writeFileSync(
+      await writeFile(
         config,
         JSON.stringify({
           name: 'void-contract',
@@ -194,7 +194,7 @@ it.each(['none', 'batch', 'single-file'] as const)(
         server.close((error) => (error ? reject(error) : resolve()));
         server.closeAllConnections();
       });
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   },
   30_000,

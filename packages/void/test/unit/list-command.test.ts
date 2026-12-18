@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -13,8 +13,8 @@ vi.mock('../../src/cli/auth', async (importOriginal) => ({
   getApiUrl: () => 'https://api.example.test',
 }));
 
-function setIsolatedHome(): void {
-  const dir = mkdtempSync(join(tmpdir(), 'void-home-'));
+async function setIsolatedHome(): Promise<void> {
+  const dir = await mkdtemp(join(tmpdir(), 'void-home-'));
   tempHomes.push(dir);
   process.env.HOME = dir;
   process.env.USERPROFILE = dir;
@@ -31,7 +31,7 @@ describe('runListCommand', () => {
     mockGetToken.mockReset().mockReturnValue(null);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     delete process.env.VOID_TOKEN;
     delete process.env.VOID_API_URL;
 
@@ -40,12 +40,12 @@ describe('runListCommand', () => {
 
     while (tempHomes.length > 0) {
       const dir = tempHomes.pop()!;
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 
   it('exits with error when not logged in', async () => {
-    setIsolatedHome();
+    await setIsolatedHome();
 
     const capture = captureOutput();
     vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
@@ -53,7 +53,7 @@ describe('runListCommand', () => {
     }) as never);
 
     const runListCommand = await importRunListCommand();
-    const root = mkdtempSync(join(tmpdir(), 'void-list-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-list-'));
     tempHomes.push(root);
     await expect(runListCommand(root)).rejects.toThrow('process.exit:1');
     const out = capture.output();
@@ -63,7 +63,7 @@ describe('runListCommand', () => {
   });
 
   it('exits with error when no linked project and no slug', async () => {
-    setIsolatedHome();
+    await setIsolatedHome();
     mockGetToken.mockReturnValue('test-token');
 
     const capture = captureOutput();
@@ -72,7 +72,7 @@ describe('runListCommand', () => {
     }) as never);
 
     const runListCommand = await importRunListCommand();
-    const root = mkdtempSync(join(tmpdir(), 'void-list-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-list-'));
     tempHomes.push(root);
     await expect(runListCommand(root)).rejects.toThrow('process.exit:1');
     const out = capture.output();
@@ -82,12 +82,12 @@ describe('runListCommand', () => {
   });
 
   it('summarizes per-path revalidation rules in the isr column', async () => {
-    setIsolatedHome();
+    await setIsolatedHome();
     mockGetToken.mockReturnValue('test-token');
-    const root = mkdtempSync(join(tmpdir(), 'void-list-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-list-'));
     tempHomes.push(root);
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(
       join(root, '.void', 'project.json'),
       JSON.stringify({
         projectId: 'proj-1',
@@ -139,12 +139,12 @@ describe('runListCommand', () => {
   });
 
   it('prints platform warnings before the deployment table', async () => {
-    setIsolatedHome();
+    await setIsolatedHome();
     mockGetToken.mockReturnValue('test-token');
-    const root = mkdtempSync(join(tmpdir(), 'void-list-'));
+    const root = await mkdtemp(join(tmpdir(), 'void-list-'));
     tempHomes.push(root);
-    mkdirSync(join(root, '.void'), { recursive: true });
-    writeFileSync(
+    await mkdir(join(root, '.void'), { recursive: true });
+    await writeFile(
       join(root, '.void', 'project.json'),
       JSON.stringify({ projectId: 'proj-1', slug: 'demo' }),
     );

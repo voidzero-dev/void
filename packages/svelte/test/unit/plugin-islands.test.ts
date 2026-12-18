@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdir, rm, writeFile as fsWriteFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { compile } from 'svelte/compiler';
@@ -8,7 +8,7 @@ import { describe, expect, it, beforeEach, afterEach } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { islandsPlugin } from '../../src/plugin-islands.ts';
 
-const TMP = packageFixturePath(import.meta.dirname, '__tmp_islands_plugin__');
+const TMP = await packageFixturePath(import.meta.dirname, '__tmp_islands_plugin__');
 const PAGES_DIR = join(TMP, 'pages');
 type HookWithHandler<T> = { handler: T };
 type IslandsPluginHooks = {
@@ -21,10 +21,10 @@ type IslandsPluginHooks = {
   load?: ((id: string) => string | undefined) | HookWithHandler<(id: string) => string | undefined>;
 };
 
-function writeFile(relativePath: string, content: string): void {
+async function writeFile(relativePath: string, content: string): Promise<void> {
   const full = join(PAGES_DIR, relativePath);
-  mkdirSync(join(full, '..'), { recursive: true });
-  writeFileSync(full, content);
+  await mkdir(join(full, '..'), { recursive: true });
+  await fsWriteFile(full, content);
 }
 
 function setupPlugin(options?: { dev?: boolean }) {
@@ -53,24 +53,24 @@ function setupPlugin(options?: { dev?: boolean }) {
 }
 
 describe('islandsPlugin — layout island import scanning', () => {
-  beforeEach(() => {
-    mkdirSync(PAGES_DIR, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(PAGES_DIR, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('pre-scans island imports from island layouts into the manifest', async () => {
-    writeFile(
+    await writeFile(
       'blog/layout.island.svelte',
       `<script>
 import Counter from "../_components/Counter.svelte" with { island: "load" }
 </script>
 <Counter /><slot />`,
     );
-    writeFile('blog/index.island.svelte', `<p>Blog</p>`);
-    writeFile(
+    await writeFile('blog/index.island.svelte', `<p>Blog</p>`);
+    await writeFile(
       '_components/Counter.svelte',
       `<script>let count = $state(0)</script>
 <button onclick={() => count++}>{count}</button>`,
@@ -85,14 +85,14 @@ import Counter from "../_components/Counter.svelte" with { island: "load" }
   });
 
   it('pre-scans island imports from island pages into the manifest', async () => {
-    writeFile(
+    await writeFile(
       'index.island.svelte',
       `<script>
 import Toggle from "./Toggle.svelte" with { island: "idle" }
 </script>
 <Toggle />`,
     );
-    writeFile(
+    await writeFile(
       'Toggle.svelte',
       `<script>let on = $state(false)</script>
 <button onclick={() => on = !on}>{on}</button>`,
@@ -107,22 +107,22 @@ import Toggle from "./Toggle.svelte" with { island: "idle" }
   });
 
   it('includes island imports from both pages and layouts', async () => {
-    writeFile(
+    await writeFile(
       'app/layout.island.svelte',
       `<script>
 import Nav from "../_components/Nav.svelte" with { island: "load" }
 </script>
 <Nav /><slot />`,
     );
-    writeFile(
+    await writeFile(
       'app/index.island.svelte',
       `<script>
 import Widget from "../_components/Widget.svelte" with { island: "idle" }
 </script>
 <Widget />`,
     );
-    writeFile('_components/Nav.svelte', `<nav>Nav</nav>`);
-    writeFile('_components/Widget.svelte', `<div>Widget</div>`);
+    await writeFile('_components/Nav.svelte', `<nav>Nav</nav>`);
+    await writeFile('_components/Widget.svelte', `<div>Widget</div>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -134,15 +134,15 @@ import Widget from "../_components/Widget.svelte" with { island: "idle" }
   });
 
   it('pre-scans island imports from named island layouts into the manifest', async () => {
-    writeFile(
+    await writeFile(
       '_layouts/sidebar.island.svelte',
       `<script>
 import Clock from "../_components/Clock.svelte" with { island: "load" }
 </script>
 <Clock /><slot />`,
     );
-    writeFile('_components/Clock.svelte', `<span>12:00</span>`);
-    writeFile(
+    await writeFile('_components/Clock.svelte', `<span>12:00</span>`);
+    await writeFile(
       'index.island.svelte',
       `<script context="module">
 export const layout = "sidebar"
@@ -159,15 +159,15 @@ export const layout = "sidebar"
   });
 
   it('skips non-island layouts during pre-scan', async () => {
-    writeFile(
+    await writeFile(
       'layout.svelte',
       `<script>
 import Sidebar from "./Sidebar.svelte" with { island: "load" }
 </script>
 <slot />`,
     );
-    writeFile('index.island.svelte', `<p>Home</p>`);
-    writeFile('Sidebar.svelte', `<aside>Sidebar</aside>`);
+    await writeFile('index.island.svelte', `<p>Home</p>`);
+    await writeFile('Sidebar.svelte', `<aside>Sidebar</aside>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -178,20 +178,20 @@ import Sidebar from "./Sidebar.svelte" with { island: "load" }
 });
 
 describe('islandsPlugin — island style loader', () => {
-  beforeEach(() => {
-    mkdirSync(PAGES_DIR, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(PAGES_DIR, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('bundles the scoped CSS of island pages and their layouts', async () => {
     // Island pages and their layouts render only on the server, so they may
     // import packages the client build cannot resolve.
     const serverOnlyDir = join(TMP, 'node_modules', 'server-only-pkg');
-    mkdirSync(serverOnlyDir, { recursive: true });
-    writeFileSync(
+    await mkdir(serverOnlyDir, { recursive: true });
+    await fsWriteFile(
       join(serverOnlyDir, 'package.json'),
       JSON.stringify({
         name: 'server-only-pkg',
@@ -199,7 +199,7 @@ describe('islandsPlugin — island style loader', () => {
         exports: { '.': { node: './index.js', workerd: './index.js' } },
       }),
     );
-    writeFileSync(join(serverOnlyDir, 'index.js'), 'export const label = "Nav";');
+    await fsWriteFile(join(serverOnlyDir, 'index.js'), 'export const label = "Nav";');
     const layout = `<script>import { label } from 'server-only-pkg'; let { children } = $props();</script>
 <nav>{label}</nav>
 {@render children()}
@@ -207,8 +207,8 @@ describe('islandsPlugin — island style loader', () => {
     const page = `<script>import { label } from 'server-only-pkg';</script>
 <p>{label}</p>
 <style>p { color: red; } :global(body) { margin: 0; }</style>`;
-    writeFile('layout.svelte', layout);
-    writeFile('index.island.svelte', page);
+    await writeFile('layout.svelte', layout);
+    await writeFile('index.island.svelte', page);
 
     const output = (await build({
       root: TMP,
@@ -234,15 +234,15 @@ describe('islandsPlugin — island style loader', () => {
 
   it('watches files the style preprocessor reads', async () => {
     const partial = join(PAGES_DIR, '_theme.css');
-    writeFile('_theme.css', 'nav { padding: 8px; }');
-    writeFile(
+    await writeFile('_theme.css', 'nav { padding: 8px; }');
+    await writeFile(
       'layout.svelte',
       `<script>let { children } = $props();</script>
 <nav>Nav</nav>
 {@render children()}
 <style>nav { margin: 0; }</style>`,
     );
-    writeFile('index.island.svelte', '<p>Home</p>');
+    await writeFile('index.island.svelte', '<p>Home</p>');
 
     const watched: Array<string> = [];
     const plugins = islandsPlugin(PAGES_DIR, { root: TMP });
@@ -291,23 +291,23 @@ describe('islandsPlugin — island style loader', () => {
 });
 
 describe('islandsPlugin — environment suffixes', () => {
-  beforeEach(() => {
-    mkdirSync(PAGES_DIR, { recursive: true });
+  beforeEach(async () => {
+    await mkdir(PAGES_DIR, { recursive: true });
   });
 
-  afterEach(() => {
-    rmSync(TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TMP, { recursive: true, force: true });
   });
 
   it('registers no .dev island page in a build', async () => {
-    writeFile(
+    await writeFile(
       'x.dev.island.svelte',
       `<script>
 import Toggle from "./Toggle.svelte" with { island: "load" }
 </script>
 <Toggle />`,
     );
-    writeFile('Toggle.svelte', `<button>Toggle</button>`);
+    await writeFile('Toggle.svelte', `<button>Toggle</button>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -316,22 +316,22 @@ import Toggle from "./Toggle.svelte" with { island: "load" }
   });
 
   it('registers the .prod island page of a .dev + .prod pair in a build', async () => {
-    writeFile(
+    await writeFile(
       'x.dev.island.svelte',
       `<script>
 import Toggle from "./Toggle.svelte" with { island: "load" }
 </script>
 <Toggle />`,
     );
-    writeFile(
+    await writeFile(
       'x.prod.island.svelte',
       `<script>
 import Counter from "./Counter.svelte" with { island: "load" }
 </script>
 <Counter />`,
     );
-    writeFile('Toggle.svelte', `<button>Toggle</button>`);
-    writeFile('Counter.svelte', `<button>Counter</button>`);
+    await writeFile('Toggle.svelte', `<button>Toggle</button>`);
+    await writeFile('Counter.svelte', `<button>Counter</button>`);
 
     const { buildStart, loadClientEntry } = setupPlugin();
     await buildStart();
@@ -342,22 +342,22 @@ import Counter from "./Counter.svelte" with { island: "load" }
   });
 
   it('registers the .dev island page of a .dev + .prod pair in dev', async () => {
-    writeFile(
+    await writeFile(
       'x.dev.island.svelte',
       `<script>
 import Toggle from "./Toggle.svelte" with { island: "load" }
 </script>
 <Toggle />`,
     );
-    writeFile(
+    await writeFile(
       'x.prod.island.svelte',
       `<script>
 import Counter from "./Counter.svelte" with { island: "load" }
 </script>
 <Counter />`,
     );
-    writeFile('Toggle.svelte', `<button>Toggle</button>`);
-    writeFile('Counter.svelte', `<button>Counter</button>`);
+    await writeFile('Toggle.svelte', `<button>Toggle</button>`);
+    await writeFile('Counter.svelte', `<button>Counter</button>`);
 
     const { buildStart, loadClientEntry } = setupPlugin({ dev: true });
     await buildStart();

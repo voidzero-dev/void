@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -50,10 +50,10 @@ it.each(['linux', 'win32'] as const)(
 );
 
 it('passes the selected token to the real subprocess without putting it in argv or output', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-credential-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-credential-'));
   try {
     const launcher = join(directory, 'inspect.mjs');
-    writeFileSync(
+    await writeFile(
       launcher,
       `
 const matches = process.env.CLOUDFLARE_API_TOKEN === 'selected-manager';
@@ -73,12 +73,12 @@ process.stdout.write(JSON.stringify({operationResult: 1, data: {matches, isolate
     expect(result.data).toEqual({ matches: true, isolated: true, argvSafe: true });
     expect(JSON.stringify(result)).not.toContain('selected-manager');
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
 it('keeps the operator credential through the guarded new-Worker create proxy', async () => {
-  const directory = mkdtempSync(join(tmpdir(), 'void-platform-create-credential-'));
+  const directory = await mkdtemp(join(tmpdir(), 'void-platform-create-credential-'));
   const received: Array<{ authorization: string | undefined; path: string | undefined }> = [];
   const server = createServer((request, response) => {
     received.push({ authorization: request.headers.authorization, path: request.url });
@@ -91,7 +91,7 @@ it('keeps the operator credential through the guarded new-Worker create proxy', 
   });
   try {
     const launcher = join(directory, 'create.mjs');
-    writeFileSync(
+    await writeFile(
       launcher,
       `
 const response = await fetch(process.env.CLOUDFLARE_API_BASE_URL + '/accounts/account/workers/scripts/worker', {
@@ -123,6 +123,6 @@ process.stdout.write(JSON.stringify({operationResult: 1, data: {ok: response.ok}
       server.close(() => resolve());
       server.closeAllConnections();
     });
-    rmSync(directory, { recursive: true, force: true });
+    await rm(directory, { recursive: true, force: true });
   }
 });

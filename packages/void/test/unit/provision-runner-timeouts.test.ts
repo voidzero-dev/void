@@ -1,16 +1,8 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   createDefaultRunWrangler,
   isAlreadyGoneKillError,
@@ -25,22 +17,22 @@ import {
   waitForDead,
 } from './provision-fixtures.ts';
 
-const { tmpDir, wranglerPath, setup } = setupProvisionTestDir('runner-timeouts');
+const { tmpDir, wranglerPath, setup } = await setupProvisionTestDir('runner-timeouts');
 
-describe('createDefaultRunWrangler — hard timeout kills the REAL process', () => {
-  const TIMEOUT_TMP = packageFixturePath(import.meta.dirname, '.tmp-timeout-kill');
-  beforeEach(() => {
-    rmSync(TIMEOUT_TMP, { recursive: true, force: true });
-    mkdirSync(TIMEOUT_TMP, { recursive: true });
+describe('createDefaultRunWrangler — hard timeout kills the REAL process', async () => {
+  const TIMEOUT_TMP = await packageFixturePath(import.meta.dirname, '.tmp-timeout-kill');
+  beforeEach(async () => {
+    await rm(TIMEOUT_TMP, { recursive: true, force: true });
+    await mkdir(TIMEOUT_TMP, { recursive: true });
   });
-  afterEach(() => {
-    rmSync(TIMEOUT_TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(TIMEOUT_TMP, { recursive: true, force: true });
   });
 
   it('a DIRECT hung CLI is SIGKILLed and the runner REJECTS-as-hard-failure within the timeout', async () => {
     // A direct CLI entry that ignores SIGTERM and hangs forever.
     const hungCli = join(TIMEOUT_TMP, 'hung-cli.cjs');
-    writeFileSync(
+    await writeFile(
       hungCli,
       `process.on('SIGTERM', () => {});\n` + `setInterval(() => {}, 1 << 30);\n`,
     );
@@ -70,14 +62,14 @@ describe('createDefaultRunWrangler — hard timeout kills the REAL process', () 
     // exit 0, while its grandchild holds the pipes open. Only a process-group kill ends it.
     const gcPidFile = join(TIMEOUT_TMP, 'grandchild.pid');
     const grandchild = join(TIMEOUT_TMP, 'grandchild.cjs');
-    writeFileSync(
+    await writeFile(
       grandchild,
       `require('fs').writeFileSync(${JSON.stringify(gcPidFile)}, String(process.pid));\n` +
         `process.on('SIGTERM', () => {});\n` + // ignore the wrapper's forwarded SIGTERM
         `setInterval(() => {}, 1 << 30);\n`,
     );
     const wrapper = join(TIMEOUT_TMP, 'wrapper.cjs');
-    writeFileSync(
+    await writeFile(
       wrapper,
       `const { spawn } = require('child_process');\n` +
         // A spawn can fail with EAGAIN under load. Retry, and keep the wrapper alive so the
@@ -107,20 +99,20 @@ describe('createDefaultRunWrangler — hard timeout kills the REAL process', () 
     expect(result.signal).toBe('SIGKILL');
     expect(result.status).not.toBe(0);
     // The process-group kill reaped the grandchild too.
-    const gcPid = Number(readFileSync(gcPidFile, 'utf8'));
+    const gcPid = Number(await readFile(gcPidFile, 'utf8'));
     expect(Number.isInteger(gcPid)).toBe(true);
     expect(await waitForDead(gcPid, 10_000)).toBe(true);
   }, 25_000);
 });
 
-describe('withListerDeadline — the deadline holds in a real process', () => {
-  const LISTER_DEADLINE_TMP = packageFixturePath(import.meta.dirname, '.tmp-lister-deadline');
-  beforeEach(() => {
-    rmSync(LISTER_DEADLINE_TMP, { recursive: true, force: true });
-    mkdirSync(LISTER_DEADLINE_TMP, { recursive: true });
+describe('withListerDeadline — the deadline holds in a real process', async () => {
+  const LISTER_DEADLINE_TMP = await packageFixturePath(import.meta.dirname, '.tmp-lister-deadline');
+  beforeEach(async () => {
+    await rm(LISTER_DEADLINE_TMP, { recursive: true, force: true });
+    await mkdir(LISTER_DEADLINE_TMP, { recursive: true });
   });
-  afterEach(() => {
-    rmSync(LISTER_DEADLINE_TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(LISTER_DEADLINE_TMP, { recursive: true, force: true });
   });
 
   it('a never-settling lister REJECTS after the deadline — the process does NOT exit 0 early, lock released', async () => {
@@ -129,7 +121,7 @@ describe('withListerDeadline — the deadline holds in a real process', () => {
     const appRoot = join(LISTER_DEADLINE_TMP, 'app');
     const probe = join(LISTER_DEADLINE_TMP, 'probe.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       probe,
       `import { mkdirSync, writeFileSync } from 'node:fs';\n` +
         `import { join } from 'node:path';\n` +
@@ -172,7 +164,9 @@ describe('withListerDeadline — the deadline holds in a real process', () => {
       expect(stdout).toContain('exceeded the 500ms deadline');
       expect(stdout).toContain('REJECTED:');
       expect(stdout).not.toContain('RESOLVED');
-      expect(existsSync(join(appRoot, 'wrangler.jsonc.void-provision.lock.lock'))).toBe(false);
+      expect(await pathExists(join(appRoot, 'wrangler.jsonc.void-provision.lock.lock'))).toBe(
+        false,
+      );
     } finally {
       clearTimeout(killTimer);
       try {
@@ -186,7 +180,7 @@ describe('withListerDeadline — the deadline holds in a real process', () => {
 
 describe('provisionCloudflareResources — Hyperdrive lister deadline', () => {
   it('the deadline signal is aborted when the deadline fires (so a real fetch would cancel)', async () => {
-    setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
+    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
     let capturedSignal: AbortSignal | undefined;
     const { run } = makeRunner([]);
     await expect(
@@ -217,26 +211,30 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
   let killClassifyTmp = '';
   // Windows keeps a dead child's cwd and files busy for a moment, so retry the removal. A
   // leftover fails the test only while a recorded pid is still alive. Never kill by pid here.
-  const rmTmp = (): void => {
+  const rmTmp = async (): Promise<void> => {
     if (killClassifyTmp === '') {
       return;
     }
     try {
-      rmSync(killClassifyTmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+      await rm(killClassifyTmp, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
       return;
     } catch (error) {
-      const left = existsSync(killClassifyTmp) ? readdirSync(killClassifyTmp) : [];
-      const live = left
-        .filter((entry) => entry.endsWith('.pid'))
-        .map((entry) => Number(readFileSync(join(killClassifyTmp, entry), 'utf8').trim()))
-        .filter((pid) => {
-          try {
-            process.kill(pid, 0);
-            return true;
-          } catch {
-            return false;
-          }
-        });
+      const left = (await pathExists(killClassifyTmp)) ? await readdir(killClassifyTmp) : [];
+      const pids = await Promise.all(
+        left
+          .filter((entry) => entry.endsWith('.pid'))
+          .map(async (entry) =>
+            Number((await readFile(join(killClassifyTmp, entry), 'utf8')).trim()),
+          ),
+      );
+      const live = pids.filter((pid) => {
+        try {
+          process.kill(pid, 0);
+          return true;
+        } catch {
+          return false;
+        }
+      });
       const detail =
         `${(error as Error).message}\n` +
         `  entries remaining: ${left.length > 0 ? left.join(', ') : '(none)'}\n` +
@@ -248,11 +246,13 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
       console.warn(`warn: leaving ${killClassifyTmp} behind — ${detail}`);
     }
   };
-  beforeEach(() => {
-    killClassifyTmp = mkdtempSync(packageFixturePath(import.meta.dirname, '.tmp-kill-classify-'));
+  beforeEach(async () => {
+    killClassifyTmp = await mkdtemp(
+      await packageFixturePath(import.meta.dirname, '.tmp-kill-classify-'),
+    );
   });
-  afterEach(() => {
-    rmTmp();
+  afterEach(async () => {
+    await rmTmp();
   });
 
   it('isAlreadyGoneKillError: ESRCH → true (already gone), any other code → false (real failure)', () => {
@@ -265,7 +265,7 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
   it('a REAL kill failure (EPERM) on timeout QUARANTINES: the runner REJECTS, never settle-and-release', async () => {
     const pidFile = join(killClassifyTmp, 'cli.pid');
     const hungCli = join(killClassifyTmp, 'hung.cjs');
-    writeFileSync(
+    await writeFile(
       hungCli,
       `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
         `setInterval(() => {}, 1 << 30);\n`,
@@ -311,7 +311,7 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
   it('an unconfirmable termination (grace expiry, child still alive) QUARANTINES too', async () => {
     const pidFile = join(killClassifyTmp, 'cli3.pid');
     const hungCli = join(killClassifyTmp, 'hung3.cjs');
-    writeFileSync(
+    await writeFile(
       hungCli,
       `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
         `setInterval(() => {}, 1 << 30);\n`,
@@ -351,7 +351,7 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
   it('an ESRCH kill (already gone) is treated as SUCCESS — settles as the timeout hard-failure, no kill-error text', async () => {
     const pidFile = join(killClassifyTmp, 'cli2.pid');
     const hungCli = join(killClassifyTmp, 'hung2.cjs');
-    writeFileSync(
+    await writeFile(
       hungCli,
       `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
         `setInterval(() => {}, 1 << 30);\n`,
@@ -382,12 +382,12 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
 
   it('lock is released only AFTER confirmed child termination: a hung wrangler → provision rejects, child dead, mutex gone', async () => {
     const cfgDir = join(killClassifyTmp, 'app');
-    mkdirSync(cfgDir, { recursive: true });
+    await mkdir(cfgDir, { recursive: true });
     const cfgPath = join(cfgDir, 'wrangler.jsonc');
-    writeFileSync(cfgPath, JSON.stringify({ name: 'app', account_id: 'acct' }));
+    await writeFile(cfgPath, JSON.stringify({ name: 'app', account_id: 'acct' }));
     const pidFile = join(killClassifyTmp, 'prov-cli.pid');
     const hungCli = join(killClassifyTmp, 'prov-hung.cjs');
-    writeFileSync(
+    await writeFile(
       hungCli,
       `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
         `process.on('SIGTERM', () => {});\n` +
@@ -401,7 +401,7 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
       },
       timeoutMs: 400,
     });
-    const lockMutex = `${realpathSync(cfgPath)}.void-provision.lock.lock`;
+    const lockMutex = `${await realpath(cfgPath)}.void-provision.lock.lock`;
     await expect(
       provisionCloudflareResources(
         cfgDir,
@@ -413,6 +413,6 @@ describe('createDefaultRunWrangler — confirmed child termination + kill classi
     const pid = spawnedPid!;
     expect(pid).toBeTypeOf('number');
     expect(await waitForDead(pid, 5000)).toBe(true);
-    expect(existsSync(lockMutex)).toBe(false);
+    expect(await pathExists(lockMutex)).toBe(false);
   }, 15_000);
 });
