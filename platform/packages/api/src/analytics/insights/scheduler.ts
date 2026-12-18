@@ -1798,9 +1798,9 @@ export class InsightsScheduler extends DurableObject<ApiEnv['Bindings']> {
     }
     try {
       const db = createDb(this.env.HYPERDRIVE.connectionString);
-      await stripMinimalInsights(db);
+      const strip = await stripMinimalInsights(db);
       const { more } = await clearSensitiveCustomReportResults(db);
-      if (!more) {
+      if (!strip.more && !more) {
         await this.ctx.storage.put(MINIMAL_CLEANED_KEY, true);
       }
     } catch (error) {

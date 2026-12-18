@@ -635,6 +635,53 @@ describe('InsightsScheduler', () => {
     expect(queries).toEqual([]);
   });
 
+  it('strips a large stored path backlog over several alarms, and only then stops', async () => {
+    const [projectId] = await twoProjects();
+    const fake = fakeAnalytics();
+    // More pages rows than one alarm strips (10,000), plus a bots path set and a hidden list.
+    const backlog = 10_250;
+    await env.db.execute(sql`
+      INSERT INTO insight_dims (project_id, grain, bucket_start, dim, entries, source)
+      SELECT ${projectId}, '1h', ${new Date(HOUR).toISOString()}::timestamptz - n * interval '1 hour',
+        'pages', '{"pages": [["h", "/secret", 2, 1, 0]]}'::jsonb, 'hourly'
+      FROM generate_series(1, ${backlog}) AS n`);
+    await seedDims(env.db, projectId, 'd4', [
+      { key: ['h', 'GPTBot', 'ai', '/secret.md', 2, '2'], measures: [1, 0, 5, 9] },
+    ]);
+    await env.db.execute(sql`
+      INSERT INTO insight_lists (project_id, list, range, body, generated_at, data_through, tier,
+        body_hash)
+      VALUES (${projectId}, 'pages', '30d', '{}'::jsonb, now(), now(), '1d', 'seeded')`);
+    const left = async () => {
+      const { rows } = await env.db.execute<{ pages: string; bots: string; lists: string }>(sql`
+        SELECT
+          (SELECT count(*) FROM insight_dims WHERE dim = 'pages' AND entries <> '{}'::jsonb) AS pages,
+          (SELECT count(*) FROM insight_dims WHERE dim = 'bots' AND entries ? 'agent_files') AS bots,
+          (SELECT count(*) FROM insight_lists WHERE list = 'pages') AS lists`);
+      return {
+        pages: Number(rows[0].pages),
+        bots: Number(rows[0].bots),
+        lists: Number(rows[0].lists),
+      };
+    };
+    expect(await left()).toEqual({ pages: backlog, bots: 1, lists: 1 });
+
+    const h = schedulerHarness(env, {
+      capacity: { paused: true },
+      bindings: { PLATFORM_RUNTIME_LOGS: 'minimal' },
+    });
+    await h.tick(HOUR + 2 * MINUTE_MS);
+    // One alarm changes at most 10,000 rows, so the rest waits for the next one.
+    expect(await left()).toEqual({ pages: backlog - 10_000, bots: 1, lists: 1 });
+    await h.tick(HOUR + 7 * MINUTE_MS);
+    expect(await left()).toEqual({ pages: 0, bots: 0, lists: 0 });
+    expect(fake.queries).toEqual([]);
+
+    // Done: a later alarm opens no Postgres connection for it.
+    const { queries } = await captureQueries(env.db, () => h.tick(HOUR + 12 * MINUTE_MS));
+    expect(queries).toEqual([]);
+  });
+
   it('never makes more calls in a 310 s window than the plan says', async () => {
     const [first, second] = await twoProjects();
     const fake = fakeAnalytics();

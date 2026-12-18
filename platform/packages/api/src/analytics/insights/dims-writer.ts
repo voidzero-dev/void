@@ -433,29 +433,61 @@ export async function pruneInsights(
 
 const HIDDEN_LISTS = LIST_NAMES.filter((name) => LIST_SPECS[name].minimalHidden);
 
+/** Rows one minimal-mode strip statement changes, and statements one call runs. */
+const STRIP_BATCH = 1000;
+const STRIP_ROUNDS = 10;
+
 /**
  * Minimal mode was seen: strips stored sets with paths or referrers from dims
  * rows (pages, sources and paths whole; the bots label × path set) and
- * deletes those lists. Returns the rows changed.
+ * deletes those lists. Each statement changes at most `batch` rows and one call
+ * runs at most `rounds` statements (10,000 rows by default), so a large backlog
+ * never holds one alarm in a single long UPDATE. `more` says a backlog is left.
  */
-export async function stripMinimalInsights(db: DbOrTx): Promise<number> {
+export async function stripMinimalInsights(
+  db: DbOrTx,
+  options: { batch?: number; rounds?: number } = {},
+): Promise<{ changed: number; more: boolean }> {
+  const batch = options.batch ?? STRIP_BATCH;
+  let rounds = options.rounds ?? STRIP_ROUNDS;
   const bots = sql.raw(
     HIDDEN_LISTS.filter((name) => DIM_OF_LIST[name] === 'bots')
       .map((name) => `'${name}'`)
       .join(', '),
   );
-  const whole = await db.execute<{ project_id: string }>(sql`
-    UPDATE insight_dims SET entries = '{}'::jsonb, other = '{}'::jsonb, floor = 0, complete = true,
+  const steps = [
+    sql`UPDATE insight_dims SET entries = '{}'::jsonb, other = '{}'::jsonb, floor = 0, complete = true,
       updated_at = now()
-    WHERE dim IN ('pages', 'sources', 'paths') AND (entries <> '{}'::jsonb OR other <> '{}'::jsonb)
-    RETURNING project_id`);
-  const partial = await db.execute<{ project_id: string }>(sql`
-    UPDATE insight_dims SET entries = entries - ARRAY[${bots}]::text[],
+    WHERE (project_id, grain, bucket_start, dim) IN (
+      SELECT project_id, grain, bucket_start, dim FROM insight_dims
+      WHERE dim IN ('pages', 'sources', 'paths') AND (entries <> '{}'::jsonb OR other <> '{}'::jsonb)
+      LIMIT ${batch})
+    RETURNING project_id`,
+    sql`UPDATE insight_dims SET entries = entries - ARRAY[${bots}]::text[],
       other = other - ARRAY[${bots}]::text[], updated_at = now()
-    WHERE dim = 'bots' AND (entries ?| ARRAY[${bots}]::text[] OR other ?| ARRAY[${bots}]::text[])
-    RETURNING project_id`);
-  const lists = await db.execute<{ project_id: string }>(sql`
-    DELETE FROM insight_lists WHERE list IN (${sql.raw(HIDDEN_LISTS.map((name) => `'${name}'`).join(', '))})
-    RETURNING project_id`);
-  return whole.rows.length + partial.rows.length + lists.rows.length;
+    WHERE (project_id, grain, bucket_start, dim) IN (
+      SELECT project_id, grain, bucket_start, dim FROM insight_dims
+      WHERE dim = 'bots' AND (entries ?| ARRAY[${bots}]::text[] OR other ?| ARRAY[${bots}]::text[])
+      LIMIT ${batch})
+    RETURNING project_id`,
+    sql`DELETE FROM insight_lists WHERE (project_id, list, range) IN (
+      SELECT project_id, list, range FROM insight_lists
+      WHERE list IN (${sql.raw(HIDDEN_LISTS.map((name) => `'${name}'`).join(', '))})
+      LIMIT ${batch})
+    RETURNING project_id`,
+  ];
+  let changed = 0;
+  for (const step of steps) {
+    // A changed row no longer matches its statement, so each round moves on.
+    let rows = batch;
+    while (rows >= batch) {
+      if (rounds === 0) {
+        return { changed, more: true };
+      }
+      rounds--;
+      rows = (await db.execute<{ project_id: string }>(step)).rows.length;
+      changed += rows;
+    }
+  }
+  return { changed, more: false };
 }

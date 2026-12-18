@@ -416,8 +416,9 @@ Code: [dims-query.ts](../../packages/api/src/analytics/insights/dims-query.ts) (
   back of the queue, so the rebuilds behind it still run. It retries on later ticks until the
   next daily pass queues a new rebuild for its range.
 - Minimal mode: each alarm empties pages, sources and paths dims, drops `agent_files` from
-  bots, deletes the path and referrer lists and clears up to 10,000 sensitive Tier 2 results,
-  until no backlog is left. It needs no AE call, so it also runs while the scheduler is
+  bots and deletes the path and referrer lists, up to 10,000 rows in batches of 1,000, and
+  clears up to 10,000 sensitive Tier 2 results, until neither has a backlog left. The read
+  path already hides those sets while a backlog waits. It needs no AE call, so it also runs while the scheduler is
   paused, blocked by a 429 or held back. Only a disabled or staged platform skips it.
 - SETTLE and D1-D5 trim missed spans at the hour the 24 h horizon falls in, so catch-up
   always reads whole hours.
