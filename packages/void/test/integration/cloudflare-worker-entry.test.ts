@@ -221,6 +221,14 @@ it('stages prebuilt assets for an existing Worker and rejects a missing source',
   expect(readFileSync(join(root, 'dist/client/nested/file.txt'), 'utf8')).toBe('prebuilt content');
   const built = (await readBuildOutput(root)).workers.default;
   expect(built.config.assets?.runWorkerFirst).toBe(true);
+  if (!built.assetsDir) {
+    throw new Error('Missing asset directory');
+  }
+  writeFileSync(join(built.assetsDir, '.DS_Store'), 'ignored');
+  rmSync(join(built.assetsDir, 'nested/file.txt'));
+  await expect(prepare().then(({ output }) => output.dispose())).rejects.toThrow(/empty/i);
+  rmSync(join(root, 'prebuilt/nested/file.txt'));
+  expect(build).toThrow(/empty/i);
   rmSync(join(root, 'prebuilt'), { recursive: true });
   expect(build).toThrow(/prebuilt/);
 }, 60_000);

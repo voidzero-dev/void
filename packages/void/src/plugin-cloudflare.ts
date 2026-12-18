@@ -45,6 +45,7 @@ import {
   workerOriginalSourcesPath,
 } from './shared/original-sources.ts';
 import type { WorkerOriginalSourceMap, WorkerOriginalSources } from './shared/original-sources.ts';
+import { workerAssetFiles } from './shared/worker-assets.ts';
 import { recordWorkerReadiness } from './shared/worker-readiness.ts';
 
 export type { WorkerConfig, AuxiliaryWorkerConfig } from './plugin-cloudflare-config.ts';
@@ -434,6 +435,16 @@ export function cloudflare(options: {
         }
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
+        }
+        // An API-only Worker can have an intentionally empty ASSETS service.
+        if (
+          options.workerEntry &&
+          workerConfig.assets?.directory &&
+          (!worker.assetsDir || workerAssetFiles(worker.assetsDir).next().done)
+        ) {
+          throw new Error(
+            'The built assets directory is empty. Check cloudflare.assets.directory, publicDir and .assetsignore.',
+          );
         }
         if (options.workerEntry?.modules.size) {
           for (const [file, type] of options.workerEntry.modules) {
