@@ -260,3 +260,65 @@ it('does not warn about a long step while the executor reports', async () => {
   expect(shown).not.toContain('has not heard');
   expect(shown).not.toContain('has not reported');
 });
+
+it.each([
+  { name: 'detected from a root index.html', dir: undefined },
+  { name: 'passed as --dir .', dir: '.' },
+])(
+  'refuses to publish the project root $name before it creates or builds anything',
+  async ({ dir }) => {
+    const { fake } = await linkFakePlatform(successScenario());
+    writeFileSync(join(root, 'index.html'), '<h1>Home</h1>\n');
+    mkdirSync(join(root, '.git'));
+    writeFileSync(join(root, '.git', 'config'), '[remote "origin"]\n');
+
+    await expect(runDeploy(root, { dir, skipBuild: true })).rejects.toThrow(
+      /is the project root .*void deploy --dir public/s,
+    );
+
+    // Only the reads that check deploy access come first, so a reader still learns that before
+    // anything about the app.
+    expect(fake.requests).toEqual([
+      'GET /.well-known/void-platform',
+      `GET /projects/${fake.projectId}`,
+    ]);
+  },
+);
+
+it('refuses to publish the project root before it creates the project a CI deploy names', async () => {
+  const { fake } = await linkFakePlatform(successScenario());
+  writeFileSync(join(root, 'index.html'), '<h1>Home</h1>\n');
+
+  await expect(runDeploy(root, { projectSlug: 'new-site', skipBuild: true })).rejects.toThrow(
+    /is the project root/,
+  );
+
+  expect(fake.requests).toEqual(['GET /.well-known/void-platform', 'GET /projects/resolve']);
+});
+
+it('never publishes repository data or local secrets from a static output folder', async () => {
+  const { fake, site } = await linkFakePlatform(successScenario());
+  for (const file of [
+    '.git/config',
+    'docs/.git/HEAD',
+    '.dev.vars',
+    '.dev.vars.staging',
+    '.env.local',
+    '.envrc',
+    '.env-prod',
+    '.npmrc',
+    '.yarnrc',
+    '.yarnrc.yml',
+  ]) {
+    mkdirSync(join(site, file, '..'), { recursive: true });
+    writeFileSync(join(site, file), 'secret\n');
+  }
+  // An .assetsignore can't opt these files back in.
+  writeFileSync(join(site, '.assetsignore'), '!.dev.vars\n!.npmrc\n!.git/config\n');
+
+  await runDeploy(root, { dir: site, skipBuild: true });
+
+  expect(fake.preflightAssetPaths.map((paths) => [...paths].sort())).toEqual([
+    Array.from({ length: 6 }, (_, index) => `/page-${index}.html`),
+  ]);
+});

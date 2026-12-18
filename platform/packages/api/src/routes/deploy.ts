@@ -613,7 +613,7 @@ async function storeWorkerUploadUrls(
   let unchecked = 0;
   let reads = 0;
   if (suspect.length > 0) {
-    const checks = deadline(STORED_MODULE_CHECK_MS, {
+    using checks = deadline(STORED_MODULE_CHECK_MS, {
       reason: () => new DOMException('Store check timed out', 'TimeoutError'),
     });
     await mapPool(

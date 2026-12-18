@@ -1,4 +1,5 @@
-import { errorMessage, mapPool, retry, sleep } from '@void/deploy-core/async';
+import { errorMessage } from '@void/deploy-core';
+import { mapPool, retry, sleep } from '@void/deploy-core/async';
 import type { CliLogger } from './log-file.ts';
 
 /**

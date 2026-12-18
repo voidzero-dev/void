@@ -36,7 +36,7 @@ export async function dispatchBoundedEmailToTenant(
   }
   active.set(input.projectId, count + 1);
   const expiresAt = Date.now() + TENANT_DISPATCH_DEADLINE_MS;
-  const signal = deadline(TENANT_DISPATCH_DEADLINE_MS, {
+  using signal = deadline(TENANT_DISPATCH_DEADLINE_MS, {
     reason: () => new Error('email tenant request timeout'),
   });
   let response: Response | undefined;

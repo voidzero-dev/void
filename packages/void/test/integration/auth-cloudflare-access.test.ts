@@ -37,8 +37,38 @@ async function certsServer(up: boolean) {
 
 const certs = await certsServer(true);
 const team = certs.team;
-// The fixture app uses this team for requests to `/outage/*`.
+// The fixture app uses this team for its `outage.localhost` origin.
 const outage = await certsServer(false);
+
+/**
+ * `fetch` with a `Host` header naming another origin on the same server. Fetch won't set
+ * `Host`, so this goes through node:http.
+ */
+function fetchWithHost(
+  host: string,
+  url: string,
+  init: { method: string; headers: Record<string, string> },
+): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(url, { method: init.method, headers: { ...init.headers, host } });
+    req.on('response', (incoming) => {
+      let body = '';
+      incoming.setEncoding('utf8');
+      incoming.on('data', (chunk: string) => (body += chunk));
+      incoming.on('end', () => {
+        const headers = new Headers();
+        for (const [name, value] of Object.entries(incoming.headers)) {
+          for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+            headers.append(name, item);
+          }
+        }
+        resolve(new Response(body, { status: incoming.statusCode, headers }));
+      });
+    });
+    req.on('error', reject);
+    req.end();
+  });
+}
 
 function sign(claims: JWTPayload = {}): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
@@ -97,7 +127,9 @@ function createApp({ platform = false }: { platform?: boolean } = {}): string {
     `import { defineAuth } from 'void/auth';
 import { cloudflareAccess } from 'void/auth/cloudflare-access';
 
-export default defineAuth(({ defaults, env, request }) => ({
+// One config per origin: outage.localhost uses a team whose certs are down, and
+// no-audience.localhost an empty audience.
+export default defineAuth(({ defaults, env, origin }) => ({
   ...defaults,
   user: {
     additionalFields: {
@@ -107,12 +139,12 @@ export default defineAuth(({ defaults, env, request }) => ({
   plugins: [
     cloudflareAccess({
       teamDomain: String(
-        new URL(request.url).pathname.startsWith('/outage/')
+        new URL(origin).hostname === 'outage.localhost'
           ? env.ACCESS_OUTAGE_TEAM_DOMAIN
           : env.ACCESS_TEAM_DOMAIN,
       ),
       // An empty audience is a disabled config: nobody signs in, not even devUser.
-      audience: new URL(request.url).pathname.startsWith('/no-audience/') ? '' : String(env.ACCESS_AUD),
+      audience: new URL(origin).hostname === 'no-audience.localhost' ? '' : String(env.ACCESS_AUD),
       devUser: { email: ${JSON.stringify(DEV_EMAIL)}, name: 'Dev User' },
     }),
   ],
@@ -142,8 +174,6 @@ export const GET = defineHandler(async (c) => {
 });
 `,
   );
-  write('routes/outage/me.ts', route);
-  write('routes/no-audience/me.ts', route);
   // Accepts any message, so the fixture needs no schema library.
   const anything =
     "{ '~standard': { version: 1, vendor: 'fixture', validate: (value) => ({ value }) } }";
@@ -313,17 +343,32 @@ function describeApp(mode: 'dev' | 'production') {
         path = '/me',
         method = 'GET',
         headers = {},
-      }: { token?: string; path?: string; method?: string; headers?: Record<string, string> } = {},
+        site,
+      }: {
+        token?: string;
+        path?: string;
+        method?: string;
+        headers?: Record<string, string>;
+        /** Sends the request to `<site>.localhost`, an origin with its own auth config. */
+        site?: 'outage' | 'no-audience';
+      } = {},
     ): Promise<{ response: Response; body: Me }> {
       const cookie = jar.header();
-      const response = await fetch(server.base + path, {
+      const init = {
         method,
         headers: {
           ...headers,
           ...(token ? { 'cf-access-jwt-assertion': token } : {}),
           ...(cookie ? { cookie } : {}),
         },
-      });
+      };
+      const response = site
+        ? await fetchWithHost(
+            `${site}.localhost:${new URL(server.base).port}`,
+            server.base + path,
+            init,
+          )
+        : await fetch(server.base + path, init);
       jar.apply(response);
       const text = await response.text();
       expect(response.status, `${text}\n${server.output().slice(-3000)}`).toBe(200);
@@ -391,7 +436,7 @@ function describeApp(mode: 'dev' | 'production') {
       const jar = await signIn();
       const session = jar.sessionToken();
       const signedOut = await me(jar, {
-        path: '/outage/me',
+        site: 'outage',
         token: await sign({ iss: outage.team }),
       });
       expect(signedOut.body.email).toBeNull();
@@ -667,9 +712,9 @@ function describeApp(mode: 'dev' | 'production') {
     });
 
     it('signs nobody in when the audience is empty, devUser included', async () => {
-      const withToken = await me(new CookieJar(), { path: '/no-audience/me', token: await sign() });
+      const withToken = await me(new CookieJar(), { site: 'no-audience', token: await sign() });
       expect(withToken.body.email).toBeNull();
-      const withoutToken = await me(new CookieJar(), { path: '/no-audience/me' });
+      const withoutToken = await me(new CookieJar(), { site: 'no-audience' });
       expect(withoutToken.body.email).toBeNull();
     });
 

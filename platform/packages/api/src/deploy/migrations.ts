@@ -1,4 +1,5 @@
 import { deadline } from '@void/deploy-core/async';
+import type { DeadlineSignal } from '@void/deploy-core/async';
 import type { InvocationBudget } from '../invocation-budget.ts';
 import type { DeployLogger } from '../observability/logger.ts';
 
@@ -158,7 +159,7 @@ export function migrationSignal(
   budget: InvocationBudget | undefined,
   capMs = MIGRATION_REQUEST_MS,
   minimumMs = MIGRATION_MIN_START_MS,
-): AbortSignal {
+): DeadlineSignal {
   if (budget !== undefined && budget.remainingMs() < Math.min(minimumMs, capMs)) {
     throw new Error(MIGRATION_OUT_OF_TIME);
   }
@@ -173,11 +174,12 @@ export async function dispatchStableAppMigration(
   logger: DeployLogger,
   budget?: InvocationBudget,
 ): Promise<UserWorkerMigrationResult> {
+  using signal = migrationSignal(budget);
   const request = new Request('https://internal/__void/migrate/app', {
     body: JSON.stringify({ attemptId, deploymentId }),
     headers: { 'content-type': 'application/json', 'x-void-internal': token },
     method: 'POST',
-    signal: migrationSignal(budget),
+    signal,
   });
   try {
     const response = await userWorker.fetch(request);
@@ -197,7 +199,7 @@ export async function dispatchStableAppMigration(
       attemptId,
       err: err instanceof Error ? err.message : String(err),
     });
-    return reconcileStableAppMigration(userWorker, token, attemptId, budget);
+    return await reconcileStableAppMigration(userWorker, token, attemptId, budget);
   }
 }
 
@@ -208,7 +210,7 @@ async function reconcileStableAppMigration(
   budget: InvocationBudget | undefined,
 ): Promise<UserWorkerMigrationResult> {
   // Finding out what an interrupted request did may use the last of the run.
-  const signal = migrationSignal(budget, 30_000, 1);
+  using signal = migrationSignal(budget, 30_000, 1);
   const response = await userWorker.fetch(
     new Request(`https://internal/__void/migrate/app/attempt/${encodeURIComponent(attemptId)}`, {
       headers: { 'x-void-internal': token },
@@ -234,11 +236,12 @@ export async function dispatchStableAuthMigration(
   token: string,
   budget?: InvocationBudget,
 ): Promise<void> {
+  using signal = migrationSignal(budget);
   const response = await userWorker.fetch(
     new Request('https://internal/__void/migrate/auth', {
       headers: { 'x-void-internal': token },
       method: 'POST',
-      signal: migrationSignal(budget),
+      signal,
     }),
   );
   const text = await response.text();

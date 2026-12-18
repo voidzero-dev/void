@@ -16,7 +16,10 @@ export type IsolateCacheBounds<V> = {
 export type IsolateCache<K, V> = {
   /** The cached value for `key`, or the result of `load`, cached once it resolves. */
   get(key: K, load: () => Promise<V>): Promise<V>;
-  /** Forgets `key`, for example after the value it holds was changed. */
+  /**
+   * Forgets `key`, for example after the value it holds was changed. A load
+   * already running for `key` still returns its value but does not cache it.
+   */
   delete(key: K): void;
 };
 
@@ -34,6 +37,9 @@ export type IsolateCache<K, V> = {
 export function isolateCache<K, V>(bounds: IsolateCacheBounds<V>): IsolateCache<K, V> {
   const entries = new Map<K, { value: V; expires: number; weight: number }>();
   let held = 0;
+  // The loads running for each key. `delete` marks them stale so a value read
+  // before it is not cached after it.
+  const loading = new Map<K, Set<{ stale: boolean }>>();
   const forget = (key: K) => {
     held -= entries.get(key)?.weight ?? 0;
     entries.delete(key);
@@ -47,7 +53,21 @@ export function isolateCache<K, V>(bounds: IsolateCacheBounds<V>): IsolateCache<
         entries.set(key, entry);
         return entry.value;
       }
-      const value = await load();
+      const ticket = { stale: false };
+      const running = loading.get(key) ?? new Set();
+      loading.set(key, running.add(ticket));
+      let value: V;
+      try {
+        value = await load();
+      } finally {
+        running.delete(ticket);
+        if (running.size === 0) {
+          loading.delete(key);
+        }
+      }
+      if (ticket.stale) {
+        return value;
+      }
       forget(key);
       const weight = bounds.weight ? bounds.weight.of(value) : 0;
       if (bounds.weight && !(weight <= bounds.weight.max)) {
@@ -67,7 +87,12 @@ export function isolateCache<K, V>(bounds: IsolateCacheBounds<V>): IsolateCache<
       }
       return value;
     },
-    delete: forget,
+    delete(key) {
+      for (const ticket of loading.get(key) ?? []) {
+        ticket.stale = true;
+      }
+      forget(key);
+    },
   };
 }
 
@@ -88,19 +113,4 @@ export function hmacKey(secret: string, usage: 'sign' | 'verify'): Promise<Crypt
       [usage],
     ),
   );
-}
-
-/** The lowercase hex SHA-256 digest of `value`. */
-export async function sha256Hex(value: string | BufferSource): Promise<string> {
-  const bytes = typeof value === 'string' ? new TextEncoder().encode(value) : value;
-  return hex(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)));
-}
-
-/** Lowercase hex for `bytes`. */
-export function hex(bytes: Uint8Array): string {
-  let out = '';
-  for (const byte of bytes) {
-    out += byte.toString(16).padStart(2, '0');
-  }
-  return out;
 }

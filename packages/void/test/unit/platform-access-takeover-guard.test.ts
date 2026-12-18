@@ -158,6 +158,7 @@ function platformApp(settings: { cookieCache?: boolean; signUpDuringCreate?: str
             databaseHooks: hooks,
           },
           { request, dev: false },
+          { request, dev: false },
         ),
       );
       return auth.handler(request);
@@ -243,6 +244,7 @@ describe('the Access takeover guard on a platform Worker', () => {
             baseURL: origin,
             emailAndPassword: { enabled: true },
           },
+          { request, dev: false },
           { request, dev: false },
         ),
       );

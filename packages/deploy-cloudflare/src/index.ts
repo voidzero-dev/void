@@ -25,6 +25,7 @@ export {
   type CloudflareCommandRunner,
   type CloudflareDeployExecution,
 } from './execute.ts';
+export { appendCloudflareAssetsIgnore } from './assets-ignore.ts';
 export {
   writeCloudflareFrameworkDeployConfig,
   type CloudflareFrameworkDeployConfig,

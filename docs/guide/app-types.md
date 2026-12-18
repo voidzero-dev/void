@@ -29,7 +29,16 @@ Keep your framework’s routing and rendering. Add `voidPlugin()` for resource b
 
 ## Pre-built Static Sites
 
-Deploy a directory of static files with `void deploy --dir <path>`. Point it at the build output, such as `dist`, or at a folder such as `public/` that holds only the site’s files. On Cloudflare, `void deploy` refuses the project root, which would publish `package.json` and `.env` files, and any folder inside or containing `.void`.
+Deploy a directory of static files with `void deploy --dir <path>`. Point it at the build output, such as `dist`, or at a folder such as `public/` that holds only the site’s files. `void deploy` refuses the project root, which would publish your source and `package.json`, along with any folder that contains the project or sits inside `.void/deploy`. If your site’s `index.html` is in the project root, move the site’s files into a folder such as `public/` first.
+
+Void publishes every file in the folder except:
+
+- `.git`, `.env*` (including `.envrc`), `.dev.vars` and `.dev.vars.*`, `.npmrc`, `.yarnrc` and `.yarnrc.yml`, at any depth. They hold repository history or credentials, so no deploy uploads them, whatever the app type.
+- `.DS_Store` files.
+- `_headers` and `_redirects` at the top of the folder, which Void reads as [header](./edge/headers.md#framework-headers-files) and [redirect](./edge/redirects.md#framework-redirects-files) rules instead of serving.
+- `.assetsignore` itself. List other files to leave out in it, using `.gitignore` syntax. A `!` pattern there can’t bring back the private files above.
+
+A symlink in the folder stops the deploy, because it could point at a file outside the folder.
 
 **SPAs** (client-side single-page apps) serve `index.html` with a 200 status for paths that match no file, so client-side routing works out of the box. On a Void platform, missing files under the hashed assets folder (`/assets/`) return 404 instead. Detected when `vite` is a dependency and no backend files exist.
 

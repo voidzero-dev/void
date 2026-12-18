@@ -4,9 +4,10 @@ import {
   DEPLOY_UPLOAD_URLS_BATCH_LIMIT,
   canonicalJson,
   isFlagValue,
+  errorMessage,
 } from '@void/deploy-core';
 import type { FlagValue } from '@void/deploy-core';
-import { deadline, errorMessage, retry, sleep, within } from '@void/deploy-core/async';
+import { retry, sleep, within } from '@void/deploy-core/async';
 import type { SecurityPackageClaims } from '@void/platform/security-lockfile';
 import { join } from 'pathslash';
 import { cfAccessHeaders } from '../shared/cf-access.ts';
@@ -75,7 +76,7 @@ function readCliVersion(): string | null {
 const VOID_CLI_VERSION = readCliVersion();
 
 /** The oldest Void platform release this CLI supports. */
-export const MIN_PLATFORM_VERSION = '1.18.0';
+export const MIN_PLATFORM_VERSION = '1.18.1';
 
 const RELEASE_VERSION = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 
@@ -2082,12 +2083,13 @@ export class PlatformClient {
     let streamFinished = false;
     const read = () =>
       within(
-        deadline(Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, observationDeadline - Date.now()), {
+        {
+          ms: Math.min(DEPLOY_OBSERVATION_TIMEOUT_MS, observationDeadline - Date.now()),
           reason: () =>
             Date.now() >= observationDeadline
               ? new DeploymentObservationTimeoutError(receipt)
               : new TypeError('Deployment event stream timed out.'),
-        }),
+        },
         () => reader.read(),
       );
     const parseLine = (line: string): SequencedDeployEvent | null => {

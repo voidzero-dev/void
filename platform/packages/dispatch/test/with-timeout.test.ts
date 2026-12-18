@@ -1,3 +1,5 @@
+import { deadline } from '@void/deploy-core/async';
+import type { DeadlineLimit } from '@void/deploy-core/async';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   dispatchDeadline,
@@ -5,6 +7,9 @@ import {
   resolveTimeoutMs,
   withDelayedHedge,
 } from '../src/with-timeout.ts';
+
+/** The signal `within` would run work under for `limit`. */
+const signalOf = (limit: DeadlineLimit) => deadline(limit.ms, limit);
 
 describe('dispatchDeadline', () => {
   beforeEach(() => {
@@ -16,7 +21,7 @@ describe('dispatchDeadline', () => {
   });
 
   it('aborts with a DispatchTimeoutError carrying the label once the budget is spent', async () => {
-    const signal = dispatchDeadline(1000, 'slow-op');
+    const signal = signalOf(dispatchDeadline(1000, 'slow-op'));
     await vi.advanceTimersByTimeAsync(999);
     expect(signal.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
@@ -29,20 +34,22 @@ describe('dispatchDeadline', () => {
   it('counts the budget from startedAt and is already aborted when it is spent', async () => {
     const startedAt = Date.now();
     await vi.advanceTimersByTimeAsync(600);
-    const rest = dispatchDeadline(1000, 'static-asset', startedAt);
+    const rest = signalOf(dispatchDeadline(1000, 'static-asset', startedAt));
     await vi.advanceTimersByTimeAsync(399);
     expect(rest.aborted).toBe(false);
     await vi.advanceTimersByTimeAsync(1);
     expect(rest.aborted).toBe(true);
 
-    const spent = dispatchDeadline(1000, 'static-asset', startedAt);
+    const spent = signalOf(dispatchDeadline(1000, 'static-asset', startedAt));
     expect(spent.reason).toBeInstanceOf(DispatchTimeoutError);
   });
 
   describe('escape hatch (never expires)', () => {
     for (const raw of ['0', '-1', 'abc', 'Infinity']) {
       it(`does not expire for DISPATCH_TIMEOUT_MS=${raw}`, async () => {
-        const signal = dispatchDeadline(resolveTimeoutMs(raw), 'escape', Date.now() - 60_000);
+        const signal = signalOf(
+          dispatchDeadline(resolveTimeoutMs(raw), 'escape', Date.now() - 60_000),
+        );
         await vi.advanceTimersByTimeAsync(3_600_000);
         expect(signal.aborted).toBe(false);
       });
@@ -72,16 +79,13 @@ describe('withDelayedHedge', () => {
     vi.useRealTimers();
   });
 
-  // What stays scheduled after a settled read: the deadline's own unref'd
-  // timer, which needs no clearing. The hedge timer must not stay.
-  const DEADLINE_TIMERS = 1;
-
   it('keeps the fast path to one read and clears the hedge timer', async () => {
     const operation = vi.fn(async () => 'first');
 
     await expect(withDelayedHedge(operation, options())).resolves.toBe('first');
     expect(operation).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
+    // Neither the hedge timer nor the deadline stays scheduled.
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('launches one hedge after the delay and lets attempt two recover', async () => {
@@ -98,7 +102,8 @@ describe('withDelayedHedge', () => {
 
     await expect(result).resolves.toBe('second');
     expect(operation).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
+    // Neither the hedge timer nor the deadline stays scheduled.
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('retries a fast binding rejection immediately', async () => {
@@ -110,7 +115,8 @@ describe('withDelayedHedge', () => {
 
     await expect(withDelayedHedge(operation, options())).resolves.toBe('retry');
     expect(operation).toHaveBeenCalledTimes(2);
-    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
+    // Neither the hedge timer nor the deadline stays scheduled.
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('does not let a hedged miss beat a pending usable result', async () => {
@@ -136,7 +142,8 @@ describe('withDelayedHedge', () => {
 
     await expect(withDelayedHedge(operation, options())).resolves.toBeNull();
     expect(operation).toHaveBeenCalledOnce();
-    expect(vi.getTimerCount()).toBe(DEADLINE_TIMERS);
+    // Neither the hedge timer nor the deadline stays scheduled.
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('cancels a late successful loser and never cancels the winner', async () => {

@@ -29,6 +29,7 @@ import {
 import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-support.ts';
 import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
+import { findStaticOutputProblem } from './cli/static-output.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { hasEmailHandlers } from './router/email.ts';
@@ -133,6 +134,10 @@ export async function prepareDeployArtifact(
     }
   }
   if (preset) {
+    const outputProblem = findStaticOutputProblem(root, preset.outputDir);
+    if (outputProblem) {
+      throw new Error(outputProblem);
+    }
     if (!existsSync(preset.outputDir)) {
       throw new Error('Static build output is missing. Run the app build first.');
     }

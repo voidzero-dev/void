@@ -171,7 +171,7 @@ async function runVisitQueries(
   queries: ReadonlyArray<VisitQuery>,
 ): Promise<Map<VisitQueryName, ReadonlyArray<Record<string, unknown>>>> {
   const rateLimited = new AbortController();
-  const stop = deadline(VISIT_QUERIES_TIMEOUT_MS, {
+  using stop = deadline(VISIT_QUERIES_TIMEOUT_MS, {
     parent: rateLimited.signal,
     reason: () =>
       new AnalyticsUnavailableError(

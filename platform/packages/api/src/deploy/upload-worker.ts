@@ -177,7 +177,7 @@ async function liveReleasePack(
     });
     return undefined;
   }
-  const signal = deadline(limitMs, {
+  using signal = deadline(limitMs, {
     reason: () => new DOMException('The live release snapshot read timed out.', 'TimeoutError'),
   });
   try {

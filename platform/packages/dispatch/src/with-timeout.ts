@@ -1,4 +1,5 @@
-import { deadline, sleep, within } from '@void/deploy-core/async';
+import { sleep, within } from '@void/deploy-core/async';
+import type { DeadlineLimit } from '@void/deploy-core/async';
 
 /**
  * The reason a {@link dispatchDeadline} aborts with. The `label` identifies
@@ -16,10 +17,11 @@ export class DispatchTimeoutError extends Error {
 }
 
 /**
- * A signal for what is left of a `timeoutMs` budget that started at
- * `startedAt`. It aborts with a {@link DispatchTimeoutError} for `label`, at
- * once when the budget is already spent. Run work under it with `within` and
- * hand the signal to anything that takes one, so a timeout cancels the work.
+ * The limit for what is left of a `timeoutMs` budget that started at
+ * `startedAt`. Its deadline aborts with a {@link DispatchTimeoutError} for
+ * `label`, at once when the budget is already spent. Run work under it with
+ * `within`, which clears the timer when the work settles, and hand the signal
+ * to anything that takes one, so a timeout cancels the work.
  *
  * A budget that is not positive (`0`, negative, `NaN`) never expires: that is
  * the `DISPATCH_TIMEOUT_MS` escape hatch (see {@link resolveTimeoutMs}).
@@ -28,9 +30,9 @@ export function dispatchDeadline(
   timeoutMs: number,
   label: string,
   startedAt = Date.now(),
-): AbortSignal {
+): DeadlineLimit {
   const ms = timeoutMs > 0 ? timeoutMs - (Date.now() - startedAt) : Number.POSITIVE_INFINITY;
-  return deadline(ms, { reason: () => new DispatchTimeoutError(label) });
+  return { ms, reason: () => new DispatchTimeoutError(label) };
 }
 
 type HedgedOutcome<T> =

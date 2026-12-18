@@ -1,4 +1,5 @@
-import { errorMessage, readJson, readText, within } from '@void/deploy-core/async';
+import { errorMessage } from '@void/deploy-core';
+import { readJson, readText, within } from '@void/deploy-core/async';
 import {
   isClientManifest,
   isStaleBuildReload,

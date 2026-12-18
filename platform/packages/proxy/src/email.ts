@@ -956,7 +956,7 @@ export async function requestSendRaw(
   },
   deadlineMs = EMAIL_PROVIDER_DEADLINE_MS,
 ): Promise<SendRawHttpResponse> {
-  const signal = deadline(Math.min(EMAIL_PROVIDER_DEADLINE_MS, deadlineMs), {
+  using signal = deadline(Math.min(EMAIL_PROVIDER_DEADLINE_MS, deadlineMs), {
     reason: () => new Error('email sending request timed out'),
   });
   const requestBody = JSON.stringify({

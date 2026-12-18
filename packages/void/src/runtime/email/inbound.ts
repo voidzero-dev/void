@@ -314,7 +314,7 @@ async function readStreamToBytes(
   // Names the limit that was crossed: one reply's cap or the shared budget.
   onOverflow: (total: number) => MimeError = replyTooLarge,
 ): Promise<Uint8Array> {
-  const signal = deadline(EMAIL_STREAM_DEADLINE_MS, {
+  using signal = deadline(EMAIL_STREAM_DEADLINE_MS, {
     reason: () => new MimeError('MIME_ERROR', 'email stream timed out'),
   });
   try {
@@ -891,13 +891,13 @@ export async function enactEmailActions(
   actions: ReadonlyArray<EmailAction>,
 ): Promise<void> {
   // The batch running out mid-call leaves that call's outcome unknown too.
-  const batch = deadline(INBOUND_ACTION_BATCH_DEADLINE_MS, { reason: providerTimedOut });
+  using batch = deadline(INBOUND_ACTION_BATCH_DEADLINE_MS, { reason: providerTimedOut });
   const submit = async (run: () => Promise<unknown>): Promise<unknown> => {
     if (batch.aborted) {
       throw new Error('email action batch deadline elapsed before provider submission');
     }
     return within(
-      deadline(INBOUND_PROVIDER_DEADLINE_MS, { parent: batch, reason: providerTimedOut }),
+      { ms: INBOUND_PROVIDER_DEADLINE_MS, parent: batch, reason: providerTimedOut },
       run,
     );
   };

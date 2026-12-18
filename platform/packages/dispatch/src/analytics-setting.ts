@@ -46,20 +46,24 @@ export function readAnalyticsSetting(
       projectId,
       async () => (await routing.get(projectAnalyticsOffKey(projectId), { cacheTtl: 60 })) === null,
     ),
-  ).then(
-    (value) => (enabled = value),
-    (error: unknown) => {
-      if (signal.aborted) {
-        console.warn(`[analytics] setting read timed out project="${projectId}"; treating as off`);
-      } else {
-        console.error(
-          `[analytics] setting read failed project="${projectId}"; treating as off`,
-          error,
-        );
-      }
-      return (enabled = false);
-    },
-  );
+  )
+    .then(
+      (value) => (enabled = value),
+      (error: unknown) => {
+        if (signal.aborted) {
+          console.warn(
+            `[analytics] setting read timed out project="${projectId}"; treating as off`,
+          );
+        } else {
+          console.error(
+            `[analytics] setting read failed project="${projectId}"; treating as off`,
+            error,
+          );
+        }
+        return (enabled = false);
+      },
+    )
+    .finally(() => signal[Symbol.dispose]());
   return {
     get enabled() {
       return enabled;

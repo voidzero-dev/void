@@ -10,7 +10,7 @@ export async function prepareContainerImage(
   if (image === 'cloudflare/debian-trixie') {
     return;
   }
-  const signal = deadline(15 * 60_000, {
+  using signal = deadline(15 * 60_000, {
     reason: () =>
       new Error('Cloudflare Container image preparation timed out. Retry the deployment.'),
   });

@@ -472,6 +472,8 @@ export type {
 
 export { canonicalJson } from './canonical-json.ts';
 export { deployArtifactDigest } from './artifact-digest.ts';
+export { hex, sha256Hex } from './digest.ts';
+export { errorMessage } from './error-message.ts';
 export { isRecord } from './is-record.ts';
 export { isDestructiveSql } from './destructive-sql.ts';
 export type { DestructiveSqlDialect } from './destructive-sql.ts';

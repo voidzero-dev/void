@@ -20,7 +20,7 @@ export default defineAuth(({ defaults }) => ({
 }));
 ```
 
-The function receives `defaults`, `env`, `dialect` and `request`. It runs once for each origin, when Void builds that origin's Better Auth instance, so `request` is the first request to the origin. Read per-request values in hooks.
+The function receives `defaults`, `env`, `dialect` and `origin`, the site address such as `https://example.com`. It runs once for each origin, when Void builds that origin's Better Auth instance, so it receives no request. Read per-request values in hooks. An `auth.ts` that reads `request` throws; replace `new URL(request.url).origin` with `origin`. See [One config per origin](../../guide/auth.md#config-per-origin).
 
 **Signature:**
 

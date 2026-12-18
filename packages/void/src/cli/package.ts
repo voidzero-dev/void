@@ -8,7 +8,6 @@ import {
 } from '@void/deploy-core';
 import type { StorageConfig, WorkflowDefinition } from '@void/deploy-core';
 import { hash as blake3hash, createHasher } from 'blake3-jit';
-import ignore from 'ignore';
 import { extname, join, relative } from 'pathslash';
 import { needsApplicationDatabase } from '../application-features.ts';
 import type { NotFoundHandling } from '../config.ts';
@@ -18,6 +17,7 @@ import type { MigrationFile } from '../migrations/validate.ts';
 import { PRECOMPRESSED_ASSET_DIR } from '../precompress-assets.ts';
 import type { WebSocketRouteDefinition } from '../router/websocket.ts';
 import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
+import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import { collectFiles } from '../shared/collect-files.ts';
 import { WRANGLER_JSON_FILES } from '../shared/wrangler-config-files.ts';
 import type { ResolvedManagedCloudflareSetting } from './managed-cloudflare-support.ts';
@@ -223,35 +223,15 @@ export function hashAssetFile(filePath: string): AssetFileDigest {
 }
 
 /**
- * Create a filter function that excludes .assetsignore, _headers, _redirects,
- * OS metadata files, dotenv files, deploy-internal patterns, and any patterns
- * listed in a .assetsignore file.
- * Matches Wrangler's createAssetsIgnoreFunction from workers-shared/utils/helpers.ts.
+ * Create a filter function from the asset ignore rules every deploy shares, plus
+ * deploy-internal patterns.
  */
 function createAssetsIgnoreFunction(dir: string, extraPatterns: Array<string> = []) {
-  const patterns = [
-    '/.assetsignore',
-    '/_redirects',
-    '/_headers',
-    '.DS_Store',
-    '.env',
-    '.env.*',
-    ...extraPatterns,
-  ];
-  const assetsIgnorePath = join(dir, '.assetsignore');
-  let assetsIgnoreFilePresent = false;
-  if (existsSync(assetsIgnorePath)) {
-    assetsIgnoreFilePresent = true;
-    const content = readFileSync(assetsIgnorePath, 'utf8');
-    patterns.push(...content.split('\n'));
-  }
-  const ig = ignore().add(patterns);
+  const ignored = cloudflareAssetIgnore(dir, { extraPatterns });
   // ignore library expects relative paths without leading /
-  const isIgnored = (relativePath: string) => {
-    const normalized = relativePath.startsWith('/') ? relativePath.slice(1) : relativePath;
-    return ig.test(normalized).ignored;
-  };
-  return { isIgnored, assetsIgnoreFilePresent };
+  const isIgnored = (relativePath: string) =>
+    ignored.ignores(relativePath.startsWith('/') ? relativePath.slice(1) : relativePath);
+  return { isIgnored, assetsIgnoreFilePresent: existsSync(join(dir, '.assetsignore')) };
 }
 
 /**

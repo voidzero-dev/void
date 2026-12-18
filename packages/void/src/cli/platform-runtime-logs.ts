@@ -1,4 +1,5 @@
-import { errorMessage, mapPool } from '@void/deploy-core/async';
+import { errorMessage } from '@void/deploy-core';
+import { mapPool } from '@void/deploy-core/async';
 import type { PlatformDeploymentManifest } from '@void/platform';
 import type { PlatformCloudflareClient } from './platform-cloudflare.ts';
 

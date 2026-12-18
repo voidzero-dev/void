@@ -87,7 +87,7 @@ type RoomWorker = {
 
 /** Ask until the room reports it has settled. */
 async function poll(ask: () => Promise<{ value: SettleReport | null }>): Promise<SettleReport> {
-  const settling = deadline(SETTLE_TIMEOUT_MS);
+  using settling = deadline(SETTLE_TIMEOUT_MS);
   for (;;) {
     const { value } = await ask();
     if (value) {

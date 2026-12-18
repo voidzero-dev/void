@@ -81,7 +81,7 @@ export class OperatorClient {
     for (const [name, value] of Object.entries(options.query ?? {})) {
       url.searchParams.set(name, value);
     }
-    const signal = deadline(timeoutMs, { parent: options.signal });
+    using signal = deadline(timeoutMs, { parent: options.signal });
     let response: Response;
     try {
       response = await this.fetcher(url, {

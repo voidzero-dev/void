@@ -8,7 +8,6 @@ import {
   readBytes,
   readJson,
   retry,
-  sha256Hex,
   sleep,
   within,
 } from '../../src/async.ts';
@@ -92,6 +91,27 @@ describe('deadline', () => {
     expect(signal.reason).toEqual(new Error('cancelled'));
   });
 
+  it('clears its timer and parent listener once disposed, without aborting', () => {
+    vi.useFakeTimers();
+    try {
+      const parent = countingSignal();
+      {
+        using signal = deadline(60_000, { parent: parent.signal });
+        expect(vi.getTimerCount()).toBe(1);
+        expect(parent.listeners()).toBe(1);
+        expect(signal.aborted).toBe(false);
+      }
+      expect(vi.getTimerCount()).toBe(0);
+      expect(parent.listeners()).toBe(0);
+      using unlimited = deadline(Number.POSITIVE_INFINITY, { parent: parent.signal });
+      unlimited[Symbol.dispose]();
+      expect(parent.listeners()).toBe(0);
+      expect(unlimited.aborted).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('never times out for a non-finite limit, and has timed out for zero', () => {
     expect(deadline(Number.POSITIVE_INFINITY).aborted).toBe(false);
     expect(deadline(Number.NaN).aborted).toBe(false);
@@ -136,6 +156,29 @@ describe('within', () => {
       }),
     ).rejects.toThrow('sync');
     expect(listeners()).toBe(0);
+  });
+
+  it('clears the deadline it is given once the work settles', async () => {
+    vi.useFakeTimers();
+    try {
+      const parent = countingSignal();
+      for (let call = 0; call < 50; call++) {
+        await within({ ms: 60_000, parent: parent.signal }, async () => call);
+      }
+      await expect(
+        within({ ms: 60_000, parent: parent.signal }, () => Promise.reject(new Error('no'))),
+      ).rejects.toThrow('no');
+      expect(parent.listeners()).toBe(0);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('rejects with the reason of a deadline it is given', async () => {
+    await expect(
+      within({ ms: 5, reason: () => new Error('too slow') }, () => new Promise(() => {})),
+    ).rejects.toThrow('too slow');
   });
 
   it('does not start work on an aborted signal', async () => {
@@ -380,6 +423,19 @@ describe('isolateCache', () => {
     expect(failing).toHaveBeenCalledTimes(2);
   });
 
+  it('does not cache a load that was running when the key was deleted', async () => {
+    const cache = isolateCache<string, string>({ max: 2 });
+    const before = deferred<string>();
+    const running = cache.get('k', () => before.promise);
+    cache.delete('k');
+    before.resolve('old');
+    expect(await running).toBe('old');
+    const after = vi.fn(async () => 'new');
+    expect(await cache.get('k', after)).toBe('new');
+    expect(await cache.get('k', after)).toBe('new');
+    expect(after).toHaveBeenCalledTimes(1);
+  });
+
   it('never shares a pending load between callers', async () => {
     const cache = isolateCache<string, number>({ max: 2 });
     const first = deferred<number>();
@@ -453,11 +509,5 @@ describe('keys and digests', () => {
     } finally {
       importKey.mockRestore();
     }
-  });
-
-  it('hashes to lowercase hex', async () => {
-    expect(await sha256Hex('abc')).toBe(
-      'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
-    );
   });
 });

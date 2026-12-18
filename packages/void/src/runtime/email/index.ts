@@ -4,8 +4,8 @@
 // `EmailMessage` per recipient), or the Void platform proxy, which enforces
 // project policy and quotas.
 
-import { isRecord } from '@void/deploy-core';
-import { deadline, errorMessage, readText, within } from '@void/deploy-core/async';
+import { isRecord, errorMessage } from '@void/deploy-core';
+import { deadline, readText, within } from '@void/deploy-core/async';
 import { bytesToBase64 } from '../../shared/base64.ts';
 import {
   captureMessage,
@@ -174,7 +174,7 @@ async function sendViaBinding(
     );
   }
   const deliveries: Array<SendEmailRecipientResult> = [];
-  const batch = deadline(PLATFORM_SEND_DEADLINE_MS, {
+  using batch = deadline(PLATFORM_SEND_DEADLINE_MS, {
     reason: () => new EmailBindingTimeoutError(),
   });
   for (let index = 0; index < recipients.length; index++) {
@@ -195,10 +195,11 @@ async function sendViaBinding(
     }
     try {
       const result = await within(
-        deadline(EMAIL_PROVIDER_DEADLINE_MS, {
+        {
+          ms: EMAIL_PROVIDER_DEADLINE_MS,
           parent: batch,
           reason: () => new EmailBindingTimeoutError(),
-        }),
+        },
         () => binding.send(new EmailMessage(from, recipient, bytesToReadableStream(raw))),
       );
       const mid = typeof result?.messageId === 'string' ? result.messageId : '';
@@ -609,10 +610,8 @@ const DEV_INBOX_ERROR_EXCERPT_MAX_BYTES = 64 * 1024;
  */
 async function readErrorExcerpt(res: Response): Promise<string> {
   try {
-    const text = await readText(res, {
-      limit: DEV_INBOX_ERROR_EXCERPT_MAX_BYTES,
-      signal: deadline(DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS),
-    });
+    using signal = deadline(DEV_INBOX_ERROR_EXCERPT_TIMEOUT_MS);
+    const text = await readText(res, { limit: DEV_INBOX_ERROR_EXCERPT_MAX_BYTES, signal });
     return text.trim().split('\n')[0].slice(0, DEV_INBOX_ERROR_EXCERPT_CHARS);
   } catch {
     return '';
@@ -625,7 +624,7 @@ async function postToDevInbox(
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   // Serialize first: the deadline is for the dev server's answer.
   const body = serializeCapturedMessage(captured);
-  const signal = deadline(DEV_INBOX_TIMEOUT_MS, {
+  using signal = deadline(DEV_INBOX_TIMEOUT_MS, {
     reason: () => new Error(`no response within ${DEV_INBOX_TIMEOUT_MS}ms`),
   });
   try {
@@ -775,7 +774,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
   };
 
   const requestBody = JSON.stringify(body);
-  const signal = deadline(PLATFORM_SEND_DEADLINE_MS, {
+  using signal = deadline(PLATFORM_SEND_DEADLINE_MS, {
     reason: () => new Error('email platform send timed out'),
   });
   let res: Response;
@@ -795,7 +794,7 @@ export async function sendEmail(opts: SendEmailOptions): Promise<SendEmailResult
       e,
     );
   }
-  return readResponseAsResult(res, recipients, messageId, signal);
+  return await readResponseAsResult(res, recipients, messageId, signal);
 }
 
 /**

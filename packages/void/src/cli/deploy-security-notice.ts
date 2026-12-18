@@ -1,4 +1,4 @@
-import { deadline, within } from '@void/deploy-core/async';
+import { within } from '@void/deploy-core/async';
 import { SECURITY_PROVIDER_NAMES } from '@void/platform/security-models';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import { PlatformApiError } from './client.ts';
@@ -295,7 +295,7 @@ export async function readSecurityStatusQuietly(
   const timeoutMs = options.timeoutMs ?? NOTICE_TIMEOUT_MS;
   try {
     // Settles at the timeout even if the client does not honour the signal.
-    const status = await within(deadline(timeoutMs), (signal) =>
+    const status = await within({ ms: timeoutMs }, (signal) =>
       client.getProjectSecurity(projectId, { signal }),
     );
     if (!usable(status)) {

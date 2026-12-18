@@ -296,11 +296,12 @@ export async function migrateDeploymentWorker(input: {
               const attemptStart = Date.now();
               const maxAttempts = CF_MIGRATION_RETRY.maxRetries + 1;
               const userWorker = migrationWorker();
+              using signal = migrationSignal(budget);
               const migrateResponse = await userWorker.fetch(
                 new Request('https://internal/__void/migrate', {
                   method: 'POST',
                   headers: { 'x-void-internal': proxyToken },
-                  signal: migrationSignal(budget),
+                  signal,
                 }),
               );
 

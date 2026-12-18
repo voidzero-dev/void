@@ -5,13 +5,17 @@ import { deriveProxyInternalAuth, PROXY_INTERNAL_AUTH_HEADER } from '@voidcloud/
 import { hmacSign } from './hmac.ts';
 
 // Resource mappings are stable (they only change on deploy), so each isolate
-// keeps the ones it has resolved.
-const RESOLVED_RESOURCES_MAX = 4096;
-let resolvedResources = isolateCache<string, string | null>({ max: RESOLVED_RESOURCES_MAX });
+// keeps the ones it has resolved. A binding the project lacks now may exist
+// after its next deploy, so a missing one weighs too much to keep.
+const RESOLVED_RESOURCES = {
+  max: 4096,
+  weight: { of: (resourceId: string | null) => (resourceId ? 0 : Infinity), max: 0 },
+};
+let resolvedResources = isolateCache<string, string | null>(RESOLVED_RESOURCES);
 
 /** @internal Exposed for testing only. */
 export function clearResolveCache() {
-  resolvedResources = isolateCache({ max: RESOLVED_RESOURCES_MAX });
+  resolvedResources = isolateCache(RESOLVED_RESOURCES);
 }
 
 /**
@@ -41,14 +45,9 @@ export async function resolveResource(
   bindingName: string,
 ): Promise<string | null> {
   const cacheKey = `${projectId}:${type}:${bindingName}`;
-  const resourceId = await resolvedResources.get(cacheKey, () =>
+  return resolvedResources.get(cacheKey, () =>
     fetchResourceId(api, jwtSecret, projectId, type, bindingName),
   );
-  if (!resourceId) {
-    // A binding the project lacks now may exist after its next deploy.
-    resolvedResources.delete(cacheKey);
-  }
-  return resourceId;
 }
 
 async function fetchResourceId(

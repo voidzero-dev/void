@@ -1,5 +1,5 @@
 import { Container } from '@cloudflare/containers';
-import { deadline, sleep, within } from '@void/deploy-core/async';
+import { sleep, within } from '@void/deploy-core/async';
 import { Terminal } from '@xterm/headless';
 import voidPackageJson from '../../../../packages/void/package.json' with { type: 'json' };
 import {
@@ -243,7 +243,7 @@ const RECONCILE_RETRY_SECONDS = 300;
  * abort handle here); a late outcome is observed and dropped.
  */
 function withinTerminalWriteTimeout<T>(work: () => Promise<T>, reason: string): Promise<T> {
-  return within(deadline(TERMINAL_WRITE_TIMEOUT_MS, { reason: () => new Error(reason) }), work);
+  return within({ ms: TERMINAL_WRITE_TIMEOUT_MS, reason: () => new Error(reason) }, work);
 }
 
 // Bundled from the release's SDK manifest. Used only when the application has

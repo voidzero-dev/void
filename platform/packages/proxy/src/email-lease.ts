@@ -27,7 +27,7 @@ export async function leaseEmailDomainCredential(
   if (!env.EMAIL_SIGNING_SECRET) {
     return null;
   }
-  const signal = deadline(Math.min(deadlineMs, LEASE_DEADLINE_MS));
+  using signal = deadline(Math.min(deadlineMs, LEASE_DEADLINE_MS));
   try {
     const token = await hmacSign(
       `email-lease-v1\n${projectId}\n${domain.toLowerCase()}`,

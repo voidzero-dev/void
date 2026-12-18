@@ -108,6 +108,8 @@ export type FakePlatform = {
   projectSlug: string;
   /** Method and path of every request, in arrival order. */
   requests: Array<string>;
+  /** Asset paths each preflight request listed, in arrival order. */
+  preflightAssetPaths: Array<Array<string>>;
   /** JSON bodies of `worker-upload-urls` requests, in arrival order. */
   workerUploadRequests: Array<unknown>;
   /** Worker module PUTs: the key, the response status and the request headers. */
@@ -323,6 +325,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
   const projectSlug = 'react-pages';
   const deploymentId = 'dpl_fake0000001';
   const requests: Array<string> = [];
+  const preflightAssetPaths: Array<Array<string>> = [];
   const workerUploadRequests: Array<unknown> = [];
   const workerPuts: FakePlatform['workerPuts'] = [];
   const deployRequests: Array<unknown> = [];
@@ -555,6 +558,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
       preflightRequests.push(body);
       options.onPreflight?.();
       const paths = Object.keys(body.assetManifest);
+      preflightAssetPaths.push(paths);
       assetTotal = paths.length;
       // Arbitrary: a third of the assets are new, like a redeploy where most files are unchanged.
       const needed = scenario.firstDeploy ? paths : paths.filter((_, index) => index % 3 === 0);
@@ -811,6 +815,7 @@ export async function startFakePlatform(options: FakePlatformOptions): Promise<F
     projectId,
     projectSlug,
     requests,
+    preflightAssetPaths,
     workerUploadRequests,
     workerPuts,
     deployRequests,
