@@ -92,6 +92,11 @@ export default defineAuth(({ defaults, env }) => ({
     'routes/api/feeds-only.ts': `export const allowApps = ['feeds'];\n${report}`,
     // 'retired' was removed from callers; this file still names it.
     'routes/api/retired.ts': `export const allowApps = ['retired'];\n${report}`,
+    // A dynamic route that takes app calls beside a static one that does not.
+    'routes/api/items/[id].ts': `export const allowApps = ['dashboard'];\n${report}`,
+    'routes/api/items/secret.ts': report,
+    'routes/api/files/[...path].ts': `export const allowApps = ['dashboard'];\n${report}`,
+    'routes/api/files/admin.ts': report,
   };
   await Promise.all(
     Object.entries(files).map(async ([name, source]) => {
@@ -250,6 +255,24 @@ describe('the VoidAppCall entrypoint of a built Worker', () => {
     await expectRefused(await app.fetch('/api/feeds-only', { caller: dashboard(KNOWN) }));
     const feeds = await app.fetch('/api/feeds-only', { caller: { app: 'feeds' } });
     expect((await reportFrom(feeds, app)).caller).toEqual({ app: 'feeds' });
+  });
+
+  it('refuses a static route without allowApps beside a dynamic route that has it', async () => {
+    const item = await app.fetch('/api/items/7', { caller: dashboard(KNOWN) });
+    expect((await reportFrom(item, app)).caller).toEqual({ app: 'dashboard' });
+    const file = await app.fetch('/api/files/a/b', { caller: dashboard(KNOWN) });
+    expect((await reportFrom(file, app)).caller).toEqual({ app: 'dashboard' });
+    // The router runs secret.ts and admin.ts here, and neither lists dashboard.
+    const answers = await Promise.all(
+      ['/api/items/secret', '/api/files/admin'].map(async (path) => {
+        const response = await app.fetch(path, { caller: dashboard(KNOWN) });
+        return { path, status: response.status, body: await response.text() };
+      }),
+    );
+    expect(answers).toEqual([
+      { path: '/api/items/secret', status: 403, body: '{"error":"refused"}' },
+      { path: '/api/files/admin', status: 403, body: '{"error":"refused"}' },
+    ]);
   });
 
   it('refuses a route that names a caller removed from callers', async () => {
