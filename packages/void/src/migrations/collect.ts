@@ -1,7 +1,5 @@
 import { mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'pathslash';
-import { listDirectoryFiles } from '../project/source-tree.ts';
-import { deriveFromSource } from '../shared/source-analysis-cache.ts';
 
 export function assertFlatMigrationLayout(migrationsDir: string): void {
   if (!existsSync(migrationsDir)) {
@@ -27,11 +25,16 @@ export function assertFlatMigrationLayout(migrationsDir: string): void {
  * whose target is gone, fails here, before any migration applies.
  */
 export function collectMigrations(migrationsDir: string): Array<{ name: string; sql: string }> {
-  return listDirectoryFiles(migrationsDir, { includeUnreadable: true })
+  if (!existsSync(migrationsDir)) {
+    return [];
+  }
+
+  return readdirSync(migrationsDir)
     .filter((f) => f.endsWith('.sql') && f !== 'seed.sql')
+    .sort()
     .map((name) => ({
       name,
-      sql: deriveFromSource(join(migrationsDir, name), 'migration-sql', (sql) => sql),
+      sql: readFileSync(join(migrationsDir, name), 'utf8'),
     }));
 }
 
