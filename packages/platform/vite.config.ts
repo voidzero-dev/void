@@ -30,6 +30,7 @@ export default defineConfig({
       'src/plans.ts',
       'src/ai-logging.ts',
       'src/browser-page.ts',
+      'src/legacy-errors.ts',
       'src/security-models.ts',
       'src/security-policy.ts',
       'src/security-local-check.ts',

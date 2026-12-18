@@ -1,4 +1,8 @@
 import { PlatformHeader } from '@void/edge/platform-headers';
+import {
+  FIRST_CODED_ERROR_VERSION,
+  LEGACY_PLATFORM_ERROR_SENTENCES,
+} from '@void/platform/legacy-errors';
 import type { Context, MiddlewareHandler } from 'hono';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { looseObject, safeParse, string } from 'valibot';
@@ -74,53 +78,41 @@ export async function parseApiRequestBody<Schema extends GenericSchema, const Co
     : { success: false, response: apiError<Context, Code, 400>(context, 400, code, message) };
 }
 
-/** The last void CLI release that reads error prose instead of codes. */
-const LAST_PROSE_CLI_VERSION = '1.18.0';
+/** Each legacy code, as the sentence a CLI older than 1.19.0 branches on. */
+const LEGACY_SENTENCE_BY_CODE: ReadonlyMap<string, string> = new Map(
+  Object.entries(LEGACY_PLATFORM_ERROR_SENTENCES).map(([sentence, code]) => [code, sentence]),
+);
+
+const LegacyErrorBody = looseObject({ error: string() });
 
 /**
- * The prose that void 1.18.0 and older read to decide what to do next: sign in again, wait for
- * a busy platform, or show a provider notice. Delete this with the CLI's legacy table once
- * `MIN_CLI_VERSION` is past 1.18.0.
+ * Answers a CLI older than 1.19.0, which says its version in `X-Void-CLI-Version`, with the
+ * sentences it branches on: it still signs in again on an expired token, waits out a busy
+ * platform, shows provider notices and reads GitHub and Zero Trust refusals.
  */
-const PROSE_CLI_ERRORS: ReadonlyMap<string, string> = new Map([
-  ['analytics_unavailable', 'analytics unavailable'],
-  ['invalid_connect_grant', 'invalid connect grant'],
-  ['invalid_token', 'invalid or expired token'],
-  ['platform_busy', 'platform busy'],
-  ['provider_notice_not_accepted', 'provider notice not accepted'],
-]);
-
-const ProseCliErrorBody = looseObject({ error: string() });
-
-/**
- * Answers a CLI that sends `X-Void-CLI-Version` 1.18.0 or older with the prose it branches on,
- * so it still signs in again, waits out a busy platform and shows provider notices.
- */
-export const proseCliErrors: MiddlewareHandler = async (context, next) => {
+export const legacyCliErrors: MiddlewareHandler = async (context, next) => {
   await next();
   const cliVersion = context.req.header(PlatformHeader.CliVersion.name);
   if (
     context.res.status < 400 ||
     cliVersion === undefined ||
-    (compareVersions(cliVersion, LAST_PROSE_CLI_VERSION) ?? 1) > 0
+    (compareVersions(cliVersion, FIRST_CODED_ERROR_VERSION) ?? 0) >= 0
   ) {
     return;
   }
   const body = safeParse(
-    ProseCliErrorBody,
+    LegacyErrorBody,
     await context.res
       .clone()
       .json()
       .catch(() => undefined),
   );
-  const proseError = body.success && PROSE_CLI_ERRORS.get(body.output.error);
-  if (!proseError) {
+  const sentence = body.success && LEGACY_SENTENCE_BY_CODE.get(body.output.error);
+  if (!sentence) {
     return;
   }
-  const headers = new Headers(context.res.headers);
-  headers.delete('content-length');
-  context.res = new Response(JSON.stringify({ ...body.output, error: proseError }), {
+  context.res = new Response(JSON.stringify({ ...body.output, error: sentence }), {
     status: context.res.status,
-    headers,
+    headers: context.res.headers,
   });
 };

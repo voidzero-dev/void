@@ -45,8 +45,9 @@ describe('GET /me', () => {
   it.each([
     ['no CLI version', {}, 'invalid_token'],
     ['a CLI that reads codes', { 'X-Void-CLI-Version': '1.19.0' }, 'invalid_token'],
-    // void 1.18.0 signs in again only when it reads this prose.
+    // void 1.18.x signs in again only when it reads this sentence.
     ['void 1.18.0', { 'X-Void-CLI-Version': '1.18.0' }, 'invalid or expired token'],
+    ['void 1.18.1', { 'X-Void-CLI-Version': '1.18.1' }, 'invalid or expired token'],
   ])('returns 401 with invalid JWT for %s', async (_client, headers, error) => {
     const res = await app.fetch(
       new Request('http://localhost/me', {

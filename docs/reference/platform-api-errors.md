@@ -165,4 +165,4 @@ Every other failure has a code too, such as `invalid_json`, `invalid_request` or
 
 Platforms released before 1.19 put a sentence in `error` for most failures, such as `project not found`, and sometimes leave out `message`. Current CLIs recognize the sentences they act on, so they work with those platforms. A script that calls an older platform should fall back to `error` when there is no `message`.
 
-The `void` CLI 1.18 and older read a few sentences themselves, so the platform still sends those to them: `invalid or expired token`, `platform busy`, `analytics unavailable`, `invalid connect grant` and `provider notice not accepted`. The CLI says which version it is in the `X-Void-CLI-Version` header, and a request without that header gets codes.
+`void` CLIs before 1.19 branch on some of those sentences themselves, such as `invalid or expired token` to sign in again or `platform busy` to wait, so the platform still sends those sentences to them. The CLI says which version it is in the `X-Void-CLI-Version` header. A request without that header, or from a newer CLI, gets codes.
