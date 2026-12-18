@@ -119,6 +119,80 @@ describe('live Durable Object runtime', () => {
     await reader.cancel();
   });
 
+  it('relays the topics that match a relay pattern, and only those', async () => {
+    const relayed = new Map<string, unknown>();
+    const harness = createHarness({
+      fetch(name, request) {
+        if (!name.includes(':topic:') || new URL(request.url).pathname !== '/register') {
+          return undefined;
+        }
+        return request.json<{ topic: string; relay?: unknown }>().then((body) => {
+          relayed.set(body.topic, body.relay ?? null);
+          return Response.json({ ok: true, part: 0, count: 1, cursor: 'test:0' });
+        });
+      },
+    });
+    const stream = defineLiveStream({
+      id: `relay-${crypto.randomUUID()}`,
+      allowAnonymousControl: true,
+      relay: { dashboard: { path: '/live', topics: ['presence', 'changed:*:count', 'Person:*'] } },
+    });
+    const connectionId = 'connection-relay-1';
+    const reader = (
+      await stream.connect(
+        liveContext(harness.env, `https://void.live/live?connectionId=${connectionId}`),
+      )
+    ).body!.getReader();
+    await readConnected(reader);
+    const topics = [
+      'dashboard:presence',
+      'dashboard:changed:a:count',
+      'dashboard:changed:a:b:count',
+      'dashboard:Person:1',
+      'dashboard:Person:org:1',
+      'dashboard:Person',
+      'dashboard:presence:extra',
+      'inbox:presence',
+      'presence',
+    ];
+    await stream.control(
+      liveContext(harness.env, 'https://void.live/live', {
+        connectionId,
+        operations: topics.map((topic, index) => ({ kind: 'subscribe', id: `s${index}`, topic })),
+      }),
+    );
+    const via = (topic: string) => ({ app: 'dashboard', path: '/live', topic });
+    expect(Object.fromEntries(relayed)).toEqual({
+      'dashboard:presence': via('presence'),
+      'dashboard:changed:a:count': via('changed:a:count'),
+      'dashboard:changed:a:b:count': null,
+      'dashboard:Person:1': via('Person:1'),
+      'dashboard:Person:org:1': via('Person:org:1'),
+      'dashboard:Person': null,
+      'dashboard:presence:extra': null,
+      'inbox:presence': null,
+      presence: null,
+    });
+    await reader.cancel();
+  });
+
+  it('rejects a relay pattern with a partial wildcard or an empty segment', () => {
+    const define =
+      (topics: Array<string>, path = '/live') =>
+      () =>
+        defineLiveStream({
+          id: `relay-invalid-${crypto.randomUUID()}`,
+          relay: { dashboard: { path, topics } },
+        });
+    expect(define(['Person*'])).toThrow(
+      'live: relay.dashboard.topics has "Person*". Each segment between colons is a name or a whole "*".',
+    );
+    expect(define(['Person::1'])).toThrow('Each segment between colons is a name or a whole "*"');
+    expect(define(['presence'], 'live')).toThrow(
+      'live: relay.dashboard.path must be a route path starting with "/".',
+    );
+  });
+
   it('prunes stale topic rows before enforcing the topic cap', async () => {
     const harness = createHarness();
     const topic = harness.stub('live:app:topic:topic-key');
