@@ -87,6 +87,20 @@ describe('loadVoidConfig', () => {
     delete counter.__voidConfigLoads;
   });
 
+  it('follows the file the config loads when an import matches several', () => {
+    const root = createTempProject(
+      'import { SOURCE_DIR } from "./settings";\nexport default { sourceDir: SOURCE_DIR };\n',
+    );
+    writeFileSync(join(root, 'settings.ts'), 'export const SOURCE_DIR = "ts";\n');
+    writeFileSync(join(root, 'settings.js'), 'export const SOURCE_DIR = "js";\n');
+    const first = loadVoidConfig(root)?.value;
+
+    writeFileSync(join(root, 'settings.js'), 'export const SOURCE_DIR = "js-edited";\n');
+    const edited = loadVoidConfig(root)?.value;
+
+    expect([first, edited]).toEqual([{ sourceDir: 'js' }, { sourceDir: 'js-edited' }]);
+  });
+
   it('gives a targeted hint when void.config.ts imports through a tsconfig path alias', () => {
     const root = createTempProject(
       'import { defineConfig } from "void/config";\n' +

@@ -1,6 +1,7 @@
 import { existsSync, readFileSync, statSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createJiti } from 'jiti';
+import type { Jiti } from 'jiti';
 import { dirname, isAbsolute, join, resolve, toSlash } from 'pathslash';
 import { parseSync } from 'vite';
 import { aliasHint } from './host/alias-hint.ts';
@@ -47,11 +48,27 @@ export function loadTypedVoidConfigFile(path: string, options?: VoidConfigLoadOp
   return withoutUnsetConfigKeys(module.default);
 }
 
-/** Each config file and module it imports, with its content when it exists. */
-type ConfigInputs = Map<string, string | undefined>;
+/**
+ * What a config evaluation read: each file with its content when it exists, and each relative
+ * import with the file it resolved to, so a new file that the import would now load counts as a
+ * change too.
+ */
+type ConfigInputs = {
+  files: Map<string, string | undefined>;
+  imports: Array<{ specifier: string; parentURL: string; resolved: string | undefined }>;
+};
 
 /** The config each project in this process loaded last, and the files it was loaded from. */
 const loadedConfigs = new Map<string, { inputs: ConfigInputs; loaded: LoadedVoidConfig | null }>();
+
+let importResolver: Jiti | undefined;
+
+/** The file jiti loads for a relative import, resolved the way it resolves it. */
+function resolveImport(specifier: string, parentURL: string): string | undefined {
+  importResolver ??= createJiti(import.meta.url, { moduleCache: false, fsCache: false });
+  const url = importResolver.esmResolve(specifier, { parentURL, try: true });
+  return url === undefined ? undefined : toSlash(fileURLToPath(url));
+}
 
 function readInput(path: string): string | undefined {
   return statSync(path, { throwIfNoEntry: false })?.isFile()
@@ -59,29 +76,9 @@ function readInput(path: string): string | undefined {
     : undefined;
 }
 
-const IMPORT_EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json'];
-const TS_COUNTERPARTS = [
-  ['.js', ['.ts', '.tsx']],
-  ['.jsx', ['.tsx']],
-  ['.mjs', ['.mts']],
-  ['.cjs', ['.cts']],
-] as const;
-
-/** The files a relative import can load, in the order the loader tries them. */
-function importCandidates(path: string): Array<string> {
-  const [extension, counterparts] = TS_COUNTERPARTS.find(([js]) => path.endsWith(js)) ?? ['', []];
-  return [
-    path,
-    ...counterparts.map((ts) => path.slice(0, -extension.length) + ts),
-    ...IMPORT_EXTENSIONS.map((candidate) => path + candidate),
-    ...IMPORT_EXTENSIONS.map((candidate) => `${path}/index${candidate}`),
-  ];
-}
-
 /**
- * Record the local modules `file` imports, and theirs. Each candidate the loader would try before
- * the one it finds is recorded as missing, so creating it also counts as a change. Package imports
- * are left out: their files don't change while a dev server or build runs.
+ * Record the local modules `file` imports, and theirs. Package imports are left out: their files
+ * don't change while a dev server or build runs.
  */
 function addImportedModules(file: string, source: string, inputs: ConfigInputs): void {
   const parsed = parseSync(file, source);
@@ -94,36 +91,33 @@ function addImportedModules(file: string, source: string, inputs: ConfigInputs):
       specifiers.push(literal[2]);
     }
   }
+  const parentURL = pathToFileURL(file).href;
   for (const specifier of specifiers) {
     if (!specifier.startsWith('.') && !isAbsolute(specifier)) {
       continue;
     }
-    for (const candidate of importCandidates(resolve(dirname(file), specifier))) {
-      if (inputs.has(candidate)) {
-        if (inputs.get(candidate) !== undefined) {
-          break;
-        }
-        continue;
-      }
-      const content = readInput(candidate);
-      inputs.set(candidate, content);
-      if (content !== undefined) {
-        if (!candidate.endsWith('.json')) {
-          addImportedModules(candidate, content, inputs);
-        }
-        break;
-      }
+    const resolved = resolveImport(specifier, parentURL);
+    inputs.imports.push({ specifier, parentURL, resolved });
+    if (resolved === undefined || inputs.files.has(resolved)) {
+      continue;
+    }
+    const content = readInput(resolved);
+    inputs.files.set(resolved, content);
+    if (content !== undefined && !resolved.endsWith('.json')) {
+      addImportedModules(resolved, content, inputs);
     }
   }
 }
 
 function inputsUnchanged(inputs: ConfigInputs): boolean {
-  for (const [path, content] of inputs) {
+  for (const [path, content] of inputs.files) {
     if (readInput(path) !== content) {
       return false;
     }
   }
-  return true;
+  return inputs.imports.every(
+    ({ specifier, parentURL, resolved }) => resolveImport(specifier, parentURL) === resolved,
+  );
 }
 
 /**
@@ -146,16 +140,20 @@ export function loadVoidConfig(
   if (cached && inputsUnchanged(cached.inputs)) {
     return cached.loaded;
   }
+  // Read before evaluating: a file written meanwhile then reads as changed on the next load.
   const typedPath = join(key, TYPED_CONFIG_FILE);
-  const inputs: ConfigInputs = new Map([
-    [typedPath, readInput(typedPath)],
-    [join(key, LEGACY_CONFIG_FILE), readInput(join(key, LEGACY_CONFIG_FILE))],
-  ]);
-  const loaded = evaluateVoidConfig(root, options);
-  const typedSource = inputs.get(typedPath);
+  const typedSource = readInput(typedPath);
+  const inputs: ConfigInputs = {
+    files: new Map([
+      [typedPath, typedSource],
+      [join(key, LEGACY_CONFIG_FILE), readInput(join(key, LEGACY_CONFIG_FILE))],
+    ]),
+    imports: [],
+  };
   if (typedSource !== undefined) {
     addImportedModules(typedPath, typedSource, inputs);
   }
+  const loaded = evaluateVoidConfig(root, options);
   loadedConfigs.set(key, { inputs, loaded });
   return loaded;
 }
