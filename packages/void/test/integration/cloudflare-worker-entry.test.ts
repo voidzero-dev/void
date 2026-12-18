@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { readBuildOutput } from '@cloudflare/build-output-utils';
 import { expect, it, onTestFinished } from 'vite-plus/test';
@@ -169,4 +169,97 @@ it('deploys an existing module Worker with its own handlers, bindings and module
     ready: true,
     owner: 'app',
   });
+}, 60_000);
+
+function assetFixture(directory = './prebuilt') {
+  const root = workerFixture();
+  const cloudflare = {
+    name: 'prebuilt-worker',
+    account_id: 'a'.repeat(32),
+    main: 'worker.ts',
+    compatibility_date: '2026-02-24',
+    assets: {
+      directory,
+      binding: 'SITE',
+      run_worker_first: true,
+      html_handling: 'none',
+    },
+  };
+  writeFileSync(join(root, 'void.config.ts'), 'export default ' + JSON.stringify({ cloudflare }));
+  writeFileSync(
+    join(root, 'vite.config.ts'),
+    "import {voidPlugin} from 'void'; export default {plugins:[voidPlugin()]};",
+  );
+  writeFileSync(
+    join(root, 'worker.ts'),
+    'export default {fetch(req, env) {return env.SITE.fetch(req)}}',
+  );
+  const build = () =>
+    execFileSync('vp', ['build'], {
+      cwd: root,
+      env: { ...process.env, [CLOUDFLARE_DEPLOY_BUILD_ENV]: '1' },
+      stdio: 'pipe',
+    });
+  return { root, build, cloudflare };
+}
+
+it('stages prebuilt assets for an existing Worker and rejects a missing source', async () => {
+  const { root, build, cloudflare } = assetFixture();
+  mkdirSync(join(root, 'prebuilt/nested'), { recursive: true });
+  writeFileSync(join(root, 'prebuilt/nested/file.txt'), 'prebuilt content');
+  build();
+  const prepare = () =>
+    prepareNativeWorkerDeploy(root, join(root, 'dist/ssr/wrangler.json'), cloudflare.account_id);
+  const { output } = await prepare();
+  onTestFinished(() => output.dispose());
+  if (!output.assetsDirectory) {
+    throw new Error('Missing assets');
+  }
+  expect(readFileSync(join(output.assetsDirectory, 'nested/file.txt'), 'utf8')).toBe(
+    'prebuilt content',
+  );
+  expect(readFileSync(join(root, 'dist/client/nested/file.txt'), 'utf8')).toBe('prebuilt content');
+  const built = (await readBuildOutput(root)).workers.default;
+  expect(built.config.assets?.runWorkerFirst).toBe(true);
+  rmSync(join(root, 'prebuilt'), { recursive: true });
+  expect(build).toThrow(/prebuilt/);
+}, 60_000);
+
+it('rejects a public input directory that contains previous Worker output', () => {
+  const { root, build } = assetFixture('dist');
+  mkdirSync(join(root, 'dist/ssr'), { recursive: true });
+  writeFileSync(join(root, 'dist/ssr/index.js'), 'previous build');
+  expect(build).toThrow(/overlap/i);
+}, 60_000);
+
+it('lets Vite build its client from a clean checkout', () => {
+  const { root, build } = assetFixture('dist/client');
+  writeFileSync(join(root, 'index.html'), '<main>From Vite</main>');
+  build();
+  expect(readFileSync(join(root, 'dist/client/index.html'), 'utf8')).toContain('From Vite');
+}, 60_000);
+
+it('checks the real path of a prebuilt directory', () => {
+  const { root, build } = assetFixture('alias');
+  mkdirSync(join(root, 'dist/ssr'), { recursive: true });
+  writeFileSync(join(root, 'dist/ssr/index.js'), 'previous build');
+  symlinkSync(join(root, 'dist'), join(root, 'alias'), 'junction');
+  expect(build).toThrow(/overlap/i);
+}, 60_000);
+
+it('keeps the Vite fallback build for a public directory without HTML', () => {
+  const { root, build } = assetFixture('dist/client');
+  mkdirSync(join(root, 'public'), { recursive: true });
+  writeFileSync(join(root, 'public/readme.txt'), 'public file');
+  build();
+  expect(readFileSync(join(root, 'dist/client/readme.txt'), 'utf8')).toBe('public file');
+}, 60_000);
+
+it('rejects a nested link from prebuilt assets to previous Worker output', () => {
+  const { root, build } = assetFixture();
+  mkdirSync(join(root, 'dist/ssr'), { recursive: true });
+  mkdirSync(join(root, 'prebuilt'));
+  writeFileSync(join(root, 'dist/ssr/index.js'), 'previous build');
+  symlinkSync(join(root, 'dist/ssr'), join(root, 'prebuilt/old'), 'junction');
+  expect(build).toThrow(/symlink outside/i);
 }, 60_000);

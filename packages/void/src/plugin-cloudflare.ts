@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { cpSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import {
   getRootConfigPath,
   getWorkerAssetsDir,
@@ -14,7 +14,7 @@ import { isDockerReachable } from './cli/container-image.ts';
 import { readGeneratedWranglerConfigFile } from './cli/generated-wrangler-config.ts';
 import { configuredD1Databases } from './local-d1.ts';
 import { voidWarn } from './log.ts';
-import { isPathInside } from './path-inside.ts';
+import { assertAssetSymlinksInside, isPathInside, realPathThroughMissing } from './path-inside.ts';
 import {
   addLocalQueueProducers,
   mergeCloudflareConfig,
@@ -178,7 +178,7 @@ function withWorkerSourcemaps(plugins: Array<Plugin>): Array<Plugin> {
 export function cloudflare(options: {
   configPath?: string;
   config: (resolved: WorkerConfig) => Partial<WorkerConfig>;
-  additionalModules?: ReadonlyMap<string, 'text' | 'data'>;
+  workerEntry?: { modules: ReadonlyMap<string, 'text' | 'data'> };
   auxiliaryWorkers?: Array<AuxiliaryWorkerConfig>;
   inspectorPort?: PluginConfig['inspectorPort'];
   d1BindingName?: string;
@@ -337,7 +337,7 @@ export function cloudflare(options: {
   const directories: Plugin = {
     name: 'void:cloudflare-output-directories',
     enforce: 'post',
-    config(userConfig) {
+    config(userConfig, environment) {
       const environmentNames = [
         options.viteEnvironment.name ?? 'ssr',
         ...(options.viteEnvironment.childEnvironments ?? []),
@@ -352,6 +352,43 @@ export function cloudflare(options: {
           ),
         );
       }
+      // Use Vite's publicDir for a standalone Worker's prebuilt assets. A client
+      // entry builds its own output and may start without an assets directory.
+      const directory = workerConfig?.assets?.directory;
+      if (!options.workerEntry || !directory || userConfig.publicDir !== undefined) {
+        return;
+      }
+      const source = resolve(root, directory);
+      const clientBuild = userConfig.environments?.client?.build;
+      if (
+        source === outputDirectories.get('client') ||
+        existsSync(join(root, 'index.html')) ||
+        clientBuild?.rolldownOptions?.input ||
+        clientBuild?.rollupOptions?.input ||
+        userConfig.build?.rolldownOptions?.input ||
+        userConfig.build?.rollupOptions?.input
+      ) {
+        return;
+      }
+      if (environment.command === 'build') {
+        // Never publish a previous Worker build or recursively copy client output.
+        const input = realPathThroughMissing(source);
+        for (const out of [...outputDirectories.values(), join(root, '.cloudflare/output')]) {
+          const output = realPathThroughMissing(out);
+          if (isPathInside(input, output) || isPathInside(output, input)) {
+            throw new Error(
+              `cloudflare.assets.directory (${directory}) overlaps build output. Use a separate frontend directory.`,
+            );
+          }
+        }
+        if (!statSync(source, { throwIfNoEntry: false })?.isDirectory()) {
+          throw new Error(
+            `Missing cloudflare.assets.directory: ${directory}. Build your assets first.`,
+          );
+        }
+        assertAssetSymlinksInside(source);
+      }
+      userConfig.publicDir = source;
     },
   };
   const output: Plugin = {
@@ -398,8 +435,8 @@ export function cloudflare(options: {
         if (!worker.bundleDir || !worker.config.manifest) {
           throw new Error('Void requires a built Cloudflare Worker.');
         }
-        if (options.additionalModules?.size) {
-          for (const [file, type] of options.additionalModules) {
+        if (options.workerEntry?.modules.size) {
+          for (const [file, type] of options.workerEntry.modules) {
             worker.config.manifest.modules[file] = { type };
           }
           writeFileAtomic(worker.configPath, JSON.stringify(worker.config));

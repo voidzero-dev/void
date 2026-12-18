@@ -115,7 +115,9 @@ import { voidPlugin } from 'void';
 export default { plugins: [voidPlugin()] };
 ```
 
-Run your existing frontend build first if your Worker imports its output. Void uploads files matched by `Text` and `Data` rules as separate Worker modules. Imports still return strings and ArrayBuffers, even when a `Text` rule matches a JavaScript file. It leaves the `ASSETS` name available for your own binding, such as an R2 bucket.
+Run your existing frontend build first if your Worker imports its output. Void uploads files matched by `Text` and `Data` rules as separate Worker modules. Imports still return strings and ArrayBuffers, even when a `Text` rule matches a JavaScript file. You can still use the `ASSETS` name for your own binding, such as an R2 bucket.
+
+For a separate frontend build, point `cloudflare.assets.directory` at its output and give the static assets a binding such as `UI_ASSETS`. Keep that directory separate from the Worker's build output. Build the frontend before running `void deploy`. With a standalone Worker, Void uses the prebuilt directory as Vite's `publicDir`. If you set `publicDir` or Vite builds a client entry, Vite controls the client build.
 
 Your Worker handles every request, including the deployment check. Register `GET /__void/ready` behind your usual access checks. For example, in a Hono app, add this route after your authentication middleware and before any catch-all route.
 

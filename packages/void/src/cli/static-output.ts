@@ -1,21 +1,5 @@
-import { existsSync, realpathSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'pathslash';
-import { isPathInside } from '../path-inside.ts';
-
-/**
- * Resolve symlinks and, on case-insensitive filesystems, the on-disk spelling. Folders that don't
- * exist yet, such as output the build has not written, keep their spelling below the deepest
- * folder that does.
- */
-function realPathThroughMissing(path: string): string {
-  const missing: Array<string> = [];
-  let existing = resolve(path);
-  while (!existsSync(existing) && dirname(existing) !== existing) {
-    missing.unshift(basename(existing));
-    existing = dirname(existing);
-  }
-  return join(resolve(realpathSync.native(existing)), ...missing);
-}
+import { join } from 'pathslash';
+import { isPathInside, realPathThroughMissing } from '../path-inside.ts';
 
 /**
  * Explain why a static output directory can't be deployed, or return null. Every static deploy,

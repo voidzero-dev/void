@@ -28,6 +28,7 @@ import { BuildOutputContainerConfigSchema } from '@cloudflare/config';
 import type { ModuleType } from '@cloudflare/config';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'pathslash';
 import type { Plugin } from 'vite';
+import { assertAssetSymlinksInside } from '../path-inside.ts';
 import { workerModuleEmitter } from '../plugin-worker-module-emitter.ts';
 import { cloudflareAssetIgnore, isPrivateProjectFile } from '../shared/cloudflare-asset-ignore.ts';
 import { codeUpdateStrategy, migrateBuiltWranglerConfig, record } from './cf-config-migrate.ts';
@@ -72,19 +73,6 @@ const moduleTypes = new Map<string, ModuleType>([
 function isInside(directory: string, path: string): boolean {
   const child = relative(directory, path);
   return child !== '' && child !== '..' && !child.startsWith('../') && !isAbsolute(child);
-}
-
-/** Asset copies follow symlinks, so a link may not reach outside the asset directory. */
-function assertAssetSymlinksInside(directory: string): void {
-  const realDirectory = realpathSync(directory);
-  for (const entry of readdirSync(directory, { recursive: true, withFileTypes: true })) {
-    if (
-      entry.isSymbolicLink() &&
-      !isInside(realDirectory, realpathSync(join(entry.parentPath, entry.name)))
-    ) {
-      throw new Error('The Worker assets contain a symlink outside the asset directory.');
-    }
-  }
 }
 
 function copyBundle(source: string, destination: string) {

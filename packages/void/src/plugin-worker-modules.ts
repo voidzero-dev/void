@@ -57,7 +57,7 @@ export function cloudflareWithModuleRules(
     },
     ...cloudflare({
       ...options,
-      additionalModules: modules,
+      workerEntry: { modules },
       config(resolved) {
         // Prebuilt Workers must resolve module rules before upload.
         if (resolved.rules?.every((rule) => rule.type === 'Text' || rule.type === 'Data')) {
