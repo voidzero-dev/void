@@ -1,5 +1,4 @@
 import { basename } from 'pathslash';
-import type { CloudflareArgs } from './cloudflare-args.ts';
 import {
   cloudflareCredentialOverrides,
   createCloudflareAuthRunner,
@@ -9,6 +8,8 @@ import type { CloudflareAuthSession } from './cloudflare-auth.ts';
 import { logoutCloudflare, readCloudflareWhoami } from './cloudflare-session.ts';
 import { printSuccess, log } from './output.ts';
 import { readRootWranglerConfig } from './wrangler.ts';
+
+export type CloudflareArgs = { subcommand: 'login' | 'status' | 'logout' };
 
 export async function runCloudflareCommand(root: string, args: CloudflareArgs): Promise<void> {
   switch (args.subcommand) {

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
+import { hostedAuthDatabaseArgs } from '../packages/api/scripts/hosted-auth-database.ts';
 import { platformVersionDeployArgs } from './platform-version.ts';
 
 const EMAIL_SIGNING_SECRET = 'EMAIL_SIGNING_SECRET';
@@ -73,6 +74,7 @@ delete subprocessEnv[EMAIL_SIGNING_SECRET];
 
 if (values.preflight === true) {
   readEmailSigningSecret();
+  await hostedAuthDatabaseArgs(env);
   console.log(`Platform deployment preflight passed for ${env}.`);
   process.exit(0);
 }
@@ -135,6 +137,13 @@ try {
       mode: 0o600,
     });
     deployArgs.push('--secrets-file', secretsPath);
+  }
+  if (
+    process.cwd() === fileURLToPath(new URL('../packages/api', import.meta.url)) &&
+    values.config === undefined &&
+    !values['dry-run']
+  ) {
+    deployArgs.push(...(await hostedAuthDatabaseArgs(env)));
   }
   deployArgs.push(...platformVersionDeployArgs(process.cwd(), values.config !== undefined));
 

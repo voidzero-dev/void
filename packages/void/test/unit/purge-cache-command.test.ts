@@ -135,17 +135,10 @@ describe('runPurgeCacheCommand', () => {
       vi.fn(async () => Response.json([])),
     );
 
-    const capture = captureOutput();
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as never);
-
     const runPurgeCacheCommand = await importRunPurgeCacheCommand();
-    await expect(runPurgeCacheCommand(root, 'nonexistent')).rejects.toThrow('process.exit:1');
-    const out = capture.output();
-    capture.restore();
-
-    expect(out).toContain("project: No project found with slug 'nonexistent'");
+    await expect(runPurgeCacheCommand(root, 'nonexistent')).rejects.toThrow(
+      "project: No project found with slug 'nonexistent'.",
+    );
   });
 
   it('exits with error when not logged in', async () => {
@@ -154,17 +147,10 @@ describe('runPurgeCacheCommand', () => {
     const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
 
-    const capture = captureOutput();
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as never);
-
     const runPurgeCacheCommand = await importRunPurgeCacheCommand();
-    await expect(runPurgeCacheCommand(root)).rejects.toThrow('process.exit:1');
-    const out = capture.output();
-    capture.restore();
-
-    expect(out).toContain('Not logged in');
+    await expect(runPurgeCacheCommand(root)).rejects.toThrow(
+      'Not logged in. Run `void account login` first.',
+    );
   });
 
   it('exits with error when no linked project', async () => {
@@ -174,17 +160,10 @@ describe('runPurgeCacheCommand', () => {
     const root = await mkdtemp(join(tmpdir(), 'void-root-'));
     tempRoots.push(root);
 
-    const capture = captureOutput();
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as never);
-
     const runPurgeCacheCommand = await importRunPurgeCacheCommand();
-    await expect(runPurgeCacheCommand(root)).rejects.toThrow('process.exit:1');
-    const out = capture.output();
-    capture.restore();
-
-    expect(out).toContain('No linked project');
+    await expect(runPurgeCacheCommand(root)).rejects.toThrow(
+      'No linked project. Run `void project link` first.',
+    );
   });
 
   it('exits with error when API returns an error', async () => {
@@ -202,15 +181,18 @@ describe('runPurgeCacheCommand', () => {
     );
 
     const capture = captureOutput();
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as never);
-
     const runPurgeCacheCommand = await importRunPurgeCacheCommand();
-    await expect(runPurgeCacheCommand(root)).rejects.toThrow('process.exit:1');
+    await expect(runPurgeCacheCommand(root)).rejects.toThrow('Cache purge failed (HTTP 403)');
+    // The API error itself reaches the reporter, so `--json` keeps its code and status.
+    await expect(runPurgeCacheCommand(root)).rejects.toMatchObject({
+      name: 'PlatformApiError',
+      status: 403,
+      code: 'forbidden',
+    });
     const out = capture.output();
     capture.restore();
 
-    expect(out).toContain('Cache purge failed');
+    // The spinner stops before the error is reported.
+    expect(out).toContain('Cache purge failed.');
   });
 });

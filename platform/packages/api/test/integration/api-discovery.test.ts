@@ -108,6 +108,30 @@ describe('GET /.well-known/void-platform', () => {
     expect(await webhookIngress.json()).toMatchObject({ capability: 'managedBuilds' });
   });
 
+  it.each([
+    ['void 1.18 status', {}, 'Platform disabled'],
+    ['a versioned client', { 'X-Void-CLI-Version': '1.19.0' }, 'platform_disabled'],
+  ])('reports disabled traffic to %s', async (_client, headers, error) => {
+    const response = await app.fetch(
+      new Request('https://api.void.cloud/.well-known/void-platform', { headers }),
+      { ...env, ROUTING: await disabledRouting(), PLATFORM_INSTALLATION_ID: 'installation-id' },
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error, message: expect.any(String) });
+  });
+
+  it('distinguishes maintenance from a disabled platform for unversioned status requests', async () => {
+    const response = await app.fetch(
+      new Request('https://api.void.cloud/.well-known/void-platform'),
+      { ...env, PLATFORM_TRAFFIC_STATE: 'staging' },
+    );
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'Platform disabled',
+      reason: 'maintenance',
+    });
+  });
+
   it('admits installer discovery while public traffic is disabled', async () => {
     const response = await app.fetch(
       new Request('https://api.void.cloud/.well-known/void-platform', {

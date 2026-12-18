@@ -30,7 +30,6 @@ import {
   getWorkflowYaml,
   isScaffoldableEmptyProject,
   isVoidResolvableFrom,
-  parseInitArgs,
   resolveProjectInstall,
   runInitCommand,
 } from '../../src/cli/init.ts';
@@ -41,6 +40,7 @@ import { extractPnpmWorkspacePackages } from '../../src/cli/workspace.ts';
 import { LATEST_KNOWN_COMPAT_DATE } from '../../src/cli/wrangler.ts';
 import { buildDrizzleKitSpawnEnv } from '../../src/cli/yarn-pnp.ts';
 import { readConfig } from '../../src/config.ts';
+import { parseInitArgs } from '../helpers/cli-args.ts';
 
 const VITE_PLUS_HINT = expect.stringMatching(
   /^To use Vite\+, run `(cd \S+ && )?npx -p vite-plus vp migrate`$/,
@@ -179,6 +179,10 @@ describe('init Git arguments', () => {
     expect(() => parseInitArgs(['--agents'])).toThrow('Unknown option');
   });
 
+  it('accepts the default flags without effect', () => {
+    expect(parseInitArgs(['--install', '--no-tsconfig', '--no-github'])).toEqual(parseInitArgs([]));
+  });
+
   it.each(['--git', '--no-git'])('keeps the full starter flow with %s', async (flag) => {
     const root = await mkdtemp(join(tmpdir(), 'void-init-git-flow-'));
     try {
@@ -234,7 +238,7 @@ describe('init scaffold arguments', () => {
       'init: --toolchain is no longer supported. New apps use Vite+.',
     );
     expect(() => parseInitArgs(['--framework', 'angular'])).toThrow(
-      'init: --framework must be one of react, vue, svelte, solid.',
+      'init: --framework must be react, vue, svelte, or solid.',
     );
     expect(parseInitArgs(['--no-install', '--no-git'])).toMatchObject({
       install: false,
@@ -553,7 +557,9 @@ describe('init summary', () => {
           ),
         ).rejects.toThrow('vp install failed with exit code 1');
 
-        expect(mockLogError.mock.calls).toEqual([['Failed to install dependencies with vp']]);
+        expect(mockLogError.mock.calls).toEqual([
+          ['Failed to install dependencies with vp', { output: process.stdout }],
+        ]);
         expect(write.mock.calls.map(([chunk]) => String(chunk)).join('')).toBe(
           'resolving packages\nERR registry unreachable\n',
         );
@@ -639,7 +645,9 @@ describe('init summary', () => {
 
       // The stopped step comes first. Without a terminal it is a red ■ line,
       // as a cancelled spinner is in a terminal.
-      expect(mockLogError.mock.calls).toEqual([['Installing dependencies with vp']]);
+      expect(mockLogError.mock.calls).toEqual([
+        ['Installing dependencies with vp', { output: process.stdout }],
+      ]);
       expect(mockLogWarn.mock.calls).toEqual([['Setup did not finish. Done so far:']]);
       expect(mockLogError.mock.invocationCallOrder[0]).toBeLessThan(
         mockLogWarn.mock.invocationCallOrder[0],
@@ -721,7 +729,9 @@ describe('init summary', () => {
       if (process.platform !== 'win32') {
         expect(kill.mock.calls).toEqual([[-HANGING_COMMAND_PID, 'SIGTERM']]);
       }
-      expect(mockLogError.mock.calls).toEqual([['Generating the initial database migration']]);
+      expect(mockLogError.mock.calls).toEqual([
+        ['Generating the initial database migration', { output: process.stdout }],
+      ]);
       expect(mockLogWarn.mock.calls).toEqual([['Setup did not finish. Done so far:']]);
       expect(summaryMessages('✓')).toEqual([
         'Created a React Pages starter with D1 (SQLite)',

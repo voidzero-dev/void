@@ -112,6 +112,8 @@ void project security open
 
 Every command takes `--project <slug>` (then `VOID_PROJECT`, then the linked project) and `--json`.
 
+Text that starts with `-` needs an `=` after an option, as in `--comment="-1 was wrong"`, or `--` before a positional argument, as in `void project security comment F-12 -- "-1 was wrong"`.
+
 | Command                                                                | Who can run it                                                        |
 | ---------------------------------------------------------------------- | --------------------------------------------------------------------- |
 | `status`, `list`, `open`                                               | Any project member. Readers see finding ids, severity and state only. |

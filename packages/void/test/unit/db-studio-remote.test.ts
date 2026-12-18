@@ -165,7 +165,7 @@ describe('void db studio --remote (PostgreSQL)', () => {
     mockGetToken.mockReturnValue(null);
 
     await expect(runDbCommand(root, { action: 'studio', remote: true })).rejects.toThrow(
-      'process.exit:1',
+      'Not logged in. Run `void account login` first.',
     );
     expect(mockGetDatabaseUrl).not.toHaveBeenCalled();
     expect(mockExecFileSync).not.toHaveBeenCalled();
@@ -176,7 +176,7 @@ describe('void db studio --remote (PostgreSQL)', () => {
     mockReadProjectConfig.mockReturnValue(null);
 
     await expect(runDbCommand(root, { action: 'studio', remote: true })).rejects.toThrow(
-      'process.exit:1',
+      'No project linked. Run `void deploy` first or link a project.',
     );
     expect(mockGetDatabaseUrl).not.toHaveBeenCalled();
     expect(mockExecFileSync).not.toHaveBeenCalled();
@@ -211,17 +211,9 @@ describe('void db studio --remote (D1)', () => {
   it('errors with a PostgreSQL/MySQL-only message for D1 and does not call writeDrizzleConfig or execFileSync', async () => {
     const root = await createProjectRoot();
 
-    const { log: clackLog } = await import('@voidzero-dev/vite-plus-prompts');
-
-    await expect(runDbCommand(root, { action: 'studio', remote: true })).rejects.toThrow(
-      'process.exit:1',
-    );
-
-    const errorCalls = (clackLog.error as ReturnType<typeof vi.fn>).mock.calls
-      .map((c: Array<unknown>) => String(c[0]))
-      .join('\n');
-    expect(errorCalls).toContain('PostgreSQL and MySQL');
-    expect(errorCalls).toContain('void db execute --remote');
+    const failure = runDbCommand(root, { action: 'studio', remote: true });
+    await expect(failure).rejects.toThrow('PostgreSQL and MySQL');
+    await expect(failure).rejects.toThrow('void db execute --remote');
 
     expect(mockWriteDrizzleConfig).not.toHaveBeenCalled();
     expect(mockWithPrivateDrizzleConfig).not.toHaveBeenCalled();
@@ -252,14 +244,10 @@ describe('void db studio and push (local)', () => {
     );
   });
 
-  it('local D1 studio exits when no local database exists', async () => {
+  it('local D1 studio errors when no local database exists', async () => {
     const root = await createProjectRoot();
 
-    const { log: clackLog } = await import('@voidzero-dev/vite-plus-prompts');
-
-    await expect(runDbCommand(root, { action: 'studio' })).rejects.toThrow('process.exit:1');
-
-    expect(clackLog.error).toHaveBeenCalledWith(
+    await expect(runDbCommand(root, { action: 'studio' })).rejects.toThrow(
       'No local database found. Start the dev server first.',
     );
     expect(mockGetDatabaseUrl).not.toHaveBeenCalled();

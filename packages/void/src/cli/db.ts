@@ -404,10 +404,9 @@ async function runConnect(
   },
 ): Promise<void> {
   if (dialect === 'sqlite') {
-    log.error(
+    throw new Error(
       'db: `void db connect` requires an external database. Set "database" to "pg" or "mysql" in void.config.ts first.',
     );
-    process.exit(1);
   }
 
   // Only a linked project needs the saved login. Read it before provisioning, so a locked
@@ -515,7 +514,18 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
       dropSqliteTrigger(db, trigger.name);
     }
   }
-  let failure: unknown;
+  // drizzle-kit failed, was aborted or couldn't start, or SQLite rejected a declared trigger. The
+  // tables are as they were, or partly pushed, so put back the triggers dropped above as they
+  // were, not as declared.
+  const restoreTriggers = (): void => {
+    using db = new DatabaseSync(databasePath);
+    const lost = restoreSqliteTriggers(db, before);
+    if (lost.length > 0) {
+      log.warn(
+        `Could not restore these triggers after the failed push: ${lost.join(', ')}. Fix the schema and run \`void db push\` again to recreate them.`,
+      );
+    }
+  };
   try {
     const pushed = await runDrizzleKitWithDatabaseUrl(root, databasePath, dialect, 'push', {
       additionalSchemas,
@@ -529,21 +539,11 @@ async function runPush(root: string, dialect: DatabaseDialect): Promise<void> {
       return;
     }
   } catch (error) {
-    failure = error;
+    restoreTriggers();
+    throw error;
   }
-  // drizzle-kit failed, was aborted or couldn't start, or SQLite rejected a declared trigger. The
-  // tables are as they were, or partly pushed, so put back the triggers dropped above as they
-  // were, not as declared.
-  using db = new DatabaseSync(databasePath);
-  const lost = restoreSqliteTriggers(db, before);
-  if (failure !== undefined) {
-    log.error(failure instanceof Error ? failure.message : String(failure));
-  }
-  if (lost.length > 0) {
-    log.warn(
-      `Could not restore these triggers after the failed push: ${lost.join(', ')}. Fix the schema and run \`void db push\` again to recreate them.`,
-    );
-  }
+  restoreTriggers();
+  // drizzle-kit has already printed its own error.
   process.exit(1);
 }
 
@@ -650,38 +650,33 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
     additionalSchemas,
   });
 
-  try {
-    if (dialect === 'sqlite') {
-      const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
-      const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
-      const report = await generateValidatedSqliteMigrations(
-        readProjectPaths(root).migrationsDir,
-        () => runDrizzleKit(root, ['generate', '--config', configPath]),
-        {
-          declared: () => readSchemaSqliteTriggers(root),
-          generateCustom: () =>
-            runDrizzleKit(root, [
-              'generate',
-              '--config',
-              configPath,
-              '--custom',
-              '--name',
-              'triggers',
-            ]),
-        },
+  if (dialect === 'sqlite') {
+    const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
+    const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
+    const report = await generateValidatedSqliteMigrations(
+      readProjectPaths(root).migrationsDir,
+      () => runDrizzleKit(root, ['generate', '--config', configPath]),
+      {
+        declared: () => readSchemaSqliteTriggers(root),
+        generateCustom: () =>
+          runDrizzleKit(root, [
+            'generate',
+            '--config',
+            configPath,
+            '--custom',
+            '--name',
+            'triggers',
+          ]),
+      },
+    );
+    printSqliteGenerationReport(root, report);
+    if (report.triggers.some((change) => change.kind === 'removed')) {
+      log.warn(
+        'Removing a trigger is destructive. Review the migration, then add `-- void:allow-destructive` on its own line.',
       );
-      printSqliteGenerationReport(root, report);
-      if (report.triggers.some((change) => change.kind === 'removed')) {
-        log.warn(
-          'Removing a trigger is destructive. Review the migration, then add `-- void:allow-destructive` on its own line.',
-        );
-      }
-    } else {
-      runDrizzleKit(root, ['generate', '--config', configPath]);
     }
-  } catch (error) {
-    log.error(getErrorMessage(error));
-    process.exit(1);
+  } else {
+    runDrizzleKit(root, ['generate', '--config', configPath]);
   }
   printSuccess('Migration generation complete.');
 }
@@ -691,12 +686,7 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
   const migrationsDir = paths.migrationsDir;
   const allMigrations = collectMigrations(migrationsDir);
 
-  try {
-    assertJournalCoherence(migrationsDir, allMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
+  assertJournalCoherence(migrationsDir, allMigrations, paths.sourceRelative);
 
   if (allMigrations.length === 0) {
     log.info(`No migration files found in ${paths.sourceRelative('db/migrations')}/`);
@@ -791,8 +781,7 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
   if (localSet === null) {
     const message = `Local migration status is unavailable: ${getErrorMessage(localError)}`;
     if (remoteSet === null) {
-      log.error(message);
-      process.exit(1);
+      throw new Error(message);
     }
     log.warn(message);
   }
@@ -917,10 +906,9 @@ async function confirmDropAllTables(
     return;
   }
   if (!process.stdin.isTTY) {
-    log.error(
+    throw new Error(
       `db: Refusing to drop every table in ${target} without confirmation. Re-run with --yes.`,
     );
-    process.exit(1);
   }
   const ok = await confirm({ message: `This drops every table in ${target}. Continue?` });
   if (isCancel(ok) || !ok) {
@@ -959,12 +947,7 @@ async function resetDatabase(
   const paths = readProjectPaths(root);
   const migrationsDir = paths.migrationsDir;
   const migrations = collectMigrations(migrationsDir);
-  try {
-    assertJournalCoherence(migrationsDir, migrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
+  assertJournalCoherence(migrationsDir, migrations, paths.sourceRelative);
   await confirmReset(root, dialect, yes);
 
   if (dialect === 'postgresql') {
@@ -1168,21 +1151,16 @@ function prepareSingleStatement(
  * Exits with a friendly message when the URL has never been stored (404);
  * other errors propagate so the caller's top-level handler can report them.
  */
-async function fetchRemoteDatabaseUrl(
-  client: PlatformClient,
-  projectId: string,
-  messages: { output?: Writable } = {},
-): Promise<string> {
+async function fetchRemoteDatabaseUrl(client: PlatformClient, projectId: string): Promise<string> {
   try {
     const result = await client.getDatabaseUrl(projectId);
     return result.url;
   } catch (err) {
     if (err instanceof PlatformApiError && err.status === 404) {
-      log.error(
+      throw new Error(
         "This project's database URL isn't stored on the platform yet. Run `void db set-url` once to populate it, then retry.",
-        messages,
+        { cause: err },
       );
-      process.exit(1);
     }
     throw err;
   }
@@ -1417,11 +1395,9 @@ async function runExecute(
       } else {
         const dbUrl = process.env.DATABASE_URL;
         if (!dbUrl) {
-          log.error(
+          throw new Error(
             'DATABASE_URL is required in the shell for a direct Cloudflare remote database command.',
-            messages,
           );
-          process.exit(1);
         }
         await executeExternalSql(dialect, dbUrl, sql, printResults);
       }
@@ -1431,14 +1407,12 @@ async function runExecute(
 
     const token = getToken(root);
     if (!token) {
-      log.error('Not logged in. Run `void account login` first.', messages);
-      process.exit(1);
+      throw new Error('Not logged in. Run `void account login` first.');
     }
 
     const projectConfig = readProjectConfig(root);
     if (!projectConfig) {
-      log.error('No project linked. Run `void deploy` first or link a project.', messages);
-      process.exit(1);
+      throw new Error('No project linked. Run `void deploy` first or link a project.');
     }
 
     // The platform proxy returns the first statement's result only.
@@ -1457,7 +1431,7 @@ async function runExecute(
     if (dialect !== 'sqlite') {
       // External database: fetch the connection string from the platform, then connect directly.
       const client = new PlatformClient(token, { root });
-      const dbUrl = await fetchRemoteDatabaseUrl(client, projectConfig.projectId, messages);
+      const dbUrl = await fetchRemoteDatabaseUrl(client, projectConfig.projectId);
 
       await executeExternalSql(dialect, dbUrl, sql, printResults);
       finish();
@@ -1520,8 +1494,7 @@ async function runExecute(
 
     if (!res.ok) {
       const text = await res.text().catch(() => res.statusText);
-      log.error(`db: Proxy request failed with ${res.status}: '${text}'.`, messages);
-      process.exit(1);
+      throw new Error(`db: Proxy request failed with ${res.status}: '${text}'.`);
     }
 
     const data = await res.json<{
@@ -1550,8 +1523,7 @@ async function runExecute(
   const { databasePath: dbPath } = getLocalD1Target(root);
 
   if (!existsSync(dbPath)) {
-    log.error('No local database found. Start the dev server first.', messages);
-    process.exit(1);
+    throw new Error('No local database found. Start the dev server first.');
   }
 
   const sql = readSql();
@@ -1611,21 +1583,15 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   const migrationsDir = paths.migrationsDir;
   const rawMigrations = collectMigrations(migrationsDir);
 
-  try {
-    assertJournalCoherence(migrationsDir, rawMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
+  assertJournalCoherence(migrationsDir, rawMigrations, paths.sourceRelative);
 
   if (remote) {
     const deploymentPlatform = readDeploymentPlatform(root);
     if (dialect !== 'sqlite') {
       if (deploymentPlatform !== 'cloudflare') {
-        log.error(
+        throw new Error(
           `db: \`void db migrate --remote\` is only supported for D1 projects. ${dialect === 'mysql' ? 'MySQL' : 'PostgreSQL'} remote migrations run during \`void deploy\` through the project Hyperdrive binding.`,
         );
-        process.exit(1);
       }
 
       if (rawMigrations.length === 0) {
@@ -1635,10 +1601,9 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       }
       const databaseUrl = process.env.DATABASE_URL;
       if (!databaseUrl) {
-        log.error(
+        throw new Error(
           'DATABASE_URL is required in the shell for a direct Cloudflare remote database command.',
         );
-        process.exit(1);
       }
 
       try {
@@ -1671,8 +1636,9 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
         return;
       } catch (error) {
-        log.error(`db: Remote ${dialect} migrations failed — ${getErrorMessage(error)}`);
-        process.exit(1);
+        throw new Error(`db: Remote ${dialect} migrations failed — ${getErrorMessage(error)}`, {
+          cause: error,
+        });
       }
     }
 
@@ -1696,20 +1662,14 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
         return;
       }
-      try {
-        validateMigrations(pending, dialect);
-      } catch (error) {
-        log.error(getErrorMessage(error));
-        process.exit(1);
-      }
+      validateMigrations(pending, dialect);
       // Without `migrations_dir`, Cloudflare applies `./migrations`, which the check below
       // would not read.
       if (!context.migrationsDir) {
         const dir = paths.sourceRelative('db/migrations');
-        log.error(
+        throw new Error(
           `db: D1 binding ${binding} has no "migrations_dir", so Cloudflare would apply ./migrations instead of ${dir}/. Add "migrations_dir": "./${dir}" to that D1 binding in your Cloudflare config, then run the command again.`,
         );
-        process.exit(1);
       }
       const { checkWranglerMigrationApplySet, parseRootWranglerConfig } =
         await import('./deploy.ts');
@@ -1722,17 +1682,15 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
         paths.sourceRelative('db/migrations'),
       );
       if (!applySet.ok) {
-        log.error(applySet.reason);
-        process.exit(1);
+        throw new Error(applySet.reason);
       }
       await applyCloudflareD1Migrations(context);
       const remoteAfter = new Set(await readCloudflareD1Migrations(context));
       const unapplied = rawMigrations.filter((migration) => !remoteAfter.has(migration.name));
       if (unapplied.length > 0) {
-        log.error(
+        throw new Error(
           `db: Remote D1 still has unapplied migrations: ${unapplied.map((migration) => migration.name).join(', ')}.`,
         );
-        process.exit(1);
       }
       for (const migration of pending) {
         log.step(migration.name);
@@ -1744,14 +1702,12 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
     const token = getToken(root);
     if (!token) {
-      log.error('Not logged in. Run `void account login` first.');
-      process.exit(1);
+      throw new Error('Not logged in. Run `void account login` first.');
     }
 
     const config = readProjectConfig(root);
     if (!config) {
-      log.error('No project linked. Run `void deploy` first or link a project.');
-      process.exit(1);
+      throw new Error('No project linked. Run `void deploy` first or link a project.');
     }
 
     if (rawMigrations.length === 0) {
@@ -1770,12 +1726,13 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       const status = await client.getMigrationStatus(config.projectId, dialect);
       remoteApplied = new Set(status.applied.map((m) => m.name));
     } catch (err) {
-      log.error(
-        isPlatformBusyError(err)
-          ? err.message
-          : `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
+      if (isPlatformBusyError(err)) {
+        throw err;
+      }
+      throw new Error(
+        `db: Failed to fetch remote migration status: '${err instanceof Error ? err.message : String(err)}'.`,
+        { cause: err },
       );
-      process.exit(1);
     }
 
     const pendingMigrations = rawMigrations.filter((m) => !remoteApplied.has(m.name));
@@ -1785,22 +1742,16 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       return;
     }
 
-    try {
-      validateMigrations(pendingMigrations, dialect);
-    } catch (err: unknown) {
-      log.error(getErrorMessage(err));
-      process.exit(1);
-    }
+    validateMigrations(pendingMigrations, dialect);
 
     const result = await client.applyRemoteMigrations(config.projectId, pendingMigrations);
 
     if (!result.ok) {
-      log.error(
+      throw new Error(
         result.error
           ? `db: Remote migration failed: '${result.error}'.`
           : 'db: Remote migration failed.',
       );
-      process.exit(1);
     }
 
     if (result.applied.length === 0) {
@@ -1824,12 +1775,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       await import('../migrations/runner-pg.ts');
     const applied = await withPgClient(root, async (client) => {
       const appliedNames = await readPgAppliedMigrations(client).catch(() => []);
-      try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
-      } catch (err: unknown) {
-        log.error(getErrorMessage(err));
-        process.exit(1);
-      }
+      validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
 
       return applyPgMigrations(client, rawMigrations);
     });
@@ -1851,12 +1797,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       await import('../migrations/runner-mysql.ts');
     const applied = await withMySqlClient(root, async (client) => {
       const appliedNames = await readMySqlAppliedMigrations(client).catch(() => []);
-      try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
-      } catch (err: unknown) {
-        log.error(getErrorMessage(err));
-        process.exit(1);
-      }
+      validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
 
       return applyMySqlMigrations(client, rawMigrations);
     });
@@ -1876,13 +1817,8 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   const { getAppliedMigrations, runMigrations } = await import('../migrations/runner.ts');
   const { databasePath: dbPath } = getLocalD1Target(root);
 
-  try {
-    const existingRows = await getAppliedMigrations(dbPath);
-    validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)), dialect);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
+  const existingRows = await getAppliedMigrations(dbPath);
+  validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)), dialect);
 
   const applied = await runMigrations(migrationsDir, dbPath, paths.sourceRelative);
   if (applied.length === 0) {
@@ -1910,15 +1846,13 @@ async function runRestore(
     platform === 'cloudflare' ||
     (platform === null && !readProjectConfig(root) && (await hasDeployedCloudflareDatabase(root)));
   if (dialect !== 'sqlite') {
-    log.error('db: `void db restore` restores D1 databases only.');
-    process.exit(1);
+    throw new Error('db: `void db restore` restores D1 databases only.');
   }
   if (!directCloudflare) {
-    log.error(
+    throw new Error(
       'db: `void db restore` restores the D1 database of a direct Cloudflare deploy. ' +
         'After a one-off `void deploy --platform cloudflare`, run it with `--platform cloudflare`.',
     );
-    process.exit(1);
   }
   const { readCloudflareD1Migrations, resolveCloudflareD1Context, restoreCloudflareD1Database } =
     await import('./cloudflare-operations.ts');
@@ -1928,8 +1862,9 @@ async function runRestore(
   const point = 'bookmark' in target ? `bookmark ${target.bookmark}` : target.timestamp;
   if (!yes) {
     if (!process.stdin.isTTY) {
-      log.error(`db: Refusing to restore ${database} without confirmation. Re-run with --yes.`);
-      process.exit(1);
+      throw new Error(
+        `db: Refusing to restore ${database} without confirmation. Re-run with --yes.`,
+      );
     }
     const ok = await confirm({
       message: `This restores ${database} to ${point} and discards every write made after it. Continue?`,
@@ -1945,12 +1880,12 @@ async function runRestore(
   try {
     previousBookmark = await restoreCloudflareD1Database(context, target);
   } catch (error) {
-    log.error(
+    throw new Error(
       `db: Could not restore ${database} to ${point}: ${getErrorMessage(error)}\n` +
         'Restore points expire after 7 days on Workers Free and 30 days on Workers Paid. ' +
         'To undo an older migration, write a new migration that reverses it.',
+      { cause: error },
     );
-    process.exit(1);
   }
   // `--platform cloudflare` always reaches this database; the bare commands follow the saved
   // platform.
@@ -1987,10 +1922,9 @@ async function runRestore(
 async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolean): Promise<void> {
   if (remote) {
     if (dialect === 'sqlite') {
-      log.error(
+      throw new Error(
         'Remote Studio supports PostgreSQL and MySQL databases. For D1, use `void db execute --remote` to query the deployed database.',
       );
-      process.exit(1);
     }
 
     // External database: use the direct deploy credential or fetch the managed URL.
@@ -1998,19 +1932,18 @@ async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolea
     if (readDeploymentPlatform(root) === 'cloudflare') {
       dbUrl = process.env.DATABASE_URL ?? '';
       if (!dbUrl) {
-        log.error('DATABASE_URL is required in the shell for direct Cloudflare remote Studio.');
-        process.exit(1);
+        throw new Error(
+          'DATABASE_URL is required in the shell for direct Cloudflare remote Studio.',
+        );
       }
     } else {
       const token = getToken(root);
       if (!token) {
-        log.error('Not logged in. Run `void account login` first.');
-        process.exit(1);
+        throw new Error('Not logged in. Run `void account login` first.');
       }
       const projectConfig = readProjectConfig(root);
       if (!projectConfig) {
-        log.error('No project linked. Run `void deploy` first or link a project.');
-        process.exit(1);
+        throw new Error('No project linked. Run `void deploy` first or link a project.');
       }
       const client = new PlatformClient(token, { root });
       dbUrl = await fetchRemoteDatabaseUrl(client, projectConfig.projectId);
@@ -2037,8 +1970,7 @@ async function runStudio(root: string, dialect: DatabaseDialect, remote?: boolea
   const { databasePath: dbPath } = getLocalD1Target(root);
 
   if (!existsSync(dbPath)) {
-    log.error('No local database found. Start the dev server first.');
-    process.exit(1);
+    throw new Error('No local database found. Start the dev server first.');
   }
 
   const configPath = writeDrizzleConfig(root, dbPath);
@@ -2085,23 +2017,17 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
 
   // Refuse drift or a partial drizzle-kit state before changing anything, local or remote.
   const currentMigrations = collectMigrations(migrationsDir);
-  try {
-    assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    log.error(getErrorMessage(err));
-    process.exit(1);
-  }
+  assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
 
   // The bundled `migrations.js` imports each `.sql` file by name, so renaming would break it.
   if (existsSync(join(migrationsDir, 'migrations.js'))) {
-    log.error(
+    throw new Error(
       `This project uses Drizzle's bundled migration format (${dir}/migrations.js).\n` +
         '`void db rename-migrations` cannot rename migrations in bundled mode because\n' +
         '`migrations.js` contains static imports of the SQL files by filename.\n\n' +
         `Delete ${dir}/migrations.js and re-run \`void db generate\` to migrate away\n` +
         'from bundled mode, then retry `void db rename-migrations`.',
     );
-    process.exit(1);
   }
 
   const files = readdirSync(migrationsDir)
@@ -2124,20 +2050,18 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
     platform === 'cloudflare' ||
     (!config && platform !== 'void' && (await hasDeployedCloudflareDatabase(root)))
   ) {
-    log.error(
+    throw new Error(
       '`void db rename-migrations` does not support direct Cloudflare deploys.\n' +
         'Void cannot rename the migration records in your deployed database, so the next deploy would run the renamed migrations again.\n' +
         'Keep the current file names. New migrations use timestamps and run after them.',
     );
-    process.exit(1);
   }
   // A hosted project renames its deployed records only through its link.
   if (platform === 'void' && !config) {
-    log.error(
+    throw new Error(
       'This project deploys to Void but is not linked, so Void cannot rename the migration records in its deployed database.\n' +
         'Run `void project link`, then run `void db rename-migrations` again.',
     );
-    process.exit(1);
   }
 
   // Renamed files sort just before the earliest existing timestamped migration.
@@ -2189,16 +2113,13 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
       }
     }
     if (missingSnapshots.length > 0) {
-      log.error(
-        'db: Cannot rename migrations because one or more Drizzle snapshot files are missing:',
+      throw new Error(
+        [
+          'db: Cannot rename migrations because one or more Drizzle snapshot files are missing:',
+          ...missingSnapshots.map((p) => `  - ${dir}/${p}`),
+          '\nRestore the missing snapshot(s) from version control, or reset the migration directory with `void db generate`, then retry.',
+        ].join('\n'),
       );
-      for (const p of missingSnapshots) {
-        log.error(`  - ${dir}/${p}`);
-      }
-      log.error(
-        '\nRestore the missing snapshot(s) from version control, or reset the migration directory with `void db generate`, then retry.',
-      );
-      process.exit(1);
     }
   }
 
@@ -2206,11 +2127,10 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
   const token = config ? getToken(root) : null;
   let remoteRenamed = false;
   if (config && !token) {
-    log.error(
+    throw new Error(
       'Project is linked but you are not logged in.\n' +
         'Run `void account login` first so remote migration records can be updated.',
     );
-    process.exit(1);
   }
   if (token && config) {
     try {
@@ -2219,12 +2139,12 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
       remoteRenamed = true;
       log.info('Remote migration records updated.');
     } catch (err) {
-      log.error(
+      throw new Error(
         'db: Failed to update remote migration records. No local changes were made.\n' +
-          'Fix the connection and run `void db rename-migrations` again.',
+          'Fix the connection and run `void db rename-migrations` again.\n' +
+          String(err),
+        { cause: err },
       );
-      log.error(String(err));
-      process.exit(1);
     }
   }
 
@@ -2232,7 +2152,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
   const renamed: Array<{ from: string; to: string }> = [];
   const renamedSnapshots: Array<{ from: string; to: string }> = [];
 
-  // Best-effort undo of every completed step, then exit.
+  // Best-effort undo of every completed step, then fail with the error.
   const rollback = async (message: string, err: unknown): Promise<never> => {
     for (const { from, to } of renamedSnapshots) {
       try {
@@ -2273,9 +2193,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
         log.warn('db: Could not reverse remote rename. Run `void deploy` to sync remote records.');
       }
     }
-    log.error(message);
-    log.error(String(err));
-    process.exit(1);
+    throw new Error(`${message}\n${String(err)}`, { cause: err });
   };
 
   try {
@@ -2481,7 +2399,6 @@ async function runExport(
   args: { output?: string; noData?: boolean; noSchema?: boolean; table?: string },
   dialect: DatabaseDialect,
 ): Promise<void> {
-  const errOut = { output: process.stderr };
   if (dialect === 'postgresql') {
     const parts: Array<string> = [];
     await withPgClient(root, async (client) => {
@@ -2492,8 +2409,7 @@ async function runExport(
           [args.table],
         );
         if (check.rows.length === 0) {
-          log.error(`db: Table '${args.table}' not found.`, errOut);
-          process.exit(1);
+          throw new Error(`db: Table '${args.table}' not found.`);
         }
         tables = [args.table];
       } else {
@@ -2603,8 +2519,7 @@ async function runExport(
           [args.table],
         );
         if (rows.length === 0) {
-          log.error(`db: Table '${args.table}' not found.`, errOut);
-          process.exit(1);
+          throw new Error(`db: Table '${args.table}' not found.`);
         }
         tables = [args.table];
       } else {
@@ -2665,8 +2580,7 @@ async function runExport(
   const { databasePath: dbPath } = getLocalD1Target(root);
 
   if (!existsSync(dbPath)) {
-    log.error('No local database found. Start the dev server first.', errOut);
-    process.exit(1);
+    throw new Error('No local database found. Start the dev server first.');
   }
 
   const db = await openSqliteDatabase(dbPath, { readonly: true });
@@ -2677,8 +2591,7 @@ async function runExport(
         .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?")
         .get(args.table);
       if (!exists) {
-        log.error(`db: Table '${args.table}' not found.`, errOut);
-        process.exit(1);
+        throw new Error(`db: Table '${args.table}' not found.`);
       }
       tables = [args.table];
     } else {
@@ -2786,22 +2699,19 @@ async function runExport(
 
 async function runSetUrl(root: string, dialect: DatabaseDialect): Promise<void> {
   if (dialect === 'sqlite') {
-    log.error(
+    throw new Error(
       'db: This command is only for PostgreSQL and MySQL projects. Set "database" to "pg" or "mysql" in void.config.ts.',
     );
-    process.exit(1);
   }
 
   const token = getToken(root);
   if (!token) {
-    log.error('No auth token found. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('No auth token found. Run `void account login` first.');
   }
 
   const projectConfig = readProjectConfig(root);
   if (!projectConfig) {
-    log.error('No project linked. Run `void deploy` first or link a project.');
-    process.exit(1);
+    throw new Error('No project linked. Run `void deploy` first or link a project.');
   }
 
   const connectionString = await text({
@@ -2842,17 +2752,15 @@ function resolveSeedTarget(root: string, file: string | undefined): SeedTarget {
     return existsSync(join(root, mappedCandidate)) ? [mappedCandidate] : [];
   });
   if (defaults.length === 0) {
-    log.error(
+    throw new Error(
       `db: No seed file found. Create one of: ${DEFAULT_SEED_FILES.map((candidate) => paths.sourceRelative(candidate)).join(', ')} or pass --file <path>.`,
     );
-    process.exit(1);
   }
 
   if (defaults.length > 1) {
-    log.error(
+    throw new Error(
       `db: Multiple default seed files found: ${defaults.join(', ')}. Use --file <path> to choose one.`,
     );
-    process.exit(1);
   }
 
   const [seedPath] = defaults;
@@ -2861,8 +2769,7 @@ function resolveSeedTarget(root: string, file: string | undefined): SeedTarget {
 
 function toSeedTarget(root: string, seedPath: string, displayPath?: string): SeedTarget {
   if (!existsSync(seedPath)) {
-    log.error(`db: Seed file '${seedPath}' not found.`);
-    process.exit(1);
+    throw new Error(`db: Seed file '${seedPath}' not found.`);
   }
 
   const ext = extname(seedPath);
@@ -2874,8 +2781,9 @@ function toSeedTarget(root: string, seedPath: string, displayPath?: string): See
     return { path: seedPath, displayPath: normalizedDisplay, kind: 'module' };
   }
 
-  log.error(`db: Unsupported seed file '${normalizedDisplay}'. Use .sql, .ts, .mts, .js, or .mjs.`);
-  process.exit(1);
+  throw new Error(
+    `db: Unsupported seed file '${normalizedDisplay}'. Use .sql, .ts, .mts, .js, or .mjs.`,
+  );
 }
 
 async function runSeedModule(

@@ -7,7 +7,8 @@ import { join } from 'node:path';
 import crossSpawn from 'cross-spawn';
 import { expect, it, vi } from 'vite-plus/test';
 import { getOwnVersion } from '../../src/cli/agents.ts';
-import { parseInitArgs, runInitCommand } from '../../src/cli/init.ts';
+import { runInitCommand } from '../../src/cli/init.ts';
+import { parseInitArgs } from '../helpers/cli-args.ts';
 
 it('resolves with npm when an existing project overrides Vite for every package', async () => {
   vi.spyOn(process.stdout, 'write').mockReturnValue(true);

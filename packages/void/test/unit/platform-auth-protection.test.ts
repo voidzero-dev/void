@@ -13,9 +13,9 @@ import {
   verifyProtectionWorkerOrigins,
 } from '../../src/cli/platform-auth-protection.ts';
 import type { PlatformCloudflareClient } from '../../src/cli/platform-cloudflare.ts';
-import { parsePlatformConfigArgs } from '../../src/cli/platform-config-args.ts';
 import { writePendingInstallationSecrets } from '../../src/cli/platform-registry.ts';
 import { platformAccessFixture } from '../fixtures/platform-access.ts';
+import { parsePlatformConfigArgs } from '../helpers/cli-args.ts';
 
 type OperatorRequest = import('../../src/cli/operator-client.ts').OperatorClient['request'];
 type PrepareAccess =

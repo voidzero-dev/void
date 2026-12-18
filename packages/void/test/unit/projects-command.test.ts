@@ -110,20 +110,11 @@ describe('runProjectsCommand', () => {
     expect(out).toContain('No projects found.');
   });
 
-  it('exits with error when not logged in', async () => {
+  it('fails when not logged in', async () => {
     tempHomes.push(await setIsolatedHome());
     const root = await createProjectRoot();
 
-    const capture = captureOutput();
-    vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-      throw new Error(`process.exit:${code ?? 0}`);
-    }) as never);
-
     const runProjectsCommand = await importRunProjectsCommand();
-    await expect(runProjectsCommand(root)).rejects.toThrow('process.exit:1');
-    const out = capture.output();
-    capture.restore();
-
-    expect(out).toContain('Not logged in');
+    await expect(runProjectsCommand(root)).rejects.toThrow('Not logged in');
   });
 });

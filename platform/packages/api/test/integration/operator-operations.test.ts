@@ -76,12 +76,18 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function req(path: string, body?: Record<string, unknown>, extraEnv?: Record<string, unknown>) {
+function req(
+  path: string,
+  body?: Record<string, unknown>,
+  extraEnv?: Record<string, unknown>,
+  headers?: Record<string, string>,
+) {
   return app.fetch(
     new Request(`http://localhost/operator/v1${path}`, {
       method: body ? 'POST' : 'GET',
       headers: {
         Authorization: `Bearer ${token}`,
+        ...headers,
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(body ? { body: JSON.stringify(body) } : {}),
@@ -1997,14 +2003,28 @@ describe('proxy token rotation', () => {
 });
 
 describe('operator reads with the shared Cloudflare read budget', () => {
+  test('unversioned log requests keep codes for other 503s', async () => {
+    const response = await req('/deployments/example/logs', undefined, {
+      PLATFORM_TRAFFIC_STATE: 'staging',
+    });
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({
+      error: 'platform_disabled',
+      reason: 'maintenance',
+    });
+  });
+
   test('deployment logs answer 503 platform busy with the wait in details when refused', async () => {
     const project = await createTestProject(env.db, ownerId);
     const deployment = await createTestDeployment(env.db, project.id, 'live');
     const fetch = vi.spyOn(globalThis, 'fetch');
 
-    const response = await req(`/deployments/${deployment.id}/logs`, undefined, {
-      SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace,
-    });
+    const response = await req(
+      `/deployments/${deployment.id}/logs`,
+      undefined,
+      { SANDBOX_CONCURRENCY_COUNTER: readBudgetNamespace({ limit: 0 }).namespace },
+      { 'X-Void-CLI-Version': '1.19.0' },
+    );
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({
       error: 'platform_busy',
@@ -2028,8 +2048,9 @@ describe('operator reads with the shared Cloudflare read budget', () => {
     const response = await req(`/deployments/${deployment.id}/logs`, undefined, counter);
     expect(response.status).toBe(503);
     expect(response.headers.get('Retry-After')).toBe('90');
+    // Void 1.18 sends no version header and only retries this sentence under --follow.
     expect(await response.json()).toMatchObject({
-      error: 'platform_busy',
+      error: 'platform busy',
       details: { retryAfterSeconds: 90 },
     });
     expect(budget.calls.rateLimit).toBe(1);
