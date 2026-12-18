@@ -19,13 +19,13 @@ import {
 } from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult,
-  CloudflareOperation,
   CloudflareTriggerConfig,
   readCloudflareTriggerConfig,
 } from '@void/deploy-cloudflare';
 import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import type { PlatformInstallationManifest, createPlatformWorkerConfigs } from '@void/platform';
 import { dirname, join, resolve } from 'pathslash';
+import { getOwnVersion } from './agents.ts';
 import { getErrorMessage } from './output.ts';
 import {
   PlatformWorkerCustomDomainsChangedError,
@@ -59,7 +59,7 @@ import {
 import type { runPlatformWrangler } from './platform-installer-process.ts';
 import {
   platformWorkerCommandRunner,
-  runPlatformWranglerForConditionalCreate,
+  runPlatformWorkerCreate,
 } from './platform-installer-process.ts';
 import {
   inventoryUnmanagedPlatformWorkerTraffic,
@@ -86,7 +86,6 @@ import type {
 import type { PlatformInstallPlan, PlatformInstallPlanAction } from './platform-plan.ts';
 import { writeInstallationManifest } from './platform-registry.ts';
 import { platformWorkerLiveTriggersMatch } from './platform-trigger-proof.ts';
-import { resolveCloudflareOperationArgv } from './preset.ts';
 
 export function platformWorkerResourceKey(key: PlatformWorkerKey): string {
   return key === 'emailGateway' ? 'email-gateway-worker' : `${key}-worker`;
@@ -300,23 +299,12 @@ function platformWorkerUploaderHash(): string | null {
     return cachedPlatformUploaderHash;
   }
   try {
-    const launcher = resolveCloudflareOperationArgv()[1];
-    if (!launcher) {
-      return (cachedPlatformUploaderHash = null);
-    }
+    // The installer uploads in-process, so its own code and Void's version are the uploader.
+    const uploader = import.meta.filename;
     const digest = createHash('sha256');
-    digest.update('platform-uploader:v1\0');
+    digest.update('platform-uploader:v2\0');
     digest.update(process.version);
-    digest.update(readFileSync(launcher));
-    digest.update(readFileSync(resolve(dirname(launcher), '..', '..', 'package.json')));
-    const cfDirectory = dirname(fileURLToPath(import.meta.resolve('cf/package.json')));
-    digest.update(readFileSync(join(cfDirectory, 'package.json')));
-    digest.update(readFileSync(join(cfDirectory, 'bin', 'cf')));
-    const cfCodeHash = platformWorkerDirectoryHash(join(cfDirectory, 'dist'));
-    if (!cfCodeHash) {
-      throw new Error('Cloudflare CLI code is unavailable.');
-    }
-    digest.update(cfCodeHash);
+    digest.update(getOwnVersion());
     let dependencyDirectory = dirname(
       fileURLToPath(import.meta.resolve('@cloudflare/build-output-utils')),
     );
@@ -353,7 +341,7 @@ function platformWorkerUploaderHash(): string | null {
         visit(resolve(dirname(path), specifier), specifier);
       }
     };
-    visit(launcher, 'launcher');
+    visit(uploader, 'uploader');
     return (cachedPlatformUploaderHash = digest.digest('hex'));
   } catch {
     return (cachedPlatformUploaderHash = null);
@@ -555,33 +543,30 @@ async function uploadPlatformWorkerVersion(
       }
     : input.uploadConfig;
   writeFileSync(configPath, `${JSON.stringify(uploadConfig, null, 2)}\n`, { mode: 0o600 });
-  const operation: CloudflareOperation = {
-    type: guardedCreate ? 'worker.deploy' : 'versions.upload',
+  let secretsFilePath: string | undefined;
+  if (input.secrets) {
+    secretsFilePath = join(directory, 'secrets.json');
+    writeFileSync(secretsFilePath, JSON.stringify(input.secrets), { mode: 0o600 });
+  }
+  const version = {
     configPath,
     message: encodeCloudflareVersionMessage([], input.triggers, contentHash ?? undefined),
+    ...(secretsFilePath === undefined ? {} : { secretsFilePath }),
   };
-  if (input.secrets) {
-    const secretsPath = join(directory, 'secrets.json');
-    writeFileSync(secretsPath, JSON.stringify(input.secrets), { mode: 0o600 });
-    operation.secretsFilePath = secretsPath;
-  }
   const releaseUploadSlot = await input.acquireUploadSlot?.();
   let uploaded: CloudflareCommandResult;
   let uploadError: unknown;
   try {
     uploaded = guardedCreate
-      ? await runPlatformWranglerForConditionalCreate(
-          operation,
+      ? await runPlatformWorkerCreate(
+          { type: 'worker.deploy', ...version },
           accountId,
           directory,
           true,
-          workerName,
           guardedCreate.apiBaseUrl,
           guardedCreate.operatorApiToken,
-          // An upload slot means the caller limits overlapping uploads.
-          releaseUploadSlot !== undefined,
         )
-      : await input.runner(operation, accountId, directory, true);
+      : await input.runner({ type: 'versions.upload', ...version }, accountId, directory, true);
     assertCleanPlatformWrangler(
       uploaded,
       `${guardedCreate ? 'bootstrap' : 'upload'} ${workerName}`,

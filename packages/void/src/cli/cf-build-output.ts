@@ -38,7 +38,6 @@ import { WORKER_CONDITIONS } from './worker-conditions.ts';
 export interface CfBuildOutput {
   directory: string;
   assetsDirectory?: string;
-  forwardAssetRedirects?: boolean;
   codeUpdateStrategy?: ReturnType<typeof codeUpdateStrategy>;
   verifySettings?: () => Promise<void>;
   activeSecrets?: {

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  getWorkerAssetsDir,
   getWorkerConfigPath,
   readBuildOutput,
   writeContainerConfig,
@@ -93,7 +94,7 @@ describe('deployments', () => {
       stderr: 'This Worker does not exist [code: 10007]',
       errorCode: 10_007,
       failure: 'not-found',
-      errors: [{ code: 10_007, message: 'This Worker does not exist' }],
+      errors: [{ code: 10_007, message: 'This Worker does not exist [code: 10007]' }],
     });
   });
 
@@ -253,7 +254,14 @@ function uploadRoute(
       return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
     }
     if (method === 'POST' && path === `${WORKERS}/versions`) {
-      return { id: UPLOADED, urls: [`https://22222222-void-test.example.workers.dev`] };
+      // `urls` lists every URL serving the version; the preview URL is the one named for it.
+      return {
+        id: UPLOADED,
+        urls: [
+          'https://void-test.example.workers.dev',
+          'https://22222222-void-test.example.workers.dev',
+        ],
+      };
     }
     return undefined;
   };
@@ -405,22 +413,75 @@ describe('uploads', () => {
     }
   });
 
-  it('refuses an upload whose required secret has no value anywhere', async () => {
+  it('inherits a declared secret that has no value, and explains when Cloudflare has none', async () => {
     const prepared = await output({ secrets: { required: ['AUTH_SECRET'] } });
     try {
+      const route = uploadRoute();
       const { result, requests } = run(
-        uploadRoute(),
+        (request) =>
+          request.method === 'POST' && request.path === `${WORKERS}/versions`
+            ? cloudflareApiFailure(
+                400,
+                10_057,
+                "Uncaught Error: inherit binding 'AUTH_SECRET' is invalid: no binding with this name exists",
+              )
+            : route(request),
         { type: 'versions.upload', ...target },
         prepared,
       );
       expect(await result).toMatchObject({
         status: 1,
-        stderr: 'Cloudflare secret AUTH_SECRET has no value to upload.',
+        stderr:
+          'The following required secrets have not been set: AUTH_SECRET\nUse `void secret put <NAME>` to set each one, then deploy again.\nSee https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers for more information.',
       });
-      expect(requests.some(({ method }) => method === 'POST')).toBe(false);
+      // As cf did, the secret is sent as an inherited binding and Cloudflare decides.
+      expect(uploadBody(requests).body.bindings).toEqual([
+        { name: 'AUTH_SECRET', type: 'inherit' },
+      ]);
     } finally {
       await prepared.dispose();
     }
+  });
+
+  async function uploadedRuleFiles(assetsIgnore?: string): Promise<Array<[string, string]>> {
+    const prepared = await output({ assets: { directory: '../client', binding: 'ASSETS' } }, true);
+    try {
+      const assets = getWorkerAssetsDir(prepared.directory);
+      writeFileSync(join(assets, '_redirects'), '/old /new 301\n');
+      writeFileSync(join(assets, '_headers'), '/*\n  X-Test: 1\n');
+      if (assetsIgnore !== undefined) {
+        writeFileSync(join(assets, '.assetsignore'), assetsIgnore);
+      }
+      const { result, requests } = run(
+        uploadRoute(),
+        { type: 'versions.upload', ...target },
+        prepared,
+      );
+      expect((await result).status).toBe(0);
+      const modules = uploadBody(requests).body.modules as Array<{
+        name: string;
+        content_base64: string;
+      }>;
+      return modules
+        .filter(({ name }) => name.startsWith('_'))
+        .map(({ name, content_base64 }) => [
+          name,
+          Buffer.from(content_base64, 'base64').toString(),
+        ]);
+    } finally {
+      await prepared.dispose();
+    }
+  }
+
+  it('sends the asset rule files _headers and _redirects, as cf did', async () => {
+    expect(await uploadedRuleFiles()).toEqual([
+      ['_headers', '/*\n  X-Test: 1\n'],
+      ['_redirects', '/old /new 301\n'],
+    ]);
+  });
+
+  it('leaves out a rule file that .assetsignore lists', async () => {
+    expect(await uploadedRuleFiles('_redirects\n')).toEqual([['_headers', '/*\n  X-Test: 1\n']]);
   });
 
   it('creates the Worker before deploying a version to all traffic', async () => {
@@ -738,7 +799,16 @@ describe('triggers', () => {
       observability: { enabled: true },
     });
     const { result, requests } = run(
-      ({ method, path }) => {
+      ({ method, path, query }) => {
+        if (method === 'GET' && path === WORKERS) {
+          return { subdomain: { enabled: false, url: 'https://void-test.example.workers.dev' } };
+        }
+        if (method === 'GET' && path === '/zones') {
+          return query.get('name') === 'example.com' ? [{ id: 'zone-id' }] : [];
+        }
+        if (method === 'GET' && path === '/zones/zone-id/workers/routes') {
+          return [{ pattern: 'example.com/api/*', script: 'void-test' }];
+        }
         if (method === 'GET' && path === `/accounts/${ACCOUNT}/queues`) {
           return [
             {
@@ -789,15 +859,20 @@ describe('triggers', () => {
     expect(requests.some(({ path }) => path.includes('/email/'))).toBe(false);
   });
 
-  it('keeps routes, schedules and the subdomain the snapshot does not manage', async () => {
+  it('serves a new Worker without routes on workers.dev and keeps what the snapshot omits, as cf did', async () => {
     const configPath = snapshot({});
-    const { result, requests } = run(() => ({}), {
-      type: 'triggers.deploy',
-      configPath,
-      ...target,
-    });
+    const { result, requests } = run(
+      ({ method, path }) =>
+        method === 'GET' && path === WORKERS
+          ? { subdomain: { enabled: false, url: 'https://void-test.example.workers.dev' } }
+          : {},
+      { type: 'triggers.deploy', configPath, ...target },
+    );
     expect((await result).status).toBe(0);
-    expect(requests).toEqual([]);
+    expect(requests.map(({ method, path, json }) => [`${method} ${path}`, json])).toEqual([
+      [`GET ${WORKERS}`, undefined],
+      [`POST ${SCRIPTS}/subdomain`, { enabled: true }],
+    ]);
   });
 
   it('reports each failed trigger kind and keeps the ones that applied', async () => {
@@ -807,10 +882,14 @@ describe('triggers', () => {
       exports: { Nightly: { type: 'workflow', name: 'nightly', schedules: ['0 3 * * *'] } },
     });
     const { result, requests } = run(
-      ({ path }) =>
-        path.endsWith('/workflows/nightly')
+      ({ method, path }) => {
+        if (method === 'GET' && path === WORKERS) {
+          return { subdomain: { enabled: true, url: 'https://void-test.example.workers.dev' } };
+        }
+        return path.endsWith('/workflows/nightly')
           ? cloudflareApiFailure(400, 10_208, 'Scheduled Workflows need a paid plan')
-          : {},
+          : {};
+      },
       { type: 'triggers.deploy', configPath, ...target },
     );
     expect(await result).toMatchObject({
@@ -823,16 +902,189 @@ describe('triggers', () => {
 Successful trigger changes were not rolled back.`,
     });
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
+      `GET ${WORKERS}`,
       `POST ${SCRIPTS}/subdomain`,
       `PUT ${SCRIPTS}/schedules`,
       `PUT /accounts/${ACCOUNT}/workflows/nightly`,
     ]);
   });
 
+  /** A Worker already serving workers.dev, on an account with a subdomain. */
+  function routedWorker(
+    zoneRoutes: Array<{ pattern: string; script?: string }>,
+    extra: (request: FakeCloudflareRequest) => unknown = () => undefined,
+  ) {
+    return (request: FakeCloudflareRequest) => {
+      const { method, path } = request;
+      if (method === 'GET' && path === WORKERS) {
+        return { subdomain: { enabled: false, url: 'https://void-test.example.workers.dev' } };
+      }
+      if (method === 'GET' && path === '/zones') {
+        return request.query.get('name') === 'example.com' ? [{ id: 'zone-id' }] : [];
+      }
+      if (method === 'GET' && path === '/zones/zone-id/workers/routes') {
+        return zoneRoutes;
+      }
+      return extra(request) ?? (method === 'GET' ? undefined : {});
+    };
+  }
+
+  it('refuses routes another Worker serves, as cf did', async () => {
+    const configPath = snapshot({ workers_dev: false, routes: ['shop.example.com/*'] });
+    const { result, requests } = run(
+      routedWorker([{ pattern: 'shop.example.com/*', script: 'legacy-shop' }]),
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: `Can't deploy routes that are assigned to another worker.\n"legacy-shop" is already assigned to routes:\n  - shop.example.com/*\n\nUnassign other workers from the routes you want to deploy to, and then try again.\nVisit https://dash.cloudflare.com/${ACCOUNT}/workers/overview to unassign a worker from a route.`,
+    });
+    expect(requests.some(({ path }) => path === `${SCRIPTS}/routes`)).toBe(false);
+  });
+
+  it('adds routes zone by zone when the token lacks All Zones, as cf did', async () => {
+    const configPath = snapshot({
+      workers_dev: false,
+      routes: ['example.com/api/*', { pattern: 'example.com/new/*', zone_name: 'example.com' }],
+    });
+    const { result, requests } = run(
+      routedWorker([{ pattern: 'example.com/api/*', script: 'void-test' }], ({ method, path }) =>
+        method === 'PUT' && path === `${SCRIPTS}/routes`
+          ? cloudflareApiFailure(403, 10_000, 'Authentication error')
+          : undefined,
+      ),
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toMatchObject({ status: 0 });
+    // The route the Worker already has stays; only the new one is added.
+    expect(
+      requests
+        .filter(({ method, path }) => method === 'POST' && path.startsWith('/zones/'))
+        .map(({ path, json }) => [path, json]),
+    ).toEqual([
+      ['/zones/zone-id/workers/routes', { pattern: 'example.com/new/*', script: 'void-test' }],
+    ]);
+  });
+
+  it('refuses, zone by zone, a route another Worker serves', async () => {
+    // workers.dev changes, so the account-wide ownership check does not run, as in cf.
+    const configPath = snapshot({ workers_dev: false, routes: ['example.com/api/*'] });
+    const { result } = run(
+      (request) => {
+        if (request.method === 'GET' && request.path === WORKERS) {
+          return { subdomain: { enabled: true, url: 'https://void-test.example.workers.dev' } };
+        }
+        return routedWorker(
+          [{ pattern: 'example.com/api/*', script: 'other' }],
+          ({ method, path }) =>
+            method === 'PUT' && path === `${SCRIPTS}/routes`
+              ? cloudflareApiFailure(403, 10_000, 'Authentication error')
+              : undefined,
+        )(request);
+      },
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: expect.stringContaining(
+        'Routes:\n    - The route with pattern "example.com/api/*" is already associated with another worker called "other".',
+      ),
+    });
+  });
+
+  it('explains how to register a workers.dev subdomain on a fresh account, as cf did', async () => {
+    // Without routes or `workers_dev`, the Worker is served on workers.dev.
+    const configPath = snapshot({});
+    const { result, requests } = run(
+      ({ method, path }) => {
+        if (method === 'GET' && path === WORKERS) {
+          return { subdomain: { enabled: false } };
+        }
+        if (path === `/accounts/${ACCOUNT}/workers/subdomain`) {
+          return cloudflareApiFailure(404, 10_007, 'This account does not have a subdomain');
+        }
+        return undefined;
+      },
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: `You need to register a workers.dev subdomain before publishing to workers.dev. You can either deploy your Worker to one or more routes with \`cloudflare.routes\` in void.config.ts, or register a workers.dev subdomain here:\nhttps://dash.cloudflare.com/${ACCOUNT}/workers/onboarding`,
+    });
+    expect(requests.some(({ method }) => method !== 'GET')).toBe(false);
+  });
+
+  it('refuses Workflows on an account without a workers.dev subdomain, as cf did', async () => {
+    const configPath = snapshot({
+      workers_dev: false,
+      routes: [{ pattern: 'app.example.com', custom_domain: true }],
+      exports: { Nightly: { type: 'workflow', name: 'nightly' } },
+    });
+    const { result, requests } = run(
+      ({ method, path }) => {
+        if (method === 'GET' && path === WORKERS) {
+          return { subdomain: { enabled: false } };
+        }
+        if (path === `/accounts/${ACCOUNT}/workers/subdomain`) {
+          return cloudflareApiFailure(404, 10_007, 'This account does not have a subdomain');
+        }
+        return method === 'GET' ? undefined : {};
+      },
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: `Workflows require your account to have a workers.dev subdomain. Register a workers.dev subdomain here:\nhttps://dash.cloudflare.com/${ACCOUNT}/workers/onboarding`,
+    });
+    expect(requests.some(({ path }) => path.includes('/workflows/'))).toBe(false);
+  });
+
+  it('refuses an Email Routing plan that deletes or takes over rules, naming each one', async () => {
+    const configPath = snapshot({ addresses: ['hello@example.com'] });
+    const { result, requests } = run(
+      ({ method, path }) => {
+        if (method === 'GET' && path === WORKERS) {
+          return { subdomain: { enabled: true, url: 'https://void-test.example.workers.dev' } };
+        }
+        if (path.endsWith('/workers/services/void-test')) {
+          return { default_environment: { script: { tag: 'worker-tag' } } };
+        }
+        if (path.endsWith('/email/routing/rules/plan')) {
+          return {
+            zones: [
+              {
+                zone_id: 'zone',
+                changes: [
+                  { type: 'deleted', target: 'old@example.com', remote: { id: 'old' } },
+                  { type: 'conflict', target: 'hello@example.com', remote: { id: 'theirs' } },
+                ],
+              },
+            ],
+          };
+        }
+        return method === 'GET' ? undefined : {};
+      },
+      { type: 'triggers.deploy', configPath, ...target },
+    );
+    expect(await result).toMatchObject({
+      status: 1,
+      stderr: [
+        'The Worker is deployed, but Email Routing was not changed. Its plan deletes or takes over rules, which a deploy does not do without confirmation:',
+        "  - old@example.com: this Worker's rule would be deleted, because the address is no longer in `cloudflare.addresses`",
+        '  - hello@example.com: another rule already routes this address, and would be taken over',
+        'Delete those rules in the Cloudflare dashboard (Email > Email Routing > Routing rules), or keep their addresses in `cloudflare.addresses`, then deploy again.',
+      ].join('\n'),
+    });
+    expect(requests.some(({ path }) => path.startsWith('/zones/'))).toBe(false);
+  });
+
   it('plans Email Routing for the deployed Worker and applies the plan', async () => {
     const configPath = snapshot({ addresses: ['hello@example.com', '*@example.com'] });
     const { result, requests } = run(
-      ({ path }) => {
+      ({ method, path }) => {
+        if (method === 'GET' && path === WORKERS) {
+          return { subdomain: { enabled: true, url: 'https://void-test.example.workers.dev' } };
+        }
         if (path.endsWith('/workers/services/void-test')) {
           return { default_environment: { script: { tag: 'worker-tag' } } };
         }

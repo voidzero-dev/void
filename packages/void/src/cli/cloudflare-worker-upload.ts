@@ -8,17 +8,19 @@
  *
  * This is the only upload endpoint that accepts a version ID as the source of an inherited
  * binding, so a pinned upload keeps the live version's secrets rather than the latest upload's.
+ *
+ * The Build Output is read through `readBuildOutput`, which validates it against
+ * `@cloudflare/config`'s schema, and Cloudflare's replies are read through the named types below.
  */
 import { readFileSync, readdirSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import {
   getWorkerAssetsDir,
   getWorkerBundleDir,
-  getWorkerConfigPath,
   readBuildOutput,
 } from '@cloudflare/build-output-utils';
 import { convertToWranglerConfig } from '@cloudflare/config';
-import type { ParsedCloudflareConfig, ParsedBuildOutputWorkerConfig } from '@cloudflare/config';
+import type { ParsedBuildOutputWorkerConfig } from '@cloudflare/config';
 import type { CloudflareVersionActivationOptions } from '@void/deploy-cloudflare';
 import {
   CLOUDFLARE_REGISTRY,
@@ -42,14 +44,12 @@ import type {
   CloudflareWorkerPlacement,
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
-import { isRecord } from '@void/deploy-core';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { extname, join, relative } from 'pathslash';
 import { cloudflareAssetIgnore } from '../shared/cloudflare-asset-ignore.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { safePositional } from './cf-command-values.ts';
-import { record as object } from './cf-config-migrate.ts';
 import {
   isUnsafeBuildOutputBinding,
   knownUploadBinding,
@@ -57,11 +57,76 @@ import {
 } from './cloudflare-upload-bindings.ts';
 import { readDockerArchive } from './docker-archive.ts';
 
-type Json = Record<string, unknown>;
-type BuildOutputBinding = NonNullable<ParsedBuildOutputWorkerConfig['env']>[string];
+type BuildOutput = Awaited<ReturnType<typeof readBuildOutput>>;
+type BuildOutputExports = NonNullable<ParsedBuildOutputWorkerConfig['exports']>;
+type BuildOutputContainer = BuildOutput['containers'][number]['config'];
 type SecretBinding = { name: string; type: 'secret_text' | 'secret_key' };
+/** Upload `exports`, in the snake_case form `convertToWranglerConfig` writes. */
+type UploadExports = NonNullable<ReturnType<typeof convertToWranglerConfig>['exports']>;
+
+/** A binding as Cloudflare reports it on a version or on the Worker's current settings. */
+type CloudflareBindingReply = {
+  name: string;
+  type: string;
+  class_name?: string;
+  script_name?: string;
+  namespace_id?: string;
+  environment?: string;
+  dispatch_namespace?: string;
+};
+
+type CloudflarePlacementTarget = { region?: string; host?: string; hostname?: string };
+
+/** A Workers API version (`/workers/workers/{worker}/versions/{id}`). */
+type CloudflareWorkerVersionReply = {
+  id: string;
+  /**
+   * Every URL that always serves this version: its version Preview URL,
+   * `https://<first 8 characters of the id>-<worker>.<subdomain>.workers.dev`, when Preview URLs
+   * are on. Alias URLs are not listed.
+   */
+  urls: Array<string>;
+  bindings?: Array<CloudflareBindingReply>;
+  /**
+   * The beta endpoint has replied `placement: {}` after dropping a target
+   * (terraform-provider-cloudflare#7273), and now replies with the target alone, such as
+   * `{ region }`. A `target` list is read as well.
+   */
+  placement?: CloudflarePlacementTarget & { target?: Array<CloudflarePlacementTarget> };
+};
+
+/** A scripts API version, whose `resources` carry the Container metadata. */
+type CloudflareScriptVersionReply = {
+  id: string;
+  resources: {
+    bindings: Array<CloudflareBindingReply>;
+    script_runtime?: {
+      containers?: Array<{ name: string; class_name: string; images?: Record<string, string> }>;
+    };
+  };
+};
+
+type CloudflareWorkflowReply = { name: string; script_name?: string; class_name?: string };
+
+/** The Container application settings Void writes and compares. */
+type ContainerConfiguration = {
+  experimental_flags?: Array<string>;
+  wrangler_ssh?: { enabled: boolean; port?: number };
+  authorized_keys?: Array<{ name: string; public_key: string }>;
+};
+
+type CloudflareContainerApplicationReply = {
+  id: string;
+  name: string;
+  scheduling_policy: string;
+  durable_objects?: { namespace_id?: string };
+  configuration?: ContainerConfiguration;
+  observability?: { logs?: { enabled?: boolean } };
+};
 
 const VERSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+/** Cloudflare refused an `inherit` binding whose source has no such binding. */
+const INVALID_INHERIT_BINDING = 10_057;
 
 /** Reads local container images for the registry push. Tests inject one; deploys use Docker. */
 export type CloudflareContainerImages = Readonly<{
@@ -72,13 +137,6 @@ export type CloudflareContainerImages = Readonly<{
 /** Worker binding types whose value comes from a secret rather than the build output. */
 export function isSecretBindingType(type: unknown): boolean {
   return type === 'secret' || type === 'inherit' || type === 'unsafe:inherit';
-}
-
-function requiredString(value: unknown, label: string): string {
-  if (typeof value !== 'string' || !value) {
-    throw new Error(`The Cloudflare ${label} is missing from the verified Worker output.`);
-  }
-  return value;
 }
 
 /** Existing-Worker handoffs retain their separate link and binding checks. */
@@ -125,32 +183,21 @@ export async function pinActiveWorkerSecrets(options: {
   if (requiredNames.some((name) => !secretNames.has(name) && !explicit.has(name))) {
     return false;
   }
-  let worker: unknown;
+  let env: ParsedBuildOutputWorkerConfig['env'];
   try {
-    worker = JSON.parse(readFileSync(getWorkerConfigPath(options.output.directory), 'utf8'));
+    env = (await readBuildOutput(options.output.directory)).workers.default.config.env;
   } catch {
     return false;
   }
-  if (!isRecord(worker) || (worker.env !== undefined && !isRecord(worker.env))) {
-    return false;
-  }
-  const env = isRecord(worker.env) ? worker.env : {};
-  for (const [name, value] of Object.entries(env)) {
-    if (
-      isRecord(value) &&
-      isSecretBindingType(value.type) &&
-      !secretNames.has(name) &&
-      !explicit.has(name)
-    ) {
+  const declared = env ?? {};
+  for (const [name, binding] of Object.entries(declared)) {
+    if (isSecretBindingType(binding.type) && !secretNames.has(name) && !explicit.has(name)) {
       return false;
     }
   }
   for (const { name } of bindings) {
-    if (explicit.has(name)) {
-      continue;
-    }
-    const current = env[name];
-    if (current !== undefined && (!isRecord(current) || !isSecretBindingType(current.type))) {
+    const current = declared[name];
+    if (!explicit.has(name) && current !== undefined && !isSecretBindingType(current.type)) {
       return false;
     }
   }
@@ -158,14 +205,21 @@ export async function pinActiveWorkerSecrets(options: {
   return true;
 }
 
+/** The project's declared dependencies, as cf collects them. */
+type PackageManifest = {
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+};
+
 /** Match cf's package collection: declared dependencies with the version installed for the build. */
 async function readPackageDependencies(directory: string) {
   if (process.env.CLOUDFLARE_DEPENDENCIES_INSTRUMENTATION?.toLowerCase() === 'false') {
     return undefined;
   }
   try {
-    const pkg = object(JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')));
-    const declared = { ...object(pkg?.dependencies), ...object(pkg?.devDependencies) };
+    // oxlint-disable-next-line typescript/no-unsafe-assignment -- typed once, at the parse.
+    const pkg: PackageManifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+    const declared = { ...pkg.dependencies, ...pkg.devDependencies };
     const { getInstalledPackageVersion } = await import('@cloudflare/workers-utils');
     const dependencies: Array<{
       name: string;
@@ -176,10 +230,7 @@ async function readPackageDependencies(directory: string) {
       if (dependencies.length >= 200) {
         break;
       }
-      if (
-        typeof packageJsonVersion !== 'string' ||
-        /^(workspace|catalog|file|link):/.test(packageJsonVersion)
-      ) {
+      if (/^(workspace|catalog|file|link):/.test(packageJsonVersion)) {
         continue;
       }
       const installedVersion = getInstalledPackageVersion(name, directory);
@@ -194,14 +245,6 @@ async function readPackageDependencies(directory: string) {
   }
 }
 
-const durableObjectStates = new Set([
-  'created',
-  'deleted',
-  'renamed',
-  'transferred',
-  'expecting-transfer',
-]);
-
 /**
  * The `exports` cf uploads for the same Build Output. cf converts them with
  * `@cloudflare/config`'s `convertToWranglerConfig` and sends Worker entrypoints, then Durable
@@ -209,50 +252,21 @@ const durableObjectStates = new Set([
  * to the live version's, and that version may have been uploaded by cf.
  */
 export function exportsFromOutput(
-  exports: unknown,
+  exports: BuildOutputExports | undefined,
   bindings: ReadonlyArray<CloudflareWorkerBinding>,
-): Json | undefined {
+): UploadExports | undefined {
   if (exports === undefined) {
     return undefined;
   }
-  const entries = object(exports);
-  if (!entries) {
-    throw new Error('Cloudflare Durable Object exports were not readable.');
-  }
   const workflows = new Map<string, string>();
-  for (const [name, raw] of Object.entries(entries)) {
-    const value = object(raw);
-    if (value?.type === 'workflow') {
-      const workflowName = requiredString(value.name, `Workflow export ${name} name`);
-      if (workflows.has(workflowName)) {
-        throw new Error(`Cloudflare Workflow ${workflowName} has multiple local exports.`);
-      }
-      workflows.set(workflowName, name);
+  for (const [name, value] of Object.entries(exports)) {
+    if (value.type !== 'workflow') {
       continue;
     }
-    if (value?.type === 'worker') {
-      continue;
+    if (workflows.has(value.name)) {
+      throw new Error(`Cloudflare Workflow ${value.name} has multiple local exports.`);
     }
-    if (!value || value.type !== 'durable-object') {
-      throw new Error(`Cloudflare export ${name} cannot be uploaded.`);
-    }
-    const state = value.state ?? 'created';
-    if (!durableObjectStates.has(String(state))) {
-      throw new Error(`Cloudflare Durable Object export ${name} has an unsupported state.`);
-    }
-    if (state === 'renamed' || state === 'transferred') {
-      requiredString(value[state === 'renamed' ? 'renamedTo' : 'transferredTo'], name);
-    } else if (state !== 'deleted') {
-      if (value.storage !== 'sqlite' && value.storage !== 'legacy-kv') {
-        throw new Error(`Cloudflare Durable Object export ${name} has no storage type.`);
-      }
-      if (value.container !== undefined) {
-        requiredString(value.container, name);
-      }
-      if (state === 'expecting-transfer') {
-        requiredString(value.transferFrom, name);
-      }
-    }
+    workflows.set(value.name, name);
   }
   for (const binding of bindings) {
     if (binding.type !== 'workflow') {
@@ -268,23 +282,18 @@ export function exportsFromOutput(
       );
     }
   }
-  // The converter reads only `worker.exports` for this field.
+  // The converter reads only `worker.exports` for this field; the name and date are unused.
   const converted =
-    object(
-      // oxlint-disable-next-line quality/no-chained-type-assertions -- Only worker exports are projected here, so the unrelated required fields are omitted.
-      convertToWranglerConfig({
-        worker: { exports: entries },
-        containers: [],
-      } as unknown as ParsedCloudflareConfig).exports,
-    ) ?? {};
-  const result: Json = {};
+    convertToWranglerConfig({
+      worker: { name: 'exports', compatibilityDate: '2025-01-01', exports },
+      containers: [],
+    }).exports ?? {};
+  const result: UploadExports = {};
   for (const type of ['worker', 'durable-object', 'workflow']) {
-    for (const [name, value] of Object.entries(converted)) {
-      const entry = object(value);
-      if (entry?.type !== type) {
-        continue;
+    for (const [name, entry] of Object.entries(converted)) {
+      if (entry.type === type) {
+        result[name] = entry;
       }
-      result[name] = entry;
     }
   }
   return Object.keys(result).length > 0 ? result : undefined;
@@ -295,17 +304,18 @@ async function preflightWorkflowExports(
   api: CloudflareApi,
   accountId: string,
   workerName: string,
-  exports: Json | undefined,
+  exports: UploadExports | undefined,
 ): Promise<void> {
-  for (const raw of Object.values(exports ?? {})) {
-    const entry = object(raw);
-    if (entry?.type !== 'workflow') {
+  for (const entry of Object.values(exports ?? {})) {
+    if (entry.type !== 'workflow') {
       continue;
     }
-    const name = requiredString(entry.name, 'Workflow name');
-    let workflow: Json;
+    let workflow: CloudflareWorkflowReply;
     try {
-      workflow = await api.request<Json>('GET', apiPath`/accounts/${accountId}/workflows/${name}`);
+      workflow = await api.request<CloudflareWorkflowReply>(
+        'GET',
+        apiPath`/accounts/${accountId}/workflows/${entry.name}`,
+      );
     } catch (cause) {
       if (cause instanceof CloudflareApiError && cause.codes.includes(10_200)) {
         continue;
@@ -313,39 +323,30 @@ async function preflightWorkflowExports(
       throw cause;
     }
     if (
-      workflow.name !== name ||
+      workflow.name !== entry.name ||
       workflow.script_name !== workerName ||
-      typeof workflow.class_name !== 'string' ||
       !workflow.class_name
     ) {
-      throw new Error(`Cloudflare Workflow ${name} is not owned by this Worker.`);
+      throw new Error(`Cloudflare Workflow ${entry.name} is not owned by this Worker.`);
     }
   }
 }
 
 type AssetConfig = NonNullable<NonNullable<CloudflareWorkerScript['assets']>['config']>;
 
-function optional(key: string, field: unknown): Partial<AssetConfig> {
-  return field === undefined ? {} : { [key]: field };
-}
-
-function assetConfigFromOutput(value: unknown): AssetConfig | undefined {
-  if (value === undefined) {
+function assetConfigFromOutput(
+  assets: ParsedBuildOutputWorkerConfig['assets'],
+): AssetConfig | undefined {
+  if (assets === undefined) {
     return undefined;
   }
-  const config = object(value);
-  if (!config) {
-    throw new Error('Cloudflare asset configuration was not readable.');
-  }
-  const supported = new Set(['basePath', 'htmlHandling', 'notFoundHandling', 'runWorkerFirst']);
-  if (Object.keys(config).some((key) => !supported.has(key))) {
-    throw new Error('Cloudflare asset configuration has an unsupported setting.');
-  }
   return {
-    ...optional('base_path', config.basePath),
-    ...optional('html_handling', config.htmlHandling),
-    ...optional('not_found_handling', config.notFoundHandling),
-    ...optional('run_worker_first', config.runWorkerFirst),
+    ...(assets.basePath === undefined ? {} : { base_path: assets.basePath }),
+    ...(assets.htmlHandling === undefined ? {} : { html_handling: assets.htmlHandling }),
+    ...(assets.notFoundHandling === undefined
+      ? {}
+      : { not_found_handling: assets.notFoundHandling }),
+    ...(assets.runWorkerFirst === undefined ? {} : { run_worker_first: assets.runWorkerFirst }),
   };
 }
 
@@ -355,12 +356,17 @@ type PlacementTarget = { kind: 'region' | 'host' | 'hostname'; value: string };
 function placementTarget(
   placement: ParsedBuildOutputWorkerConfig['placement'],
 ): PlacementTarget | undefined {
-  const fields = object(placement);
-  for (const kind of ['region', 'host', 'hostname'] as const) {
-    const value = fields?.[kind];
-    if (typeof value === 'string' && value) {
-      return { kind, value };
-    }
+  if (placement === undefined) {
+    return undefined;
+  }
+  if ('region' in placement) {
+    return { kind: 'region', value: placement.region };
+  }
+  if ('host' in placement) {
+    return { kind: 'host', value: placement.host };
+  }
+  if ('hostname' in placement) {
+    return { kind: 'hostname', value: placement.hostname };
   }
   return undefined;
 }
@@ -380,37 +386,38 @@ function placementFromOutput(
   return target ? { mode: 'targeted', [target.kind]: target.value } : undefined;
 }
 
-/**
- * Whether the upload reply still names the requested target. The Workers beta version
- * endpoint has replied `placement: {}` after dropping one (terraform-provider-cloudflare#7273).
- * It now replies with the target alone, e.g. `{ region }`.
- */
-function keepsPlacementTarget(placement: unknown, target: PlacementTarget): boolean {
-  const reply = object(placement);
-  if (!reply) {
+/** Whether the upload reply still names the requested target. */
+function keepsPlacementTarget(
+  placement: CloudflareWorkerVersionReply['placement'],
+  target: PlacementTarget,
+): boolean {
+  if (!placement) {
     return false;
   }
-  const targets = reply.target === undefined ? [reply] : reply.target;
-  return (
-    Array.isArray(targets) &&
-    targets.length === 1 &&
-    object(targets[0])?.[target.kind] === target.value
-  );
+  const targets = placement.target ?? [placement];
+  return targets.length === 1 && targets[0][target.kind] === target.value;
 }
 
-type ContainerPlan = { name: string; className: string; images: Json; settings: Json };
+type ContainerPlan = {
+  name: string;
+  className: string;
+  images: NonNullable<Extract<BuildOutputContainer, { images?: unknown }>['images']>;
+  settings: {
+    configuration?: ContainerConfiguration;
+    observability?: { logs: { enabled: boolean } };
+  };
+};
 
 /** Durable Object namespace bindings that point at this Worker's own class. */
 function localNamespaceBindings(
-  bindings: ReadonlyArray<unknown>,
+  bindings: ReadonlyArray<CloudflareBindingReply>,
   className: string,
   workerName: string,
-): Array<Json> {
-  const matches: Array<Json> = [];
-  for (const item of bindings) {
-    const binding = object(item);
+): Array<CloudflareBindingReply> {
+  const matches: Array<CloudflareBindingReply> = [];
+  for (const binding of bindings) {
     if (
-      binding?.type === 'durable_object_namespace' &&
+      binding.type === 'durable_object_namespace' &&
       binding.class_name === className &&
       (binding.script_name === undefined || binding.script_name === workerName) &&
       binding.environment === undefined &&
@@ -423,7 +430,7 @@ function localNamespaceBindings(
 }
 
 function assertContainerApplicationIdentity(
-  application: Json,
+  application: CloudflareContainerApplicationReply,
   plan: ContainerPlan,
   namespace: string,
 ): void {
@@ -431,7 +438,7 @@ function assertContainerApplicationIdentity(
     application.id !== namespace ||
     application.name !== plan.name ||
     application.scheduling_policy !== 'durable_object' ||
-    object(application.durable_objects)?.namespace_id !== namespace
+    application.durable_objects?.namespace_id !== namespace
   ) {
     throw new Error(
       `Cloudflare Container ${plan.name} application identity does not match the uploaded namespace.`,
@@ -439,47 +446,33 @@ function assertContainerApplicationIdentity(
   }
 }
 
-function compareFlagValues(left: unknown, right: unknown): number {
-  const a = String(left);
-  const b = String(right);
-  return a < b ? -1 : a > b ? 1 : 0;
+function compareFlagValues(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function assertContainerApplicationSettings(application: Json, plan: ContainerPlan): void {
-  const desired = object(plan.settings.configuration) ?? {};
-  const current = object(application.configuration) ?? {};
-  const changedConfiguration = Object.entries(desired).some(([key, value]) => {
-    if (key === 'wrangler_ssh') {
-      const ssh = object(current.wrangler_ssh) ?? {};
-      const expected = object(value) ?? {};
-      return (
-        !isDeepStrictEqual(ssh.enabled ?? false, expected.enabled) ||
-        (expected.enabled === true &&
-          expected.port !== undefined &&
-          !isDeepStrictEqual(ssh.port, expected.port))
-      );
-    }
-    if (key === 'experimental_flags' && Array.isArray(value)) {
-      const flags: unknown = current.experimental_flags ?? [];
-      if (!Array.isArray(flags)) {
-        return true;
-      }
-      const currentFlags: Array<unknown> = flags;
-      const desiredFlags: Array<unknown> = value;
-      return !isDeepStrictEqual(
-        [...currentFlags].sort(compareFlagValues),
-        [...desiredFlags].sort(compareFlagValues),
-      );
-    }
-    return !isDeepStrictEqual(current[key] ?? [], value);
-  });
+function assertContainerApplicationSettings(
+  application: CloudflareContainerApplicationReply,
+  plan: ContainerPlan,
+): void {
+  const desired = plan.settings.configuration ?? {};
+  const current = application.configuration ?? {};
   // The provider may omit disabled/default settings or add unrelated configuration fields.
   // Compare only authored fields; an explicit empty key list still rejects existing keys.
-  const logs = object(object(plan.settings.observability)?.logs);
-  const currentLogs = object(object(application.observability)?.logs);
+  const ssh = desired.wrangler_ssh;
+  const flags = desired.experimental_flags;
+  const keys = desired.authorized_keys;
+  const logs = plan.settings.observability?.logs;
   if (
-    changedConfiguration ||
-    (logs !== null && !isDeepStrictEqual(currentLogs?.enabled ?? false, logs.enabled))
+    (ssh !== undefined &&
+      (!isDeepStrictEqual(current.wrangler_ssh?.enabled ?? false, ssh.enabled) ||
+        (ssh.enabled && ssh.port !== undefined && current.wrangler_ssh?.port !== ssh.port))) ||
+    (flags !== undefined &&
+      !isDeepStrictEqual(
+        [...(current.experimental_flags ?? [])].sort(compareFlagValues),
+        [...flags].sort(compareFlagValues),
+      )) ||
+    (keys !== undefined && !isDeepStrictEqual(current.authorized_keys ?? [], keys)) ||
+    (logs !== undefined && (application.observability?.logs?.enabled ?? false) !== logs.enabled)
   ) {
     throw new Error(
       `Cloudflare Container ${plan.name} settings differ from the live application. Version-aware deployment cannot safely change these shared settings. Keep the existing Container settings in your configuration, or update this Container explicitly in the Cloudflare dashboard before retrying.`,
@@ -495,11 +488,11 @@ async function preflightContainerApplications(
   api: CloudflareApi,
   accountId: string,
   plans: ReadonlyArray<ContainerPlan>,
-  liveBindings: ReadonlyArray<unknown>,
+  liveBindings: ReadonlyArray<CloudflareBindingReply>,
   workerName: string,
 ): Promise<void> {
   for (const plan of plans) {
-    const namespaces = new Set<unknown>();
+    const namespaces = new Set<string>();
     for (const binding of localNamespaceBindings(liveBindings, plan.className, workerName)) {
       if (binding.namespace_id !== undefined) {
         namespaces.add(binding.namespace_id);
@@ -517,11 +510,11 @@ async function preflightContainerApplications(
       }
       continue;
     }
-    if (typeof namespace !== 'string' || !/^[a-f0-9]{32}$/.test(namespace)) {
+    if (!/^[a-f0-9]{32}$/.test(namespace)) {
       throw new Error('The active Container namespace ID was invalid.');
     }
     try {
-      const application = await api.request<Json>(
+      const application = await api.request<CloudflareContainerApplicationReply>(
         'GET',
         containerApplicationPath(accountId, namespace),
       );
@@ -539,9 +532,26 @@ async function preflightContainerApplications(
   }
 }
 
+/**
+ * The Container application `configuration` a container's `unsafe` settings carry. The Build
+ * Output schema leaves `unsafe` open, so only `configuration.experimental_flags` is accepted.
+ */
+function unsafeContainerConfiguration(container: BuildOutputContainer): ContainerConfiguration {
+  const { configuration: raw, ...other } = container.unsafe ?? {};
+  // Copy the open record's own fields; anything but experimental flags is refused below.
+  const configuration: ContainerConfiguration = Object.assign({}, raw);
+  if (
+    Object.keys(other).length > 0 ||
+    Object.keys(configuration).some((key) => key !== 'experimental_flags')
+  ) {
+    throw new Error(`Cloudflare Container ${container.name} has an unsupported setting.`);
+  }
+  return configuration;
+}
+
 function containerPlansFromOutput(
-  containers: Awaited<ReturnType<typeof readBuildOutput>>['containers'],
-  exports: Json | undefined,
+  containers: BuildOutput['containers'],
+  exports: BuildOutputExports | undefined,
   /** Known and `unsafe:` bindings: cf writes a local Durable Object binding as an unsafe one. */
   bindings: ReadonlyArray<Readonly<Record<string, unknown>>>,
 ): Array<ContainerPlan> {
@@ -550,72 +560,65 @@ function containerPlansFromOutput(
     if (config.schedulingPolicy !== 'durable-object') {
       throw new Error('Scheduler-managed Cloudflare Containers cannot be uploaded.');
     }
-    const classes: Array<[string, unknown]> = [];
+    const classes: Array<[string, BuildOutputExports[string]]> = [];
     for (const entry of Object.entries(exports ?? {})) {
-      if (object(entry[1])?.container === config.name) {
+      if ('container' in entry[1] && entry[1].container === config.name) {
         classes.push(entry);
       }
     }
     if (classes.length !== 1) {
       throw new Error(`Cloudflare Container ${config.name} needs exactly one local SQLite export.`);
     }
-    const [className, raw] = classes[0];
-    const declaration = object(raw);
+    const [className, declaration] = classes[0];
     const hasLocalBinding = bindings.some(
       (binding) =>
         binding.type === 'durable_object_namespace' &&
         binding.class_name === className &&
         binding.script_name === undefined,
     );
-    if (declaration?.storage !== 'sqlite' || !hasLocalBinding) {
+    if (!('storage' in declaration) || declaration.storage !== 'sqlite' || !hasLocalBinding) {
       throw new Error(
         `Cloudflare Container ${config.name} needs a local SQLite Durable Object binding.`,
       );
     }
-    const unsafe = object(config.unsafe);
-    const configuration = object(unsafe?.configuration);
-    if (
-      (unsafe && Object.keys(unsafe).some((key) => key !== 'configuration')) ||
-      (configuration && Object.keys(configuration).some((key) => key !== 'experimental_flags'))
-    ) {
-      throw new Error(`Cloudflare Container ${config.name} has an unsupported setting.`);
-    }
-    const settings = {
-      ...(configuration || config.ssh || config.authorizedKeys
+    const unsafe = unsafeContainerConfiguration(config);
+    const configuration: ContainerConfiguration = {
+      ...unsafe,
+      ...(config.ssh ? { wrangler_ssh: config.ssh } : {}),
+      ...(config.authorizedKeys
         ? {
-            configuration: {
-              ...configuration,
-              ...(config.ssh ? { wrangler_ssh: config.ssh } : {}),
-              ...(config.authorizedKeys
-                ? {
-                    authorized_keys: config.authorizedKeys.map(({ name, publicKey }) => ({
-                      name,
-                      public_key: publicKey,
-                    })),
-                  }
-                : {}),
-            },
+            authorized_keys: config.authorizedKeys.map(({ name, publicKey }) => ({
+              name,
+              public_key: publicKey,
+            })),
           }
         : {}),
-      ...(config.observability
-        ? {
-            observability: {
-              logs: {
-                enabled:
-                  config.observability.enabled === true ||
-                  config.observability.logs?.enabled === true,
+    };
+    plans.push({
+      name: config.name,
+      className,
+      images: config.images ?? {},
+      settings: {
+        ...(Object.keys(configuration).length > 0 ? { configuration } : {}),
+        ...(config.observability
+          ? {
+              observability: {
+                logs: {
+                  enabled:
+                    config.observability.enabled === true ||
+                    config.observability.logs?.enabled === true,
+                },
               },
-            },
-          }
-        : {}),
-    } satisfies Json;
-    plans.push({ name: config.name, className, images: config.images ?? {}, settings });
+            }
+          : {}),
+      },
+    });
   }
-  for (const [name, raw] of Object.entries(exports ?? {})) {
-    const container = object(raw)?.container;
+  for (const [name, entry] of Object.entries(exports ?? {})) {
     if (
-      container !== undefined &&
-      !plans.some((plan) => plan.name === container && plan.className === name)
+      'container' in entry &&
+      entry.container !== undefined &&
+      !plans.some((plan) => plan.name === entry.container && plan.className === name)
     ) {
       throw new Error(
         `Cloudflare export ${name} references a Container outside the verified output.`,
@@ -662,18 +665,14 @@ async function prepareContainerMetadata(
   const result: Array<CloudflareWorkerContainer> = [];
   for (const plan of plans) {
     const references: Record<string, string> = {};
-    for (const [name, raw] of Object.entries(plan.images)) {
-      const source = object(raw);
-      const reference = requiredString(
-        source?.localReference ?? source?.reference,
-        `Container ${plan.name} image`,
-      );
+    for (const [name, source] of Object.entries(plan.images)) {
+      const local = 'localReference' in source;
+      const reference = local ? source.localReference : source.reference;
       let image = prepared.get(reference);
       if (!image) {
-        image =
-          source?.localReference === undefined
-            ? reference
-            : await pushLocalContainerImage(api, accountId, reference, images);
+        image = local
+          ? await pushLocalContainerImage(api, accountId, reference, images)
+          : reference;
         await prepareContainerImage(api, accountId, image, { deadline });
         prepared.set(reference, image);
       }
@@ -701,10 +700,10 @@ async function ensureContainerApplications(options: {
     return;
   }
   const deadline = Date.now() + 60_000;
-  let version: Json;
+  let version: CloudflareScriptVersionReply;
   for (;;) {
     try {
-      version = await api.request<Json>(
+      version = await api.request<CloudflareScriptVersionReply>(
         'GET',
         apiPath`/accounts/${accountId}/workers/scripts/${workerName}/versions/${versionId}`,
       );
@@ -722,22 +721,16 @@ async function ensureContainerApplications(options: {
       });
     }
   }
-  const versionBindings = object(version.resources)?.bindings;
-  if (version.id !== versionId || !Array.isArray(versionBindings)) {
+  if (version.id !== versionId) {
     throw new Error('The uploaded Container namespace could not be verified.');
   }
-  const metadata: unknown = object(object(version.resources)?.script_runtime)?.containers;
+  const metadata = version.resources.script_runtime?.containers ?? [];
   if (
-    !Array.isArray(metadata) ||
     metadata.length !== options.containers.length ||
     options.containers.some((expected) => {
-      const matching: Array<Json> = [];
-      for (const item of metadata) {
-        const entry = object(item);
-        if (entry?.name === expected.name && entry.class_name === expected.class_name) {
-          matching.push(entry);
-        }
-      }
+      const matching = metadata.filter(
+        (entry) => entry.name === expected.name && entry.class_name === expected.class_name,
+      );
       return (
         matching.length !== 1 || !isDeepStrictEqual(matching[0].images ?? {}, expected.images ?? {})
       );
@@ -748,26 +741,26 @@ async function ensureContainerApplications(options: {
     );
   }
   for (const plan of options.plans) {
-    const matches = localNamespaceBindings(versionBindings, plan.className, workerName);
+    const matches = localNamespaceBindings(version.resources.bindings, plan.className, workerName);
     const namespaces = new Set(matches.map((binding) => binding.namespace_id));
-    if (matches.length === 0 || namespaces.size !== 1) {
+    const [namespace] = namespaces;
+    if (matches.length === 0 || namespaces.size !== 1 || namespace === undefined) {
       throw new Error(
         `Cloudflare Container ${plan.name} has no unambiguous uploaded local namespace.`,
       );
     }
-    const namespace = requiredString([...namespaces][0], `Container ${plan.name} namespace`);
     if (!/^[a-f0-9]{32}$/.test(namespace)) {
       throw new Error('The uploaded Container namespace ID was invalid.');
     }
     const path = containerApplicationPath(accountId, namespace);
-    let application: Json;
+    let application: CloudflareContainerApplicationReply;
     try {
-      application = await api.request<Json>('GET', path);
+      application = await api.request<CloudflareContainerApplicationReply>('GET', path);
     } catch (cause) {
       if (!(cause instanceof CloudflareApiError) || cause.status !== 404) {
         throw cause;
       }
-      application = await api.request<Json>(
+      application = await api.request<CloudflareContainerApplicationReply>(
         'POST',
         apiPath`/accounts/${accountId}/containers/applications`,
         {
@@ -784,21 +777,38 @@ async function ensureContainerApplications(options: {
     // A candidate upload must not change settings shared with the live version. Traffic-only
     // activation cannot publish or roll back these settings, so reject differences instead.
     assertContainerApplicationSettings(application, plan);
-    const confirmed = await api.request<Json>('GET', path);
+    const confirmed = await api.request<CloudflareContainerApplicationReply>('GET', path);
     assertContainerApplicationIdentity(confirmed, plan, namespace);
     assertContainerApplicationSettings(confirmed, plan);
   }
 }
 
-function readAssetRuleFile(
-  output: CfBuildOutput,
-  name: '_headers' | '_redirects',
-): string | undefined {
+/**
+ * The asset directory's `_headers` and `_redirects`, which the upload sends as Worker modules
+ * rather than as assets. `.assetsignore` can still leave either out.
+ */
+function readAssetRuleFiles(output: CfBuildOutput): Array<{ name: string; content: string }> {
   if (!output.assetsDirectory) {
-    return undefined;
+    return [];
   }
+  const directory = getWorkerAssetsDir(output.directory);
+  const ignored = cloudflareAssetIgnore(directory, { keepRoutingFiles: true });
+  const files: Array<{ name: string; content: string }> = [];
+  for (const name of ['_headers', '_redirects']) {
+    if (ignored.ignores(name)) {
+      continue;
+    }
+    const content = readAssetRuleFile(join(directory, name));
+    if (content !== undefined) {
+      files.push({ name, content });
+    }
+  }
+  return files;
+}
+
+function readAssetRuleFile(path: string): string | undefined {
   try {
-    return readFileSync(join(getWorkerAssetsDir(output.directory), name), 'utf8');
+    return readFileSync(path, 'utf8');
   } catch (cause) {
     if (cause instanceof Error && 'code' in cause && cause.code === 'ENOENT') {
       return undefined;
@@ -901,7 +911,7 @@ export type CloudflareBuildOutputWorker = Readonly<{
   mainModule: string;
   /** Built for a Preview, which only a Preview deployment takes. */
   isPreview: boolean;
-  containers: Awaited<ReturnType<typeof readBuildOutput>>['containers'];
+  containers: BuildOutput['containers'];
   modules: ReadonlyArray<CloudflareWorkerModule>;
   /** Every binding except secrets, whose values come from the caller. */
   bindings: ReadonlyArray<CloudflareWorkerBinding>;
@@ -910,10 +920,38 @@ export type CloudflareBuildOutputWorker = Readonly<{
   secretNames: ReadonlyArray<string>;
   /** Binding types the upload keeps from the source version when it omits them. */
   keepBindings: ReadonlySet<string>;
-  exports: Json | undefined;
+  exports: UploadExports | undefined;
   placement: CloudflareWorkerPlacement | undefined;
   assetConfig: AssetConfig | undefined;
 }>;
+
+/**
+ * The binding types `unsafe.metadata.keep_bindings` lists. The only other metadata Void accepts
+ * is `keep_assets`, which a migrated `keep_assets = true` writes. Cloudflare lets an uploaded
+ * asset set take precedence over it, and the version API has no other way to keep assets, so it
+ * is accepted only next to an asset upload.
+ */
+function keepBindingsFromOutput(
+  unsafe: ParsedBuildOutputWorkerConfig['unsafe'],
+  uploadsAssets: boolean,
+): Set<string> {
+  const { metadata, ...other } = unsafe ?? {};
+  const { keep_bindings: keep, keep_assets: keepAssets, ...rest } = metadata ?? {};
+  if (
+    Object.keys(other).length > 0 ||
+    Object.keys(rest).length > 0 ||
+    (keepAssets !== undefined && keepAssets !== true) ||
+    (keep !== undefined && !(Array.isArray(keep) && keep.every((type) => typeof type === 'string')))
+  ) {
+    throw new Error('Cloudflare Worker upload metadata has an unsupported setting.');
+  }
+  if (keepAssets === true && !uploadsAssets) {
+    throw new Error(
+      'Cloudflare Worker setting keep_assets needs an assets directory: Void uploads assets with every version and cannot keep the current ones without it.',
+    );
+  }
+  return new Set<string>(keep);
+}
 
 /** Read a Build Output's default Worker into the shared upload model. */
 export async function readCloudflareBuildOutputWorker(
@@ -932,22 +970,11 @@ export async function readCloudflareBuildOutputWorker(
       );
     }
   }
-  const unsafe = object(config.unsafe);
-  const metadata = object(unsafe?.metadata);
-  const keepBindings: unknown = metadata?.keep_bindings;
-  if (
-    (unsafe && Object.keys(unsafe).some((key) => key !== 'metadata')) ||
-    (metadata && Object.keys(metadata).some((key) => key !== 'keep_bindings')) ||
-    (keepBindings !== undefined &&
-      (!Array.isArray(keepBindings) || !keepBindings.every((type) => typeof type === 'string')))
-  ) {
-    throw new Error('Cloudflare Worker upload metadata has an unsupported setting.');
-  }
+  const keepBindings = keepBindingsFromOutput(config.unsafe, output.assetsDirectory !== undefined);
   const bindings: Array<CloudflareWorkerBinding> = [];
   const unsafeBindings: Array<CloudflareUnsafeWorkerBinding> = [];
   const secretNames: Array<string> = [];
-  for (const [name, value] of Object.entries(config.env ?? {})) {
-    const binding: BuildOutputBinding = value;
+  for (const [name, binding] of Object.entries(config.env ?? {})) {
     if (isSecretBindingType(binding.type)) {
       secretNames.push(name);
     } else if (isUnsafeBuildOutputBinding(binding)) {
@@ -976,14 +1003,8 @@ export async function readCloudflareBuildOutputWorker(
       content: new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength).slice(),
     });
   }
-  for (const name of ['_headers', '_redirects'] as const) {
-    if (name === '_redirects' && !output.forwardAssetRedirects) {
-      continue;
-    }
-    const content = readAssetRuleFile(output, name);
-    if (content !== undefined) {
-      modules.push({ name, type: 'text', content });
-    }
+  for (const { name, content } of readAssetRuleFiles(output)) {
+    modules.push({ name, type: 'text', content });
   }
   if (bindings.some((binding) => binding.type === 'assets') && !output.assetsDirectory) {
     throw new Error('The Cloudflare Worker has an assets binding without verified assets.');
@@ -997,29 +1018,11 @@ export async function readCloudflareBuildOutputWorker(
     bindings,
     unsafeBindings,
     secretNames,
-    keepBindings: new Set<string>(Array.isArray(keepBindings) ? keepBindings : []),
+    keepBindings,
     exports,
     placement: placementFromOutput(config.placement),
     assetConfig: assetConfigFromOutput(config.assets),
   };
-}
-
-/** A binding read back from Cloudflare: a version's or the Worker's current settings. */
-type SourceBinding = { name: string; type: string };
-
-function readSourceBindings(value: unknown, label: string): Array<SourceBinding> {
-  if (!Array.isArray(value)) {
-    throw new Error(`The ${label} Cloudflare Worker bindings could not be verified.`);
-  }
-  const bindings: Array<SourceBinding> = [];
-  for (const entry of value) {
-    const binding = object(entry);
-    if (typeof binding?.name !== 'string' || typeof binding.type !== 'string') {
-      throw new Error(`The ${label} Cloudflare Worker bindings could not be verified.`);
-    }
-    bindings.push({ name: binding.name, type: binding.type });
-  }
-  return bindings;
 }
 
 /**
@@ -1034,8 +1037,11 @@ async function inheritedBindings(options: {
   workerName: string;
   worker: CloudflareBuildOutputWorker;
   activeSecrets: CfBuildOutput['activeSecrets'];
-  explicitSecrets: Json;
-}): Promise<{ bindings: Array<CloudflareWorkerBinding>; source: Array<SourceBinding> }> {
+  explicitSecrets: Readonly<Record<string, string>>;
+}): Promise<{
+  bindings: Array<CloudflareWorkerBinding>;
+  source: Array<CloudflareBindingReply>;
+}> {
   const { api, accountId, workerName, worker, activeSecrets, explicitSecrets } = options;
   const candidateNames = new Set<string>([
     ...worker.bindings.map((binding) => binding.name),
@@ -1044,7 +1050,6 @@ async function inheritedBindings(options: {
   const bindings: Array<CloudflareWorkerBinding> = [];
   for (const [name, value] of Object.entries(explicitSecrets)) {
     if (
-      typeof value !== 'string' ||
       activeSecrets?.bindings.some(
         (binding) => binding.name === name && binding.type !== 'secret_text',
       ) ||
@@ -1055,17 +1060,18 @@ async function inheritedBindings(options: {
     bindings.push({ name, type: 'secret_text', text: value });
   }
   const provided = new Set([...candidateNames, ...Object.keys(explicitSecrets)]);
-  let source: Array<SourceBinding>;
+  let source: Array<CloudflareBindingReply>;
   const versionId = activeSecrets?.versionId;
   if (activeSecrets) {
-    const active = await api.request<Json>(
+    const active = await api.request<CloudflareWorkerVersionReply>(
       'GET',
       apiPath`/accounts/${accountId}/workers/workers/${workerName}/versions/${activeSecrets.versionId}`,
     );
     if (active.id !== activeSecrets.versionId) {
       throw new Error('The active Cloudflare Worker bindings could not be verified.');
     }
-    source = readSourceBindings(active.bindings ?? [], 'active');
+    // Cloudflare omits `bindings` for a version that has none.
+    source = active.bindings ?? [];
     const names = new Set(source.map((binding) => binding.name));
     if (activeSecrets.bindings.some(({ name }) => !names.has(name))) {
       throw new Error('The active Cloudflare Worker secrets changed before upload.');
@@ -1077,11 +1083,11 @@ async function inheritedBindings(options: {
     }
   } else {
     try {
-      const settings = await api.request<Json>(
+      const settings = await api.request<{ bindings?: Array<CloudflareBindingReply> }>(
         'GET',
         apiPath`/accounts/${accountId}/workers/scripts/${workerName}/settings`,
       );
-      source = readSourceBindings(settings.bindings ?? [], 'current');
+      source = settings.bindings ?? [];
     } catch (cause) {
       if (!(cause instanceof CloudflareApiError) || !cause.isNotFound()) {
         throw cause;
@@ -1109,9 +1115,11 @@ async function inheritedBindings(options: {
       inherited.add(binding.name);
     }
   }
+  // As cf did, a declared secret with no value inherits from the source version. Cloudflare
+  // refuses the upload (10057) when that version has no such secret.
   for (const name of worker.secretNames) {
-    if (!provided.has(name) && !inherited.has(name)) {
-      throw new Error(`Cloudflare secret ${name} has no value to upload.`);
+    if (!provided.has(name)) {
+      inherited.add(name);
     }
   }
   for (const name of inherited) {
@@ -1120,12 +1128,54 @@ async function inheritedBindings(options: {
   return { bindings, source };
 }
 
-/** Create the Worker unless it exists. A 409 means it exists, perhaps created concurrently. */
+/**
+ * cf's guidance when Cloudflare refuses a declared secret that has no value: the names it
+ * refused, and how to set them. Returns undefined for any other refusal.
+ */
+function missingSecretsError(
+  cause: unknown,
+  secretNames: ReadonlyArray<string>,
+): Error | undefined {
+  if (!(cause instanceof CloudflareApiError) || !cause.codes.includes(INVALID_INHERIT_BINDING)) {
+    return undefined;
+  }
+  const missing: Array<string> = [];
+  for (const { message } of cause.messages) {
+    const name = /inherit binding '(.+?)' is invalid/.exec(message)?.[1];
+    if (name !== undefined && secretNames.includes(name)) {
+      missing.push(name);
+    }
+  }
+  if (missing.length === 0) {
+    return undefined;
+  }
+  return new Error(
+    `The following required secrets have not been set: ${missing.join(', ')}\nUse \`void secret put <NAME>\` to set each one, then deploy again.\nSee https://developers.cloudflare.com/workers/configuration/secrets/#secrets-on-deployed-workers for more information.`,
+    { cause },
+  );
+}
+
+/** A create-only deploy found the Worker already there, and changed nothing. */
+export class CloudflareWorkerExistsError extends Error {
+  constructor(workerName: string, status: number, options: ErrorOptions) {
+    super(
+      `Worker ${workerName} was created concurrently (HTTP ${status}); no existing Worker was changed. Re-run to inspect the collision.`,
+      options,
+    );
+    this.name = 'CloudflareWorkerExistsError';
+  }
+}
+
+/**
+ * Create the Worker. An existing one is kept, unless `createOnly` says a deploy must not touch
+ * it. A 409 means it exists, perhaps created concurrently.
+ */
 async function ensureCloudflareWorker(
   api: CloudflareApi,
   accountId: string,
   workerName: string,
   config: ParsedBuildOutputWorkerConfig,
+  createOnly: boolean,
 ): Promise<void> {
   const routed = (config.triggers ?? []).some((trigger) => trigger.type === 'fetch');
   const workersDev = config.workersDev ?? !(routed || (config.domains?.length ?? 0) > 0);
@@ -1140,6 +1190,9 @@ async function ensureCloudflareWorker(
     if (!(cause instanceof CloudflareApiError) || !cause.isAlreadyExists()) {
       throw cause;
     }
+    if (createOnly) {
+      throw new CloudflareWorkerExistsError(workerName, cause.status, { cause });
+    }
   }
 }
 
@@ -1152,6 +1205,8 @@ export type CloudflareWorkerVersionUpload = Readonly<{
   secretsFilePath?: string;
   /** Create the Worker if needed and deploy the version to all traffic. */
   deploy: boolean;
+  /** With `deploy`, fail with CloudflareWorkerExistsError rather than touch an existing Worker. */
+  createOnly?: boolean;
   containerImages: CloudflareContainerImages;
 }>;
 
@@ -1162,14 +1217,13 @@ export async function uploadCloudflareWorkerVersion(
   const { api, accountId, output, workerName, deploy } = upload;
   const worker = await readCloudflareBuildOutputWorker(output, workerName);
   const { config } = worker;
-  const explicitSecrets = upload.secretsFilePath
-    ? object(JSON.parse(readFileSync(upload.secretsFilePath, 'utf8')))
+  // Void writes this file: one JSON object of secret names to values.
+  // oxlint-disable-next-line typescript/no-unsafe-assignment -- typed once, at the parse.
+  const explicitSecrets: Record<string, string> = upload.secretsFilePath
+    ? JSON.parse(readFileSync(upload.secretsFilePath, 'utf8'))
     : {};
-  if (!explicitSecrets) {
-    throw new Error('The explicit Cloudflare secrets file was not readable.');
-  }
   if (deploy) {
-    await ensureCloudflareWorker(api, accountId, workerName, config);
+    await ensureCloudflareWorker(api, accountId, workerName, config, upload.createOnly === true);
   }
   const inherited = await inheritedBindings({
     api,
@@ -1180,7 +1234,7 @@ export async function uploadCloudflareWorkerVersion(
     explicitSecrets,
   });
   const bindings = [...worker.bindings, ...inherited.bindings];
-  const plans = containerPlansFromOutput(worker.containers, worker.exports, [
+  const plans = containerPlansFromOutput(worker.containers, config.exports, [
     ...worker.bindings,
     ...worker.unsafeBindings,
   ]);
@@ -1218,20 +1272,25 @@ export async function uploadCloudflareWorkerVersion(
     annotations: { 'workers/message': upload.message ?? '' },
     ...(await packageDependencies(output.directory)),
   });
-  const uploaded = await api.request<Json>(
-    'POST',
-    apiPath`/accounts/${accountId}/workers/workers/${workerName}/versions`,
-    {
-      ...(deploy ? { query: { deploy: true } } : {}),
-      json: body,
-      // Match cf's schema negotiation for Workflow exports and execution settings.
-      ...(Object.values(worker.exports ?? {}).some((entry) => object(entry)?.type === 'workflow')
-        ? { headers: { 'Cloudflare-Workers-Script-Api-Date': '2026-11-09' } }
-        : {}),
-    },
-  );
+  let uploaded: CloudflareWorkerVersionReply;
+  try {
+    uploaded = await api.request<CloudflareWorkerVersionReply>(
+      'POST',
+      apiPath`/accounts/${accountId}/workers/workers/${workerName}/versions`,
+      {
+        ...(deploy ? { query: { deploy: true } } : {}),
+        json: body,
+        // Match cf's schema negotiation for Workflow exports and execution settings.
+        ...(Object.values(worker.exports ?? {}).some((entry) => entry.type === 'workflow')
+          ? { headers: { 'Cloudflare-Workers-Script-Api-Date': '2026-11-09' } }
+          : {}),
+      },
+    );
+  } catch (cause) {
+    throw missingSecretsError(cause, worker.secretNames) ?? cause;
+  }
   const versionId = uploaded.id;
-  if (typeof versionId !== 'string' || !VERSION_ID.test(versionId)) {
+  if (!VERSION_ID.test(versionId)) {
     throw new Error(
       'Cloudflare accepted the Worker upload but returned an invalid version identity. Read back the Worker deployment before retrying.',
     );
@@ -1249,13 +1308,7 @@ export async function uploadCloudflareWorkerVersion(
       `Cloudflare did not keep placement.${target.kind} "${target.value}" on Worker version ${versionId}${deploy ? ', which is already live' : ', so it was not deployed'}. Deploy again, or set cloudflare.placement to { mode: 'smart' } in void.config.ts.`,
     );
   }
-  const urls: Array<string> = [];
-  for (const url of Array.isArray(uploaded.urls) ? uploaded.urls : []) {
-    if (typeof url === 'string') {
-      urls.push(url);
-    }
-  }
-  return { id: versionId, urls };
+  return { id: versionId, urls: uploaded.urls };
 }
 
 async function packageDependencies(

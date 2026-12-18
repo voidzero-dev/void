@@ -2,13 +2,10 @@
  * Run the Worker version, deployment, Preview and trigger operations against the Cloudflare
  * REST API: the half of Void's activation protocol that `cf` used to run.
  */
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { convertToWranglerConfig } from '@cloudflare/config';
-import {
-  cloudflareVersionMessageReference,
-  parseRootWranglerConfig,
-} from '@void/deploy-cloudflare';
+import { cloudflareVersionMessageReference } from '@void/deploy-cloudflare';
 import type {
   CloudflareCommandResult,
   CloudflareOperation,
@@ -21,13 +18,15 @@ import {
   cloudflareModuleContentType,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, CloudflareApiRequestInit } from '@void/deploy-cloudflare/api';
-import { isRecord } from '@void/deploy-core';
+import { parse as parseJsonc } from 'jsonc-parser';
 import { dirname, join, resolve } from 'pathslash';
 import { prepareCfBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { withCloudflareVersionMessage } from './cf-version-message.ts';
 import { deployCloudflareWorkerTriggers } from './cloudflare-worker-triggers.ts';
+import type { WranglerTriggerConfig } from './cloudflare-worker-triggers.ts';
 import {
+  CloudflareWorkerExistsError,
   readCloudflareBuildOutputWorker,
   uploadBuildOutputAssets,
   uploadCloudflareWorkerVersion,
@@ -36,6 +35,19 @@ import type { CloudflareContainerImages } from './cloudflare-worker-upload.ts';
 import { saveContainerImage } from './container-image.ts';
 
 type Json = Record<string, unknown>;
+
+/** One deployment, as `/workers/scripts/{worker}/deployments` lists it. */
+type CloudflareDeploymentReply = Json & {
+  versions: Array<{ version_id: string; percentage: number }>;
+};
+/** A version as the Workers API lists it. */
+type ListedVersion = Json & { id: string; number: number };
+type CloudflarePreviewReply = { id: string; name: string; urls?: Array<string> };
+type CloudflarePreviewDeploymentReply = {
+  id: string;
+  urls?: Array<string>;
+  env?: Record<string, { type: string }>;
+};
 
 /** The operations this module runs. */
 export type CloudflareWorkerOperation = Extract<
@@ -91,7 +103,7 @@ export type CloudflareWorkerOperationContext = Readonly<{
   signal?: AbortSignal;
 }>;
 
-/** Cloudflare's codes for a missing Worker or deployment. */
+/** Cloudflare's codes for a missing R2 bucket and a missing Worker or deployment. */
 const NOT_FOUND_CODES: ReadonlySet<number> = new Set([10_006, 10_007, 10_090]);
 /** Cloudflare's codes for a missing Preview, or a Preview without a deployment. */
 const PREVIEW_MISSING_CODES: ReadonlySet<number> = new Set([10_025, 10_222]);
@@ -117,11 +129,11 @@ function succeeded(data: unknown): CloudflareCommandResult {
   return { status: 0, stdout: '', stderr: '', data };
 }
 
-/** A failure as `cf` reported one: each of Cloudflare's reasons with its code. */
-function operationFailure(error: unknown): CloudflareCommandResult {
-  if (!(error instanceof CloudflareApiError)) {
-    return failed(error instanceof Error ? error.message : String(error));
-  }
+/**
+ * A refused request as `cf` reported it: each of Cloudflare's reasons with its code, the first
+ * code, and not-found for a missing Worker or deployment. Shared with the operation executor.
+ */
+export function cloudflareApiFailure(error: CloudflareApiError): CloudflareCommandResult {
   const stderr =
     error.messages.length === 0
       ? error.message
@@ -129,16 +141,22 @@ function operationFailure(error: unknown): CloudflareCommandResult {
           .map(({ code, message }) => (code ? `${message} [code: ${code}]` : message))
           .join('\n');
   const errorCode = error.code;
-  return {
-    status: 1,
-    stdout: '',
-    stderr,
-    errors: error.messages.length > 0 ? [...error.messages] : [{ message: stderr }],
+  return failed(stderr, {
     ...(errorCode === undefined ? {} : { errorCode }),
     ...(errorCode !== undefined && NOT_FOUND_CODES.has(errorCode)
       ? { failure: 'not-found' as const }
       : {}),
-  };
+  });
+}
+
+function operationFailure(error: unknown): CloudflareCommandResult {
+  if (error instanceof CloudflareApiError) {
+    return cloudflareApiFailure(error);
+  }
+  if (error instanceof CloudflareWorkerExistsError) {
+    return failed(error.message, { failure: 'worker-exists' });
+  }
+  return failed(error instanceof Error ? error.message : String(error));
 }
 
 /** The client with `signal` on every request, alongside any signal the request has. */
@@ -172,17 +190,21 @@ class WorkerOperationScope {
     this.accountId = context.accountId;
     this.configPath = operation.configPath && resolve(context.root, operation.configPath);
     const name = operation.workerName ?? this.config().name;
-    if (typeof name !== 'string' || !name) {
+    if (!name) {
       throw new Error('Cloudflare Worker name is missing from the generated config.');
     }
     this.workerName = name;
   }
 
-  config(): Json {
+  /** The Wrangler config Void generated for this operation. */
+  config(): WranglerTriggerConfig {
     if (!this.configPath) {
       throw new Error('Cloudflare config path is required for this operation.');
     }
-    return parseRootWranglerConfig(this.configPath);
+    // The parse boundary: Void wrote this file, in Wrangler's config format.
+    // oxlint-disable-next-line typescript/no-unsafe-assignment -- typed once, at the parse.
+    const config: WranglerTriggerConfig = parseJsonc(readFileSync(this.configPath, 'utf8'));
+    return config;
   }
 
   scriptPath(): string {
@@ -198,13 +220,13 @@ class WorkerOperationScope {
   }
 }
 
-async function readDeployments(scope: WorkerOperationScope): Promise<Array<unknown>> {
-  const result = await scope.get<Json>(`${scope.scriptPath()}/deployments`);
-  if (!Array.isArray(result.deployments)) {
-    throw new Error('Worker deployments were malformed.');
-  }
-  const deployments: Array<unknown> = result.deployments;
-  return deployments;
+async function readDeployments(
+  scope: WorkerOperationScope,
+): Promise<Array<CloudflareDeploymentReply>> {
+  const result = await scope.get<{ deployments: Array<CloudflareDeploymentReply> }>(
+    `${scope.scriptPath()}/deployments`,
+  );
+  return result.deployments;
 }
 
 /**
@@ -219,13 +241,8 @@ async function deploymentStatus(scope: WorkerOperationScope): Promise<Cloudflare
       failure: 'not-found',
     });
   }
-  if (!isRecord(latest) || !Array.isArray(latest.versions)) {
-    return failed('The Cloudflare Worker deployment was not readable.');
-  }
   return succeeded(latest);
 }
-
-type ListedVersion = Json & { id: string; number: number };
 
 /**
  * The ten most recent versions, oldest first. Cloudflare's list order is undocumented, so read
@@ -239,20 +256,14 @@ function versionHistoryChanged(): CloudflareCommandResult {
 
 async function versionList(scope: WorkerOperationScope): Promise<CloudflareCommandResult> {
   const readPage = async (page: number): Promise<Array<ListedVersion> | null> => {
-    const items = await scope.get<unknown>(`${scope.workerPath()}/versions`, {
+    const versions = await scope.get<Array<ListedVersion>>(`${scope.workerPath()}/versions`, {
       query: { page, per_page: VERSION_PAGE_SIZE },
     });
-    if (!Array.isArray(items) || items.length > VERSION_PAGE_SIZE) {
-      return null;
-    }
-    const versions: Array<ListedVersion> = [];
-    for (const item of items) {
-      if (!isRecord(item) || typeof item.id !== 'string' || !Number.isSafeInteger(item.number)) {
-        return null;
-      }
-      versions.push({ ...item, id: item.id, number: Number(item.number) });
-    }
-    return new Set(versions.map((item) => item.number)).size === versions.length ? versions : null;
+    // A longer page, or a number listed twice, means the list changed while it was read.
+    return versions.length <= VERSION_PAGE_SIZE &&
+      new Set(versions.map((item) => item.number)).size === versions.length
+      ? versions
+      : null;
   };
   const first = await readPage(1);
   if (!first) {
@@ -307,24 +318,17 @@ async function versionView(
 ): Promise<CloudflareCommandResult> {
   const { versionId } = operation;
   const [version, scripts] = await Promise.all([
-    scope.get<Json>(
+    scope.get<Json & { id: string; bindings?: Array<unknown> }>(
       `${scope.workerPath()}${apiPath`/versions/${versionId}`}`,
       operation.includeSource ? { query: { include: 'modules' }, deadlineMs: 120_000 } : undefined,
     ),
-    scope.get<Json>(`${scope.scriptPath()}${apiPath`/versions/${versionId}`}`),
+    scope.get<{ resources: Json }>(`${scope.scriptPath()}${apiPath`/versions/${versionId}`}`),
   ]);
-  // Cloudflare omits `bindings` for a version that has none.
-  const bindings = version.bindings ?? [];
-  const resources = scripts.resources;
-  if (
-    version.id !== versionId ||
-    !Array.isArray(bindings) ||
-    !isRecord(resources) ||
-    !Array.isArray(resources.bindings)
-  ) {
+  if (version.id !== versionId) {
     return failed('The Cloudflare Worker version was not readable.');
   }
-  return succeeded({ ...version, bindings, resources });
+  // Cloudflare omits `bindings` for a version that has none.
+  return succeeded({ ...version, bindings: version.bindings ?? [], resources: scripts.resources });
 }
 
 async function deployVersions(
@@ -352,22 +356,26 @@ async function deployVersions(
     return failed('The Cloudflare deployment percentages were invalid.');
   }
   const strategy = buildOutput?.codeUpdateStrategy;
-  const deployment = await scope.api.request<Json>('POST', `${scope.scriptPath()}/deployments`, {
-    ...(operation.bypassDeploymentChecks ? { query: { force: true } } : {}),
-    json: {
-      strategy: 'percentage',
-      versions,
-      ...(strategy ? { code_update_strategy: strategy } : {}),
-      ...(operation.message
-        ? {
-            annotations: {
-              'workers/message':
-                cloudflareVersionMessageReference(operation.message) ?? operation.message,
-            },
-          }
-        : {}),
+  const deployment = await scope.api.request<CloudflareDeploymentReply>(
+    'POST',
+    `${scope.scriptPath()}/deployments`,
+    {
+      ...(operation.bypassDeploymentChecks ? { query: { force: true } } : {}),
+      json: {
+        strategy: 'percentage',
+        versions,
+        ...(strategy ? { code_update_strategy: strategy } : {}),
+        ...(operation.message
+          ? {
+              annotations: {
+                'workers/message':
+                  cloudflareVersionMessageReference(operation.message) ?? operation.message,
+              },
+            }
+          : {}),
+      },
     },
-  });
+  );
   return succeeded(deployment);
 }
 
@@ -380,7 +388,7 @@ async function withConfigBuildOutput<T>(
   action: (output: CfBuildOutput) => Promise<T>,
 ): Promise<T> {
   const raw = scope.config();
-  if (typeof raw.main !== 'string' || !raw.main || raw.no_bundle !== true || !scope.configPath) {
+  if (!raw.main || raw.no_bundle !== true || !scope.configPath) {
     throw new Error('Cloudflare Worker upload requires a prebuilt platform Worker.');
   }
   const scratch = mkdtempSync(join(tmpdir(), 'void-cf-upload-'));
@@ -411,7 +419,9 @@ async function withConfigBuildOutput<T>(
 
 /**
  * Upload a version, or with `worker.deploy` create the Worker if needed and deploy the version
- * to all traffic. `interactive` has no effect: the API asks nothing.
+ * to all traffic. `interactive` has no effect: the API asks nothing. Neither has
+ * `deferWorkflowSchedules`: cf left those schedules out of only its own Workflow PUTs, and this
+ * upload makes none, so `triggers.deploy` installs every schedule afterwards.
  */
 async function uploadVersion(
   scope: WorkerOperationScope,
@@ -434,6 +444,9 @@ async function uploadVersion(
           ...(message ? { message } : {}),
           ...(operation.secretsFilePath ? { secretsFilePath: operation.secretsFilePath } : {}),
           deploy,
+          ...(operation.type === 'worker.deploy' && operation.createOnly
+            ? { createOnly: true }
+            : {}),
           containerImages: context.containerImages ?? { save: saveContainerImage },
         }),
     );
@@ -453,7 +466,10 @@ async function uploadVersion(
   const version = buildOutput
     ? await upload(buildOutput)
     : await withConfigBuildOutput(scope, upload);
-  const previewUrl = version.urls.find((url) => url.startsWith('https://'));
+  // The version Preview URL is the one named for the version: `https://<id prefix>-<worker>.…`.
+  const previewUrl = version.urls.find((url) =>
+    url.startsWith(`https://${version.id.slice(0, 8)}-`),
+  );
   const data: CloudflareUploadResult = {
     versionId: version.id,
     ...(previewUrl ? { previewUrl } : {}),
@@ -461,12 +477,9 @@ async function uploadVersion(
   return succeeded(data);
 }
 
-function firstUrl(urls: unknown): string | undefined {
-  const url: unknown = Array.isArray(urls) ? urls[0] : undefined;
-  if (typeof url !== 'string') {
-    return undefined;
-  }
-  return url.endsWith('/') ? url.slice(0, -1) : url;
+function firstUrl(urls: ReadonlyArray<string> | undefined): string | undefined {
+  const url = urls?.[0];
+  return url?.endsWith('/') ? url.slice(0, -1) : url;
 }
 
 /**
@@ -506,9 +519,9 @@ async function deployPreview(
   const { api, workerName } = scope;
   const previewsPath = `${scope.workerPath()}/previews`;
   const previewPath = `${previewsPath}${apiPath`/${operation.previewName}`}`;
-  let preview: Json | undefined;
+  let preview: CloudflarePreviewReply | undefined;
   try {
-    preview = await scope.get<Json>(previewPath);
+    preview = await scope.get<CloudflarePreviewReply>(previewPath);
   } catch (error) {
     if (!(error instanceof CloudflareApiError) || !error.codes.includes(10_025)) {
       throw error;
@@ -517,7 +530,7 @@ async function deployPreview(
   let created = false;
   if (!preview) {
     try {
-      preview = await api.request<Json>('POST', previewsPath, {
+      preview = await api.request<CloudflarePreviewReply>('POST', previewsPath, {
         json: { name: operation.previewName, ...settings },
       });
       created = true;
@@ -525,18 +538,15 @@ async function deployPreview(
       if (!(error instanceof CloudflareApiError) || !error.codes.includes(100_338)) {
         throw error;
       }
-      preview = await scope.get<Json>(previewPath);
+      preview = await scope.get<CloudflarePreviewReply>(previewPath);
     }
   }
   if (created && settings.tail_consumers !== undefined) {
-    preview = await api.request<Json>('PATCH', previewPath, {
+    preview = await api.request<CloudflarePreviewReply>('PATCH', previewPath, {
       json: { tail_consumers: settings.tail_consumers },
     });
   } else if (!created && Object.keys(settings).length > 0) {
-    preview = await api.request<Json>('PATCH', previewPath, { json: settings });
-  }
-  if (typeof preview.id !== 'string' || typeof preview.name !== 'string') {
-    throw new Error('Cloudflare did not return the Preview.');
+    preview = await api.request<CloudflarePreviewReply>('PATCH', previewPath, { json: settings });
   }
   const deploymentsPath = `${previewsPath}${apiPath`/${preview.id}/deployments`}`;
 
@@ -547,9 +557,9 @@ async function deployPreview(
   if (!created) {
     // Keep the secrets of the Preview's last deployment, which this upload cannot read.
     try {
-      const latest = await scope.get<Json>(`${deploymentsPath}/latest`);
-      for (const [name, binding] of Object.entries(isRecord(latest.env) ? latest.env : {})) {
-        if (isRecord(binding) && binding.type === 'secret_text' && !(name in env)) {
+      const latest = await scope.get<CloudflarePreviewDeploymentReply>(`${deploymentsPath}/latest`);
+      for (const [name, binding] of Object.entries(latest.env ?? {})) {
+        if (binding.type === 'secret_text' && !(name in env)) {
           env[name] = { type: 'inherit' };
         }
       }
@@ -564,7 +574,7 @@ async function deployPreview(
   }
   const exports: Json = {};
   for (const [name, entry] of Object.entries(worker.exports ?? {})) {
-    if (isRecord(entry) && entry.type === 'durable-object' && 'container' in entry) {
+    if ('container' in entry) {
       const { container: _container, ...rest } = entry;
       exports[name] = rest;
     } else {
@@ -572,7 +582,7 @@ async function deployPreview(
     }
   }
   const assets = wrangler.assets;
-  const placement: unknown = wrangler.placement;
+  const { placement } = wrangler;
   const jwt = await uploadBuildOutputAssets(api, scope.accountId, output, workerName);
   const metadata = {
     main_module: worker.mainModule,
@@ -598,7 +608,7 @@ async function deployPreview(
     ...(wrangler.cache === undefined ? {} : { cache: wrangler.cache }),
     ...(placement === undefined
       ? {}
-      : { placement: isRecord(placement) && placement.mode === 'off' ? null : worker.placement }),
+      : { placement: placement.mode === 'off' ? null : worker.placement }),
     ...(Object.keys(env).length > 0 ? { env } : {}),
   };
   const form = new FormData();
@@ -609,13 +619,10 @@ async function deployPreview(
       new File([module.content], module.name, { type: cloudflareModuleContentType(module.type) }),
     );
   }
-  const deployment = await api.request<Json>('POST', deploymentsPath, {
+  const deployment = await api.request<CloudflarePreviewDeploymentReply>('POST', deploymentsPath, {
     form,
     deadlineMs: 120_000,
   });
-  if (typeof deployment.id !== 'string') {
-    throw new Error('Cloudflare did not return the Preview deployment.');
-  }
   const previewUrl = firstUrl(preview.urls);
   const deploymentUrl = firstUrl(deployment.urls);
   const data: CloudflarePreviewUploadResult = {

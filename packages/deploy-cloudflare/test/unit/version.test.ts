@@ -270,9 +270,7 @@ function runner(overrides?: {
       uploaded = true;
       return (
         overrides?.upload ??
-        ok(
-          `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://ready.example.workers.dev`,
-        )
+        ok(`Worker Version ID: ${NEXT}\nVersion Preview URL: https://ready.example.workers.dev`)
       );
     }
     if (args[0] === 'versions' && args[1] === 'deploy') {
@@ -3877,7 +3875,7 @@ describe('Cloudflare version activation', () => {
   it('sends Access service-token headers only to the matching Workers preview host', async () => {
     const runWrangler = runner({
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
       ),
     });
     const fetcher = vi.fn(async () => Response.json({ ready: true }));
@@ -3911,7 +3909,7 @@ describe('Cloudflare version activation', () => {
 
   it('never forwards Access service-token headers to an unrelated readiness host', async () => {
     const runWrangler = runner({
-      upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://attacker.example`),
+      upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview URL: https://attacker.example`),
     });
     const fetcher = vi.fn(async () => Response.json({ ready: true }));
 
@@ -3932,10 +3930,10 @@ describe('Cloudflare version activation', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
-  it('falls back from an Access-blocked preview alias to the stable Worker hostname', async () => {
+  it('falls back from an Access-blocked version preview to the stable Worker hostname', async () => {
     const runWrangler = runner({
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
       ),
     });
     const fetcher = vi
@@ -4022,7 +4020,7 @@ describe('Cloudflare version activation', () => {
   it('restores the prior deployment when Access blocks both readiness hostnames', async () => {
     const runWrangler = runner({
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
       ),
     });
     const fetcher = vi.fn(async () => new Response('error code: 1050', { status: 403 }));
@@ -4050,11 +4048,11 @@ describe('Cloudflare version activation', () => {
     expect(runWrangler.mock.calls.some(([args]) => args[0] === 'triggers')).toBe(false);
   });
 
-  it('leaves a first uploaded version inactive when its preview alias is Access-blocked', async () => {
+  it('leaves a first uploaded version inactive when its version preview is Access-blocked', async () => {
     const runWrangler = runner({
       status: { stdout: '', stderr: 'The Worker first has no deployments.', status: 1 },
       upload: ok(
-        `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-first.developer-platform-experience.workers.dev`,
+        `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-first.developer-platform-experience.workers.dev`,
       ),
     });
 
@@ -4919,7 +4917,7 @@ describe('Cloudflare version activation', () => {
       }
       if (args[0] === 'versions' && args[1] === 'upload') {
         return ok(
-          `Worker Version ID: ${NEXT}\nVersion Preview Alias URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
+          `Worker Version ID: ${NEXT}\nVersion Preview URL: https://void-ready-abc-my-worker.developer-platform-experience.workers.dev`,
         );
       }
       throw new Error(`Unexpected command: ${args.join(' ')}`);
@@ -5866,13 +5864,14 @@ describe('Cloudflare version activation', () => {
       expect(probeCalls(fetcher)[0][1].headers).toMatchObject(accessHeaders);
     });
 
-    it('sends Access headers when a denied preview alias falls back to the opted-in custom route', async () => {
-      const alias = 'https://void-ready-abc-private-app.developer-platform-experience.workers.dev';
+    it('sends Access headers when a denied version preview falls back to the opted-in custom route', async () => {
+      const previewUrl =
+        'https://void-ready-abc-private-app.developer-platform-experience.workers.dev';
       const runWrangler = runner({
-        upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview Alias URL: ${alias}`),
+        upload: ok(`Worker Version ID: ${NEXT}\nVersion Preview URL: ${previewUrl}`),
       });
       const fetcher = vi.fn(async (input: string | URL | Request) =>
-        String(input).startsWith(alias)
+        String(input).startsWith(previewUrl)
           ? new Response('error code: 1050', { status: 403 })
           : Response.json({ ready: true }),
       );

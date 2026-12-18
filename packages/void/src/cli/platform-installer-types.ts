@@ -442,21 +442,6 @@ export type PlatformWorkerLiveVersion = Readonly<{
   versionId: string;
 }>;
 
-export type ConditionalWorkerCreateState = {
-  assetSessionStarted: boolean;
-  attempted: boolean;
-  conflictStatus: number | null;
-  created: boolean;
-  forwarded: boolean;
-  rejectedMutation: string | null;
-};
-
-export type ConditionalWorkerCreateProxy = Readonly<{
-  apiBaseUrl: string;
-  close: () => Promise<void>;
-  state: ConditionalWorkerCreateState;
-}>;
-
 export type PlatformWorkerDeployment = Readonly<{
   id: string;
   versions: ReadonlyArray<Readonly<{ percentage: number; versionId: string }>>;

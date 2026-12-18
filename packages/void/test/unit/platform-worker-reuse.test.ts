@@ -24,7 +24,7 @@ const conditionalCreate = vi.hoisted(() => ({
 }));
 vi.mock('../../src/cli/platform-installer-process.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/cli/platform-installer-process.ts')>()),
-  runPlatformWranglerForConditionalCreate: async (operation: CloudflareOperation) =>
+  runPlatformWorkerCreate: async (operation: CloudflareOperation) =>
     conditionalCreate.runner!(operation),
 }));
 import {

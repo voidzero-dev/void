@@ -284,15 +284,18 @@ async function createFakeCloudflare() {
       });
     }
     if (args.type === 'worker.deploy') {
-      const base = `${opts.apiBaseUrl}/accounts/${opts.accountId}/workers/scripts/${worker}`;
+      // The installer deploys only Workers it creates, and never touches one that exists.
+      if (args.createOnly !== true) {
+        return failed(`worker.deploy of ${worker} may change an existing Worker`);
+      }
       if (failBlockedCreate === worker) {
         failBlockedCreate = null;
-        await fetch(`${base}/unexpected-mutation`, { method: 'POST' });
-        return failed('Mutation blocked until conditional Worker creation succeeds');
-      }
-      const created = await fetch(`${base}?excludeScript=true`, { method: 'PUT', body: '{}' });
-      if (!created.ok) {
-        return failed(`create failed (${created.status})`);
+        return {
+          ...failed(
+            `Worker ${worker} was created concurrently (HTTP 409); no existing Worker was changed. Re-run to inspect the collision.`,
+          ),
+          failure: 'worker-exists' as const,
+        };
       }
       const version = storeVersion(worker!, args);
       activate(worker!, version.id);
@@ -1128,7 +1131,9 @@ it('enables traffic when resuming after the first Worker create was refused', as
   const plan = await planInstallation(cloud, null);
   cloud.failBlockedCreate(plan.deployment.resources.apiWorker);
 
-  await expect(runInstall(cloud, null)).rejects.toThrow('unexpected mutation');
+  await expect(runInstall(cloud, null)).rejects.toThrow(
+    `platform: Worker ${plan.deployment.resources.apiWorker} was created concurrently (HTTP 409); no existing Worker was changed. Re-run to inspect the collision.`,
+  );
   const failed = currentManifest();
   expect(failed.status).toBe('failed');
   // The tail Worker binds nothing, so its create ran beside the refused one.
@@ -1569,8 +1574,7 @@ it('publishes triggers only for a Worker whose live triggers differ', async () =
   expect(cloud.liveCrons(apiWorker)).toEqual(crons);
 });
 
-// What a run costs on Cloudflare: Worker uploads, provider commands (each
-// launches the operation process and the Cloudflare CLI), and API calls.
+// What a run costs on Cloudflare: Worker uploads, provider commands and API calls.
 function cloudflareWork(
   cloud: Awaited<ReturnType<typeof createFakeCloudflare>>,
   since: { commands: number; apiCalls: Map<string, number>; checkpointWrites: number },

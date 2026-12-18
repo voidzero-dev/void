@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process';
 import {
   existsSync,
   chmodSync,
@@ -43,6 +42,7 @@ import {
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
 import { runCloudflareWorkerOperation } from '../../src/cli/cloudflare-worker-operations.ts';
+import { readCloudflareBuildOutputWorker } from '../../src/cli/cloudflare-worker-upload.ts';
 import { resolveGeneratedDeployConfigPathDefault } from '../../src/cli/deploy-artifact-validation.ts';
 import { deployPointerPath } from '../../src/cli/deploy-binding-snapshot.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
@@ -65,9 +65,9 @@ afterAll(() => {
   }
 });
 
-// Most tests here wait for a real cf child process with their own directory and local API
-// server, so they run concurrently. Tests that use `vi` run alone through serialIt: they patch
-// globals, and Vitest clears every mock's call history whenever another test starts.
+// Most tests here wait on a real build with their own directory, so they run concurrently.
+// Tests that use `vi` run alone through serialIt: they patch globals, and Vitest clears
+// every mock's call history whenever another test starts.
 const it = serialIt.concurrent;
 
 function worker(config: Record<string, unknown>): string {
@@ -100,16 +100,11 @@ async function withPrepared(
   return prepared;
 }
 
-function expectCfDryRun(directory: string, command = ['workers', 'versions', 'create']) {
-  const cf = join(dirname(fileURLToPath(import.meta.resolve('cf/package.json'))), 'bin', 'cf');
-  const dryRun = spawnSync(process.execPath, [cf, ...command, '--prebuilt', '--dry-run'], {
-    cwd: directory,
-    encoding: 'utf8',
-    // As Void runs cf. Otherwise each call reports to Cloudflare and waits for the answer.
-    env: { ...process.env, CF_SEND_TELEMETRY: 'false' },
-  });
-  expect(dryRun.status, `${dryRun.stdout}\n${dryRun.stderr}`).toBe(0);
-  return dryRun;
+/** Read the staged Worker the way the upload does, so output it cannot send fails here. */
+async function expectUploadable(output: CfBuildOutput): Promise<void> {
+  const built = await readBuildOutput(output.directory);
+  const worker = await readCloudflareBuildOutputWorker(output, built.workers.default.config.name);
+  expect(worker.modules.length).toBeGreaterThan(0);
 }
 
 it('requires a rebuild of old native artifacts without changing their files', async () => {
@@ -221,7 +216,7 @@ it(
       expect(
         readFileSync(join(getWorkerAssetsDir(staged.output.directory), 'index.html'), 'utf8'),
       ).toBe('<h1>native</h1>');
-      expectCfDryRun(staged.output.directory);
+      await expectUploadable(staged.output);
       writeFileSync(
         path,
         JSON.stringify({
@@ -393,9 +388,7 @@ it.each(['native', 'legacy'])(
         expect(existsSync(join(getWorkerBundleDir(prepared.directory), 'node_modules'))).toBe(
           false,
         );
-        const dryRun = expectCfDryRun(prepared.directory);
-        expect(dryRun.stdout).toBe('');
-        expect(dryRun.stderr).toContain('--dry-run: exiting now.');
+        await expectUploadable(prepared);
       },
     );
     expect(existsSync(prepared.directory)).toBe(false);
@@ -472,7 +465,7 @@ it(
       expect(
         readFileSync(join(getWorkerAssetsDir(prepared.directory), 'index.html'), 'utf8'),
       ).toContain('native');
-      expectCfDryRun(prepared.directory);
+      await expectUploadable(prepared);
     });
     expect(paths.map((path) => readFileSync(path))).toEqual(before);
   },
@@ -763,7 +756,7 @@ export default { fetch() {
         }
         expect(manifest.modules['.vite/manifest.json']).toBeUndefined();
         expect(Object.keys(manifest.modules).some((name) => name.endsWith('.css'))).toBe(false);
-        expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -799,7 +792,7 @@ it(
         });
         expect(built.workers.default.config.manifest?.mainModule).toBe('index.js');
         expect(built.workers.default.assetsDir).toBeDefined();
-        expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
     expect(existsSync(disposed.directory)).toBe(false);
@@ -863,7 +856,7 @@ it(
         expect(existsSync(join(assets, '.git'))).toBe(false);
         // cf reads the framework's own routing rules from the prebuilt assets.
         expect(readFileSync(join(assets, '_headers'), 'utf8')).toContain('X-Frame-Options');
-        expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -1022,7 +1015,7 @@ it(
             ['data', Buffer.from('same')],
           ]),
         );
-        expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -1178,7 +1171,7 @@ it(
           mainModule: 'assets/index-hash.js',
           modules: { 'assets/message.js': { type: 'esm' } },
         });
-        expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -1275,7 +1268,10 @@ it(
           keep_bindings: ['plain_text', 'json', 'secret_text', 'secret_key'],
           keep_assets: true,
         });
-        expectCfDryRun(prepared.directory);
+        // The version API has no keep_assets, so a Worker without an assets directory is refused.
+        await expect(expectUploadable(prepared)).rejects.toThrow(
+          'Cloudflare Worker setting keep_assets needs an assets directory',
+        );
       },
     );
   },
@@ -1353,7 +1349,7 @@ it('deploys Worker Workflow declarations through cf build output', async () => {
         schedules: '0 * * * *',
         limits: { steps: 100 },
       });
-      expectCfDryRun(prepared.directory);
+      await expectUploadable(prepared);
     },
   );
 }, 15_000);
@@ -1405,7 +1401,7 @@ it('keeps Durable Objects, Queue triggers, and Containers in cf prebuilt output'
         expect.objectContaining({ type: 'queue', name: 'jobs' }),
       );
       expect(built.containers).toHaveLength(1);
-      expectCfDryRun(prepared.directory);
+      await expectUploadable(prepared);
     },
   );
 }, 15_000);
@@ -1470,7 +1466,7 @@ it.each([
       expect(built.workers.default.assetsDir).toBeDefined();
       expect(prepared.assetsDirectory).toBe(toSlash(assets));
       expect(built.rootConfig.buildContext.isPreview).toBe(false);
-      expectCfDryRun(prepared.directory, ['deploy']);
+      await expectUploadable(prepared);
     },
   );
   // `cf previews deploy` accepts only output marked as a Preview build. Stage the config the way a
@@ -1509,7 +1505,7 @@ it.each([
     async (prepared) => {
       const built = await readBuildOutput(prepared.directory);
       expect(built.rootConfig.buildContext.isPreview).toBe(true);
-      expectCfDryRun(prepared.directory, ['previews', 'deploy', '--preview-name=pr-1']);
+      await expectUploadable(prepared);
     },
   );
 });
@@ -1658,7 +1654,7 @@ serialIt.skipIf(process.platform === 'win32')(
         expect(Object.keys(image)).toEqual(['localReference']);
         expect(image.localReference.startsWith('void-sandbox-build:')).toBe(true);
         tag = image.localReference;
-        expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
     const calls = readFileSync(log, 'utf8')
