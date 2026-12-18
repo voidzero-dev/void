@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { getCloudflareAuthUseKeyringFromEnv } from '@cloudflare/workers-auth';
 import {
   createCfAuth,
@@ -191,8 +191,11 @@ type CloudflareOAuthSession = Readonly<{
   /** When the bearer expires, in epoch milliseconds. */
   expiresAt: number;
   scopes?: ReadonlyArray<string>;
-  /** The store file's modification time and size when it was read. */
-  storeVersion: string;
+  /**
+   * The store file as it was read. The encrypted store uses a fresh IV on every write, so any
+   * rewrite changes it, where a timestamp can repeat within the file system's resolution.
+   */
+  storeContents: string | undefined;
 }>;
 
 /**
@@ -205,12 +208,12 @@ const oauthSessions = new Map<string, CloudflareOAuthSession>();
 /** Reads in flight, so concurrent operations share one read and one refresh. */
 const oauthSessionReads = new Map<string, Promise<CloudflareOAuthSession | null>>();
 
-function credentialStoreVersion(path: string): string {
+/** The store file, read without its key, so checking it starts no keychain process. */
+function readCredentialStoreFile(path: string): string | undefined {
   try {
-    const stats = statSync(path);
-    return `${stats.mtimeMs}:${stats.size}`;
+    return readFileSync(path, 'utf8');
   } catch {
-    return 'missing';
+    return undefined;
   }
 }
 
@@ -223,7 +226,7 @@ async function readOAuthSession(
   if (
     session &&
     Date.now() < session.expiresAt &&
-    session.storeVersion === credentialStoreVersion(path)
+    session.storeContents === readCredentialStoreFile(path)
   ) {
     return session;
   }
@@ -269,7 +272,7 @@ async function readOAuthSessionFromStore(
     expiresAt: Date.parse(stored.expiration_time ?? ''),
     ...(stored.scopes ? { scopes: stored.scopes } : {}),
     // After the read and any refresh, which may have rewritten the file.
-    storeVersion: credentialStoreVersion(path),
+    storeContents: readCredentialStoreFile(path),
   };
 }
 

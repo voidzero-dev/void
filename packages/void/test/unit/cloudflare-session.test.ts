@@ -1,3 +1,4 @@
+import { utimesSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { readUserPreferences, writeAuthConfigFile } from '@cloudflare/workers-auth/cf';
@@ -43,6 +44,7 @@ const KEY = {
 const identities = {
   'synthetic-default': DEFAULT,
   'synthetic-personal': PERSONAL,
+  'synthetic-rotated': PERSONAL,
   'synthetic-api-token': TOKEN,
   'synthetic-global-key': KEY,
 };
@@ -236,13 +238,19 @@ describe('an OAuth sign-in across a deploy', () => {
 
   it('uses a sign-in another process saved during the deploy', async () => {
     const standIn = await startCloudflareStandIn(identities);
+    // Two saves of the same size within the file system's timestamp resolution, as two quick
+    // writes on Linux can be: the file keeps its size and modification time.
+    const store = cfProfileAuth().getCredentialStore().path();
+    const savedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
     saveCfSession('default', { token: 'synthetic-default' });
+    utimesSync(store, savedAt, savedAt);
     await run({ type: 'workers.list' });
-    saveCfSession('default', { token: 'synthetic-personal' });
+    saveCfSession('default', { token: 'synthetic-rotated' });
+    utimesSync(store, savedAt, savedAt);
     await run({ type: 'workers.list' });
     expect(standIn.apiRequests().map((request) => request.headers.authorization)).toEqual([
       'Bearer synthetic-default',
-      'Bearer synthetic-personal',
+      'Bearer synthetic-rotated',
     ]);
   });
 });

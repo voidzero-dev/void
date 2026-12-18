@@ -112,6 +112,7 @@ describe('cf-customer client', () => {
       expect(Object.fromEntries(new Headers(init.headers))).toEqual({
         authorization: `Bearer ${CREDENTIAL}`,
         'user-agent': 'cf-cli/1.1.0',
+        'x-cf-cli-mode': 'non-interactive',
       });
       expect(init.body).toBeUndefined();
       expect(result).toEqual({ id: 'tok_1', status: 'active', expires_on: '2027-01-01T00:00:00Z' });
@@ -393,6 +394,7 @@ describe('cf-customer client', () => {
       expect(Object.fromEntries(new Headers(init.headers))).toEqual({
         authorization: `Bearer ${CREDENTIAL}`,
         'user-agent': 'cf-cli/1.1.0',
+        'x-cf-cli-mode': 'non-interactive',
       });
 
       const formData = init.body as FormData;
@@ -555,6 +557,7 @@ describe('cf-customer client', () => {
       expect(Object.fromEntries(new Headers(init.headers))).toEqual({
         authorization: `Bearer ${CREDENTIAL}`,
         'user-agent': 'cf-cli/1.1.0',
+        'x-cf-cli-mode': 'non-interactive',
       });
     });
 
