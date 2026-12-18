@@ -52,6 +52,11 @@ type RelaySource = {
   topicKey: string;
   target: LiveRelayTarget;
   limits: PublishRequest['limits'];
+  /**
+   * The other app refused the relay. Stored, so a restarted root doesn't open it again from its
+   * prune alarm: only the topic's next subscribe does.
+   */
+  refused?: true;
 };
 
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
@@ -360,20 +365,20 @@ export class LiveTopic {
       return;
     }
     const key = relayKey(source.streamId, source.topicKey);
-    const recovering = (await this.state.storage.get<RelaySource>(key)) !== undefined;
+    const stored = await this.state.storage.get<RelaySource>(key);
     // Another register may have opened it meanwhile.
     if (this.relay) {
       return;
     }
-    this.relay = this.startRelay(source, recovering);
-    if (!recovering) {
+    this.relay = this.startRelay(source, stored !== undefined);
+    if (!stored || stored.refused) {
       await this.state.storage.put(key, source);
     }
   }
 
   private startRelay(source: RelaySource, recovering: boolean): LiveRelay {
     const { streamId, topic, topicKey, limits } = source;
-    return new LiveRelay(
+    const relay: LiveRelay = new LiveRelay(
       source.target,
       {
         onEvent: (event) => {
@@ -398,9 +403,16 @@ export class LiveTopic {
         onMissed: () => {
           void this.missed({ streamId, topicKey });
         },
+        onRefused: () => {
+          // A relay closed since has no stored source left to mark.
+          if (this.relay === relay) {
+            void this.state.storage.put(relayKey(streamId, topicKey), { ...source, refused: true });
+          }
+        },
       },
       { recovering },
     );
+    return relay;
   }
 
   /**
@@ -438,8 +450,11 @@ export class LiveTopic {
     if (await this.closeRelayWhenUnused(source.streamId, source.topicKey)) {
       return;
     }
-    // A relay the other app refused stays stopped until the topic's next subscribe.
-    this.relay ??= this.startRelay(source, true);
+    // A relay the other app refused stays stopped until the topic's next subscribe, even across
+    // a restart.
+    if (!source.refused) {
+      this.relay ??= this.startRelay(source, true);
+    }
   }
 
   private accepted(request: RegisterRequest, part: number, count: number): Response {

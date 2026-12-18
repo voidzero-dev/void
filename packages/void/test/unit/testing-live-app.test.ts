@@ -106,7 +106,7 @@ describe('testLiveApp() in createTestEnv', () => {
       expect(own.status).toBe(400);
       const relay = new LiveRelay(
         { app: 'dashboard', path: '/live', topic: 'presence' },
-        { onEvent: (event) => relayed.push(event), onMissed: () => {} },
+        { onEvent: (event) => relayed.push(event), onMissed: () => {}, onRefused: () => {} },
         { recovering: false },
       );
       cleanups.push(() => relay.close());
@@ -150,7 +150,7 @@ describe('testLiveApp() in createTestEnv', () => {
       await env.run(() => {
         relay = new LiveRelay(
           { app: 'dashboard', path: '/live', topic: 'presence' },
-          { onEvent: () => {}, onMissed: () => {} },
+          { onEvent: () => {}, onMissed: () => {}, onRefused: () => {} },
           { recovering: false },
         );
       });
