@@ -1,3 +1,4 @@
+import type { AppCallPerson } from '@void/edge/app-call';
 /**
  * Sessions from a Cloudflare Access identity, shared by `cloudflareAccess()` and the sign-in Void
  * adds for protected Void platform projects. It imports nothing from jose, so the built-in sign-in
@@ -12,6 +13,7 @@ import {
   parseUserOutput,
   revokeUnprovenAccountAccess,
 } from 'better-auth/db';
+import { readAppCallScope } from '../app-call/state.ts';
 import { nonEmptyString } from './dispatch-access.ts';
 import type { AccessIdentity } from './dispatch-access.ts';
 import type { VoidAuthRequest } from './request-plugins.ts';
@@ -21,6 +23,12 @@ import { isTrustedRequestOrigin } from './trusted-origin.ts';
 export const CLOUDFLARE_ACCESS_PLUGIN_ID = 'cloudflare-access';
 
 export type CloudflareAccessIdentity = { email: string; name: string | null };
+
+/**
+ * Whether a call from another app (`callApp()`) gets a local user for its person: none (`null`),
+ * only an existing one whose email is verified, or that and a new one when nobody has the email.
+ */
+export type AppCallUsers = 'existing' | 'create' | null;
 
 /**
  * Who a request is from: `verified` with an identity, `missing` when it
@@ -311,6 +319,10 @@ async function accessAccount(
     }
   }
   let sessionsEnded = false;
+  if (!takeOver && !user.emailVerified) {
+    // Access verified the email, so app calls may match this account from now on.
+    user = await adapter.updateUser(user.id, { emailVerified: true });
+  }
   if (takeOver && !user.emailVerified) {
     try {
       const adopted = await adoptUnverifiedUser(ctx, user);
@@ -329,6 +341,38 @@ async function accessAccount(
     user = await adapter.updateUser(user.id, { name: identity.name });
   }
   return { user, sessionsEnded };
+}
+
+/**
+ * The local user an app call gets for its person, under `appCallUsers`. It never changes an
+ * account: one whose email nobody verified is never matched, and `'create'` makes no second
+ * account beside it. That account moves to Access only on the person's own visit.
+ */
+async function appCallUser(
+  ctx: AuthMiddlewareContext,
+  person: AppCallPerson,
+  appCallUsers: 'existing' | 'create',
+): Promise<User | null> {
+  const access = dispatchCheck(person);
+  if (access.status !== 'verified') {
+    return null;
+  }
+  const { email, name } = access.identity;
+  const adapter = ctx.context.internalAdapter;
+  const existing = (await adapter.findUserByEmail(email))?.user ?? null;
+  if (existing || appCallUsers === 'existing') {
+    return existing?.emailVerified ? existing : null;
+  }
+  try {
+    return await adapter.createUser(
+      { email, name: name ?? emailLocalPart(email), emailVerified: true },
+      { method: 'cloudflare-access' },
+    );
+  } catch {
+    // Another request created the same user first, perhaps a password sign-up.
+    const raced = (await adapter.findUserByEmail(email))?.user ?? null;
+    return raced?.emailVerified ? raced : null;
+  }
 }
 
 /**
@@ -363,8 +407,9 @@ export function accessSessionPlugin(options: {
   devIdentity: CloudflareAccessIdentity | null;
   bound: VoidAuthRequest | null;
   takeOver: boolean;
+  appCallUsers: AppCallUsers;
 }): BetterAuthPlugin {
-  const { source, devIdentity, bound, takeOver } = options;
+  const { source, devIdentity, bound, takeOver, appCallUsers } = options;
   // Void looks the session up in its middleware and again in the `/api/auth` handler, with
   // the same request's cookies. One request starts at most one session, so the second lookup
   // reuses it instead of leaving an orphaned row behind. The plugin serves many requests.
@@ -386,6 +431,22 @@ export function accessSessionPlugin(options: {
             const headers = ctx.headers ?? ctx.request?.headers;
             if (!headers) {
               return;
+            }
+            // A call from another app: the person it carries, if this app takes them, for this
+            // request only. No saved session, no cookie, and the request's own session (which a
+            // platform call can't carry) doesn't count.
+            const appCall = readAppCallScope()?.incoming;
+            if (appCall) {
+              const user =
+                appCall.person && appCallUsers
+                  ? await appCallUser(ctx, appCall.person, appCallUsers)
+                  : null;
+              const output = user && {
+                user: parseUserOutput(ctx.context.options, user),
+                session: parseSessionOutput(ctx.context.options, connectionSession(ctx, user)),
+              };
+              ctx.context.session = output;
+              return ctx.json(output);
             }
             const current = readReturnedSession(ctx.context.returned);
             // Signing in follows Void's rule for using the session cookie, so a cross-origin

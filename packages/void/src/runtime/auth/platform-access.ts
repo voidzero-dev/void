@@ -6,6 +6,7 @@
 import type { BetterAuthOptions, BetterAuthPlugin } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { deleteSessionCookie } from 'better-auth/cookies';
+import { readAppCallScope } from '../app-call/state.ts';
 import {
   MISSING,
   accessSessionPlugin,
@@ -21,7 +22,8 @@ const PLATFORM_ACCESS_PLUGIN_ID = 'void-platform-access';
 
 /** `VOID_DEV_ACCESS_EMAIL`, which only the routing module Void compiles for its dev server sets. */
 function devAccessIdentity(bound: VoidAuthRequest): CloudflareAccessIdentity | null {
-  if (!bound.dev) {
+  // A call from another dev server is for the person it carries, which this sign-in doesn't take.
+  if (!bound.dev || readAppCallScope()?.incoming) {
     return null;
   }
   const email = (globalThis as { [DEV_ACCESS_EMAIL]?: unknown })[DEV_ACCESS_EMAIL];
@@ -50,6 +52,7 @@ function platformAccessPlugin(
       devIdentity: null,
       bound,
       takeOver: true,
+      appCallUsers: null,
     });
   }
   const devIdentity = devAccessIdentity(built);
@@ -60,6 +63,7 @@ function platformAccessPlugin(
       devIdentity,
       bound,
       takeOver: true,
+      appCallUsers: null,
     });
   }
   return null;
