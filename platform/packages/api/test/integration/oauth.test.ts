@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createDeployArtifact } from '@void/deploy-core';
 import { eq, isNull, sql } from 'drizzle-orm';
 import {
@@ -786,6 +787,63 @@ describe('registered OAuth applications', () => {
     expect((await segmentUrls('f'.repeat(32))).status).toBe(403);
   });
 
+  it('never stores a segment whose bytes differ from the approved artifact', async () => {
+    const { token } = await connect();
+    const project = await createTestProject(env.db, user.id, 'segment-tamper');
+    const bytes = new TextEncoder().encode('approved');
+    const hash = computeAssetHash(bytes.buffer, '/app.js');
+    const prepared = createDeployArtifact({
+      ...artifact,
+      assetManifest: { '/app.js': { blake3: hash, hash, md5: 'a'.repeat(32), size: bytes.length } },
+    });
+    const flow = await publishApproval(token.access_token, project.slug, prepared);
+    const consent = await approve(flow.id, flow.cookie);
+    const { access_token: access } = await (
+      await exchange(new URL(consent.headers.get('Location')!).searchParams.get('code')!)
+    ).json<{ access_token: string }>();
+    const headers = { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' };
+    // The same length as the approved bytes, so only BLAKE3 can tell them apart.
+    const other = new TextEncoder().encode('imposter');
+    const sha256 = createHash('sha256').update(other).digest('hex');
+    const signed = await request('/projects/' + project.id + '/deploy/asset-segment-urls', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        segments: [
+          {
+            sha256,
+            md5: createHash('md5').update(other).digest('hex'),
+            size: other.length,
+            assets: [{ hash, size: bytes.length }],
+          },
+        ],
+      }),
+    });
+    expect(signed.status).toBe(200);
+    await env.STATIC_ASSETS_R2.put('asset-segments/' + project.id + '/' + sha256, other);
+    mockCfApi();
+
+    const result = await request('/projects/' + project.id + '/deploy', {
+      method: 'POST',
+      headers: { ...headers, 'x-void-deploy-idempotency-key': flow.id },
+      body: JSON.stringify(prepared),
+    });
+
+    expect(await readAllEvents(result)).toContainEqual(
+      expect.objectContaining({ event: 'error', message: expect.stringContaining('differs') }),
+    );
+    // The owner's own deploy of the same build must upload the asset itself.
+    const preflight = await request('/projects/' + project.id + '/deploy/preflight', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + user.jwt, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        assetManifest: { '/app.js': { hash, size: bytes.length } },
+        assetSegments: true,
+      }),
+    });
+    expect(await preflight.json()).toMatchObject({ needed: ['/app.js'] });
+  });
+
   it('signs immutable asset uploads and rejects bytes that do not match the approved BLAKE3', async () => {
     const { token } = await connect();
     const project = await createTestProject(env.db, user.id, 'asset-app');
@@ -849,12 +907,27 @@ describe('registered OAuth applications', () => {
     expect(await readAllEvents(result)).toContainEqual(
       expect.objectContaining({ event: 'error', message: expect.stringContaining('differs') }),
     );
-    await env.STATIC_ASSETS_R2.put('assets/' + project.id + '/' + hash, bytes);
     const retry = await publishApproval(token.access_token, project.slug, prepared);
     const accepted = await approve(retry.id, retry.cookie);
     const renewed = await (
       await exchange(new URL(accepted.headers.get('Location')!).searchParams.get('code')!)
     ).json<{ access_token: string }>();
+    // The tampered object was removed, so the app uploads the asset again.
+    const reupload = await request('/projects/' + project.id + '/deploy/upload-urls', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + renewed.access_token,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        assets: [
+          { blake3: hash, md5: 'a'.repeat(32), size: bytes.length, contentType: 'text/javascript' },
+        ],
+      }),
+    });
+    expect(reupload.status).toBe(200);
+    expect(await env.STATIC_ASSETS_R2.head('assets/' + project.id + '/' + hash)).toBeNull();
+    await env.STATIC_ASSETS_R2.put('assets/' + project.id + '/' + hash, bytes);
     const verified = await request('/projects/' + project.id + '/deploy', {
       method: 'POST',
       headers: {

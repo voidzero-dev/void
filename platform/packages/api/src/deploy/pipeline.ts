@@ -60,7 +60,7 @@ import {
   rewriteProjectRouteMetadata,
   withProjectZeroTrustRouting,
 } from '../zero-trust/routing.ts';
-import { verifyApprovedAssets } from './approved-assets.ts';
+import { approvedSegmentContentCheck, verifyApprovedAssets } from './approved-assets.ts';
 import { recoverFailedDeployment } from './compensate.ts';
 import { enrichWebSocketManifest, enrichLiveManifest } from './durable-bindings.ts';
 import {
@@ -478,13 +478,30 @@ export async function runDeploymentPipeline(input: {
       markPhase('asset_verify');
       // One query for where every declared asset is; segments presigned for
       // this deploy get one HEAD each (design doc 0107).
+      // An app's declared digest is a commitment, not proof of the uploaded
+      // bytes, so admission checks BLAKE3 before it stores what the app sent.
       const admission = await admitDeploymentAssets(
         context.env,
         context.get('db'),
         projectId,
         preDeployment.id,
         incomingAssetManifest,
+        context.get('oauthApproval')
+          ? approvedSegmentContentCheck({
+              bucket: context.env.STATIC_ASSETS_R2,
+              manifest: incomingAssetManifest,
+              budget: execution?.budget.uploads,
+            })
+          : undefined,
       );
+      if (admission.differs) {
+        emit({
+          event: 'error',
+          message: 'Uploaded asset differs from the artifact approved on Void.',
+          step: currentStep,
+        });
+        return;
+      }
       if (admission.missing) {
         const cap = 10;
         const { missing } = admission;
@@ -502,9 +519,9 @@ export async function runDeploymentPipeline(input: {
       admittedAssetLocations = admission.locations;
 
       if (context.get('oauthApproval')) {
-        // An app's declared digest is a commitment, not proof of the uploaded
-        // bytes. Verify BLAKE3 rather than trusting MD5 or object metadata.
-        // Its signed PUTs are conditional, so it cannot change verified bytes.
+        // Assets the project already stored were not checked at admission.
+        // Verify BLAKE3 rather than trusting MD5 or object metadata. Signed
+        // PUTs are conditional, so the app cannot change verified bytes.
         const verified = await verifyApprovedAssets({
           bucket: context.env.STATIC_ASSETS_R2,
           locations: admission.locations,

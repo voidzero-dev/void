@@ -6,9 +6,9 @@ import {
   isDeployLocalAsset,
   publishDeploymentAssetIndex,
 } from '../asset-segments/deployment-index.ts';
+import { discardSegments } from '../asset-segments/lifecycle.ts';
 import { bucketAssetLoader, readAssetBytes } from '../asset-segments/reader.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
-import { revokeSegment } from '../asset-segments/store.ts';
 import {
   AssetDigestError,
   assetReadTimer,
@@ -446,10 +446,8 @@ export async function uploadDeploymentWorker(input: {
       if (error instanceof AssetDigestError && location) {
         // The segment holding the bad part is damaged: take it out of use and
         // remove its object, so preflight asks for its assets again.
-        const { key } = location;
         try {
-          await revokeSegment(context.get('db'), projectId, key);
-          await context.env.STATIC_ASSETS_R2.delete(key);
+          await discardSegments(context.env, context.get('db'), projectId, [location.key]);
         } catch (removal) {
           // The next deploy finds the same bytes and removes them again.
           throw new Error(`${error.message} Removing it from storage failed. Deploy again.`, {

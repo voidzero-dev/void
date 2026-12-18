@@ -23,6 +23,8 @@ import {
   markSegmentsStored,
   revokeUnreferencedSegments,
   takeRevokedSegments,
+  revokeSegments,
+  segmentAssetLocations,
 } from './store.ts';
 
 /** Where 0099 marked a project asset a deploy found damaged and removed. */
@@ -148,8 +150,21 @@ export async function ensureAssetLocationsBackfilled(
 
 /** What admission found: where every declared hash is, or the hashes that are not stored. */
 export type AssetAdmission =
-  | Readonly<{ locations: ReadonlyMap<string, AssetLocation>; missing?: undefined }>
-  | Readonly<{ missing: ReadonlyArray<string>; locations?: undefined }>;
+  | Readonly<{
+      locations: ReadonlyMap<string, AssetLocation>;
+      missing?: undefined;
+      differs?: undefined;
+    }>
+  | Readonly<{ missing: ReadonlyArray<string>; locations?: undefined; differs?: undefined }>
+  | Readonly<{ differs: ReadonlyArray<string>; locations?: undefined; missing?: undefined }>;
+
+/**
+ * Reads the uploaded segments admission found, by key and then hash, and
+ * returns the keys of those whose bytes differ from what they declared.
+ */
+export type SegmentContentCheck = (
+  segments: ReadonlyMap<string, ReadonlyMap<string, AssetLocation>>,
+) => Promise<ReadonlySet<string>>;
 
 /**
  * Check that every declared asset is stored, and bind the segments holding
@@ -165,6 +180,7 @@ export async function admitDeploymentAssets(
   projectId: string,
   deploymentId: string,
   manifest: Readonly<Record<string, Readonly<{ hash: string; size: number }>>>,
+  checkContents?: SegmentContentCheck,
 ): Promise<AssetAdmission> {
   await ensureAssetLocationsBackfilled(env, db, projectId);
   const sizes = declaredAssetSizes(manifest);
@@ -196,6 +212,14 @@ export async function admitDeploymentAssets(
     },
     { concurrency: R2_CALLS_AWAITING_HEADERS },
   );
+  // Bytes nobody trusted yet are checked before anything can store them.
+  if (checkContents && verified.length > 0) {
+    const differs = await checkContents(await segmentAssetLocations(db, verified));
+    if (differs.size > 0) {
+      await discardSegments(env, db, projectId, [...differs]);
+      return { differs: [...differs] };
+    }
+  }
 
   return await db.transaction(async (tx) => {
     await lockProject(tx, projectId);
@@ -253,17 +277,52 @@ export async function collectAssetSegments(
   if (revoked.length === 0) {
     return 0;
   }
+  return await deleteRevokedSegments(
+    env,
+    db,
+    projectId,
+    revoked.map((segment) => segment.id),
+  );
+}
+
+/**
+ * Delete the objects and rows of the given segments that are still revoked,
+ * under the project lock, so no segment a deploy registered again in between
+ * loses its object. Returns how many it deleted.
+ */
+async function deleteRevokedSegments(
+  env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
+  db: Db,
+  projectId: string,
+  ids: ReadonlyArray<string>,
+): Promise<number> {
   return await db.transaction(async (tx) => {
     await lockProject(tx, projectId);
-    const keys = await takeRevokedSegments(
-      tx,
-      revoked.map((segment) => segment.id),
-    );
+    const keys = await takeRevokedSegments(tx, ids);
     for (let index = 0; index < keys.length; index += R2_DELETE_BATCH) {
       await env.STATIC_ASSETS_R2.delete(keys.slice(index, index + R2_DELETE_BATCH));
     }
     return keys.length;
   });
+}
+
+/**
+ * Take segments whose bytes differ from what they declared out of use and
+ * delete their objects. Keys are content addressed and uploads conditional,
+ * so the object must go before the right bytes can be uploaded again. The
+ * revoke commits first; a failed delete leaves revoked rows for GC.
+ */
+export async function discardSegments(
+  env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
+  db: Db,
+  projectId: string,
+  keys: ReadonlyArray<string>,
+): Promise<void> {
+  const ids = await db.transaction(async (tx) => {
+    await lockProject(tx, projectId);
+    return await revokeSegments(tx, projectId, keys);
+  });
+  await deleteRevokedSegments(env, db, projectId, ids);
 }
 
 /** `collectAssetSegments` after a deploy: logged, never thrown, since the deploy is done. */

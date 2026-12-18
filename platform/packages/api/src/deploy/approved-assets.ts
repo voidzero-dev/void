@@ -1,3 +1,4 @@
+import type { SegmentContentCheck } from '../asset-segments/lifecycle.ts';
 import { readAssetBytes } from '../asset-segments/reader.ts';
 import type { AssetLocation } from '../asset-segments/reader.ts';
 import { computeAssetStreamHashes } from '../assets.ts';
@@ -86,4 +87,55 @@ export async function verifyApprovedAssets(input: {
     throw err;
   }
   return true;
+}
+
+/**
+ * The admission check for a deploy a connected app's approval makes: every
+ * uploaded segment must hold only assets the approved artifact declares, with
+ * bytes whose BLAKE3 matches. Admission runs it before storing anything, so
+ * bytes that fail never become a stored asset another deploy could reuse.
+ */
+export function approvedSegmentContentCheck(input: {
+  readonly bucket: R2Bucket;
+  readonly manifest: Readonly<Record<string, AssetManifestEntry>>;
+  readonly budget: InvocationBudget | undefined;
+}): SegmentContentCheck {
+  const pathsByHash = new Map<string, Array<string>>();
+  for (const [path, entry] of Object.entries(input.manifest)) {
+    const paths = pathsByHash.get(entry.hash);
+    if (paths) {
+      paths.push(path);
+    } else {
+      pathsByHash.set(entry.hash, [path]);
+    }
+  }
+  return async (segments) => {
+    const differs = new Set<string>();
+    for (const [key, locations] of segments) {
+      const manifest: Record<string, AssetManifestEntry> = {};
+      let declared = true;
+      for (const hash of locations.keys()) {
+        const paths = pathsByHash.get(hash);
+        if (!paths) {
+          declared = false;
+          break;
+        }
+        for (const path of paths) {
+          manifest[path] = input.manifest[path];
+        }
+      }
+      if (
+        !declared ||
+        !(await verifyApprovedAssets({
+          bucket: input.bucket,
+          locations,
+          manifest,
+          budget: input.budget,
+        }))
+      ) {
+        differs.add(key);
+      }
+    }
+    return differs;
+  };
 }

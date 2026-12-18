@@ -307,19 +307,62 @@ export async function bindDeploymentSegments(
 }
 
 /**
- * Take a damaged segment out of use: preflight no longer finds its assets, a
- * re-upload of the same bytes may reuse its key, and GC removes the row once
- * no protected deployment reads it.
+ * Take segments out of use: preflight no longer finds their assets, no
+ * admission binds them, and a re-upload of the same bytes may reuse their
+ * keys. Returns their ids, for deleting their objects once nothing has
+ * registered them again.
  */
-export async function revokeSegment(db: DbOrTx, projectId: string, key: string): Promise<void> {
-  await db.execute(sql`
+export async function revokeSegments(
+  tx: DbOrTx,
+  projectId: string,
+  keys: ReadonlyArray<string>,
+): Promise<Array<string>> {
+  if (keys.length === 0) {
+    return [];
+  }
+  const result = await tx.execute<{ id: string }>(sql`
     WITH revoked AS (
       UPDATE asset_segments SET state = 'pending', stored_at = NULL, expires_at = now()
-      WHERE project_id = ${projectId} AND key = ${key}
+      WHERE project_id = ${projectId} AND key = ANY(string_to_array(${keys.join(',')}, ','))
       RETURNING id
+    ),
+    dropped AS (
+      DELETE FROM asset_locations WHERE segment_id IN (SELECT id FROM revoked)
     )
-    DELETE FROM asset_locations WHERE segment_id IN (SELECT id FROM revoked)
+    SELECT id FROM revoked
   `);
+  return result.rows.map((row) => row.id);
+}
+
+/** Where each asset of the given segments is, by segment key and then hash. */
+export async function segmentAssetLocations(
+  db: DbOrTx,
+  segmentIds: ReadonlyArray<string>,
+): Promise<Map<string, Map<string, AssetLocation>>> {
+  const bySegment = new Map<string, Map<string, AssetLocation>>();
+  if (segmentIds.length === 0) {
+    return bySegment;
+  }
+  const result = await db.execute<{
+    key: string;
+    hash: string;
+    offset: number | string;
+    size: number | string;
+  }>(sql`
+    SELECT s.key, l.hash, l.offset, l.size
+    FROM asset_locations l
+    JOIN asset_segments s ON s.id = l.segment_id
+    WHERE l.segment_id = ANY(string_to_array(${segmentIds.join(',')}, ','))
+  `);
+  for (const row of result.rows) {
+    let locations = bySegment.get(row.key);
+    if (!locations) {
+      locations = new Map();
+      bySegment.set(row.key, locations);
+    }
+    locations.set(row.hash, { key: row.key, offset: Number(row.offset), size: Number(row.size) });
+  }
+  return bySegment;
 }
 
 /**
