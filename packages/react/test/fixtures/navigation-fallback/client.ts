@@ -117,6 +117,29 @@ function SignalPage() {
   );
 }
 
+// Holds a draft in component state and posts it to an action on the same page.
+function DraftPage() {
+  const [draft, setDraft] = React.useState('');
+  return React.createElement(
+    'main',
+    null,
+    React.createElement('h1', null, 'Draft page'),
+    React.createElement('input', {
+      'aria-label': 'Draft',
+      value: draft,
+      onChange: (event: React.ChangeEvent<HTMLInputElement>) => setDraft(event.target.value),
+    }),
+    React.createElement(
+      'button',
+      {
+        onClick: () =>
+          void router.visit('/draft', { method: 'POST', data: { draft } }).catch(() => {}),
+      },
+      'Save',
+    ),
+  );
+}
+
 const slowPageReady = new Promise<void>((resolve) => {
   window.__resolveSlowPage = resolve;
 });
@@ -151,6 +174,7 @@ void startReactPages({
     scroll: async () => ({ default: ScrollPage }),
     signal: async () => ({ default: SignalPage, prefetch: recordPrefetch }),
     slow: async () => ({ default: SlowPage, prefetch: recordPrefetch }),
+    draft: async () => ({ default: DraftPage }),
   },
   layoutTree: { home: ['layout'], dashboard: ['layout'] },
   routeMeta: {},
@@ -161,6 +185,7 @@ void startReactPages({
       ['/scroll.html', 'scroll'],
       ['/signal', 'signal'],
       ['/slow', 'slow'],
+      ['/draft', 'draft'],
     ]);
     return pages.get(path) ?? 'home';
   },

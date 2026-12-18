@@ -4569,7 +4569,7 @@ describe('superseded navigation commits (#507)', () => {
         _component: unknown,
         _layouts: unknown,
         _update: PageUpdateOptions,
-      ) => {
+      ): Promise<boolean | void> | undefined => {
         rendered.push(pageData.url ?? '');
         return updateGates.get(pageData.url ?? '');
       },
@@ -4599,6 +4599,45 @@ describe('superseded navigation commits (#507)', () => {
   async function entered(page: ReturnType<typeof setup>, url: string) {
     await vi.waitFor(() => expect(page.rendered).toContain(url));
   }
+
+  it('drops a render a newer visit replaces before it shows, even one that renders nothing', async () => {
+    const page = setup();
+    const a = gate();
+    // Like React: the page on screen stays while the transition to /a is pending, and the
+    // adapter drops that render when a newer visit supersedes it.
+    page.applyUpdate.mockImplementation((pageData, _component, _layouts, update) => {
+      page.rendered.push(pageData.url ?? '');
+      if (pageData.url !== '/a') {
+        return undefined;
+      }
+      return new Promise<boolean>((resolve) => {
+        update.superseded.addEventListener('abort', () => resolve(false), { once: true });
+        void a.promise.then(() => resolve(true));
+      });
+    });
+    const r = await router(page);
+    const pageFetch = vi.mocked(fetch);
+    const answerPage = pageFetch.getMockImplementation()!;
+    // The form on the page on screen posts to an action that answers with a conflict.
+    pageFetch.mockImplementation(async (input, init) =>
+      init?.method === 'POST' ? new Response('Conflict', { status: 409 }) : answerPage(input, init),
+    );
+
+    const visitA = r.visit('/a');
+    await entered(page, '/a');
+    await expect(r.visit('/', { method: 'POST', data: {} })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(page.applyUpdate.mock.calls[0][3].superseded.aborted).toBe(true);
+    // The render of /a finishes after the visit that replaced it.
+    a.release();
+    await expect(visitA).resolves.toBeUndefined();
+
+    expect(vi.mocked(history.pushState)).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/');
+    expect(r.url.pathname).toBe('/');
+    expect(page.documentStub).toMatchObject({ title: 'Home' });
+  });
 
   it('commits each visit in order when they do not overlap', async () => {
     const page = setup();

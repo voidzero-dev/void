@@ -202,6 +202,13 @@ export type PageUpdateOptions = {
    * returns it as `prefetchSignal`, so the page reads its own signal while it renders.
    */
   prefetchSignal: AbortSignal | undefined;
+  /**
+   * Aborts when a newer visit starts before this render settles, including a visit that never
+   * renders a page, such as an action answered with errors. An adapter that still shows the
+   * previous page (React, while the transition is pending) drops this one and resolves
+   * `false`. Once the page has replaced the previous one, it may ignore the signal.
+   */
+  superseded: AbortSignal;
 };
 
 export type VoidRouterAdapter<Component = unknown> = PageNavigationAdapter & {
@@ -679,6 +686,8 @@ export async function createVoidRouter<Component = unknown>(
   // Set when the page on screen is one whose commit failed; the last visit to settle puts
   // the committed page back.
   let failedRender: { preserveState: boolean | undefined } | null = null;
+  // The render a newer visit supersedes, until its applyUpdate settles.
+  let rendering: AbortController | null = null;
   const setRouteState = (
     url: string,
     params: Record<string, string> = routeParams,
@@ -704,6 +713,8 @@ export async function createVoidRouter<Component = unknown>(
       ? shownPage.key
       : String(++pageKeyGeneration);
     failedRender = null;
+    const superseded = new AbortController();
+    rendering = superseded;
     let shown;
     try {
       shown = await adapter.applyUpdate(page.pageData, page.component, page.layouts, {
@@ -711,10 +722,15 @@ export async function createVoidRouter<Component = unknown>(
         url,
         discardPageData,
         prefetchSignal: page.prefetchSignal,
+        superseded: superseded.signal,
       });
     } catch (error) {
       discardPageData();
       throw error;
+    } finally {
+      if (rendering === superseded) {
+        rendering = null;
+      }
     }
     if (shown === false) {
       return false;
@@ -737,6 +753,7 @@ export async function createVoidRouter<Component = unknown>(
     resource: PageNavigationResource<Component>,
   ): Promise<PageData | undefined> {
     activeNavigationId = resource.id;
+    rendering?.abort();
     setNavigation(navigationStateFor(resource.fetchUrl + resource.hash, resource.method));
     const { showPending } = adapter;
     if (showPending) {

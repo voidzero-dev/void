@@ -164,7 +164,7 @@ const RouteView = React.memo(function RouteView({
   config,
 }: {
   view: ReactPagesView;
-  onRendered: (page: RenderedReactPage) => void;
+  onRendered: (view: ReactPagesView) => void;
   config: ReactPagesConfig;
 }): React.ReactNode {
   // A visit still loading at the next paint suspends here, so the navigation fallback shows
@@ -175,8 +175,8 @@ const RouteView = React.memo(function RouteView({
   const { page, url } = view;
   const outerRouter = React.useContext(RouterContext);
   useLayoutEffect(() => {
-    onRendered(page);
-  }, [onRendered, page]);
+    onRendered(view);
+  }, [onRendered, view]);
 
   const { pageData } = page;
   const routeParams = pageData.params ?? EMPTY_PARAMS;
@@ -338,6 +338,22 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
         shownPending = null;
         return new Promise<boolean>((resolve, reject) => {
           pendingRender = { page, url: options.url, resolve, reject };
+          // A newer visit replaces this one while the page on screen stays, even one that renders
+          // nothing (an action answered with errors). Put that page back, so the pending
+          // transition never reveals this one: the view queue now ends with it.
+          options.superseded.addEventListener(
+            'abort',
+            () => {
+              if (pendingRender?.page !== page) {
+                return;
+              }
+              pendingRender = null;
+              shownPending = null;
+              updateView(() => ({ ...viewOnScreen, pending: null }));
+              resolve(false);
+            },
+            { once: true },
+          );
           updateView(() => ({ page, url: options.url, pending: null }), transition);
         });
       },
@@ -384,6 +400,8 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     prefetchSignal: undefined,
   };
   initialView = { page: initialPage, url: initialRouteUrl, pending: null };
+  // The view React last committed.
+  let viewOnScreen = initialView;
 
   const appEl = document.getElementById('app');
   if (!appEl) {
@@ -392,7 +410,9 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
 
   let initialRenderCommitted = false;
   let committingHydration = false;
-  const onRendered = (page: RenderedReactPage) => {
+  const onRendered = (view: ReactPagesView) => {
+    viewOnScreen = view;
+    const { page } = view;
     if (pendingRender?.page === page) {
       const { resolve } = pendingRender;
       pendingRender = null;

@@ -397,3 +397,64 @@ it("gives each page its own prefetch signal, and keeps the leaving page's during
     await page.close();
   }
 });
+
+it('keeps the page and its draft when an action answers while the next page is still rendering', async () => {
+  const page = await browser.newPage();
+  const pageData = (component: string) => ({
+    status: 200,
+    contentType: 'application/json',
+    headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+    body: JSON.stringify({
+      component,
+      props: {},
+      params: {},
+      shared: {},
+      url: `/${component}`,
+      errors: null,
+    }),
+  });
+  await page.route('**/slow', async (route) => {
+    if (route.request().headers()['x-voidpages'] !== 'true') {
+      await route.continue();
+      return;
+    }
+    await route.fulfill(pageData('slow'));
+  });
+  await page.route('**/draft', async (route) => {
+    if (route.request().headers()['x-voidpages'] !== 'true') {
+      await route.continue();
+      return;
+    }
+    await route.fulfill(
+      route.request().method() === 'POST'
+        ? { status: 409, contentType: 'text/plain', body: 'Conflict' }
+        : pageData('draft'),
+    );
+  });
+
+  try {
+    // Without a navigation fallback, the draft page stays while the next one suspends.
+    await page.goto(`${base}?fallback=off`);
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+    await page.evaluate(() => window.__visit('/draft'));
+    await page.getByRole('heading', { name: 'Draft page' }).waitFor();
+    await page.getByLabel('Draft').fill('Unsaved words');
+    await page.evaluate(() => window.__visit('/slow'));
+    await page.waitForFunction(() => window.__slowPageRendering === true);
+    const conflict = page.waitForResponse(
+      (response) => response.url().endsWith('/draft') && response.status() === 409,
+    );
+    await page.getByRole('button', { name: 'Save' }).click();
+    await conflict;
+    // The superseded render can now finish.
+    await page.evaluate(() => window.__resolveSlowPage?.());
+    await page.waitForTimeout(300);
+
+    expect(await page.getByRole('heading', { name: 'Slow page' }).count()).toBe(0);
+    expect(await page.getByLabel('Draft').inputValue()).toBe('Unsaved words');
+    expect(new URL(page.url()).pathname).toBe('/draft');
+  } finally {
+    await page.evaluate(() => window.__resolveSlowPage?.()).catch(() => {});
+    await page.close();
+  }
+});
