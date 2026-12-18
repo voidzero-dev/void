@@ -23,12 +23,13 @@ export async function readPlatformDiscoveryResponse(
   if (!response.ok) {
     const message = `platform: Discovery failed at ${apiUrl} (HTTP ${response.status}).`;
     if (response.status === 503) {
-      const body: unknown = await response.json().catch(() => null);
-      if (body && typeof body === 'object' && platformErrorCode(body) === 'platform_disabled') {
-        throw new PlatformDisabledError(
-          message,
-          (body as Record<string, unknown>).reason === 'maintenance',
-        );
+      // Typed at this boundary: any other JSON value, or none, reads as no code and no reason.
+      const body = (await response.json().catch(() => null)) as Readonly<{
+        error?: unknown;
+        reason?: unknown;
+      }> | null;
+      if (platformErrorCode(body) === 'platform_disabled') {
+        throw new PlatformDisabledError(message, body?.reason === 'maintenance');
       }
     } else {
       await response.body?.cancel();

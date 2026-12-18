@@ -16,18 +16,67 @@ import { compareVersions } from './middleware/cli-version.ts';
  */
 export type ApiErrorBody = Readonly<{ error: string; message: string }>;
 
-type ApiErrorCodeSeparator = ' ' | '-' | '.' | ',' | ':' | ';' | '/' | "'" | '"' | '(' | ')';
+type ApiErrorCodeLetter =
+  | 'a'
+  | 'b'
+  | 'c'
+  | 'd'
+  | 'e'
+  | 'f'
+  | 'g'
+  | 'h'
+  | 'i'
+  | 'j'
+  | 'k'
+  | 'l'
+  | 'm'
+  | 'n'
+  | 'o'
+  | 'p'
+  | 'q'
+  | 'r'
+  | 's'
+  | 't'
+  | 'u'
+  | 'v'
+  | 'w'
+  | 'x'
+  | 'y'
+  | 'z';
+type ApiErrorCodeCharacter =
+  | ApiErrorCodeLetter
+  | '0'
+  | '1'
+  | '2'
+  | '3'
+  | '4'
+  | '5'
+  | '6'
+  | '7'
+  | '8'
+  | '9'
+  | '_';
+
+/** Whether every character of `Text` is a lowercase letter, digit or underscore. */
+type IsApiErrorCodeText<Text extends string> = Text extends ''
+  ? true
+  : Text extends `${ApiErrorCodeCharacter}${infer Rest}`
+    ? IsApiErrorCodeText<Rest>
+    : false;
 
 /**
- * Accepts `Code` only when it is a literal (or a union of literals) in lowercase
- * snake_case, so a plain `string` or a sentence fails to type-check at the call.
+ * Accepts `Code` only when it is a literal (or a union of literals) in snake_case: lowercase
+ * words of letters and digits, starting with a letter, joined by single underscores. A plain
+ * `string` or a sentence fails to type-check at the call.
  */
 export type ApiErrorCode<Code extends string> = string extends Code
   ? never
-  : Code extends Lowercase<Code>
-    ? Code extends `${string}${ApiErrorCodeSeparator}${string}` | '' | `_${string}` | `${string}_`
+  : Code extends `${ApiErrorCodeLetter}${string}`
+    ? Code extends `${string}_` | `${string}__${string}`
       ? never
-      : Code
+      : IsApiErrorCodeText<Code> extends true
+        ? Code
+        : never
     : never;
 
 /** Answers with `{ error: code, message }` and any extra fields the client reads. */

@@ -2,6 +2,7 @@ import { globSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
+import type { ApiErrorCode } from '../../src/api-error.ts';
 
 const source = join(import.meta.dirname, '../../src');
 
@@ -152,5 +153,26 @@ describe('API error responses', () => {
       found.push(...violations(file));
     }
     expect(found).toEqual([]);
+  });
+
+  it('type-check only snake_case codes', () => {
+    const code = <const Code extends string>(value: Code & ApiErrorCode<Code>) => value;
+    expect([code('project_not_found'), code('oauth2_failed')]).toHaveLength(2);
+    // @ts-expect-error a doubled underscore
+    code('project__not_found');
+    // @ts-expect-error a leading digit
+    code('2fa_required');
+    // @ts-expect-error punctuation
+    code('not_found!');
+    // @ts-expect-error punctuation
+    code('retry?');
+    // @ts-expect-error a capital
+    code('Project_not_found');
+    // @ts-expect-error a sentence
+    code('project not found');
+    // @ts-expect-error a trailing underscore
+    code('project_');
+    // @ts-expect-error any string
+    code(String(Date.now()));
   });
 });

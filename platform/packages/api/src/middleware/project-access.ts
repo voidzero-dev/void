@@ -1,12 +1,6 @@
 import { createMiddleware } from 'hono/factory';
 import type { ApiEnv } from '../env.ts';
-import {
-  ProjectAccessDeniedError,
-  ProjectNotFoundError,
-  projectAccessErrorResponse,
-  requireProjectCapability,
-} from '../project-access.ts';
-import type { ProjectAccess } from '../project-access.ts';
+import { requireProjectRouteCapability } from '../routes/project-access.ts';
 import type { ProjectCapability } from '../types.ts';
 
 /**
@@ -18,19 +12,13 @@ import type { ProjectCapability } from '../types.ts';
  */
 export function projectAccess(capability: ProjectCapability) {
   return createMiddleware<ApiEnv, '/:id'>(async (context, next) => {
-    let access: ProjectAccess;
-    try {
-      access = await requireProjectCapability(
-        context.get('db'),
-        context.req.param('id'),
-        context.get('user').id,
-        capability,
-      );
-    } catch (error) {
-      if (error instanceof ProjectNotFoundError || error instanceof ProjectAccessDeniedError) {
-        return projectAccessErrorResponse(context, error);
-      }
-      throw error;
+    const access = await requireProjectRouteCapability(
+      context,
+      context.req.param('id'),
+      capability,
+    );
+    if (access instanceof Response) {
+      return access;
     }
     context.set('projectAccess', access);
     await next();
