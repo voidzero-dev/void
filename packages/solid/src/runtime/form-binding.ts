@@ -1,6 +1,7 @@
-import { batch, createComputed, createSignal, on, untrack } from 'solid-js';
+import { batch, createComputed, createMemo, createSignal, on, untrack } from 'solid-js';
 import type { Accessor } from 'solid-js';
 import { createStore, reconcile } from 'solid-js/store';
+import { isServer } from 'solid-js/web';
 import { cloneFormValue, createFormController, formHasChanges } from 'void/pages-client';
 import type { FormController, FormSnapshot } from 'void/pages-client';
 
@@ -76,11 +77,12 @@ export function useFormController(
     createComputed(on(pageErrors, (errors) => controller.syncPageErrors(errors), { defer: true }));
   }
 
+  const hasChanges = () => formHasChanges(data, formDefaults());
   return {
     controller,
     data,
     state,
-    hasChanges: () => formHasChanges(data, formDefaults()),
+    hasChanges: isServer ? hasChanges : createMemo(hasChanges),
     setData(field, value) {
       // The store merges an object into the one it holds; the controller compares what it kept.
       setDataStore(field, value);

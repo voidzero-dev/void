@@ -44,6 +44,7 @@ declare global {
     __boundClickData?: string;
     __boundClickEventType?: string;
     __formResultReads?: Array<unknown>;
+    __dirtyStates?: Array<boolean>;
   }
 }
 
@@ -77,11 +78,16 @@ import { Form, useForm } from '@void/solid';
 declare global {
   interface Window {
     __formResultReads?: Array<unknown>;
+    __dirtyStates?: Array<boolean>;
   }
 }
 
 export default function FormResultPage() {
   const form = useForm('/form-result?report', { reason: 'spam' });
+
+  createEffect(() => {
+    window.__dirtyStates = [...(window.__dirtyStates ?? []), form.hasChanges];
+  });
 
   // Whatever a reader of the success flag sees is what the router published for this submit.
   createEffect(() => {
@@ -92,6 +98,7 @@ export default function FormResultPage() {
 
   return (
     <Form form={form}>
+      <input aria-label="Reason" value={form.data.reason} onInput={event => form.setData('reason', event.currentTarget.value)} />
       <output data-testid="form-result">{JSON.stringify(form.result)}</output>
       <button type="submit" disabled={form.pending}>
         Report
@@ -277,6 +284,21 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
       expect(await page.textContent('[data-testid="reactive-reload-error"]')).toMatch(
         /(?:Link:|Void Link) reloadDocument only supports GET links/,
       );
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('reruns a hasChanges effect only when the dirty flag changes', async () => {
+    const page = await newPage();
+    try {
+      await page.goto(BASE + '/form-result');
+      await waitForHydration(page);
+      const input = page.getByLabel('Reason');
+      await input.fill('a');
+      await input.fill('ab');
+      await input.fill('spam');
+      expect(await page.evaluate(() => window.__dirtyStates)).toEqual([false, true, false]);
     } finally {
       await page.context().close();
     }
