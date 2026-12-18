@@ -62,12 +62,10 @@ export type Env = Readonly<{
   /** The requests dataset, where Browser Run time is reported for usage pages. */
   ANALYTICS?: AnalyticsEngineDataset;
   AI_GATEWAY_ID?: string;
-  /**
-   * The installation's proxy keyring (`ProxyKeyring.serialize`): the tenant token,
-   * proxy-internal and AI usage keys. The proxy never holds the root key; it asks
-   * the API to authorize every bearer.
-   */
-  PLATFORM_PROXY_KEY: string;
+  /** Derived tenant token, proxy-internal and AI usage keys. */
+  PLATFORM_PROXY_KEY?: string;
+  /** Existing hosted proxies can derive those keys until the root binding is retired. */
+  JWT_SECRET?: string;
   EMAIL_SIGNING_SECRET: string;
   ROUTING: KVNamespace;
 
@@ -91,6 +89,8 @@ export type Env = Readonly<{
    */
   EMAIL_SENDER_DOMAIN: string;
 }>;
+
+export type ProxyApiBindings = Pick<Env, 'API' | 'PLATFORM_PROXY_KEY' | 'JWT_SECRET'>;
 
 export type ProxyEnv = Readonly<{
   Bindings: Env;

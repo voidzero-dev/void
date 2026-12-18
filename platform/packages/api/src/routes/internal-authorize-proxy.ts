@@ -163,8 +163,7 @@ async function authorizePrincipal(
 /**
  * The proxy's one bearer check, for remote development sessions and prerender
  * credentials. The proxy authenticates with an HMAC over the exact body under
- * its `proxy-internal` key; it never sees the root key, so every bearer and
- * generation-0 token is checked here.
+ * its `proxy-internal` key. The API checks every bearer and generation-0 token here.
  *
  * POST /internal/authorize-proxy
  * Body: `ProxyAuthorizationRequest`. A bearer request without `projectId`

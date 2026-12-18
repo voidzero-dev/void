@@ -7,13 +7,11 @@ import { isProjectId } from './id.ts';
  *
  * A tenant Worker authenticates to the platform with `__VOID_PROXY_TOKEN`:
  * `<gen>.<mac>`, where the MAC is HMAC-SHA256 under the proxy keyring's
- * `proxy-token` key over the project id and the generation. Both the API
- * (which derives the keyring from the root key) and the proxy (which holds
- * only `PLATFORM_PROXY_KEY`) can sign and verify them.
+ * `proxy-token` key over the project id and the generation. Both the API and the
+ * proxy can sign and verify them.
  *
  * Generation 0 was base64url(HMAC-SHA256(root key, projectId)), 43 characters
- * with no dot. Only the API holds the root key, so the proxy forwards such a
- * token to the API (see `proxy-token-generation-zero.ts`), and nothing mints one
+ * with no dot. The proxy forwards these tokens to the API (see `proxy-token-generation-zero.ts`), and nothing mints one
  * any more.
  *
  * ROUTING `proxy-token:<projectId>` holds the accept floor `{"gen": F}`. A
