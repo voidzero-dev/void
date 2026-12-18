@@ -7,6 +7,9 @@
  * - Analytics Engine and the usage queue keep what they are sent, for `control.test` to read.
  * - `control.test/clock?offset=` moves this isolate's `Date.now()`, so a test can have dispatch
  *   issue a grant that has already expired by the time the caller uses it.
+ * - `control.test/app-calls?application=&base=` gives `AppCallDispatcher` alone another
+ *   `PLATFORM_APPLICATION` and `BASE_HOSTNAME`, such as a workers.dev installation's, and
+ *   `?routing=fail` makes its `ROUTING` reads throw. Public traffic keeps the harness's own.
  */
 import type { Env } from '../../../../src/env.ts';
 import dispatcher, {
@@ -18,6 +21,7 @@ type MiniflareBindings = Record<string, unknown>;
 const dataPoints: Array<AnalyticsEngineDataPoint> = [];
 const usageEvents: Array<unknown> = [];
 let clockOffsetMs = 0;
+let appCallOverrides: { application?: string; base?: string; routingFails?: boolean } = {};
 const systemNow = Date.now.bind(Date);
 Date.now = () => systemNow() + clockOffsetMs;
 
@@ -57,6 +61,14 @@ export default {
       if (url.pathname === '/usage-events') {
         return Response.json(usageEvents.splice(0));
       }
+      if (url.pathname === '/app-calls') {
+        appCallOverrides = {
+          application: url.searchParams.get('application') ?? undefined,
+          base: url.searchParams.get('base') ?? undefined,
+          routingFails: url.searchParams.get('routing') === 'fail',
+        };
+        return new Response(null, { status: 204 });
+      }
       if (url.pathname === '/clock') {
         clockOffsetMs = Number(url.searchParams.get('offset') ?? 0);
         return new Response(null, { status: 204 });
@@ -69,6 +81,21 @@ export default {
 
 export class AppCallDispatcher extends PlatformAppCallDispatcher {
   constructor(ctx: ExecutionContext, env: MiniflareBindings) {
-    super(ctx, platformEnv(env));
+    const { application, base, routingFails } = appCallOverrides;
+    const routing = env.ROUTING as KVNamespace;
+    super(
+      ctx,
+      platformEnv({
+        ...env,
+        ...(application && { PLATFORM_APPLICATION: application }),
+        ...(base && { BASE_HOSTNAME: base }),
+        ...(routingFails && {
+          ROUTING: {
+            get: () => Promise.reject(new Error('KV read failed')),
+            put: routing.put.bind(routing),
+          },
+        }),
+      }),
+    );
   }
 }

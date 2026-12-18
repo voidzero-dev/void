@@ -11,18 +11,21 @@ import type { Env } from './env.ts';
  *   frames that still advertise a framing size.
  * - GET / HEAD: no body to forward; skip the body + duplex dance.
  * - Everything else: forward the streaming body with `duplex: 'half'`.
+ *
+ * `forwardCf` is false for an app call, whose `cf` the calling app set itself.
  */
 export function rebuildRequest(
   request: Request,
   url: string,
   mutateHeaders: (headers: Headers) => void,
+  forwardCf = true,
 ): Request {
   const headers = new Headers(request.headers);
   mutateHeaders(headers);
   // `cf` (country, colo, botManagement, tlsClientAuth, …) is populated by
   // the CF edge and read by user workers. A plain `new Request(url, init)`
   // does not propagate it; we have to thread it through init.cf explicitly.
-  const cfProperties = request.cf;
+  const cfProperties = forwardCf ? request.cf : undefined;
   if (request.bodyUsed || request.body?.locked) {
     headers.delete('content-length');
     headers.delete('transfer-encoding');

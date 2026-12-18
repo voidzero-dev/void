@@ -13,6 +13,7 @@ import {
   PERSON_GRANT_TTL_SECONDS,
   readAppCallDepth,
   setAppCallHeaders,
+  stripAppCallClientHeaders,
 } from '@void/edge/app-call';
 import type {
   AppCallBindingProps,
@@ -21,12 +22,12 @@ import type {
   PersonGrant,
 } from '@void/edge/app-call';
 import { stripAtVoidEdge } from '@void/edge/void-header-strip';
+import { platformProjectHostname, readPlatformApplication } from '@void/platform';
 import { readPersonGrantKey } from '@voidcloud/api/person-grant-key';
 import { platformDisabled } from '@voidcloud/api/platform-gate';
 import { readRoutingEntry } from '@voidcloud/api/routing-records';
 import { getPath } from 'hono/utils/url';
 import type { ProjectAccessIdentity } from './access.ts';
-import { SITE_DOMAIN } from './constants.ts';
 import type { Env } from './env.ts';
 import { recordRequest, sendUsageEvent } from './metering.ts';
 import { getWorker, isReservedWorkerPath, rebuildRequest } from './user-worker.ts';
@@ -179,18 +180,27 @@ export async function deliverAppCall(
   // `new URL(pathname, base)` would read `//host/...` as a host and deliver another path.
   const target = new URL(request.url);
   target.protocol = 'https:';
-  target.host = `${props.target.slug}.${env.BASE_HOSTNAME ?? SITE_DOMAIN}`;
-  const delivered = rebuildRequest(request, target.href, (headers) => {
-    // Nothing the caller sends can look like a browser session, an Access login, or a header
-    // a Void hop asserts.
-    stripAtVoidEdge(headers, 'request');
-    headers.delete('Cookie');
-    // Collected first: deleting while iterating Headers skips entries.
-    const access = [...headers.keys()].filter((name) => name.startsWith('cf-access-'));
-    for (const name of access) {
-      headers.delete(name);
-    }
-  });
+  target.host = platformProjectHostname(
+    { id: routing.projectId, slug: props.target.slug },
+    readPlatformApplication(env),
+  );
+  const delivered = rebuildRequest(
+    request,
+    target.href,
+    (headers) => {
+      // Nothing the caller sends can look like a browser session, an Access login, a client's
+      // address, or a header a Void hop asserts. The caller set `cf` itself, so it's dropped too.
+      stripAtVoidEdge(headers, 'request');
+      stripAppCallClientHeaders(headers);
+      headers.delete('Cookie');
+      // Collected first: deleting while iterating Headers skips entries.
+      const access = [...headers.keys()].filter((name) => name.startsWith('cf-access-'));
+      for (const name of access) {
+        headers.delete(name);
+      }
+    },
+    false,
+  );
   // The early filter, so a refused call never runs the callee or counts as its request. The
   // callee's route gate checks the handler its router actually matched, and decides.
   const pathname = getPath(delivered);

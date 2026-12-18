@@ -11,6 +11,7 @@ import {
   redirectToHttps,
   VoidHeader,
 } from '@void/edge';
+import { appCallErrorResponse } from '@void/edge/app-call';
 import type { AppCallBindingProps } from '@void/edge/app-call';
 import { PlatformHeader } from '@void/edge/platform-headers';
 import {
@@ -2421,7 +2422,6 @@ const dispatcher = {
 
 export default dispatcher;
 
-/** Only the platform API is bound to this entrypoint; public HTTP uses dispatcher. */
 /**
  * The target of every caller's `__VOID_APP_*` binding (record 0105). Like `PreviewDispatcher`, it
  * is a named entrypoint with no route, so only a binding the API injects can reach it, and the
@@ -2429,11 +2429,18 @@ export default dispatcher;
  */
 export class AppCallDispatcher extends WorkerEntrypoint<Env, AppCallBindingProps> {
   async fetch(request: Request): Promise<Response> {
-    const env = await resolvePlatformApplicationEnvironment(this.env);
-    return deliverAppCall(request, env, this.ctx, this.ctx.props);
+    try {
+      const env = await resolvePlatformApplicationEnvironment(this.env);
+      return await deliverAppCall(request, env, this.ctx, this.ctx.props);
+    } catch (error) {
+      // A failed read of routing or platform state. callApp() reports it as AppCallError.
+      console.error('[app-call] dispatch failed', error);
+      return appCallErrorResponse('unavailable');
+    }
   }
 }
 
+/** Only the platform API is bound to this entrypoint; public HTTP uses dispatcher. */
 export class PreviewDispatcher extends WorkerEntrypoint<Env> {
   fetch(request: Request): Promise<Response> {
     return dispatcher.fetch(request, this.env, this.ctx, true);
@@ -2605,8 +2612,6 @@ async function fetchStaticAssetOnce(
   // Try scoped key first, then legacy
   return (scopedKey ? await readKvAsset(scopedKey) : null) ?? readKvAsset(legacyKey);
 }
-
-/** Get a dispatch worker, applying custom limits if configured. */
 
 /**
  * Revalidate an ISR page in the background.
