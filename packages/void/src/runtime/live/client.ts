@@ -138,8 +138,15 @@ export function connectLiveStream(
     retryDelay,
     releaseHiddenAfter,
     onChange: update,
-    onEvent: (type, data) =>
-      type === 'message' ? subscriptions.receive(data) : subscriptions.revoked(data),
+    onEvent: (type, data) => {
+      if (type === 'message') {
+        subscriptions.receive(data);
+      } else if (type === 'revoked') {
+        subscriptions.revoked(data);
+      } else {
+        subscriptions.missed(data);
+      }
+    },
     onError: reportError,
   });
   const subscriptions = new LiveClientSubscriptions(connection, sendControl, {

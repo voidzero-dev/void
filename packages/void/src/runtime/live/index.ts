@@ -1,3 +1,5 @@
+import type { AppName } from '../../app-names.ts';
+import { readAppCallScope } from '../app-call/state.ts';
 import { getUser } from '../auth/index.ts';
 import type { AuthUser } from '../auth/index.ts';
 import { getRawRuntimeEnv } from '../env/raw.ts';
@@ -10,6 +12,12 @@ import {
   topicDigest,
   topicInstanceName,
 } from './names.ts';
+import type {
+  ConnectRequest,
+  ControlRequest,
+  LiveAppCallTerms,
+  LiveRelayTarget,
+} from './server-protocol.ts';
 
 type MaybePromise<T> = T | Promise<T>;
 
@@ -161,6 +169,24 @@ export type LiveStreamOptions = {
   /** Decides who can read each topic. Without it, any connection that passes the owner check can subscribe to any topic. Return a Response to reject. */
   onSubscribe?: ((ctx: LiveSubscribeHookContext) => MaybePromise<Response | void>) | undefined;
   limits?: { [Limit in keyof LiveLimits]?: LiveLimits[Limit] | undefined } | undefined;
+  /**
+   * Other apps' topics this stream relays, by each app's name in `apps`. A tab subscribes to
+   * `<app>:<topic>` here, such as `dashboard:presence`, and the topic's Durable Object holds one
+   * subscription to the other app's stream for all of them, as this app alone.
+   */
+  relay?: Partial<Record<AppName, LiveRelaySource>> | undefined;
+};
+
+/** Where a stream's relayed topics come from in one other app. */
+export type LiveRelaySource = {
+  /** The other app's stream route, which handles both `connect()` and `control()`, such as `/live`. */
+  path: string;
+  /**
+   * Its topics to relay. A segment between colons that is `*` matches any one segment, and a
+   * `*` at the end matches the rest of the topic: `'Person:*'` matches `Person:1` and
+   * `Person:org:1`, and `'changed:*:count'` matches `changed:a:count`.
+   */
+  topics: Array<string>;
 };
 
 export type LiveLimits = {
@@ -185,6 +211,16 @@ export type LiveStream = {
 };
 
 let liveBindingName = 'VOID_LIVE';
+/**
+ * What another app's connection gets (record 0105): it closes after 15 minutes, and one calling
+ * app holds at most 1,000 open subscriptions to a stream. Tests lower them.
+ */
+const appCallLimits: LiveAppCallLimits = {
+  lifetimeMs: 15 * 60_000,
+  maxSubscriptionsPerCaller: 1000,
+};
+
+type LiveAppCallLimits = { lifetimeMs: number; maxSubscriptionsPerCaller: number };
 // Only the worker entry compiled by the Vite dev server turns this on. Builds
 // never call the setter, so production clients get a fixed internal error.
 let liveDev = false;
@@ -216,6 +252,11 @@ export function __getLiveBindingName(): string {
   return liveBindingName;
 }
 
+/** Lowers the limits on other apps' connections, for tests that can't wait 15 minutes. */
+export function __setLiveAppCallLimits(limits: Partial<LiveAppCallLimits>): void {
+  Object.assign(appCallLimits, limits);
+}
+
 export function __setLiveDev(dev: boolean): void {
   liveDev = dev === true;
 }
@@ -245,12 +286,34 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
     repeatedStreamId ??= streamId;
   }
   definedStreamIds.add(streamId);
+  const relayTarget = compileRelay(options.relay);
 
   async function resolveOwner(
     ctx: CloudContext,
     request: Request,
     connectOptions: LiveConnectOptions | undefined,
-  ): Promise<{ owner: string | null; user: unknown | null }> {
+  ): Promise<{ owner: string | null; user: unknown | null; appCall?: LiveAppCallTerms }> {
+    // Another app's connection is that app alone, whatever the route passes. A subscription
+    // outlives the person's grant, so one that carries a person is refused.
+    const incoming = readAppCallScope()?.incoming;
+    if (incoming) {
+      if (incoming.person) {
+        throw new LiveResponseError(
+          'FORBIDDEN',
+          'live: another app subscribes as the app alone, without a person.',
+          403,
+        );
+      }
+      return {
+        owner: `app:${incoming.app}`,
+        user: null,
+        appCall: {
+          caller: incoming.app,
+          lifetimeMs: appCallLimits.lifetimeMs,
+          maxSubscriptions: appCallLimits.maxSubscriptionsPerCaller,
+        },
+      };
+    }
     // `null` means no user; `undefined` is the same as leaving `user` out.
     const resolvedUser =
       connectOptions?.user !== undefined ? connectOptions.user : (getContextUser(ctx) ?? getUser());
@@ -325,7 +388,7 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       try {
         const request = ctx.req.raw;
         const connectionId = getConnectionId(request);
-        const { owner, user } = await resolveOwner(ctx, request, connectOptions);
+        const { owner, user, appCall } = await resolveOwner(ctx, request, connectOptions);
         const decision = await options.onConnect?.({
           request,
           env: ctx.env,
@@ -340,7 +403,13 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
         const id = binding.idFromName(connectionInstanceName(streamId, connectionId));
         return await binding.get(id).fetch(internalUrl('/connect'), {
           method: 'POST',
-          body: JSON.stringify({ streamId, connectionId, owner, limits }),
+          body: JSON.stringify({
+            streamId,
+            connectionId,
+            owner,
+            limits,
+            appCall,
+          } satisfies ConnectRequest),
         });
       } catch (error) {
         return errorToResponse(error);
@@ -353,8 +422,9 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
         // Taken before any onSubscribe check, so a revoke that lands later still wins.
         const authorizedAt = Date.now();
         const body = await readControlRequest(request, limits);
-        const { owner, user } = await resolveOwner(ctx, request, controlOptions);
+        const { owner, user, appCall } = await resolveOwner(ctx, request, controlOptions);
         const authorized: Array<{ operation: LiveControlOperation; index: number }> = [];
+        const relays: Record<string, LiveRelayTarget> = {};
         const results: Array<LiveControlOperationResult | undefined> = [];
         for (const entry of body.operations) {
           if (!entry.ok) {
@@ -386,6 +456,10 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
             continue;
           }
           authorized.push({ operation, index });
+          const target = relayTarget(operation.topic);
+          if (target) {
+            relays[operation.topic] = target;
+          }
         }
         if (authorized.length > 0) {
           const binding = getLiveBinding(ctx.env);
@@ -400,7 +474,9 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
               generation: body.generation,
               limits,
               authorizedAt,
-            }),
+              appCall,
+              relays,
+            } satisfies ControlRequest),
           });
           const controlResponse = await response.json<LiveControlResponse>();
           if (!controlResponse.accepted) {
@@ -470,6 +546,52 @@ export function defineLiveStream(options: LiveStreamOptions): LiveStream {
       };
     },
   };
+}
+
+/**
+ * The other app's topic a topic here relays, if any: `dashboard:presence` is `presence` in the
+ * app named `dashboard`, when one of that app's patterns matches it.
+ */
+function compileRelay(
+  relay: LiveStreamOptions['relay'],
+): (topic: string) => LiveRelayTarget | undefined {
+  const sources = Object.entries(relay ?? {}).flatMap(([app, source]) => {
+    if (!source) {
+      return [];
+    }
+    if (typeof source.path !== 'string' || !source.path.startsWith('/')) {
+      throw new Error(`live: relay.${app}.path must be a route path starting with "/".`);
+    }
+    const patterns = source.topics.map((topic) => topicPattern(app, topic));
+    return [{ app, path: source.path, patterns }];
+  });
+  return (topic) => {
+    for (const source of sources) {
+      const prefix = `${source.app}:`;
+      const upstream = topic.slice(prefix.length);
+      if (topic.startsWith(prefix) && source.patterns.some((pattern) => pattern.test(upstream))) {
+        return { app: source.app, path: source.path, topic: upstream };
+      }
+    }
+    return undefined;
+  };
+}
+
+/** A whole `*` segment matches one segment, or at the end, the rest of the topic. */
+function topicPattern(app: string, topic: string): RegExp {
+  const segments = topic.split(':');
+  const parts = segments.map((segment, index) => {
+    if (segment === '*') {
+      return index === segments.length - 1 ? '.+' : '[^:]+';
+    }
+    if (segment === '' || segment.includes('*')) {
+      throw new Error(
+        `live: relay.${app}.topics has "${topic}". Each segment between colons is a name or a whole "*".`,
+      );
+    }
+    return segment.replaceAll(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
+  });
+  return new RegExp(`^${parts.join(':')}$`);
 }
 
 function topicRoot(

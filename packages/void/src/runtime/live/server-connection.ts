@@ -9,17 +9,22 @@ import type {
 } from './index.ts';
 import { internalUrl, topicDigest } from './names.ts';
 import {
+  callerStub,
   encodedLiveEventSize,
   liveEvent,
   payloadTooLargeResponse,
   topicStub,
 } from './server-protocol.ts';
 import type {
+  AppSlotRelease,
+  AppSlotRequest,
   ConnectRequest,
   ControlRequest,
   DeliveryRequest,
   DeliveryResponse,
+  LiveAppCallTerms,
   LiveDurableObjectEnv,
+  MissedNotice,
   RegisterRequest,
   RegisterResponse,
   RevokedNotice,
@@ -43,6 +48,8 @@ type ActiveConnection = {
   stream: SseStream;
   abort: AbortController;
   owner: string | null;
+  /** Set when the connection is a call from another app. */
+  appCall: LiveAppCallTerms | undefined;
   generation: number;
   subscriptions: Map<string, ActiveSubscription>;
   writeChain: Promise<void>;
@@ -83,7 +90,7 @@ export class LiveConnection {
         subscription.active = false;
       }
       previous.abort.abort();
-      await this.unregisterTopics(message.streamId, message.connectionId, active);
+      await this.unregisterTopics(message.streamId, message.connectionId, active, previous.appCall);
     }
 
     const generation = ((await this.state.storage.get<number>(GENERATION_KEY)) ?? 0) + 1;
@@ -103,6 +110,7 @@ export class LiveConnection {
           stream,
           abort,
           owner: message.owner,
+          appCall: message.appCall,
           generation,
           subscriptions,
           writeChain: Promise.resolve(),
@@ -111,6 +119,11 @@ export class LiveConnection {
           registering: new Map(),
           limits: message.limits,
         };
+        // Another app's connection ends on time, so its reconnect is checked against `callers`
+        // and `allowApps` again. A clean end lets the caller resume without an error.
+        const lifetime = message.appCall
+          ? setTimeout(() => void stream.close(), message.appCall.lifetimeMs)
+          : undefined;
         try {
           await stream.comment('connected');
           // Clients size their control requests by this.
@@ -123,6 +136,7 @@ export class LiveConnection {
           });
           await stream.closed;
         } finally {
+          clearTimeout(lifetime);
           const active = [...subscriptions.values()].filter(
             (sub) => sub.active && sub.generation === generation,
           );
@@ -132,7 +146,12 @@ export class LiveConnection {
           if (this.connection?.generation === generation) {
             this.connection = null;
           }
-          await this.unregisterTopics(message.streamId, message.connectionId, active);
+          await this.unregisterTopics(
+            message.streamId,
+            message.connectionId,
+            active,
+            message.appCall,
+          );
         }
       },
       { signal: abort.signal, keepAlive: { intervalMs: 15_000, comment: 'keep-alive' } },
@@ -161,7 +180,12 @@ export class LiveConnection {
         const existing = connection.subscriptions.get(operation.id);
         if (existing) {
           existing.active = false;
-          await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          await this.unregisterTopics(
+            message.streamId,
+            message.connectionId,
+            [existing],
+            connection.appCall,
+          );
           if (!open()) {
             return streamClosedError();
           }
@@ -206,6 +230,16 @@ export class LiveConnection {
       // live until the subscription below is active.
       connection.registering.set(revision, registration);
       try {
+        if (connection.appCall) {
+          const refusal = await this.takeAppSlot(connection.appCall, row);
+          if (!open()) {
+            return streamClosedError();
+          }
+          if (refusal) {
+            results.push({ ok: false, kind: 'subscribe', id: operation.id, error: refusal });
+            continue;
+          }
+        }
         const response = await topicStub(this.env, message.streamId, topicKey).fetch(
           internalUrl('/register'),
           {
@@ -216,6 +250,7 @@ export class LiveConnection {
               authorizedAt: message.authorizedAt,
               resume: operation.resume,
               ...(existing?.topicKey === topicKey && { replacingPart: existing.part }),
+              ...(message.relays?.[operation.topic] && { relay: message.relays[operation.topic] }),
             } satisfies RegisterRequest),
           },
         );
@@ -224,6 +259,9 @@ export class LiveConnection {
           return streamClosedError();
         }
         if (!registration.revoked && !registered) {
+          await this.releaseAppSlots(message.streamId, message.connectionId, connection.appCall, [
+            row,
+          ]);
           results.push({
             ok: false,
             kind: 'subscribe',
@@ -239,7 +277,12 @@ export class LiveConnection {
         }
         if (existing && !registration.revoked) {
           existing.active = false;
-          await this.unregisterTopics(message.streamId, message.connectionId, [existing]);
+          await this.unregisterTopics(
+            message.streamId,
+            message.connectionId,
+            [existing],
+            connection.appCall,
+          );
           if (!open()) {
             return streamClosedError();
           }
@@ -249,6 +292,9 @@ export class LiveConnection {
           if (existing && !existing.active) {
             connection.subscriptions.delete(operation.id);
           }
+          await this.releaseAppSlots(message.streamId, message.connectionId, connection.appCall, [
+            row,
+          ]);
           results.push({ ok: false, kind: 'subscribe', id: operation.id, error: revokedError() });
           continue;
         }
@@ -344,6 +390,20 @@ export class LiveConnection {
     return Response.json({ ok: true });
   }
 
+  /** A relayed topic can't tell what these subscriptions missed. Tell their clients. */
+  missed(message: MissedNotice): Response {
+    const connection = this.connection;
+    if (!connection) {
+      return new Response('connection missing', { status: 410 });
+    }
+    for (const row of message.subscriptions) {
+      if (!isStaleSubscriber(row, connection)) {
+        this.write(connection, 'missed', { subscriptionId: row.subscriptionId, topic: row.topic });
+      }
+    }
+    return Response.json({ ok: true });
+  }
+
   private write(connection: ActiveConnection, event: string, data: unknown): void {
     connection.queued++;
     connection.writeChain = connection.writeChain
@@ -384,9 +444,16 @@ export class LiveConnection {
     streamId: string,
     connectionId: string,
     subscriptions: Array<ActiveSubscription>,
+    appCall: LiveAppCallTerms | undefined,
   ): Promise<void> {
-    await Promise.allSettled(
-      subscriptions.map((subscription) =>
+    await Promise.allSettled([
+      this.releaseAppSlots(
+        streamId,
+        connectionId,
+        appCall,
+        subscriptions.map((subscription) => ({ ...subscription, subscriptionId: subscription.id })),
+      ),
+      ...subscriptions.map((subscription) =>
         topicStub(this.env, streamId, subscription.topicKey, subscription.part).fetch(
           internalUrl('/unregister'),
           {
@@ -403,7 +470,61 @@ export class LiveConnection {
           },
         ),
       ),
+    ]);
+  }
+
+  /** Takes a slot under the calling app's limit for `row`, or returns why there is none. */
+  private async takeAppSlot(
+    appCall: LiveAppCallTerms,
+    row: SubscriberRow,
+  ): Promise<{ code: LiveControlErrorCode; message: string } | null> {
+    const response = await callerStub(this.env, row.streamId, appCall.caller).fetch(
+      internalUrl('/app-slot'),
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          row,
+          caller: appCall.caller,
+          maxSubscriptions: appCall.maxSubscriptions,
+        } satisfies AppSlotRequest),
+      },
     );
+    if (response.ok) {
+      await response.body?.cancel();
+      return null;
+    }
+    if (response.status === 409) {
+      const { message } = await response.json<{ message: string }>();
+      return { code: 'SUBSCRIPTION_LIMIT', message };
+    }
+    return { code: 'INTERNAL_ERROR', message: await response.text() };
+  }
+
+  /** Gives back the calling app's slots. Like unregistering, this is cleanup only. */
+  private async releaseAppSlots(
+    streamId: string,
+    connectionId: string,
+    appCall: LiveAppCallTerms | undefined,
+    subscriptions: AppSlotRelease['subscriptions'],
+  ): Promise<void> {
+    if (!appCall || subscriptions.length === 0) {
+      return;
+    }
+    await callerStub(this.env, streamId, appCall.caller)
+      .fetch(internalUrl('/app-slot-release'), {
+        method: 'POST',
+        body: JSON.stringify({
+          streamId,
+          connectionId,
+          subscriptions: subscriptions.map(({ subscriptionId, generation, revision }) => ({
+            subscriptionId,
+            generation,
+            revision,
+          })),
+        } satisfies AppSlotRelease),
+      })
+      .then((response) => response.body?.cancel())
+      .catch(() => {});
   }
 }
 

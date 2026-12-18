@@ -6,17 +6,41 @@ import type {
   LiveControlResponse,
   LiveLimits,
 } from './index.ts';
-import { connectionInstanceName, internalUrl, topicInstanceName } from './names.ts';
+import {
+  callerInstanceName,
+  connectionInstanceName,
+  internalUrl,
+  topicInstanceName,
+} from './names.ts';
 
 // The requests the live Durable Object's roles send each other, and the helpers they share.
 
 export type LiveDurableObjectEnv = Record<string, unknown>;
+
+/** What a connection from another app (record 0105) gets instead of a person's. */
+export type LiveAppCallTerms = {
+  /** The calling app, by its name in this app's `callers`. */
+  caller: string;
+  /** The callee closes the stream after this long, so every reconnect is checked again. */
+  lifetimeMs: number;
+  /** The most open subscriptions the calling app may hold on this stream, across connections. */
+  maxSubscriptions: number;
+};
+
+/** Where a relayed topic comes from: another app's stream route, and the topic there. */
+export type LiveRelayTarget = {
+  app: string;
+  path: string;
+  topic: string;
+};
 
 export type ConnectRequest = {
   streamId: string;
   connectionId: string;
   owner: string | null;
   limits: LiveLimits;
+  /** Set when the connection is a call from another app. */
+  appCall?: LiveAppCallTerms;
 };
 
 export type ControlRequest = ConnectRequest & {
@@ -25,6 +49,8 @@ export type ControlRequest = ConnectRequest & {
   authorizedAt?: number;
   /** The stream the client sent these operations for. Clients from before it send none. */
   generation?: number;
+  /** The relayed topics among the operations, by topic. */
+  relays?: Record<string, LiveRelayTarget>;
 };
 
 export type SubscriberRow = {
@@ -48,6 +74,8 @@ export type RegisterRequest = SubscriberRow & {
   part?: number;
   /** The part holding the row this subscribe replaces on the same topic. */
   replacingPart?: number;
+  /** Set when the topic relays another app's topic. Only the root reads it. */
+  relay?: LiveRelayTarget;
 };
 
 export type RegisterResponse = {
@@ -105,6 +133,19 @@ export type StaleCheckResponse = {
 /** A topic removed these subscriptions with `live.revoke()`. */
 export type RevokedNotice = { subscriptions: Array<SubscriberRow> };
 
+/** A relayed topic can't tell what these subscriptions missed. */
+export type MissedNotice = { subscriptions: Array<SubscriberRow> };
+
+/** Asks a calling app's counter for a slot for `row`, a subscription from that app. */
+export type AppSlotRequest = { row: SubscriberRow; caller: string; maxSubscriptions: number };
+
+/** Gives back the slots of these subscriptions. */
+export type AppSlotRelease = {
+  streamId: string;
+  connectionId: string;
+  subscriptions: Array<Pick<SubscriberRow, 'subscriptionId' | 'generation' | 'revision'>>;
+};
+
 export type ConnectionRows = Array<{ key: string; row: SubscriberRow }>;
 
 const LIVE_FANOUT_CONCURRENCY = 6;
@@ -127,6 +168,15 @@ export function connectionStub(
 ): DurableObjectStub {
   const binding = env[__getLiveBindingName()] as DurableObjectNamespace;
   return binding.get(binding.idFromName(connectionInstanceName(streamId, connectionId)));
+}
+
+export function callerStub(
+  env: LiveDurableObjectEnv,
+  streamId: string,
+  app: string,
+): DurableObjectStub {
+  const binding = env[__getLiveBindingName()] as DurableObjectNamespace;
+  return binding.get(binding.idFromName(callerInstanceName(streamId, app)));
 }
 
 /**
@@ -190,6 +240,24 @@ async function fetchConnection(
   } catch {
     return null;
   }
+}
+
+/**
+ * The keys a `/deliver` or `/check` answer says are stale: all of them when the connection is
+ * gone. A missing answer doesn't prove a still-open connection is gone.
+ */
+export async function staleKeys(
+  response: Response | null,
+  items: Array<{ key: string }>,
+): Promise<Array<string>> {
+  if (response?.status === 410 || response?.status === 404) {
+    return items.map((item) => item.key);
+  }
+  if (!response?.ok) {
+    return [];
+  }
+  const result = (await response.json().catch(() => null)) as { stale?: Array<number> } | null;
+  return (result?.stale ?? []).flatMap((index) => items[index]?.key ?? []);
 }
 
 export function liveEvent(
