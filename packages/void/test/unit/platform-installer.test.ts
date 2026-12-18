@@ -348,6 +348,7 @@ function creatingClient(): TestInstallerDependencies['client'] {
     createZone: async () => {
       throw new Error('existing zone must not be created');
     },
+    getKvValue: async () => null,
     putKvValue: async () => {},
     putR2Object: async () => {},
   };
@@ -4694,10 +4695,6 @@ describe('platform installer', () => {
       });
       expect(routingValues.get('signup:enabled')).toBe('true');
       expect(JSON.parse(routingValues.get('signup:allowlist')!)).toEqual([]);
-      // A fresh allowlist names no usernames, so the upgrade conversion completes at once.
-      expect(
-        result.manifest.steps.some((step) => step.key === 'signup-allowlist-identities:v1'),
-      ).toBe(true);
       expect(routingValues.has(PLATFORM_DISABLED_KEY)).toBe(false);
       expect(lifecycleEvents[0]).toBe(`put:${PLATFORM_DISABLED_KEY}`);
       expect(lifecycleEvents.filter((event) => event === 'verify')).toHaveLength(2);
@@ -5379,6 +5376,43 @@ describe('platform installer', () => {
     );
     return { ...platform, deployed, migrations, upgraded };
   }
+
+  it('converts GitHub username grants added after installation at the next upgrade', async () => {
+    const platform = await installedPlatform();
+    // Added with `void platform signup allow github octocat` after the install.
+    const routing = new Map([
+      ['signup:allowlist', JSON.stringify([{ type: 'github', pattern: 'octocat' }])],
+    ]);
+    const github = vi.fn(async (input: string | URL | Request) => {
+      expect(String(input)).toBe('https://api.github.com/users/octocat');
+      return Response.json({ id: 583_231, login: 'octocat' });
+    });
+    vi.stubGlobal('fetch', github);
+    try {
+      await installPlatform(platform.upgradedPlan, platform.secrets, platform.sourceManifest, {
+        acquireDatabaseLifecycleLock,
+        claimDatabase,
+        client: {
+          ...platform.upgradeClient,
+          getKvValue: async (_account, _namespace, key) => routing.get(key) ?? null,
+          putKvValue: async (_account, _namespace, key, value) => {
+            routing.set(key, value);
+          },
+        },
+        deployWorker: async () => {},
+        prepareDatabase,
+        revalidateBeforeWorkerDeploy: async () => {},
+        runtime: resolvePlatformRuntime(getPlatformRuntimeDirectory()),
+        verifyHealth: async () => {},
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(github).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(routing.get('signup:allowlist')!)).toEqual([
+      { type: 'identity', connectionId: 'github', subject: '583231', note: 'GitHub @octocat' },
+    ]);
+  });
 
   async function disabledPlatform() {
     const platform = await upgradedPlatform();
