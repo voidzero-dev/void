@@ -131,6 +131,8 @@
 │  project                                                                     │
 │  void project analytics [command]   Show page views, top pages, referrers,   │
 │  and AI & bot traffic                                                        │
+│  void project reports [command]     Save SQL reports over request data and   │
+│  run them on a schedule                                                      │
 │  void project requests              Show recent requests (status, timing,    │
 │  path, user agent)                                                           │
 │  void project rollback [deployId]   Roll back to a previous deployment       │
@@ -4380,6 +4382,8 @@ https://void.cloud
 │  project                                                                     │
 │  analytics [command]                Show page views, top pages, referrers,   │
 │  and AI & bot traffic                                                        │
+│  reports [command]                  Save SQL reports over request data and   │
+│  run them on a schedule                                                      │
 │  requests                           Show recent requests (status, timing,    │
 │  path, user agent)                                                           │
 │  rollback [deployId]                Roll back to a previous deployment       │
@@ -5097,13 +5101,16 @@ https://void.cloud
 │                                                                              │
 │  Show page views for a project hosted on a Void platform: totals, a trend    │
 │  line, top pages, referrers, countries, devices, browsers, and AI & bots.    │
-│  `--by` instead lists views per path, user agent, or both. `on` and `off`    │
-│  start or stop collecting page views. For a direct Cloudflare deploy it      │
-│  reads your zone analytics instead: page loads only, no referrers, up to     │
-│  30d, and only for custom domains and zone routes. There, `--traffic human`  │
-│   drops only bots Cloudflare verified from the top lists, and `bots` shows   │
-│  only those; the human count also leaves out bots Void recognizes by user    │
-│  agent.                                                                      │
+│  The platform refreshes them on a schedule (every 5 minutes to every hour)   │
+│  and says when; `--path` reads one page live. `--report` shows one Insights  │
+│   report: traffic, pages, sources, audience, bots, errors, performance or    │
+│  deploys. `--by` instead lists views per path, user agent, or both. `on`     │
+│  and `off` start or stop collecting page views. For a direct Cloudflare      │
+│  deploy it reads your zone analytics instead: page loads only, no            │
+│  referrers, up to 30d, and only for custom domains and zone routes. There,   │
+│  `--traffic human` drops only bots Cloudflare verified from the top lists,   │
+│  and `bots` shows only those; the human count also leaves out bots Void      │
+│  recognizes by user agent.                                                   │
 │                                                                              │
 │  Usage                                                                       │
 │    void project analytics [options]                                          │
@@ -5121,7 +5128,9 @@ https://void.cloud
 │  --path <path>                      Only count views of one page, such as    │
 │  /pricing                                                                    │
 │  --traffic <kind>                   Top lists count human|bots|all           │
-│  (default: human); totals show both                                          │
+│  (default: human, or the report's own); totals show both                     │
+│  --report <name>                    Show one report:                         │
+│  traffic|pages|sources|audience|bots|errors|performance|deploys              │
 │  --by <columns>                     List views per path|ua|path,ua instead   │
 │  of the report                                                               │
 │  --limit <n>                        Rows of the --by list, 1-1000 (default:  │
@@ -5132,6 +5141,8 @@ https://void.cloud
 │  Examples                                                                    │
 │  void project analytics --range 30d Show the last 30 days                    │
 │  void project analytics --traffic bots See which pages AI & bots read        │
+│  void project analytics --report errors --range 24h See 5xx and 404 rates    │
+│  and the failing paths                                                       │
 │  void project analytics --by path,ua --traffic all See which user agents     │
 │  read each page                                                              │
 │  void project analytics off         Stop collecting page views               │
@@ -5169,6 +5180,241 @@ https://void.cloud
 │  --json                             Print machine-readable output  │
 │                                                                    │
 ╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports (exit 0)
+--- stdout
+╭─void project reports─────────────────────────────────────────────────────────╮
+│                                                                              │
+│  Save SQL reports over the request data of a project hosted on a Void        │
+│  platform, and run them on a schedule. A report is one SELECT over the       │
+│  requests table, written in Void SQL; the platform adds the project and      │
+│  time window. Save it as a draft, preview it (at most 100 rows, counted      │
+│  toward an hourly limit if an administrator set one), then submit it. The    │
+│  platform estimates its cost, then starts it or asks an administrator to     │
+│  approve it. Results are kept 91 days. Built-in reports: void project        │
+│  analytics --report <name>.                                                  │
+│                                                                              │
+│  Usage                                                                       │
+│    void project reports <command> [<name>] [options]                         │
+│                                                                              │
+│  Commands                                                                    │
+│  list                               List reports, their state and last       │
+│  result, and the plan limits                                                 │
+│  show <name>                        Show the SQL, the schedule, the          │
+│  estimate and the latest result                                              │
+│  create <name>                      Save a new report as a draft             │
+│  edit <name>                        Save a new draft (--file, --tier,        │
+│  --window) or rename it (--rename)                                           │
+│  check                              Compile the SQL and list its columns,    │
+│  without reading data                                                        │
+│  preview <name>                     Run the draft once over a short window   │
+│  (default 1h, up to 24h)                                                     │
+│  submit <name>                      Ask the platform to run the draft on     │
+│  its schedule                                                                │
+│  pause <name>                       Stop the scheduled runs                  │
+│  resume <name>                      Start the scheduled runs again           │
+│  delete <name>                      Delete the report and its stored         │
+│  results                                                                     │
+│  export <name>                      Print the latest result as CSV or JSON   │
+│                                                                              │
+│  Options                                                                     │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+│  Examples                                                                    │
+│  void project reports create agent-files --file agent-files.sql Save a       │
+│  draft                                                                       │
+│  void project reports preview agent-files Run it once over the last hour     │
+│  void project reports submit agent-files Run it every hour                   │
+│  void project reports export agent-files --out agent-files.csv Save the      │
+│  latest result                                                               │
+│                                                                              │
+│  Run `void help project reports <command>` for command-specific help.        │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports list (exit 0)
+--- stdout
+╭─void project reports list──────────────────────────────────────────╮
+│                                                                    │
+│  List reports, their state and last result, and the plan limits.   │
+│                                                                    │
+│  Usage                                                             │
+│    void project reports list [--project <name>] [--json]           │
+│                                                                    │
+│  Options                                                           │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports show (exit 0)
+--- stdout
+╭─void project reports show──────────────────────────────────────────╮
+│                                                                    │
+│  Show the SQL, the schedule, the estimate and the latest result.   │
+│                                                                    │
+│  Usage                                                             │
+│    void project reports show <name> [--project <name>] [--json]    │
+│                                                                    │
+│  Options                                                           │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports create (exit 0)
+--- stdout
+╭─void project reports create──────────────────────────────────────────────────╮
+│                                                                              │
+│  Save a new report as a draft.                                               │
+│                                                                              │
+│  Usage                                                                       │
+│    void project reports create <name> --file <query.sql> [options]           │
+│                                                                              │
+│  Options                                                                     │
+│  --file <path>                      The .sql file (at most 8 KiB)            │
+│  --tier <tier>                      Run every 5m, 15m, 30m, 1h or 1d         │
+│  (default: 1h)                                                               │
+│  --window <window>                  Rows of the last 7d (default) up to 90d  │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports edit (exit 0)
+--- stdout
+╭─void project reports edit────────────────────────────────────────────────────╮
+│                                                                              │
+│  Save a new draft (--file, --tier, --window) or rename it (--rename).        │
+│                                                                              │
+│  Usage                                                                       │
+│    void project reports edit <name> [options]                                │
+│                                                                              │
+│  Options                                                                     │
+│  --file <path>                      The .sql file (at most 8 KiB)            │
+│  --tier <tier>                      Run every 5m, 15m, 30m, 1h or 1d         │
+│  (default: unchanged)                                                        │
+│  --window <window>                  Rows of a window up to 90d (default:     │
+│  unchanged)                                                                  │
+│  --rename <name>                    The new report name                      │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports check (exit 0)
+--- stdout
+╭─void project reports check───────────────────────────────────────────────────╮
+│                                                                              │
+│  Compile the SQL and list its columns, without reading data.                 │
+│                                                                              │
+│  Usage                                                                       │
+│    void project reports check --file <query.sql> [options]                   │
+│                                                                              │
+│  Options                                                                     │
+│  --file <path>                      The .sql file (at most 8 KiB)            │
+│  --window <window>                  Rows of the last 7d (default) up to 90d  │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports preview (exit 0)
+--- stdout
+╭─void project reports preview─────────────────────────────────────────────────╮
+│                                                                              │
+│  Run the draft once over a short window (default 1h, up to 24h).             │
+│                                                                              │
+│  Usage                                                                       │
+│    void project reports preview <name> [--window <window>] [--project        │
+│  <name>] [--json]                                                            │
+│                                                                              │
+│  Options                                                                     │
+│  --window <window>                  Rows of the last 1h (default) up to 24h  │
+│  --project <name>                   Project name override                    │
+│  --json                             Print machine-readable output            │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports submit (exit 0)
+--- stdout
+╭─void project reports submit────────────────────────────────────────╮
+│                                                                    │
+│  Ask the platform to run the draft on its schedule.                │
+│                                                                    │
+│  Usage                                                             │
+│    void project reports submit <name> [--project <name>] [--json]  │
+│                                                                    │
+│  Options                                                           │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports pause (exit 0)
+--- stdout
+╭─void project reports pause─────────────────────────────────────────╮
+│                                                                    │
+│  Stop the scheduled runs.                                          │
+│                                                                    │
+│  Usage                                                             │
+│    void project reports pause <name> [--project <name>] [--json]   │
+│                                                                    │
+│  Options                                                           │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports resume (exit 0)
+--- stdout
+╭─void project reports resume────────────────────────────────────────╮
+│                                                                    │
+│  Start the scheduled runs again.                                   │
+│                                                                    │
+│  Usage                                                             │
+│    void project reports resume <name> [--project <name>] [--json]  │
+│                                                                    │
+│  Options                                                           │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports delete (exit 0)
+--- stdout
+╭─void project reports delete────────────────────────────────────────╮
+│                                                                    │
+│  Delete the report and its stored results.                         │
+│                                                                    │
+│  Usage                                                             │
+│    void project reports delete <name> --yes [options]              │
+│                                                                    │
+│  Options                                                           │
+│  --yes                              Delete without asking          │
+│  --project <name>                   Project name override          │
+│  --json                             Print machine-readable output  │
+│                                                                    │
+╰────────────────────────────────────────────────────────────────────╯
+
+=== void help project reports export (exit 0)
+--- stdout
+╭─void project reports export────────────────────────────────────────────────╮
+│                                                                            │
+│  Print the latest result as CSV or JSON.                                   │
+│                                                                            │
+│  Usage                                                                     │
+│    void project reports export <name> [options]                            │
+│                                                                            │
+│  Options                                                                   │
+│  --format <format>                  csv (default) or json                  │
+│  --out <path>                       Write the file instead of printing it  │
+│  --run <id>                         One run instead of the latest result   │
+│  --project <name>                   Project name override                  │
+│  --json                             Print machine-readable output          │
+│                                                                            │
+╰────────────────────────────────────────────────────────────────────────────╯
 
 === void help project requests (exit 0)
 --- stdout

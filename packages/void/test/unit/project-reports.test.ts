@@ -2,7 +2,6 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import type { ProjectArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 import { resultTable } from '../../src/cli/project-reports.ts';
@@ -11,6 +10,7 @@ import type {
   ReportRunBody,
   ReportSummary,
 } from '../../src/cli/reports-api-types.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
 
@@ -135,13 +135,19 @@ describe('void project reports arguments', () => {
 
   it.each([
     [['reports', 'nope'], 'Usage: void project reports'],
-    [['reports', 'show'], 'Name the report'],
-    [['reports', 'show', '-x'], "Unknown flag '-x'"],
+    [['reports', 'show'], 'Usage: void project reports show <name> [--project <name>] [--json].'],
+    [['reports', 'create'], 'Usage: void project reports create <name> --file <query.sql>'],
+    [['reports', 'show', '-x'], "Unknown option '-x'"],
     [['reports', 'show', 'a b'], 'is not a report name'],
     [['reports', 'create', 'a'], 'needs --file'],
-    ['reports create a --file q.sql --tier 2h'.split(' '), '--tier must be one of'],
+    [['reports', 'check'], 'reports check needs --file'],
+    [
+      'reports create a --file q.sql --tier 2h'.split(' '),
+      '--tier must be 5m, 15m, 30m, 1h, or 1d.',
+    ],
     ['reports preview a --window 1w'.split(' '), '--window'],
-    ['reports preview a --tier 1h'.split(' '), '--tier is not used with reports preview'],
+    ['reports preview a --tier 1h'.split(' '), "Unknown option '--tier'"],
+    ['reports show a --project x --project y'.split(' '), '--project can only be specified once'],
     [['reports', 'edit', 'a'], 'needs --file, --tier'],
     ['reports export a --format xlsx'.split(' '), '--format must be csv or json'],
   ])('refuses %j before any request', (argv, message) => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { INSIGHT_REPORTS } from '../../src/cli/analytics-api-types.ts';
 import { subcommandMenu } from '../../src/cli/cli-run.ts';
 import { projectCommand } from '../../src/cli/commands/project.ts';
 import { parseProjectArgs } from '../helpers/cli-args.ts';
@@ -652,11 +653,11 @@ describe('parseProjectArgs analytics', () => {
   it.each([
     [
       'analytics --report visitors',
-      "Invalid --report 'visitors'. Use one of traffic|pages|sources|audience|bots|errors|performance|deploys.",
+      'project: --report must be traffic, pages, sources, audience, bots, errors, performance, or deploys.',
     ],
     ['analytics --report pages --by path', '--report and --by cannot be used together.'],
     ['analytics --report pages --path /blog/hello', '--path is not used with --report.'],
-    ['analytics off --report pages', '--report is not used with analytics off.'],
+    ['analytics off --report pages', "project: Unknown option '--report'."],
   ])('rejects %s', (line, message) => {
     expect(() => parseProjectArgs(line.split(' '))).toThrow(message);
   });
@@ -765,5 +766,10 @@ describe('parseProjectArgs analytics', () => {
     const entry = projectMenu.find((item) => item.name === 'analytics');
     expect(entry).toMatchObject({ hint: 'on | off' });
     expect(() => parseProjectArgs(['nope'])).toThrow('logs|analytics|reports|requests');
+  });
+
+  it('offers every Insights report to --report', () => {
+    const report = projectCommand.subcommands?.analytics.options?.report;
+    expect(report?.choices).toEqual(INSIGHT_REPORTS);
   });
 });

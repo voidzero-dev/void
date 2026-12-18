@@ -51,16 +51,16 @@
 
 === void project --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
+{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|reports|requests|rollback|preview|cancel|delete|purge-cache>."}
 
 === void project bogus-command (exit 1)
 --- stderr
 ■ project: Usage: void project <status|link|list|token|team|zero-trust|security|
-  logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>.
+  logs|analytics|reports|requests|rollback|preview|cancel|delete|purge-cache>.
 
 === void project bogus-command --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|requests|rollback|preview|cancel|delete|purge-cache>."}
+{"error":"invalid_command","message":"project: Usage: void project <status|link|list|token|team|zero-trust|security|logs|analytics|reports|requests|rollback|preview|cancel|delete|purge-cache>."}
 
 === void secret --json (exit 1)
 --- stderr
@@ -965,6 +965,50 @@
 --- stderr
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
 
+=== void project reports list --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports show --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports create --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports edit --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports check --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports preview --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports submit --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports pause --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports resume --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports delete --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
+=== void project reports export --bogus-option --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
+
 === void project requests --bogus-option --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"project: Unknown option '--bogus-option'."}
@@ -1657,6 +1701,27 @@
 === void project analytics --range 1y --json (exit 1)
 --- stderr
 {"error":"invalid_command","message":"project: --range must be 24h, 7d, 30d, or 90d."}
+
+=== void project analytics --report visitors (exit 1)
+--- stderr
+■ project: --report must be traffic, pages, sources, audience, bots, errors, 
+  performance, or deploys.
+
+=== void project analytics --report visitors --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: --report must be traffic, pages, sources, audience, bots, errors, performance, or deploys."}
+
+=== void project reports create a (exit 1)
+--- stderr
+■ project: reports create needs --file <query.sql>.
+
+=== void project reports create a --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: reports create needs --file <query.sql>."}
+
+=== void project reports show a b --json (exit 1)
+--- stderr
+{"error":"invalid_command","message":"project: 'a b' is not a report name. Use 1-64 letters, digits, \"-\", \"_\" or \".\", starting with a letter or digit."}
 
 === void db execute (exit 1)
 --- stderr
