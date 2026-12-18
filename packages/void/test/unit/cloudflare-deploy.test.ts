@@ -9577,7 +9577,7 @@ describe('runCloudflareDeploy — config laundering by a build-adjacent probe', 
 
   // --- The post-build probe rewrites the pinned worker name ---
 
-  // One required secret absent from the emitted vars, so the real gate reaches the remote list.
+  // One required secret, which preflight confirms before the build.
   function requiredSecretFacts(): EnvSchemaProbeResult {
     return okSchemaFacts({
       hasSchema: true,

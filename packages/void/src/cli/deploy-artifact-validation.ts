@@ -42,7 +42,7 @@ import type {
   EnvSchemaValidateResult,
 } from './env-schema-probe.ts';
 import {
-  deriveSelfHostEnvContextFromVars,
+  assertSelfHostWorkerNamePinned,
   dischargeSelfHostEnvContext,
   readEmittedWorkerVars,
   readGeneratedWranglerConfig,
@@ -628,7 +628,7 @@ export function verifyCloudflareDeployArtifact(
   return true;
 }
 
-/** Validate emitted Worker vars and required secrets against post-build ground truth. */
+/** Validate the Worker vars the build emitted. Preflight already confirmed the remote secrets. */
 export async function validateCloudflarePostBuildEnv(options: {
   preparedConfigPath?: string;
   root: string;
@@ -641,7 +641,7 @@ export async function validateCloudflarePostBuildEnv(options: {
   existingWorker: ExistingCloudflareWorker | null;
   approvedHandoffKv: Array<ApprovedCloudflareKvBinding>;
   flagshipAppId?: string;
-  deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare' | 'validateEmittedVars'>;
+  deps: Pick<ResolvedCloudflareDeployDeps, 'validateEmittedVars'>;
   assertUploaderStillPinned: () => boolean;
 }): Promise<boolean> {
   const {
@@ -706,9 +706,10 @@ export async function validateCloudflarePostBuildEnv(options: {
     return false;
   }
 
-  // A required key the build did not emit must exist as a remote secret. Value validation runs
-  // project code, so it stays in the isolated probe.
-  const envContext = deriveSelfHostEnvContextFromVars(emittedVars, schemaFacts);
+  // Preflight confirmed the remote secrets, and the build cannot change which keys need one: a
+  // server key it emits fails above. What is left is the values it emits. Validation runs project
+  // code, so it stays in the isolated probe.
+  let invalidKeys: Array<string> = [];
   if (schemaFacts.hasSchema) {
     let validateResult: EnvSchemaValidateResult;
     try {
@@ -726,38 +727,29 @@ export async function validateCloudflarePostBuildEnv(options: {
       log.error(`deploy: ${selfHostSchemaFailureMessage(validateResult.reason)}`);
       return false;
     }
-    envContext.invalidKeys = validateResult.invalidKeys;
-  }
-  // The deploy provisions the auth secret itself later, so the generic gate must not reject it.
-  if (authEnabled) {
-    envContext.absentRequired = envContext.absentRequired.filter(
-      (key) => key !== BETTER_AUTH_SECRET_NAME,
-    );
-    envContext.invalidKeys = envContext.invalidKeys.filter(
-      (key) => key !== BETTER_AUTH_SECRET_NAME,
+    // The deploy provisions the auth secret itself later, so the generic gate must not reject it.
+    invalidKeys = validateResult.invalidKeys.filter(
+      (key) => !(authEnabled && key === BETTER_AUTH_SECRET_NAME),
     );
   }
-  // The probe above ran project code, so re-check the uploader before the credentialed secret list.
+  // The probe above ran project code, so re-check the uploader before any credentialed command.
   if (!assertUploaderStillPinned()) {
     return false;
   }
-  return await reportSelfHostEnvFailure(() =>
-    dischargeSelfHostEnvContext(envContext, {
-      root,
-      configPath,
-      accountId,
-      // The probe could have rewritten the config's `name`; pin the expected Worker.
-      workerName,
-      runWrangler: (operation) => deps.runCloudflare(operation, { accountId, capture: true }),
-    }),
-  );
+  return await reportSelfHostEnvFailure(async () => {
+    // The probe could also have renamed the Worker in the config.
+    assertSelfHostWorkerNamePinned(configPath, workerName);
+    await dischargeSelfHostEnvContext(
+      { hasSchema: schemaFacts.hasSchema, absentRequired: [], invalidKeys },
+      { root, configPath },
+    );
+  });
 }
 
 /**
  * Fail unless every required server key is set as a remote secret. Server keys may never ship as
  * plaintext Worker vars, so the build cannot supply one, and preflight can check them all before
- * the deploy provisions a resource or builds anything. The post-build gate checks them again
- * against what the build emitted.
+ * the deploy provisions a resource or builds anything.
  */
 export async function confirmCloudflareRequiredSecrets(options: {
   root: string;

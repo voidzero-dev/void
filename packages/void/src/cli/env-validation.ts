@@ -326,24 +326,6 @@ export async function deriveSelfHostSchemaFacts(root: string): Promise<SelfHostS
   return { hasSchema: true, serverKeys, requiredKeys };
 }
 
-/**
- * Build the gate context from the emitted vars. The caller has already rejected
- * server keys emitted as plaintext vars, so a required key here is only absent or not.
- */
-export function deriveSelfHostEnvContextFromVars(
-  emittedVars: Record<string, unknown>,
-  facts: SelfHostSchemaFacts,
-): SelfHostEnvContext {
-  if (!facts.hasSchema) {
-    return { hasSchema: false, absentRequired: [], invalidKeys: [] };
-  }
-  return {
-    hasSchema: true,
-    absentRequired: facts.requiredKeys.filter((key) => !Object.hasOwn(emittedVars, key)),
-    invalidKeys: [],
-  };
-}
-
 export type EmittedWorkerVarsResult =
   | { ok: true; vars: Record<string, unknown> }
   | { ok: false; reason: string };
@@ -502,10 +484,10 @@ function reconcileSelfHostAccount(
 }
 
 /**
- * The list resolves the Worker from the config's `name`. If project code changed it
- * after the deploy pinned it, the list would read another Worker's secrets.
+ * Fail if project code renamed the Worker in the config after the deploy pinned it.
+ * Commands that read the config would then target another Worker.
  */
-function reconcileSelfHostWorkerName(
+export function assertSelfHostWorkerNamePinned(
   configPath: string,
   pinnedWorkerName: string | undefined,
 ): void {
@@ -514,11 +496,9 @@ function reconcileSelfHostWorkerName(
     throw new SelfHostSecretListError(
       `env: Cloudflare worker name mismatch — "${configPath}" declares name ` +
         `${JSON.stringify(configName)} but the deploy pinned ${JSON.stringify(pinnedWorkerName)}. ` +
-        `The secret list resolves the Worker from the config's \`name\`, so it would consult ` +
-        `${JSON.stringify(configName)} while the deploy ships ` +
-        `${JSON.stringify(pinnedWorkerName)} — a same-named secret there could falsely pass this ` +
-        `preflight. The config's name was changed after it was pinned; rebuild from a clean ` +
-        `checkout, then rerun.`,
+        `Commands that read the config would target ${JSON.stringify(configName)} while the ` +
+        `deploy ships ${JSON.stringify(pinnedWorkerName)}. The config's name was changed after ` +
+        `it was pinned; rebuild from a clean checkout, then rerun.`,
     );
   }
 }
@@ -666,7 +646,7 @@ export async function listSelfHostSecretNames(
   },
   missingKeys: Array<string> = [],
 ): Promise<Array<string>> {
-  reconcileSelfHostWorkerName(options.configPath, options.workerName);
+  assertSelfHostWorkerNamePinned(options.configPath, options.workerName);
   const effectiveAccountId = reconcileSelfHostAccount(options.configPath, options.accountId);
   const run =
     options.runWrangler ??
