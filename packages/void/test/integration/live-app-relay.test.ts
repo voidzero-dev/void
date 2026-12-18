@@ -1,0 +1,733 @@
+/**
+ * Live subscriptions between apps (record 0105), through built Workers. The inbox relays the
+ * dashboard's `presence` and `Person:*` topics to its own tabs. Each app runs from its own `vp
+ * build` in one test server, and the inbox's `callApp()` binding reaches the dashboard's
+ * `VoidAppCall` entrypoint through a router Worker, as a native deploy's service binding would.
+ * The router also stands in for dispatch, turning a person grant into the person it names, and
+ * lets a test swap in a rebuilt dashboard or a `testLiveApp()` served from this process.
+ */
+import { once } from 'node:events';
+import { copyFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  getRootConfigPath,
+  getWorkerConfigPath,
+  getWorkerDir,
+} from '@cloudflare/build-output-utils';
+import { createTestServer } from '@cloudflare/test-server';
+import { appCallBindingName } from '@void/deploy-core';
+import { ACCESS_IDENTITY_BINDING, VoidHeader } from '@void/edge';
+import { encodePersonGrant } from '@void/edge/app-call';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vite-plus/test';
+import { execFileAsync } from '../../../../test/child-process.ts';
+import { createPackageFixtureDir } from '../../../../test/fixture-dir.ts';
+import { connectLiveStream } from '../../src/runtime/live/client.ts';
+import type { LiveClient, LiveSubscriptionStatus } from '../../src/runtime/live/client.ts';
+import { fetchEventSource } from '../../src/runtime/live/fetch-event-source.ts';
+import type { LiveClientEvent } from '../../src/runtime/live/index.ts';
+import { createTestApp, testLiveApp } from '../../src/testing/index.ts';
+import type { TestApp } from '../../src/testing/index.ts';
+
+const packageRoot = join(import.meta.dirname, '../..');
+const ALICE = 'alice@example.test';
+const BOB = 'bob@example.test';
+
+/** The dashboard's stream. `stats` is what the tests read back through `/api/stats`. */
+const dashboardLive = `import { getAccessIdentity, getCaller } from 'void';
+import { __setLiveAppCallLimits, defineLiveStream } from 'void/live';
+
+export const stats = { connects: 0, subscribes: [], reads: [] };
+let held = null;
+
+export function control(body) {
+  if (body.limits) __setLiveAppCallLimits(body.limits);
+  if (body.hold) {
+    let release;
+    const promise = new Promise((resolve) => (release = resolve));
+    held = { promise, release };
+  }
+  if (body.release && held) {
+    held.release();
+    held = null;
+  }
+}
+
+export const live = defineLiveStream({
+  id: 'app',
+  async onConnect() {
+    if (getCaller()) {
+      stats.connects++;
+      if (held) await held.promise;
+    }
+  },
+  async onSubscribe(ctx) {
+    const caller = getCaller();
+    if (!caller) return;
+    const seen = { topic: ctx.topic, caller, user: ctx.user, owner: ctx.owner, person: getAccessIdentity(ctx.request) };
+    stats.subscribes.push(seen);
+    // Org-wide presence, and every record of one type, for another app.
+    if (ctx.topic === 'presence' || ctx.topic.startsWith('Person:')) return;
+    return new Response(JSON.stringify(seen), { status: 403 });
+  },
+});
+
+export const capped = defineLiveStream({ id: 'capped' });
+`;
+
+const streamRoute = (stream: string, allowApps: boolean) => `import { defineHandler } from 'void';
+import { ${stream} } from '../src/live';
+${allowApps ? "export const allowApps = ['inbox'];\n" : ''}
+export const GET = defineHandler((c) => ${stream}.connect(c));
+export const POST = defineHandler((c) => ${stream}.control(c));
+export const PUT = defineHandler(async (c) => {
+  await ${stream}.publish(c.req.query('topic'), await c.req.json());
+  return c.text('published');
+});
+`;
+
+function dashboardFiles(allowApps: boolean): Record<string, string> {
+  return {
+    'void.config.ts': `export default {
+      cloudflare: { compatibility_date: '2026-03-24' },
+      callers: { inbox: 'inbox-prod' },
+    };`,
+    'src/live.ts': dashboardLive,
+    'routes/live.ts': streamRoute('live', allowApps),
+    'routes/private-live.ts': streamRoute('live', false),
+    'routes/capped.ts': streamRoute('capped', true),
+    'routes/api/stats.ts': `import { defineHandler } from 'void';
+import { control, stats } from '../../src/live';
+export const GET = defineHandler((c) => c.json(stats));
+export const POST = defineHandler(async (c) => {
+  control(await c.req.json());
+  return c.json(stats);
+});
+`,
+    // The inbox asks before it joins a tab to a record's topic, as that tab's person.
+    'routes/api/can-read.ts': `import { defineHandler, getAccessIdentity } from 'void';
+import { stats } from '../../src/live';
+export const allowApps = ['inbox'];
+export const GET = defineHandler((c) => {
+  const person = getAccessIdentity(c.req.raw);
+  stats.reads.push({ topic: c.req.query('topic'), person: person?.email ?? null });
+  return person?.email === ${JSON.stringify(ALICE)} ? c.body(null, 204) : c.text('not yours', 403);
+});
+`,
+  };
+}
+
+const inboxFiles: Record<string, string> = {
+  'void.config.ts': `export default {
+    cloudflare: { compatibility_date: '2026-03-24' },
+    apps: { dashboard: { project: 'dashboard-prod' } },
+  };`,
+  'src/live.ts': `import { callApp } from 'void/apps';
+import { defineLiveStream } from 'void/live';
+export const live = defineLiveStream({
+  id: 'app',
+  allowAnonymousControl: true,
+  relay: { dashboard: { path: '/live', topics: ['presence', 'Person:*'] } },
+  async onSubscribe({ topic }) {
+    if (topic === 'dashboard:presence') return;
+    if (topic.startsWith('dashboard:Person:')) {
+      // The relay goes as the app alone, so the record check runs here, for this tab's person.
+      const record = topic.slice('dashboard:'.length);
+      const response = await callApp('dashboard', '/api/can-read?topic=' + encodeURIComponent(record));
+      if (response.ok) return;
+      return new Response(await response.text(), { status: 403 });
+    }
+    return new Response('Forbidden', { status: 403 });
+  },
+});
+`,
+  'routes/live.ts': `import { defineHandler } from 'void';
+import { live } from '../src/live';
+export const GET = defineHandler((c) => live.connect(c));
+export const POST = defineHandler((c) => live.control(c));
+`,
+};
+
+const roots: Array<string> = [];
+
+async function build(name: string, files: Record<string, string>): Promise<string> {
+  const root = await createPackageFixtureDir(packageRoot, `live-app-relay-${name}-`);
+  roots.push(root);
+  const all: Record<string, string> = {
+    'package.json': JSON.stringify({ name, type: 'module' }),
+    'vite.config.ts':
+      "import { voidPlugin } from 'void'; export default { plugins: [voidPlugin()] };",
+    ...files,
+  };
+  await Promise.all(
+    Object.entries(all).map(async ([file, source]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), source);
+    }),
+  );
+  await mkdir(join(root, 'node_modules'));
+  await symlink(packageRoot, join(root, 'node_modules/void'), 'junction');
+  await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
+  return root;
+}
+
+type WorkerConfig = { name: string; env?: Record<string, unknown> };
+
+/** A copy of a build for the test server, with `env` added to its Worker's bindings. */
+function serve(
+  root: string,
+  env: Record<string, unknown> = {},
+): { projectDir: string; name: string } {
+  const projectDir = mkdtempSync(join(tmpdir(), 'live-app-relay-'));
+  roots.push(projectDir);
+  const worker = JSON.parse(readFileSync(getWorkerConfigPath(root), 'utf8')) as WorkerConfig;
+  worker.env = { ...worker.env, ...env };
+  cpSync(getWorkerDir(root), getWorkerDir(projectDir), { recursive: true });
+  copyFileSync(getRootConfigPath(root), getRootConfigPath(projectDir));
+  writeFileSync(getWorkerConfigPath(projectDir), JSON.stringify(worker));
+  return { projectDir, name: worker.name };
+}
+
+const ROUTER = 'dashboard-router';
+
+/** The inbox's `callApp('dashboard')` target: one of two dashboard builds, or a stand-in. */
+function routerWorker(targets: Record<string, string>, standIn: string) {
+  const entrypoint = (worker: string) => ({
+    type: 'worker',
+    worker,
+    exportName: 'VoidAppCall',
+    props: { caller: 'inbox-prod' },
+  });
+  return {
+    name: ROUTER,
+    compatibilityDate: '2026-03-24',
+    env: {
+      ...Object.fromEntries(
+        Object.entries(targets).map(([key, worker]) => [key, entrypoint(worker)]),
+      ),
+      STAND_IN: { type: 'text', value: standIn },
+    },
+    manifest: {
+      mainModule: 'index.js',
+      modules: {
+        'index.js': {
+          type: 'esm',
+          contents: `let target = 'current';
+let open = 0;
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === '/__target') {
+      target = url.searchParams.get('to');
+      return new Response(target);
+    }
+    if (url.pathname === '/__open') {
+      return Response.json({ open });
+    }
+    // As dispatch does: a grant becomes the person it names.
+    const headers = new Headers(request.headers);
+    const grant = headers.get(${JSON.stringify(VoidHeader.PersonAuth.name)});
+    headers.delete(${JSON.stringify(VoidHeader.PersonAuth.name)});
+    if (grant) {
+      const payload = JSON.parse(atob(grant.split('.')[0].replaceAll('-', '+').replaceAll('_', '/')));
+      headers.set(${JSON.stringify(VoidHeader.CallerEmail.name)}, payload.email);
+    }
+    const forwarded = new Request(request, { headers });
+    const response =
+      target === 'stand-in'
+        ? await fetch(new Request(env.STAND_IN + url.pathname + url.search, forwarded))
+        : await env[target].fetch(forwarded);
+    if (request.method !== 'GET' || !response.ok || !response.body) {
+      return response;
+    }
+    // Counts the streams open now: one ends when either side closes it.
+    open++;
+    let counted = true;
+    const ended = () => {
+      if (counted) {
+        counted = false;
+        open--;
+      }
+    };
+    const reader = response.body.getReader();
+    const body = new ReadableStream({
+      async pull(controller) {
+        try {
+          const { value, done } = await reader.read();
+          if (done) {
+            ended();
+            controller.close();
+          } else {
+            controller.enqueue(value);
+          }
+        } catch (error) {
+          ended();
+          controller.error(error);
+        }
+      },
+      cancel(reason) {
+        ended();
+        return reader.cancel(reason);
+      },
+    });
+    return new Response(body, response);
+  },
+};`,
+        },
+      },
+    },
+  };
+}
+
+/** A grant as dispatch would issue it on a request it verified for `email`. */
+function grantFor(email: string): string {
+  const now = Math.floor(Date.now() / 1000);
+  return encodePersonGrant(
+    { v: 1, project: 'prj_inbox', email, sub: null, name: null, iat: now, exp: now + 3600 },
+    new Uint8Array([1]),
+  );
+}
+
+async function waitFor<T>(
+  read: () => Promise<T> | T,
+  done: (value: T) => boolean,
+  label: string,
+  timeoutMs = 15_000,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let value = await read();
+  while (!done(value)) {
+    if (Date.now() > deadline) {
+      throw new Error(`timed out waiting for ${label}: ${JSON.stringify(value)}`);
+    }
+    await delay(50);
+    value = await read();
+  }
+  return value;
+}
+
+/** One tab of the inbox, through the real `void/live` client. */
+function openTab(base: string, email?: string) {
+  const headers = email ? { [VoidHeader.PersonAuth.name]: grantFor(email) } : {};
+  const send = (url: string, init: RequestInit) => {
+    const merged = new Headers(init.headers);
+    for (const [name, value] of Object.entries(headers)) {
+      merged.set(name, value);
+    }
+    return fetch(url, {
+      method: init.method,
+      body: init.body,
+      signal: init.signal,
+      headers: merged,
+    });
+  };
+  const client: LiveClient = connectLiveStream(new URL('/live', base), {
+    eventSource: fetchEventSource(send),
+    fetch: (input, init) => send(String(input), init ?? {}),
+    releaseHiddenAfter: false,
+    retryDelay: 100,
+  });
+  onTestFinished(() => client.close());
+  return {
+    client,
+    async subscribe(topic: string) {
+      const events: Array<LiveClientEvent> = [];
+      const statuses: Array<LiveSubscriptionStatus> = [];
+      const unsubscribe = await client.subscribe({
+        id: topic,
+        topic,
+        onEvent: (event) => events.push(event),
+        onStatus: (status) => statuses.push(status),
+      });
+      return { events, statuses, unsubscribe };
+    },
+  };
+}
+
+describe('live subscriptions between two built apps', () => {
+  let server: ReturnType<typeof createTestServer>;
+  let inboxUrl: URL;
+  let dashboardName: string;
+  let rebuiltName: string;
+  const standIn = testLiveApp();
+  const standInServer = createServer((incoming, outgoing) => {
+    const controller = new AbortController();
+    outgoing.on('close', () => controller.abort());
+    const request = new Request(new URL(incoming.url ?? '/', 'http://stand-in.test'), {
+      method: incoming.method,
+      headers: incoming.headers as Record<string, string>,
+      body: incoming.method === 'GET' ? undefined : (Readable.toWeb(incoming) as ReadableStream),
+      duplex: 'half',
+      signal: controller.signal,
+    } as RequestInit);
+    void standIn(request).then(async (response) => {
+      outgoing.writeHead(response.status, Object.fromEntries(response.headers));
+      outgoing.flushHeaders();
+      for await (const chunk of response.body ?? []) {
+        outgoing.write(chunk);
+      }
+      outgoing.end();
+    });
+  });
+
+  const dashboard = (path: string, init?: { method: string; body: string }) =>
+    server.getWorker(dashboardName).fetch(new URL(path, 'http://dashboard.test').href, init);
+  const stats = async () =>
+    ({
+      ...((await (await dashboard('/api/stats')).json()) as object),
+      ...((await (
+        await server.getWorker(ROUTER).fetch('http://router.test/__open')
+      ).json()) as object),
+    }) as {
+      connects: number;
+      open: number;
+      subscribes: Array<{
+        topic: string;
+        caller: unknown;
+        user: unknown;
+        owner: unknown;
+        person: unknown;
+      }>;
+      reads: Array<{ topic: string; person: string | null }>;
+    };
+  const control = (body: Record<string, unknown>) =>
+    dashboard('/api/stats', { method: 'POST', body: JSON.stringify(body) }).then((r) => r.text());
+  const publish = (topic: string, data: unknown) =>
+    dashboard(`/live?topic=${encodeURIComponent(topic)}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    }).then((r) => r.text());
+  const route = (to: string) =>
+    server
+      .getWorker(ROUTER)
+      .fetch(`http://router.test/__target?to=${to}`)
+      .then((r) => r.text());
+
+  beforeAll(async () => {
+    standInServer.listen(0, '127.0.0.1');
+    await once(standInServer, 'listening');
+    const standInUrl = `http://127.0.0.1:${(standInServer.address() as AddressInfo).port}`;
+    const [inboxRoot, dashboardRoot, rebuiltRoot] = await Promise.all([
+      build('inbox', inboxFiles),
+      build('dashboard', dashboardFiles(true)),
+      // The dashboard rebuilt after the inbox was removed from the stream route's allowApps.
+      build('dashboard-rebuilt', dashboardFiles(false)),
+    ]);
+    const dashboardBuild = serve(dashboardRoot);
+    const rebuiltBuild = serve(rebuiltRoot);
+    dashboardName = dashboardBuild.name;
+    rebuiltName = rebuiltBuild.name;
+    const inbox = serve(inboxRoot, {
+      [appCallBindingName('dashboard')]: { type: 'worker', worker: ROUTER },
+      // A platform Worker, whose tabs' requests carry dispatch's person grant.
+      [ACCESS_IDENTITY_BINDING]: { type: 'text', value: '2' },
+    });
+    server = createTestServer();
+    await server.update({
+      workers: [
+        { projectDir: inbox.projectDir },
+        { projectDir: dashboardBuild.projectDir },
+        { projectDir: rebuiltBuild.projectDir },
+        {
+          miniflareConfig: routerWorker(
+            { current: dashboardName, rebuilt: rebuiltName },
+            standInUrl,
+          ) as never,
+        },
+      ],
+    });
+    ({ url: inboxUrl } = await server.listen());
+  }, 240_000);
+
+  afterAll(async () => {
+    await server?.close();
+    standInServer.close();
+    await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
+  });
+
+  it('delivers a dashboard publish to every subscribed inbox tab over one upstream', async () => {
+    const first = await openTab(inboxUrl.href).subscribe('dashboard:presence');
+    const second = await openTab(inboxUrl.href).subscribe('dashboard:presence');
+    const seen = await waitFor(stats, (s) => s.connects === 1 && s.open === 1, 'one upstream');
+    expect(seen.subscribes.filter((s) => s.topic === 'presence')).toHaveLength(1);
+
+    expect(await publish('presence', { online: 2 })).toBe('published');
+    await waitFor(
+      () => [first.events.length, second.events.length],
+      ([a, b]) => a === 1 && b === 1,
+      'both tabs to receive the event',
+    );
+    expect(first.events[0]).toMatchObject({ topic: 'dashboard:presence', data: { online: 2 } });
+    expect(second.events[0]).toMatchObject({ topic: 'dashboard:presence', data: { online: 2 } });
+    expect((await stats()).connects).toBe(1);
+
+    // The upstream stays while one tab remains, and closes when the last one leaves.
+    await first.unsubscribe();
+    await delay(300);
+    expect((await stats()).open).toBe(1);
+    await second.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it('subscribes as the inbox alone, so the dashboard sees getCaller() and no person', async () => {
+    const before = (await stats()).subscribes.length;
+    // Even a tab with a person starts the relay as the app alone.
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:team:7');
+    const { subscribes } = await waitFor(
+      stats,
+      (s) => s.subscribes.length > before,
+      'the relay to subscribe',
+    );
+    expect(subscribes.at(-1)).toEqual({
+      topic: 'Person:team:7',
+      caller: { app: 'inbox' },
+      user: null,
+      owner: 'app:inbox',
+      person: null,
+    });
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it("checks each tab's record topic in the inbox's onSubscribe, as that tab's person", async () => {
+    const before = (await stats()).reads.length;
+    await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:1');
+    const refused = await openTab(inboxUrl.href, BOB)
+      .subscribe('dashboard:Person:org:1')
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(refused).toMatchObject({ code: 'FORBIDDEN', message: 'not yours' });
+    const anonymous = await openTab(inboxUrl.href)
+      .subscribe('dashboard:Person:org:1')
+      .then(
+        () => null,
+        (error: unknown) => error,
+      );
+    expect(anonymous).toMatchObject({ code: 'FORBIDDEN' });
+    expect((await stats()).reads.slice(before)).toEqual([
+      { topic: 'Person:org:1', person: ALICE },
+      { topic: 'Person:org:1', person: BOB },
+      { topic: 'Person:org:1', person: null },
+    ]);
+  }, 60_000);
+
+  it('reconnects transparently after the dashboard closes the app connection on time', async () => {
+    await control({ limits: { lifetimeMs: 1000 } });
+    onTestFinished(async () => {
+      await control({ limits: { lifetimeMs: 15 * 60_000 } });
+    });
+    const { connects } = await stats();
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:2');
+    await waitFor(stats, (s) => s.connects >= connects + 3, 'two reconnects');
+    expect(await publish('Person:org:2', { name: 'Ada' })).toBe('published');
+    await waitFor(
+      () => tab.events.length,
+      (n) => n === 1,
+      'the event after reconnecting',
+    );
+    expect(tab.events[0]).toMatchObject({ topic: 'dashboard:Person:org:2', data: { name: 'Ada' } });
+    // Nothing was published while it reconnected, so the tab never heard of a gap.
+    expect(tab.statuses).toEqual([{ state: 'connecting' }, { state: 'live', missed: false }]);
+  }, 60_000);
+
+  it('tells the tab it missed events when the dashboard published while the relay reconnected', async () => {
+    await control({ limits: { lifetimeMs: 1000 } });
+    onTestFinished(async () => {
+      await control({ limits: { lifetimeMs: 15 * 60_000 }, release: true });
+    });
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:3');
+    await waitFor(stats, (s) => s.open >= 1, 'the upstream');
+    const { connects } = await control({ hold: true }).then(
+      (text) => JSON.parse(text) as { connects: number },
+    );
+    // The next reconnect waits in onConnect while the dashboard publishes.
+    await waitFor(stats, (s) => s.connects > connects, 'the relay to reconnect');
+    expect(await publish('Person:org:3', { name: 'unseen' })).toBe('published');
+    await control({ limits: { lifetimeMs: 15 * 60_000 }, release: true });
+    await waitFor(
+      () => tab.statuses,
+      (statuses) => statuses.some((status) => status.state === 'live' && status.missed),
+      'the tab to report missed',
+    );
+    expect(tab.events).toEqual([]);
+  }, 60_000);
+
+  it('is refused on the next reconnect once the rebuilt dashboard no longer allows the inbox', async () => {
+    await control({ limits: { lifetimeMs: 1000 } });
+    onTestFinished(async () => {
+      await route('current');
+      await control({ limits: { lifetimeMs: 15 * 60_000 } });
+    });
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:org:4');
+    await waitFor(stats, (s) => s.open >= 1, 'the upstream');
+    // The routing now points at the rebuilt dashboard, as a cutover would.
+    expect(await route('rebuilt')).toBe('rebuilt');
+    await waitFor(stats, (s) => s.open === 0, 'the old connection to close on time');
+    await delay(1500);
+    const rebuilt = (await (
+      await server.getWorker(rebuiltName).fetch('http://dashboard.test/api/stats')
+    ).json()) as { connects: number };
+    // The rebuilt dashboard refuses before the stream route runs.
+    expect(rebuilt.connects).toBe(0);
+    expect(await publish('Person:org:4', { name: 'gone' })).toBe('published');
+    await delay(300);
+    expect(tab.events).toEqual([]);
+  }, 60_000);
+
+  it('relays a testLiveApp() publish to the tabs', async () => {
+    expect(await route('stand-in')).toBe('stand-in');
+    onTestFinished(async () => {
+      await route('current');
+    });
+    const tab = await openTab(inboxUrl.href).subscribe('dashboard:presence');
+    await waitFor(
+      () => standIn.publish('presence', { warmup: true }),
+      (n) => n === 1,
+      'the relay',
+    );
+    expect(standIn.publish('presence', { online: 5 })).toBe(1);
+    await waitFor(
+      () => tab.events.at(-1)?.data,
+      (data) => JSON.stringify(data) === '{"online":5}',
+      'the stand-in event',
+    );
+    expect(tab.events.at(-1)).toMatchObject({ topic: 'dashboard:presence' });
+  }, 60_000);
+});
+
+describe('the dashboard taking app subscriptions', () => {
+  let root: string;
+  let app: TestApp;
+
+  beforeAll(async () => {
+    root = await build('dashboard-callee', dashboardFiles(true));
+    app = await createTestApp({ root });
+  }, 240_000);
+
+  afterAll(async () => {
+    await app?.dispose();
+  });
+
+  async function connect(path: string, caller: Parameters<TestApp['fetch']>[1]) {
+    const connectionId = crypto.randomUUID();
+    const response = await app.fetch(`${path}?connectionId=${connectionId}`, caller);
+    return { connectionId, response };
+  }
+
+  async function openStream(path: string) {
+    const { connectionId, response } = await connect(path, { caller: { app: 'inbox' } });
+    expect(response.status, JSON.stringify(app.logs)).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let text = '';
+    while (!text.includes('event: ready')) {
+      const { value, done } = await reader.read();
+      if (done) {
+        throw new Error(`stream ended: ${text}`);
+      }
+      text += decoder.decode(value);
+    }
+    onTestFinished(() => reader.cancel().catch(() => {}));
+    const generation = (
+      JSON.parse(/event: ready\ndata: (.*)\n/.exec(text)![1]) as { generation: number }
+    ).generation;
+    return {
+      async send(operations: Array<Record<string, unknown>>) {
+        const answer = await app.fetch(path, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ connectionId, generation, operations }),
+          caller: { app: 'inbox' },
+        });
+        return await answer.json<{
+          accepted: boolean;
+          results: Array<{ ok: boolean; error?: { code: string; message: string } }>;
+        }>();
+      },
+    };
+  }
+
+  async function expectRefused(response: Response): Promise<void> {
+    expect(response.status).toBe(403);
+    expect(response.headers.get(VoidHeader.AppError.name)).toBe('refused');
+    await response.body?.cancel();
+  }
+
+  it('refuses an app subscription to a stream route without allowApps', async () => {
+    await expectRefused((await connect('/private-live', { caller: { app: 'inbox' } })).response);
+  });
+
+  it('refuses an app subscription from a caller not in callers', async () => {
+    await expectRefused((await connect('/live', { caller: { app: 'stranger' } })).response);
+  });
+
+  it('refuses an app subscription that carries a person', async () => {
+    const { response } = await connect('/live', {
+      caller: { app: 'inbox', person: { email: ALICE } },
+    });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ accepted: false, error: { code: 'FORBIDDEN' } });
+  });
+
+  it('runs onSubscribe with getCaller(), owner app:<name> and no person, and allows by type', async () => {
+    const stream = await openStream('/live');
+    const { results } = await stream.send([
+      { kind: 'subscribe', id: 'a', topic: 'Person:org:1' },
+      { kind: 'subscribe', id: 'b', topic: 'Team:1' },
+    ]);
+    expect(results[0]).toMatchObject({ ok: true });
+    expect(results[1]).toMatchObject({ ok: false, error: { code: 'FORBIDDEN' } });
+    expect(JSON.parse(results[1].error!.message)).toEqual({
+      topic: 'Team:1',
+      caller: { app: 'inbox' },
+      user: null,
+      owner: 'app:inbox',
+      person: null,
+    });
+  });
+
+  it('refuses past the open subscriptions one calling app may hold, across connections', async () => {
+    await app.fetch('/api/stats', {
+      method: 'POST',
+      body: JSON.stringify({ limits: { maxSubscriptionsPerCaller: 3 } }),
+    });
+    onTestFinished(async () => {
+      await app.fetch('/api/stats', {
+        method: 'POST',
+        body: JSON.stringify({ limits: { maxSubscriptionsPerCaller: 1000 } }),
+      });
+    });
+    const first = await openStream('/capped');
+    const second = await openStream('/capped');
+    const subscribe = (id: string) => ({ kind: 'subscribe', id, topic: `topic-${id}` });
+    expect((await first.send([subscribe('1'), subscribe('2')])).results).toMatchObject([
+      { ok: true },
+      { ok: true },
+    ]);
+    // Subscribing again with the same id replaces it in its slot.
+    expect((await first.send([subscribe('2')])).results).toMatchObject([{ ok: true }]);
+    expect((await second.send([subscribe('3'), subscribe('4')])).results).toMatchObject([
+      { ok: true },
+      {
+        ok: false,
+        error: {
+          code: 'SUBSCRIPTION_LIMIT',
+          message:
+            'live: app "inbox" already holds 3 open subscriptions to this stream, the most one calling app may hold.',
+        },
+      },
+    ]);
+    // An unsubscribe gives its slot back.
+    expect((await first.send([{ kind: 'unsubscribe', id: '1' }])).results).toMatchObject([
+      { ok: true },
+    ]);
+    expect((await second.send([subscribe('4')])).results).toMatchObject([{ ok: true }]);
+  });
+});
