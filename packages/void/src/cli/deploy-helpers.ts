@@ -8,6 +8,8 @@ import type { JobDefinition } from '../crons/scan.ts';
 import { assertJournalCoherence, validateMigrations } from '../migrations/validate.ts';
 import type { MigrationFile } from '../migrations/validate.ts';
 import type { QueueDefinition } from '../queues/scan.ts';
+import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
+import type { ResolvedSandboxConfig } from '../sandbox/config.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
 import type { PlatformClient } from './client.ts';
 import type { DeploymentResponse, ProjectResponse } from './client.ts';
@@ -39,7 +41,7 @@ import {
   readExistingLiveBindingConfig,
   normalizeWranglerCompatibilityFlags,
   ensureWranglerCompat,
-  resolveLiveBindingConfig,
+  resolveAppLiveBindingConfig,
   syncWranglerBindings,
 } from './wrangler.ts';
 import type { LiveBindingConfig, WranglerCompat } from './wrangler.ts';
@@ -135,27 +137,49 @@ export async function ensurePreviouslyDeployedLiveBindingConfig(
   return synced;
 }
 
+/**
+ * Resolve the Sandbox configuration a managed deployment ships, refusing what it can't: a framework
+ * adapter app, or a local Dockerfile with no pushed `sandbox.platformImage`. Managed deployment
+ * never builds or pushes an image.
+ */
+export function resolveManagedSandboxConfig(
+  root: string,
+  config: VoidConfig,
+  opts: { isFrameworkMode: boolean; needsSandbox: boolean | undefined },
+): ResolvedSandboxConfig | undefined {
+  if (!opts.needsSandbox) {
+    return undefined;
+  }
+  if (opts.isFrameworkMode) {
+    throw new Error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
+  }
+  if (requiresSandboxPlatformImage(config)) {
+    throw new Error(
+      'deploy: `sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage` with a pushed registry image for `void deploy`, or deploy this sandbox directly with Wrangler.',
+    );
+  }
+  return resolveSandboxConfig(config, root);
+}
+
 export async function resolveDeployLiveBindingConfig(
   root: string,
   client: PlatformClient,
   projectId: string,
   opts: {
     isFrameworkMode: boolean;
-    needsLive: boolean | undefined;
-    webSockets: Array<{ bindingName: string; className: string }>;
+    analysis: Parameters<typeof resolveAppLiveBindingConfig>[1] & {
+      bindings: { needsLive?: boolean | undefined };
+    };
     sandboxClassName?: string;
     cliLog?: CliLogger;
   },
 ): Promise<LiveBindingConfig | undefined> {
-  if (opts.isFrameworkMode || !opts.needsLive) {
+  if (opts.isFrameworkMode || !opts.analysis.bindings.needsLive) {
     return undefined;
   }
 
   await ensurePreviouslyDeployedLiveBindingConfig(root, client, projectId, opts.cliLog);
-  return resolveLiveBindingConfig(root, {
-    reservedBindings: opts.webSockets.map((route) => route.bindingName),
-    reservedClasses: [...opts.webSockets.map((route) => route.className), opts.sandboxClassName],
-  });
+  return resolveAppLiveBindingConfig(root, opts.analysis, opts.sandboxClassName);
 }
 
 export function getExitCode(error: unknown): number {

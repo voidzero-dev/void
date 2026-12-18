@@ -19,7 +19,6 @@ import {
   prerenderPagesNode,
 } from '../prerender.ts';
 import { hasEmailHandlers } from '../router/email.ts';
-import { requiresSandboxPlatformImage, resolveSandboxConfig } from '../sandbox/config.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
@@ -34,6 +33,7 @@ import {
   resolveFullDeployBuildCommand,
   log,
   resolveDeployLiveBindingConfig,
+  resolveManagedSandboxConfig,
   hasNonPageBackend,
   hasPrerenderSources,
   resolveDeployWranglerCompat,
@@ -207,18 +207,12 @@ export async function runFullDeploy(
     );
   }
 
-  if (isFrameworkMode && bindings.needsSandbox) {
-    throw new Error('deploy: Cloudflare Sandboxes are currently supported in Void apps only.');
-  }
+  const sandboxConfig = resolveManagedSandboxConfig(root, voidConfig, {
+    isFrameworkMode,
+    needsSandbox: bindings.needsSandbox,
+  });
   if (isFrameworkMode && bindings.needsLive) {
     throw new Error('deploy: void/live is currently supported in Void apps only.');
-  }
-
-  const sandboxConfig = bindings.needsSandbox ? resolveSandboxConfig(voidConfig, root) : undefined;
-  if (bindings.needsSandbox && requiresSandboxPlatformImage(voidConfig)) {
-    throw new Error(
-      'deploy: `sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage` with a pushed registry image for `void deploy`, or deploy this sandbox directly with Wrangler.',
-    );
   }
 
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
@@ -251,8 +245,7 @@ export async function runFullDeploy(
   const webSockets = analysis.websockets;
   const liveConfig = await resolveDeployLiveBindingConfig(root, client, config.projectId, {
     isFrameworkMode,
-    needsLive: bindings.needsLive,
-    webSockets,
+    analysis,
     sandboxClassName: sandboxConfig?.className,
     cliLog,
   });
