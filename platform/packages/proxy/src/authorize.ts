@@ -22,29 +22,6 @@ const UNAVAILABLE: ProxyAuthorization = {
   message: 'The platform could not authorize this request. Retry shortly.',
 };
 
-function readGrant(value: unknown): ProxyAuthorizationGrant | null {
-  if (typeof value !== 'object' || value === null) {
-    return null;
-  }
-  const { principal, projectId } = value as { principal?: unknown; projectId?: unknown };
-  if (principal === 'session' || principal === 'tenant') {
-    return { principal };
-  }
-  return principal === 'credential' && typeof projectId === 'string'
-    ? { principal, projectId }
-    : null;
-}
-
-function readRefusal(status: 401 | 403 | 503, value: unknown): ProxyAuthorization {
-  if (typeof value !== 'object' || value === null) {
-    return UNAVAILABLE;
-  }
-  const { error, message } = value as { error?: unknown; message?: unknown };
-  return typeof error === 'string' && typeof message === 'string'
-    ? { ok: false, status, error, message }
-    : UNAVAILABLE;
-}
-
 /**
  * Asks the API's one authorization route about a bearer or a generation-0
  * tenant token. The proxy holds no root key, so it cannot check either itself.
@@ -69,13 +46,20 @@ export async function authorizeProxyRequest(
     console.error('[authorize-proxy] request failed', { error });
     return UNAVAILABLE;
   }
-  const value: unknown = await response.json().catch(() => null);
+  // The API Worker is this release's own service binding, so its answers are typed here, at the
+  // one boundary, rather than checked field by field. Anything unreadable fails closed.
+  const status = response.status;
   if (response.ok) {
-    const grant = readGrant(value);
+    const grant = await response.json<ProxyAuthorizationGrant>().catch(() => null);
     return grant ? { ok: true, grant } : UNAVAILABLE;
   }
-  if (response.status === 401 || response.status === 403 || response.status === 503) {
-    return readRefusal(response.status, value);
+  if (status === 401 || status === 403 || status === 503) {
+    const refusal = await response
+      .json<Readonly<{ error: string; message: string }>>()
+      .catch(() => null);
+    return refusal
+      ? { ok: false, status, error: refusal.error, message: refusal.message }
+      : UNAVAILABLE;
   }
   return UNAVAILABLE;
 }

@@ -50,10 +50,19 @@ function rootVerifyKey(root: string): Promise<CryptoKey> {
   return key;
 }
 
-function stringClaim(payload: Record<string, unknown>, name: string): string | null {
-  const value = payload[name];
-  return typeof value === 'string' && value.length > 0 ? value : null;
-}
+/**
+ * The claims earlier releases signed. Every audience set a different subset, so all are optional;
+ * the signature has already shown the root key produced them.
+ */
+type LegacyJwtClaims = Readonly<{
+  sub?: string;
+  exp?: number;
+  aud?: string;
+  sid?: string;
+  adminSessionGeneration?: string;
+  project?: string;
+  credential?: string;
+}>;
 
 /**
  * The row an unexpired HS256 bearer names, or `null`. Requires `exp`, unlike the verifier it
@@ -85,40 +94,28 @@ export async function readLegacyBearer(
   ) {
     return null;
   }
-  let parsedHeader: unknown;
-  let payload: unknown;
+  // Signed by the root key, so typed here rather than checked field by field.
+  let alg: string | undefined;
+  let claims: LegacyJwtClaims;
   try {
-    parsedHeader = JSON.parse(decoder.decode(headerBytes));
-    payload = JSON.parse(decoder.decode(bodyBytes));
+    ({ alg } = JSON.parse(decoder.decode(headerBytes)) as { alg?: string });
+    claims = JSON.parse(decoder.decode(bodyBytes)) as LegacyJwtClaims;
   } catch {
     return null;
   }
-  if (
-    typeof parsedHeader !== 'object' ||
-    parsedHeader === null ||
-    (parsedHeader as Record<string, unknown>).alg !== 'HS256' ||
-    typeof payload !== 'object' ||
-    payload === null
-  ) {
+  const { sub, exp, sid, project, credential } = claims;
+  if (alg !== 'HS256' || !sub || !exp || exp <= Date.now() / 1000) {
     return null;
   }
-  const claims = payload as Record<string, unknown>;
-  const sub = stringClaim(claims, 'sub');
-  if (!sub || typeof claims.exp !== 'number' || claims.exp <= Date.now() / 1000) {
-    return null;
-  }
-  const sid = stringClaim(claims, 'sid');
   if ((claims.aud === 'api' || claims.aud === 'admin') && sid) {
     return {
       kind: 'session',
       sub,
       aud: claims.aud,
       sid,
-      adminSessionGeneration: stringClaim(claims, 'adminSessionGeneration'),
+      adminSessionGeneration: claims.adminSessionGeneration || null,
     };
   }
-  const project = stringClaim(claims, 'project');
-  const credential = stringClaim(claims, 'credential');
   // `project-secrets` is the audience of scoped CI credentials on platforms that had them.
   if ((claims.aud === 'deploy' || claims.aud === 'project-secrets') && project && credential) {
     return { kind: 'credential', sub, project, credential };

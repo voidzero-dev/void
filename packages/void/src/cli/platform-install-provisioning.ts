@@ -282,6 +282,16 @@ export async function provisionInstallationServices(input: {
       },
       now(),
     );
+    // The allowlist starts empty, so it has no username grants to convert or read back.
+    state.manifest = recordInstallationStep(
+      state.manifest,
+      {
+        completedAt: now(),
+        key: SIGNUP_ALLOWLIST_IDENTITIES_STEP,
+        resultHash: hash(SIGNUP_ALLOWLIST_IDENTITIES_STEP),
+      },
+      now(),
+    );
     writeInstallationManifest(state.manifest);
   }
   if (!state.manifest.steps.some((step) => step.key === SIGNUP_ALLOWLIST_IDENTITIES_STEP)) {
