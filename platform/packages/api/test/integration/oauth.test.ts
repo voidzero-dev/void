@@ -945,10 +945,15 @@ describe('registered OAuth applications', () => {
       join(root, 'routes/run.ts'),
       "import { getSandbox } from 'void/sandbox'; export const GET = (c) => getSandbox(c.env);",
     );
-    await writeFile(
-      join(root, 'void.config.ts'),
-      `export default ${JSON.stringify({ sandbox: { image: './Dockerfile', platformImage: image } })};`,
-    );
+    const configure = (live?: { name: string; class_name: string }) =>
+      writeFile(
+        join(root, 'void.config.ts'),
+        `export default ${JSON.stringify({
+          sandbox: { image: './Dockerfile', platformImage: image },
+          ...(live && { cloudflare: { durable_objects: { bindings: [live] } } }),
+        })};`,
+      );
+    await configure();
     await writeFile(
       join(root, 'dist/server/index.js'),
       "export class VoidLiveStreamDurableObject {} export class SandboxV1 {} export default { fetch() { return new Response('ok') } }",
@@ -1011,12 +1016,16 @@ describe('registered OAuth applications', () => {
         (script) => (script.metadata.containers as Array<unknown> | undefined) ?? [],
       ),
     ).toContainEqual(expect.objectContaining({ images: { default: image } }));
-    const classes = new Map(liveScript()!.classes);
+    const migrations = liveScript()!.metadata.migrations;
+    expect(migrations).toMatchObject({
+      new_tag: 'live-v1',
+      steps: [{ new_sqlite_classes: ['VoidLiveStreamDurableObject'] }],
+    });
     const [first] = await env.db.select().from(projects).where(eq(projects.id, project.id));
 
     // A republish keeps the class, so the live streams keep their Durable Objects.
     expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
-    expect(liveScript()!.classes).toEqual(classes);
+    expect(liveScript()!.metadata.migrations).toEqual(migrations);
     const [second] = await env.db.select().from(projects).where(eq(projects.id, project.id));
     expect(second.active_deployment_id).not.toBe(first.active_deployment_id);
 
@@ -1030,13 +1039,30 @@ describe('registered OAuth applications', () => {
       expect.objectContaining({
         event: 'error',
         message: expect.stringMatching(
-          /void\/live class is VoidLiveStreamDurableObject_[0-9a-f]{8}, but the active deployment's live streams use VoidLiveStreamDurableObject\. Rename the Durable Object, WebSocket route or Workflow that now uses VoidLiveStreamDurableObject/,
+          /void\/live class is VoidLiveStreamDurableObject_[0-9a-f]{8}, but the active deployment's live streams use VoidLiveStreamDurableObject\. Rename the app's own VoidLiveStreamDurableObject class/,
+        ),
+      }),
+    );
+    await rm(join(root, 'durable-objects'), { recursive: true });
+
+    // Without a clash, the build used other recorded names. Pinning the deployed ones fixes it.
+    await configure({
+      name: 'VOID_LIVE_a1b2c3d4',
+      class_name: 'VoidLiveStreamDurableObject_a1b2c3d4',
+    });
+    expect(await publish()).toContainEqual(
+      expect.objectContaining({
+        event: 'error',
+        message: expect.stringContaining(
+          "add { name: 'VOID_LIVE', class_name: 'VoidLiveStreamDurableObject' } to cloudflare.durable_objects.bindings in void.config.ts",
         ),
       }),
     );
     const [refused] = await env.db.select().from(projects).where(eq(projects.id, project.id));
     expect(refused.active_deployment_id).toBe(second.active_deployment_id);
-    expect(liveScript()!.classes).toEqual(classes);
+    await configure({ name: 'VOID_LIVE', class_name: 'VoidLiveStreamDurableObject' });
+    expect(await publish()).toContainEqual(expect.objectContaining({ event: 'done' }));
+    expect(liveScript()!.metadata.migrations).toEqual(migrations);
   });
   it('keeps connected-app Worker modules inside the approved artifact', async () => {
     const { token } = await connect();

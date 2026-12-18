@@ -212,14 +212,23 @@ export function enrichWebSocketManifest(
  * when an app resource takes the old name or the project's recorded names are lost.
  */
 export function liveClassChangeError(
-  manifest: Pick<DeployManifest, 'live'>,
+  manifest: Pick<DeployManifest, 'live' | 'durableObjects' | 'websocket' | 'workflows' | 'sandbox'>,
   previousManifest: Pick<PreviousDeployManifest, 'live'> | null,
 ): string | undefined {
   const previous = previousManifest?.live;
   if (!manifest.live || !previous?.className || manifest.live.className === previous.className) {
     return undefined;
   }
-  return `This build's void/live class is ${manifest.live.className}, but the active deployment's live streams use ${previous.className}. Rename the Durable Object, WebSocket route or Workflow that now uses ${previous.className} so void/live keeps it, then rebuild.`;
+  const taken = [
+    ...(manifest.durableObjects?.bindings ?? []),
+    ...(manifest.websocket?.routes ?? []),
+    ...(manifest.workflows ?? []),
+    ...(manifest.sandbox ? [manifest.sandbox] : []),
+  ].some(({ className }) => className === previous.className);
+  const fix = taken
+    ? `Rename the app's own ${previous.className} class so void/live keeps the name`
+    : `Commit the app's void.lock.json, or add { name: '${previous.bindingName}', class_name: '${previous.className}' } to cloudflare.durable_objects.bindings in void.config.ts`;
+  return `This build's void/live class is ${manifest.live.className}, but the active deployment's live streams use ${previous.className}. ${fix}, then rebuild.`;
 }
 
 export function enrichLiveManifest(
