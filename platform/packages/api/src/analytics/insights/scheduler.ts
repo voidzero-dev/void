@@ -102,6 +102,7 @@ import {
   recentCalls,
   removeSpan,
   shardKey,
+  shardWidth,
   slotOf,
   splitShard,
   TICK_MS,
@@ -425,6 +426,8 @@ function replanShards(state: InsightsState, cap: number, boundary: number, now: 
   }
   const newer = (index: number) =>
     Math.max(state.shards[index].quietSince ?? now, state.shards[index + 1].quietSince ?? now);
+  const width = (index: number) =>
+    shardWidth(state.shards[index]) + shardWidth(state.shards[index + 1]);
   if (state.shards.length > cap) {
     console.warn('[insights] more shards than the plan holds; merging neighbours', {
       shards: state.shards.length,
@@ -432,9 +435,12 @@ function replanShards(state: InsightsState, cap: number, boundary: number, now: 
     });
   }
   while (state.shards.length > cap) {
+    // A tie (after an upgrade every shard is quiet since the same tick) goes to the
+    // narrowest pair, so the merges spread instead of piling into the first shard.
     let pick = 0;
     for (let index = 1; index + 1 < state.shards.length; index++) {
-      if (newer(index) < newer(pick)) {
+      const quieter = newer(index) - newer(pick);
+      if (quieter < 0 || (quieter === 0 && width(index) < width(pick))) {
         pick = index;
       }
     }

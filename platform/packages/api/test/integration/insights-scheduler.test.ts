@@ -340,6 +340,25 @@ describe('InsightsScheduler', () => {
     expect(h.state().lastTick?.core).toEqual({ ok: 4, failed: 0 });
   });
 
+  it('spreads the merges past the shard cap when every shard has been quiet as long', async () => {
+    fakeAnalytics();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // An upgrade: 8 shards with no quiet time yet, and a soft cap that holds 4.
+    const h = schedulerHarness(env, {
+      state: backfilledState({ shards: shardRanges(8) }),
+      capacity: { insightsSoftCap: 10 },
+    });
+    await h.tick(HOUR + 2 * MINUTE_MS);
+
+    // Narrow pairs merge first, so no shard takes most of the others.
+    expect(h.state().shards.map((shard) => [shard.lo, shard.hi])).toEqual([
+      [null, 'proj_2000'],
+      ['proj_2000', 'proj_4000'],
+      ['proj_4000', 'proj_7000'],
+      ['proj_7000', null],
+    ]);
+  });
+
   it('keeps a shard whole when a split would pass the shard cap', async () => {
     const fake = fakeAnalytics();
     fake.queued.push(() => new Response(QUERY_LIMIT_TOO_LARGE, { status: 429 }));

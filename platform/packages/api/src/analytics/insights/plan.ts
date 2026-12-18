@@ -202,6 +202,14 @@ function boundText(value: number): string {
 }
 
 /**
+ * How many 4-character prefixes a shard covers. Project IDs are random, so this follows the
+ * number of projects in it.
+ */
+export function shardWidth(range: ShardRange): number {
+  return boundValue(range.hi, PREFIX_SPACE) - boundValue(range.lo, 0);
+}
+
+/**
  * Halves a shard's range. Both halves keep its watermarks and missed spans.
  * `null` when the range is one prefix wide and cannot be cut.
  */
