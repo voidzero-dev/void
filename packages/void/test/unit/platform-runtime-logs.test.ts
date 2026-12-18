@@ -112,8 +112,9 @@ describe('project Worker runtime logs', () => {
   });
 
   it('requires a runtime that honours minimal runtime logs', () => {
+    // Install and upgrade can't run `void platform upgrade --runtime-logs full` first.
     expect(() => assertPlatformRuntimeSupportsDeployment(minimal, {})).toThrow(
-      'This platform runtime cannot keep runtime logs minimal',
+      'platform: This platform runtime cannot keep runtime logs minimal. Upgrade Void or use a current platform runtime.',
     );
     expect(() =>
       assertPlatformRuntimeSupportsDeployment(minimal, { runtimeLogs: 1 }),

@@ -226,7 +226,7 @@ describe('platform post-success rollback', () => {
       },
     };
     expect(() => assertPlatformRollbackCompatibility(configured, target, source)).toThrow(
-      '--storage-location automatic',
+      'The rollback target cannot apply the storage location hint. Run `void platform upgrade --storage-location automatic` first, then roll back.',
     );
     expect(() =>
       assertPlatformRollbackCompatibility(
@@ -448,7 +448,7 @@ describe('platform post-success rollback', () => {
       deployment: { ...installation.deployment, runtimeLogs: 'minimal' as const },
     };
     expect(() => assertPlatformRollbackCompatibility(minimal, target, source)).toThrow(
-      'run `void platform upgrade --runtime-logs full` first',
+      'The rollback target cannot keep runtime logs minimal. Run `void platform upgrade --runtime-logs full` first, then roll back.',
     );
     expect(() =>
       assertPlatformRollbackCompatibility(

@@ -20,10 +20,14 @@ export type PlatformDeployCapability = 'artifacts' | 'flagship' | 'images' | 'wo
 /** A permission group on the token-creation page, by its key in Cloudflare's dashboard. */
 export type PlatformTokenPermission = Readonly<{ key: string; type: 'edit' | 'read' | 'purge' }>;
 
-/** The runtime protocol a feature needs, and the error when the chosen runtime lacks it. */
+/**
+ * The runtime protocol a feature needs, and the error when the chosen runtime lacks it. Rolling
+ * back says `rollback` instead when the way out differs from installing or upgrading.
+ */
 export type PlatformFeatureRuntimeRequirement = Readonly<{
   protocol: PlatformRuntimeProtocol;
   unsupported: string;
+  rollback?: string;
 }>;
 
 /** What every entry of `PLATFORM_FEATURES` and `PLATFORM_DEPLOYMENT_SETTINGS` declares. */
@@ -265,7 +269,9 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
     runtime: {
       protocol: 'runtimeLogs',
       unsupported:
-        'This platform runtime cannot keep runtime logs minimal. Use a current platform runtime, or run `void platform upgrade --runtime-logs full` first.',
+        'This platform runtime cannot keep runtime logs minimal. Upgrade Void or use a current platform runtime.',
+      rollback:
+        'The rollback target cannot keep runtime logs minimal. Run `void platform upgrade --runtime-logs full` first, then roll back.',
     },
   },
   storageLocationHint: {
@@ -276,7 +282,9 @@ export const PLATFORM_DEPLOYMENT_SETTINGS: Readonly<
     runtime: {
       protocol: 'storageLocationHint',
       unsupported:
-        'This runtime cannot apply the storage location hint. Use a current platform runtime, or run `void platform upgrade --storage-location automatic` first.',
+        'This runtime cannot apply the storage location hint. Upgrade Void or use a current platform runtime.',
+      rollback:
+        'The rollback target cannot apply the storage location hint. Run `void platform upgrade --storage-location automatic` first, then roll back.',
     },
   },
   network: {

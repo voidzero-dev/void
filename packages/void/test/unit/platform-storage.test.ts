@@ -10,7 +10,7 @@ it('rejects runtimes that would ignore the configured storage location', () => {
     storageLocationHint: 'apac',
   });
   expect(() => assertPlatformRuntimeSupportsDeployment(deployment, {})).toThrow(
-    'storage location hint',
+    'platform: This runtime cannot apply the storage location hint. Upgrade Void or use a current platform runtime.',
   );
   expect(() =>
     assertPlatformRuntimeSupportsDeployment(deployment, { storageLocationHint: 1 }),

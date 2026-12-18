@@ -40,6 +40,7 @@ import {
 } from './platform-cloudflare.ts';
 import {
   assertPlatformRuntimeSupportsDeployment,
+  assertRollbackTargetSupportsDeployment,
   enabledPlatformCapabilities,
   platformFeatureFlagArguments,
   requestedPlatformFeatures,
@@ -1075,7 +1076,7 @@ export function assertPlatformRollbackCompatibility(
       'platform: The rollback target predates the email gateway and cannot safely replace this installation. Use a runtime with email protocol version 1.',
     );
   }
-  assertPlatformRuntimeSupportsDeployment(installation.deployment, target.manifest);
+  assertRollbackTargetSupportsDeployment(installation.deployment, target.manifest);
   if (!installation.runtime) {
     throw new Error(
       'platform: The installed runtime has no artifact provenance, so post-success rollback cannot identify its compatibility manifest.',
