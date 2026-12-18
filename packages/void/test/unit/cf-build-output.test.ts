@@ -823,7 +823,12 @@ it(
       'export default { fetch() { return new Response("ok") } };\n',
     );
     writeFileSync(join(output, 'index.html'), '<h1>public</h1>');
-    writeFileSync(join(output, '.assetsignore'), '_worker.js\n__original.js\n');
+    writeFileSync(join(output, '_headers'), '/*\n  X-Frame-Options: DENY\n');
+    writeFileSync(join(output, '.env'), 'SECRET=1');
+    mkdirSync(join(output, '.git'));
+    writeFileSync(join(output, '.git/config'), '[remote "origin"]');
+    // An .assetsignore can't opt private files back in.
+    writeFileSync(join(output, '.assetsignore'), '_worker.js\n__original.js\n!.env\n');
 
     await withPrepared(
       prepareCfFrameworkBuildOutput({
@@ -842,12 +847,89 @@ it(
         expect(existsSync(join(assets, '_worker.js'))).toBe(false);
         expect(existsSync(join(assets, '__original.js'))).toBe(false);
         expect(existsSync(join(assets, '.assetsignore'))).toBe(false);
+        expect(existsSync(join(assets, '.env'))).toBe(false);
+        expect(existsSync(join(assets, '.git'))).toBe(false);
+        // cf reads the framework's own routing rules from the prebuilt assets.
+        expect(readFileSync(join(assets, '_headers'), 'utf8')).toContain('X-Frame-Options');
         expectCfDryRun(prepared.directory);
       },
     );
   },
   CF_BUILD_TIMEOUT_MS,
 );
+
+it.each([
+  { assetsIgnore: '_worker.js\n', staged: true },
+  { assetsIgnore: '_worker.js\n_headers\n_redirects\n', staged: false },
+])(
+  'stages framework _headers and _redirects unless .assetsignore lists them (%j)',
+  async ({ assetsIgnore, staged }) => {
+    const root = mkdtempSync(join(tmpdir(), 'void-cf-framework-routing-test-'));
+    roots.push(root);
+    const output = join(root, 'framework');
+    mkdirSync(output);
+    writeFileSync(join(root, 'package.json'), JSON.stringify({ type: 'module' }));
+    writeFileSync(
+      join(root, 'wrangler.json'),
+      JSON.stringify({
+        name: 'void-framework-test',
+        account_id: 'account-id',
+        main: 'framework/_worker.js',
+        compatibility_date: '2026-09-29',
+        assets: { directory: 'framework', binding: 'ASSETS' },
+      }),
+    );
+    writeFileSync(
+      join(output, '_worker.js'),
+      'export default { fetch() { return new Response("ok") } };\n',
+    );
+    writeFileSync(join(output, 'index.html'), '<h1>public</h1>');
+    writeFileSync(join(output, '_headers'), '/*\n  X-Frame-Options: DENY\n');
+    writeFileSync(join(output, '_redirects'), '/old /new 301\n');
+    writeFileSync(join(output, '.assetsignore'), assetsIgnore);
+
+    await withPrepared(
+      prepareCfFrameworkBuildOutput({
+        projectRoot: root,
+        configPath: join(root, 'wrangler.json'),
+        accountId: 'account-id',
+      }),
+      (prepared) => {
+        const assets = getWorkerAssetsDir(prepared.directory);
+        expect(existsSync(join(assets, 'index.html'))).toBe(true);
+        expect(existsSync(join(assets, '_headers'))).toBe(staged);
+        expect(existsSync(join(assets, '_redirects'))).toBe(staged);
+      },
+    );
+  },
+  CF_BUILD_TIMEOUT_MS,
+);
+
+it('leaves private files out of native and Void Worker assets staged for cf', async () => {
+  const native = await nativeBuild();
+  writeFileSync(join(getWorkerAssetsDir(native), '.env.production'), 'SECRET=1');
+  await withPrepared(prepareCfBuildOutput(native), async (prepared) => {
+    const assets = getWorkerAssetsDir(prepared.directory);
+    expect(existsSync(join(assets, 'index.html'))).toBe(true);
+    expect(existsSync(join(assets, '.env.production'))).toBe(false);
+  });
+
+  const output = worker({
+    name: 'void-test',
+    compatibility_date: '2026-09-29',
+    main: 'index.js',
+    assets: { directory: '../client', binding: 'ASSETS' },
+  });
+  const client = join(output, '..', 'client');
+  mkdirSync(client);
+  writeFileSync(join(client, 'index.html'), '<h1>client</h1>');
+  writeFileSync(join(client, '.npmrc'), '//registry.npmjs.org/:_authToken=secret');
+  await withPrepared(prepareCfBuildOutput(output), async (prepared) => {
+    const assets = getWorkerAssetsDir(prepared.directory);
+    expect(existsSync(join(assets, 'index.html'))).toBe(true);
+    expect(existsSync(join(assets, '.npmrc'))).toBe(false);
+  });
+});
 
 it(
   'keeps framework Wasm, text and data imports as Worker modules',

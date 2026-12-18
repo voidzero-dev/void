@@ -197,6 +197,10 @@
     {
       "platformVersion": "1.17.1",
       "schemaDigest": "b1e2aa4f72664b41758d759b9c715c4488b4be58c571a19c1f4197a8e6ef2e77"
+    },
+    {
+      "platformVersion": "1.18.0",
+      "schemaDigest": "4dad066449d8998a69e8342b37dbda71c68513b2cda0eab3c2b5cd90ddbff648"
     }
   ]
 }

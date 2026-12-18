@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { win32 } from 'pathslash';
 import { afterEach, describe, expect, it } from 'vite-plus/test';
-import { findCloudflareStaticOutputProblem } from '../../src/cli/deploy-cloudflare-static.ts';
+import { findStaticOutputProblem } from '../../src/cli/static-output.ts';
 import { isPathInside } from '../../src/path-inside.ts';
 
 const roots: Array<string> = [];
@@ -43,7 +43,7 @@ describe('isPathInside', () => {
   });
 });
 
-describe('findCloudflareStaticOutputProblem', () => {
+describe('findStaticOutputProblem', () => {
   it.each([
     '.void/deploy/cloudflare/assets',
     '.void/deploy/cloudflare/assets/public',
@@ -56,16 +56,14 @@ describe('findCloudflareStaticOutputProblem', () => {
     const outputDir = join(root, outputPath);
     mkdirSync(outputDir, { recursive: true });
 
-    expect(findCloudflareStaticOutputProblem(root, outputDir)).toMatch(
-      /overlaps the staging directory/,
-    );
+    expect(findStaticOutputProblem(root, outputDir)).toMatch(/overlaps the staging directory/);
   });
 
   it('refuses output under .void/deploy that the build has not written yet', () => {
     const root = makeRoot();
 
     expect(
-      findCloudflareStaticOutputProblem(root, join(root, '.void/deploy/cloudflare/assets/dist')),
+      findStaticOutputProblem(root, join(root, '.void/deploy/cloudflare/assets/dist')),
     ).toMatch(/overlaps the staging directory/);
   });
 
@@ -73,7 +71,7 @@ describe('findCloudflareStaticOutputProblem', () => {
     const root = makeRoot();
     writeFileSync(join(root, 'index.html'), '<h1>Home</h1>');
 
-    expect(findCloudflareStaticOutputProblem(root, root)).toMatch(
+    expect(findStaticOutputProblem(root, root)).toMatch(
       /is the project root .*void deploy --dir public/s,
     );
   });
@@ -83,9 +81,7 @@ describe('findCloudflareStaticOutputProblem', () => {
     const root = join(parent, 'site');
     mkdirSync(root);
 
-    expect(findCloudflareStaticOutputProblem(root, parent)).toMatch(
-      /overlaps the staging directory/,
-    );
+    expect(findStaticOutputProblem(root, parent)).toMatch(/contains the project .*such as dist/s);
   });
 
   it('refuses output that reaches the staging directory through a symlink', () => {
@@ -95,9 +91,7 @@ describe('findCloudflareStaticOutputProblem', () => {
     const outputDir = join(root, 'public');
     symlinkSync(target, outputDir, 'junction');
 
-    expect(findCloudflareStaticOutputProblem(root, outputDir)).toMatch(
-      /overlaps the staging directory/,
-    );
+    expect(findStaticOutputProblem(root, outputDir)).toMatch(/overlaps the staging directory/);
   });
 
   it('refuses the project root reached through a symlinked alias', () => {
@@ -105,8 +99,8 @@ describe('findCloudflareStaticOutputProblem', () => {
     const alias = join(makeRoot(), 'alias');
     symlinkSync(root, alias, 'junction');
 
-    expect(findCloudflareStaticOutputProblem(root, alias)).toMatch(/is the project root/);
-    expect(findCloudflareStaticOutputProblem(alias, root)).toMatch(/is the project root/);
+    expect(findStaticOutputProblem(root, alias)).toMatch(/is the project root/);
+    expect(findStaticOutputProblem(alias, root)).toMatch(/is the project root/);
   });
 
   // macOS and Windows temp folders are usually case-insensitive; Linux CI's aren't, and there
@@ -119,10 +113,7 @@ describe('findCloudflareStaticOutputProblem', () => {
       mkdirSync(outputDir, { recursive: true });
 
       expect(
-        findCloudflareStaticOutputProblem(
-          root,
-          join(root, '.VOID/deploy/cloudflare/assets/public'),
-        ),
+        findStaticOutputProblem(root, join(root, '.VOID/deploy/cloudflare/assets/public')),
       ).toMatch(/overlaps the staging directory/);
     },
   );
@@ -131,6 +122,6 @@ describe('findCloudflareStaticOutputProblem', () => {
     const root = makeRoot();
     mkdirSync(join(root, '.void/deploy/cloudflare/assets'), { recursive: true });
 
-    expect(findCloudflareStaticOutputProblem(root, join(root, outputPath))).toBeNull();
+    expect(findStaticOutputProblem(root, join(root, outputPath))).toBeNull();
   });
 });
