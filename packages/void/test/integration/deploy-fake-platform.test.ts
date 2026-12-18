@@ -295,3 +295,55 @@ it.each([
   expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/resources`);
   expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/database`);
 });
+
+/** A static-output app with a stand-in for its built Worker, which has no extra paths to prerender. */
+async function writeStaticOutputApp(files: Record<string, string> = {}): Promise<void> {
+  for (const [path, content] of Object.entries({
+    'package.json': '{"name":"static-app"}',
+    'void.config.ts': `export default ${JSON.stringify({ output: 'static', database: 'pg' })};`,
+    'env.ts': 'export default {};\n',
+    'pages/index.vue': '<template><p>Home</p></template>\n',
+    'dist/ssr/index.js': 'export default { fetch() { return Response.json({ paths: [] }); } };',
+    'dist/ssr/wrangler.json': JSON.stringify({
+      name: 'static-app',
+      main: 'index.js',
+      compatibility_date: '2026-01-01',
+    }),
+    'dist/client/index.html': '<h1>Home</h1>',
+    'dist/client/404.html': '<h1>Not found</h1>',
+    ...files,
+  })) {
+    await mkdir(dirname(join(root, path)), { recursive: true });
+    await writeFile(join(root, path), content);
+  }
+}
+
+it('deploys a fully prerendered static-output app without checking Worker secrets', async () => {
+  const { fake } = await linkFakePlatform(successScenario());
+  // No Worker ships, so a required server key has nothing to configure.
+  defineEnv({ STRIPE_KEY: string() });
+  await writeStaticOutputApp();
+
+  await runDeploy(root, { skipBuild: true });
+
+  expect(stripVTControlCharacters(output.output())).toContain('Successfully deployed');
+  expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/secrets`);
+  // Prerendering starts a local Worker runtime.
+}, 30_000);
+
+it('stops a static-output app with a Worker on a missing secret before it sets up Hyperdrive', async () => {
+  const { fake } = await linkFakePlatform(successScenario());
+  defineEnv({ STRIPE_KEY: string() });
+  // The API route keeps the Worker.
+  await writeStaticOutputApp({
+    'routes/api/notes.ts': "import 'void/db';\nexport const GET = () => 'ok';\n",
+  });
+
+  await expect(runDeploy(root, { skipBuild: true })).rejects.toThrow(
+    'env.ts schema is not satisfied',
+  );
+
+  expect(fake.requests).toContain(`GET /projects/${fake.projectId}/secrets`);
+  expect(fake.requests).not.toContain(`GET /projects/${fake.projectId}/resources`);
+  expect(fake.requests).not.toContain(`POST /projects/${fake.projectId}/database`);
+}, 30_000);

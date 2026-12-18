@@ -391,8 +391,9 @@ async function runManagedDeploy(
       }
 
       // A Worker deploy that would stop on a missing secret stops before it builds the app or
-      // sets up Hyperdrive. Static sites have no Worker to read secrets.
-      if (!preset) {
+      // sets up Hyperdrive. Static sites have no Worker to read secrets. A static-output Void app
+      // learns whether it ships a Worker only after prerendering, so runFullDeploy checks it then.
+      if (!preset && !(voidConfig.output === 'static' && !detected)) {
         await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
       }
 

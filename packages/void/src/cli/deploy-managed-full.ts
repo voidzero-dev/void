@@ -41,6 +41,7 @@ import {
   generateDeployWrapperIfNeeded,
   assertWorkerMainUploaded,
   validateDeployMigrations,
+  assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
 } from './deploy-helpers.ts';
@@ -238,12 +239,6 @@ export async function runFullDeploy(
     paths.sourceRelative,
   );
 
-  // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
-  // Migrations on disk also gate this — even if inference says needsD1: false,
-  // buildVoidManifest will add the hyperdrive binding when migrations are present.
-  if (dialect !== 'sqlite' && analysis.needsDatabase) {
-    await ensureManagedHyperdrive(client, config.projectId, dialect);
-  }
   const rawJobs = analysis.jobs;
   const rawQueues = analysis.queues;
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
@@ -323,6 +318,19 @@ export async function runFullDeploy(
         progress,
       );
     }
+  }
+
+  // This app ships a Worker. runDeploy checked secrets before the build unless the app's output is
+  // static, which only now is known to need a Worker.
+  if (voidConfig.output === 'static' && !isFrameworkMode) {
+    await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
+  }
+
+  // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
+  // Migrations on disk also gate this — even if inference says needsD1: false,
+  // buildVoidManifest will add the hyperdrive binding when migrations are present.
+  if (dialect !== 'sqlite' && analysis.needsDatabase) {
+    await ensureManagedHyperdrive(client, config.projectId, dialect);
   }
 
   // Resolve prerender paths. Skip in three cases:
