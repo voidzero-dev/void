@@ -23,7 +23,7 @@ import type {
   StaleCheckRequest,
   SubscriberRow,
 } from './server-protocol.ts';
-import { LiveRelay } from './server-relay.ts';
+import type { LiveRelay } from './server-relay.ts';
 import { RevokeMemory } from './server-revokes.ts';
 
 /** A part's subscribers, as it reports them after a publish or when asked. */
@@ -367,20 +367,23 @@ export class LiveTopic {
       return;
     }
     const key = relayKey(source.streamId, source.topicKey);
-    const stored = await this.state.storage.get<RelaySource>(key);
+    const [stored, relayModule] = await Promise.all([
+      this.state.storage.get<RelaySource>(key),
+      loadRelay(),
+    ]);
     // Another register may have opened it meanwhile.
     if (this.relay) {
       return;
     }
-    this.relay = this.startRelay(source, stored !== undefined);
+    this.relay = this.startRelay(relayModule.LiveRelay, source, stored !== undefined);
     if (!stored || stored.refused) {
       await this.state.storage.put(key, source);
     }
   }
 
-  private startRelay(source: RelaySource, recovering: boolean): LiveRelay {
+  private startRelay(Relay: typeof LiveRelay, source: RelaySource, recovering: boolean): LiveRelay {
     const { streamId, topic, topicKey, limits } = source;
-    const relay: LiveRelay = new LiveRelay(
+    const relay: LiveRelay = new Relay(
       source.target,
       {
         onEvent: (event) => {
@@ -444,6 +447,8 @@ export class LiveTopic {
     if (!source) {
       return false;
     }
+    // Loaded before the checks below, so nothing can close the relay between them and its start.
+    const relayModule = await loadRelay();
     const parts = await this.loadParts(source.streamId, source.topicKey);
     await Promise.all(
       this.subscribedParts(parts).map((part) =>
@@ -456,7 +461,7 @@ export class LiveTopic {
     // A relay the other app refused stays stopped until the topic's next subscribe, even across
     // a restart.
     if (!source.refused) {
-      this.relay ??= this.startRelay(source, true);
+      this.relay ??= this.startRelay(relayModule.LiveRelay, source, true);
     }
     return true;
   }
@@ -710,6 +715,14 @@ function partCapacity(maxSubscriptionsPerTopic: number, part: number): number {
     0,
     Math.min(LIVE_TOPIC_PART_SIZE, maxSubscriptionsPerTopic - part * LIVE_TOPIC_PART_SIZE),
   );
+}
+
+/**
+ * The relay, with the live client it subscribes through, loads only once a topic relays, so a
+ * stream without `relay` doesn't load it, and the build splits it out of the Worker's entry.
+ */
+function loadRelay(): Promise<typeof import('./server-relay.ts')> {
+  return import('./server-relay.ts');
 }
 
 const RELAY_PREFIX = 'relay:';
