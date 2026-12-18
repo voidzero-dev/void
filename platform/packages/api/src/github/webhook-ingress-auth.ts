@@ -1,3 +1,6 @@
+import { hex, sha256Hex } from '@void/deploy-core';
+import { BodyTooLarge, hmacKey, readBytes } from '@void/deploy-core/async';
+
 const encoder = new TextEncoder();
 
 export const GITHUB_WEBHOOK_MAX_BODY_BYTES = 25 * 1024 * 1024;
@@ -13,8 +16,6 @@ export const INGRESS_PROOF_HEADER = 'X-Void-GitHub-Ingress-Proof';
 const EVENT_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 const DELIVERY_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
 const SIGNATURE_PATTERN = /^sha256=[0-9a-f]{64}$/i;
-
-const ingressKeyCache = new Map<string, CryptoKey>();
 
 const GITHUB_WEBHOOK_REQUEST_MESSAGES = {
   body_too_large: `The webhook body is larger than ${GITHUB_WEBHOOK_MAX_BODY_BYTES} bytes.`,
@@ -77,52 +78,23 @@ export function readGitHubWebhookHeaders(
 
 export async function readBoundedGitHubWebhookBody(request: Request): Promise<Uint8Array> {
   const contentLength = request.headers.get('Content-Length');
-  let claimedLength: number | null = null;
-  if (contentLength !== null) {
-    if (!/^\d+$/.test(contentLength)) {
-      throw new GitHubWebhookRequestError('invalid_content_length', 400);
-    }
-    claimedLength = Number(contentLength);
-    if (!Number.isSafeInteger(claimedLength)) {
-      throw new GitHubWebhookRequestError('invalid_content_length', 400);
-    }
-    if (claimedLength > GITHUB_WEBHOOK_MAX_BODY_BYTES) {
-      throw new GitHubWebhookRequestError('body_too_large', 413);
-    }
-  }
-
-  if (!request.body) {
-    if (claimedLength !== null && claimedLength !== 0) {
-      throw new GitHubWebhookRequestError('invalid_content_length', 400);
-    }
-    return new Uint8Array();
-  }
-
-  const chunks: Array<Uint8Array> = [];
-  const reader = (request.body as ReadableStream<Uint8Array>).getReader();
-  let total = 0;
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    total += value.byteLength;
-    if (total > GITHUB_WEBHOOK_MAX_BODY_BYTES) {
-      await reader.cancel().catch(() => {});
-      throw new GitHubWebhookRequestError('body_too_large', 413);
-    }
-    chunks.push(value);
-  }
-
-  if (claimedLength !== null && claimedLength !== total) {
+  if (
+    contentLength !== null &&
+    (!/^\d+$/.test(contentLength) || !Number.isSafeInteger(Number(contentLength)))
+  ) {
     throw new GitHubWebhookRequestError('invalid_content_length', 400);
   }
-
-  const body = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
+  let body: Uint8Array;
+  try {
+    body = await readBytes(request, { limit: GITHUB_WEBHOOK_MAX_BODY_BYTES });
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      throw new GitHubWebhookRequestError('body_too_large', 413);
+    }
+    throw error;
+  }
+  if (contentLength !== null && Number(contentLength) !== body.byteLength) {
+    throw new GitHubWebhookRequestError('invalid_content_length', 400);
   }
   return body;
 }
@@ -133,30 +105,6 @@ export function validGitHubWebhookIngressSecret(secret: string | undefined): sec
   }
   const size = encoder.encode(secret).byteLength;
   return size >= 32 && size <= 512;
-}
-
-function hex(bytes: ArrayBuffer): string {
-  return Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-async function bodyDigest(body: Uint8Array): Promise<string> {
-  return hex(await crypto.subtle.digest('SHA-256', body.slice().buffer));
-}
-
-async function ingressKey(secret: string, usage: KeyUsage): Promise<CryptoKey> {
-  const cacheKey = `${usage}:${secret}`;
-  let key = ingressKeyCache.get(cacheKey);
-  if (!key) {
-    key = await crypto.subtle.importKey(
-      'raw',
-      encoder.encode(secret),
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      [usage],
-    );
-    ingressKeyCache.set(cacheKey, key);
-  }
-  return key;
 }
 
 async function canonicalIngressProof(args: {
@@ -170,7 +118,7 @@ async function canonicalIngressProof(args: {
     String(args.timestampSeconds),
     args.deliveryId,
     args.event,
-    await bodyDigest(args.body),
+    await sha256Hex(args.body.slice()),
   ].join('\n');
 }
 
@@ -184,10 +132,10 @@ export async function createGitHubWebhookIngressProof(args: {
   const canonical = await canonicalIngressProof(args);
   const signature = await crypto.subtle.sign(
     'HMAC',
-    await ingressKey(args.secret, 'sign'),
+    await hmacKey(args.secret, 'sign'),
     encoder.encode(canonical),
   );
-  return `sha256=${hex(signature)}`;
+  return `sha256=${hex(new Uint8Array(signature))}`;
 }
 
 export async function verifyGitHubWebhookIngressProof(args: {
@@ -228,7 +176,7 @@ export async function verifyGitHubWebhookIngressProof(args: {
   });
   return crypto.subtle.verify(
     'HMAC',
-    await ingressKey(args.secret, 'verify'),
+    await hmacKey(args.secret, 'verify'),
     signature,
     encoder.encode(canonical),
   );

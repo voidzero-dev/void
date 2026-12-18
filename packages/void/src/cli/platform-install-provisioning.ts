@@ -282,39 +282,17 @@ export async function provisionInstallationServices(input: {
       },
       now(),
     );
-    // The allowlist starts empty, so it has no username grants to convert or read back.
-    state.manifest = recordInstallationStep(
-      state.manifest,
-      {
-        completedAt: now(),
-        key: SIGNUP_ALLOWLIST_IDENTITIES_STEP,
-        resultHash: hash(SIGNUP_ALLOWLIST_IDENTITIES_STEP),
-      },
-      now(),
-    );
     writeInstallationManifest(state.manifest);
-  }
-  if (!state.manifest.steps.some((step) => step.key === SIGNUP_ALLOWLIST_IDENTITIES_STEP)) {
-    dependencies.onProgress?.('Converting GitHub username signup grants to accounts');
+  } else {
+    // `signup allow github` can add a username grant at any time, so every upgrade converts the
+    // ones it finds, the same list `status --check` reads. A fresh allowlist is empty.
     const conversion = await convertSignupAllowlistUsernames(
       dependencies.client,
       plan.account.id,
       requireId(ids, 'routing-kv'),
     );
     if (conversion.unresolved.length > 0) {
-      // Left unrecorded, so the next upgrade tries the remaining usernames again.
       log.warn(signupAllowlistUsernameWarning(conversion.unresolved));
-    } else {
-      state.manifest = recordInstallationStep(
-        state.manifest,
-        {
-          completedAt: now(),
-          key: SIGNUP_ALLOWLIST_IDENTITIES_STEP,
-          resultHash: hash(SIGNUP_ALLOWLIST_IDENTITIES_STEP),
-        },
-        now(),
-      );
-      writeInstallationManifest(state.manifest);
     }
   }
   const entrypoints = Object.fromEntries(
@@ -336,7 +314,6 @@ export async function provisionInstallationServices(input: {
 }
 
 const SIGNUP_ALLOWLIST_KEY = 'signup:allowlist';
-const SIGNUP_ALLOWLIST_IDENTITIES_STEP = 'signup-allowlist-identities:v1';
 // The GitHub login connection's ID is its kind, and its subject is the numeric account id.
 const GITHUB_CONNECTION_ID = 'github';
 

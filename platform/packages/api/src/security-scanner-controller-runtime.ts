@@ -22,6 +22,8 @@
 // deny, else a TLS client hangs ~8 s; scan code starts through stdin and a short argv;
 // nothing reads /run/cloudchamber.
 
+import { deadline, sleep, within } from '@void/deploy-core/async';
+import type { DeadlineSignal } from '@void/deploy-core/async';
 import { stripAtVoidEdge } from '@void/edge/void-header-strip';
 /// <reference path="./security-scanner-controller-modules.d.ts" />
 import { DurableObject, WorkerEntrypoint } from 'cloudflare:workers';
@@ -240,18 +242,11 @@ function scanInstanceName(scanId: string, attempt: number): string {
   return `scan:${scanId}:${attempt}`;
 }
 
-async function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([
-      operation,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('security scan control timed out')), ms);
-      }),
-    ]);
-  } finally {
-    clearTimeout(timer);
-  }
+function bounded<T>(operation: Promise<T>, ms = CONTROL_TIMEOUT_MS): Promise<T> {
+  return within(
+    { ms, reason: () => new Error('security scan control timed out') },
+    () => operation,
+  );
 }
 
 const decoder = new TextDecoder();
@@ -542,6 +537,8 @@ export class ScannerController extends DurableObject<ControllerEnv> {
       throw new Error('The scanner engine has no image.');
     }
     let first: number | undefined;
+    let starting: DeadlineSignal | undefined;
+    using _starting = { [Symbol.dispose]: () => starting?.[Symbol.dispose]() };
     let starts = 0;
     let lastDetail = '';
     for (;;) {
@@ -555,7 +552,7 @@ export class ScannerController extends DurableObject<ControllerEnv> {
       if (await this.ended()) {
         return null;
       }
-      if (first !== undefined && Date.now() >= first + timeoutMs) {
+      if (first !== undefined && starting?.aborted) {
         throw new ContainerStartError(
           'container_start_failed',
           { ms: Date.now() - first, starts },
@@ -563,6 +560,7 @@ export class ScannerController extends DurableObject<ControllerEnv> {
         );
       }
       first ??= Date.now();
+      starting ??= deadline(timeoutMs);
       starts++;
       let stop: Promise<string>;
       try {
@@ -578,7 +576,7 @@ export class ScannerController extends DurableObject<ControllerEnv> {
       } catch (error) {
         stop = Promise.resolve(errorText(error));
       }
-      const wait = await this.waitReady(stop, first + timeoutMs);
+      const wait = await this.waitReady(stop, starting);
       const start = { ms: Date.now() - first, starts };
       this.started = start;
       if (wait.ready) {
@@ -595,7 +593,7 @@ export class ScannerController extends DurableObject<ControllerEnv> {
           `The scanner container did not start within ${timeoutMs / 1000} s: ${wait.detail}`,
         );
       }
-      if (starts >= maxStarts || Date.now() >= first + timeoutMs) {
+      if (starts >= maxStarts || starting.aborted) {
         throw new ContainerStartError(
           'container_start_failed',
           start,
@@ -614,13 +612,13 @@ export class ScannerController extends DurableObject<ControllerEnv> {
    * `running` goes false), or the deadline. A real exec waits for a container that is still
    * starting, so the deadline is a timer, not a check between calls.
    */
-  private async waitReady(stop: Promise<string>, deadline: number): Promise<ReadyWait> {
+  private async waitReady(stop: Promise<string>, starting: AbortSignal): Promise<ReadyWait> {
     const container = this.container;
-    let over = false;
+    const settled = new AbortController();
+    const polling = AbortSignal.any([starting, settled.signal]);
     let lastError = 'not ready';
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const ready = (async (): Promise<ReadyWait | null> => {
-      while (!over) {
+    const pollReady = async (): Promise<ReadyWait> => {
+      for (;;) {
         try {
           const output = await (await container.exec(['true'])).output();
           if (output.exitCode === 0) {
@@ -633,26 +631,23 @@ export class ScannerController extends DurableObject<ControllerEnv> {
             return { ready: false, timedOut: false, detail: lastError };
           }
         }
-        await new Promise((resolve) => {
-          setTimeout(resolve, 250);
-        });
+        await sleep(250, polling);
       }
-      return null;
-    })();
+    };
     try {
-      return await Promise.race([
-        ready.then((value) => value ?? new Promise<never>(() => {})),
-        stop.then((detail): ReadyWait => ({ ready: false, timedOut: false, detail })),
-        new Promise<ReadyWait>((resolve) => {
-          timer = setTimeout(
-            () => resolve({ ready: false, timedOut: true, detail: lastError }),
-            Math.max(0, deadline - Date.now()),
-          );
-        }),
-      ]);
+      return await within(starting, () =>
+        Promise.race([
+          pollReady(),
+          stop.then((detail): ReadyWait => ({ ready: false, timedOut: false, detail })),
+        ]),
+      );
+    } catch (error) {
+      if (starting.aborted) {
+        return { ready: false, timedOut: true, detail: lastError };
+      }
+      throw error;
     } finally {
-      over = true;
-      clearTimeout(timer);
+      settled.abort();
     }
   }
 

@@ -1675,7 +1675,8 @@ it('counts the Cloudflare work of a fresh install and an upgrade', async () => {
     providerReads: 0,
     processLaunches: 34,
     peakParallelUploads: 2,
-    apiCalls: 262,
+    // Includes the signup allowlist read that converts any GitHub username grants.
+    apiCalls: 263,
     checkpointWrites: 28,
   });
 });

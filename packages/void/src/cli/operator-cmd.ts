@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { hasOwnKey } from '../shared/has-own-key.ts';
+import { catchInterrupt } from './interrupt.ts';
 import {
   aiLoggingChangeLines,
   aiLoggingPreviewLines,
@@ -522,10 +523,8 @@ export async function followOperatorLogs(
   wait: (ms: number, signal: AbortSignal) => Promise<void> = (ms, signal) =>
     delay(ms, undefined, { signal }),
 ): Promise<void> {
-  const controller = new AbortController();
-  const stop = () => controller.abort();
-  process.once('SIGINT', stop);
-  const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  using interrupt = catchInterrupt();
+  const combined = signal ? AbortSignal.any([signal, interrupt.signal]) : interrupt.signal;
   const query = { ...args.query };
   let terminalBuildSince: number | null = null;
   let previousRuntimeRows = new Map<string, number>();
@@ -663,8 +662,6 @@ export async function followOperatorLogs(
     if (!combined.aborted) {
       throw error;
     }
-  } finally {
-    process.removeListener('SIGINT', stop);
   }
 }
 

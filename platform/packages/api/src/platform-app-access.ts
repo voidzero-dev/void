@@ -2,8 +2,6 @@ import {
   parsePlatformAppAccessSetup,
   PLATFORM_APP_ACCESS_SETUP_PROOF_PREFIX,
   PLATFORM_APP_ACCESS_TURN_OFF_PROOF_PREFIX,
-  PLATFORM_DISABLED_KEY,
-  PLATFORM_DISABLED_VALUE,
 } from '@void/platform';
 import type { PlatformAppAccessSetup } from '@void/platform';
 import { sql } from 'drizzle-orm';
@@ -11,6 +9,7 @@ import type { Context } from 'hono';
 import { apiError } from './api-error.ts';
 import type { Db } from './db.ts';
 import type { ApiEnv } from './env.ts';
+import { platformDisabled } from './platform-gate.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { getPlatformSetting, setPlatformSetting } from './platform-settings.ts';
 import { users } from './schema.ts';
@@ -230,7 +229,7 @@ export async function platformAppAccess(context: Context<ApiEnv>): Promise<Respo
     if (
       !receipt?.complete &&
       context.env.PLATFORM_TRAFFIC_STATE !== 'staging' &&
-      (await context.env.ROUTING.get(PLATFORM_DISABLED_KEY)) !== PLATFORM_DISABLED_VALUE
+      !(await platformDisabled(context.env))
     ) {
       return apiError(
         context,

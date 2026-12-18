@@ -2,8 +2,6 @@ import {
   createPlatformDiscoveryDocument,
   readPlatformApplication,
   resolvePlatformApplicationEnvironment,
-  PLATFORM_DISABLED_KEY,
-  PLATFORM_DISABLED_VALUE,
 } from '@void/platform';
 import { eq, lt, sql } from 'drizzle-orm';
 import { Hono } from 'hono';
@@ -94,6 +92,7 @@ import { initialPlanDefaultFor } from './plans.ts';
 import { platformAppAccess, platformAppAccessTurnOff } from './platform-app-access.ts';
 import { platformDomainActivation } from './platform-domain-activation.ts';
 import { platformDomainPreflight } from './platform-domain-preflight.ts';
+import { platformDisabled } from './platform-gate.ts';
 import { getPlatformApiUrl, getPlatformDisplayName } from './platform-identity.ts';
 import { hasInstallerProbe } from './platform-probe.ts';
 import { processPlatformQueue } from './platform-queue.ts';
@@ -204,7 +203,7 @@ function isPlatformMaintenance(env: ApiEnv['Bindings']): boolean {
 }
 
 /** 503 while traffic is paused. `reason: 'maintenance'` tells clients an upgrade or repair will reopen it. */
-function platformDisabled<ErrorContext extends Context<ApiEnv>>(
+function platformDisabledResponse<ErrorContext extends Context<ApiEnv>>(
   context: ErrorContext,
   maintenance: boolean,
 ): Response {
@@ -301,8 +300,7 @@ const app = new Hono<ApiEnv>()
         !authenticationSetup &&
         !installerProbe &&
         !maintenanceSandboxDrain &&
-        context.env.PLATFORM_INSTALLATION_ID &&
-        (await context.env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE
+        (await platformDisabled(context.env))
       );
     context.set('platformTrafficPaused', trafficPaused);
     if (context.req.path === '/admin/status' || context.req.path === '/admin/status.json') {
@@ -327,7 +325,7 @@ const app = new Hono<ApiEnv>()
       }
       context.header('Cache-Control', 'no-store');
       context.header('Retry-After', '30');
-      return platformDisabled(context, maintenance);
+      return platformDisabledResponse(context, maintenance);
     }
     await next();
   })
@@ -341,7 +339,9 @@ const app = new Hono<ApiEnv>()
   // Deploys, domains, email, deletions and operator commands all start as a
   // mutating request, and leave work for the two-minute cron to continue. A
   // request that failed on the server may have committed part of its work, so
-  // only a rejected one (4xx) is known to have left nothing behind.
+  // only a rejected one (4xx) is known to have left nothing behind. Arming
+  // never throws and the response is already final, so it runs after the
+  // response is sent.
   .use('*', async (context, next) => {
     await next();
     const status = context.res.status;
@@ -349,7 +349,13 @@ const app = new Hono<ApiEnv>()
       !['GET', 'HEAD', 'OPTIONS'].includes(context.req.method) &&
       (status < 400 || status >= 500)
     ) {
-      await armFastMaintenance(context.env);
+      const arming = armFastMaintenance(context.env);
+      try {
+        context.executionCtx.waitUntil(arming);
+      } catch {
+        // app.request() has no ExecutionContext in integration tests.
+        await arming;
+      }
     }
   })
 
@@ -366,7 +372,7 @@ const app = new Hono<ApiEnv>()
       !(await isAdministratorCallback(context))
     ) {
       context.header('Cache-Control', 'no-store');
-      return platformDisabled(context, isPlatformMaintenance(context.env));
+      return platformDisabledResponse(context, isPlatformMaintenance(context.env));
     }
     await next();
   })
@@ -760,8 +766,7 @@ async function runScheduledMaintenance(
   if (
     env.PLATFORM_TRAFFIC_STATE === 'staging' ||
     env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-    (env.PLATFORM_INSTALLATION_ID &&
-      (await env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE)
+    (await platformDisabled(env))
   ) {
     return;
   }

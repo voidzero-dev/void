@@ -1,5 +1,5 @@
-import { PLATFORM_DISABLED_KEY, PLATFORM_DISABLED_VALUE } from '@void/platform';
 import type { ApiEnv } from '../env.ts';
+import { platformDisabled } from '../platform-gate.ts';
 
 /**
  * The same stop as the cron (`index.ts`): a disabled or staged platform starts no
@@ -10,7 +10,6 @@ export async function securityWorkPaused(env: ApiEnv['Bindings']): Promise<boole
   return (
     env.PLATFORM_TRAFFIC_STATE === 'staging' ||
     env.PLATFORM_TRAFFIC_STATE === 'sandbox-drain' ||
-    (Boolean(env.PLATFORM_INSTALLATION_ID) &&
-      (await env.ROUTING.get(PLATFORM_DISABLED_KEY)) === PLATFORM_DISABLED_VALUE)
+    (await platformDisabled(env))
   );
 }

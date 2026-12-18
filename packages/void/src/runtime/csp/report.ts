@@ -3,6 +3,7 @@
  * Void logs one line per distinct violation, never the page URL or the full blocked URL,
  * and keeps the volume bounded per isolate without any binding.
  */
+import { readText } from '@void/deploy-core/async';
 
 /** Bodies above this size are dropped unread. */
 export const CSP_REPORT_MAX_BYTES: number = 16 * 1024;
@@ -106,40 +107,6 @@ export function parseCspReports(json: unknown): Array<CspViolation> {
   return violations;
 }
 
-async function readBody(request: Request): Promise<string | undefined> {
-  const length = Number(request.headers.get('content-length') ?? 0);
-  if (length > CSP_REPORT_MAX_BYTES || !request.body) {
-    return undefined;
-  }
-  const body: ReadableStream<unknown> = request.body;
-  const reader = body.getReader();
-  const chunks: Array<Uint8Array> = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) {
-      break;
-    }
-    if (!(value instanceof Uint8Array)) {
-      await reader.cancel();
-      return undefined;
-    }
-    size += value.byteLength;
-    if (size > CSP_REPORT_MAX_BYTES) {
-      await reader.cancel();
-      return undefined;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
-}
-
 export type CspReportLogOptions = {
   /** Maps a document path to its route pattern, such as `/users/[id]`. */
   routePattern: (path: string) => string | undefined;
@@ -201,7 +168,7 @@ export function createCspReportHandler({
   }
 
   return async (request) => {
-    const text = await readBody(request).catch(() => undefined);
+    const text = await readText(request, { limit: CSP_REPORT_MAX_BYTES }).catch(() => undefined);
     let json: unknown;
     try {
       json = text === undefined ? undefined : JSON.parse(text);

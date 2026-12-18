@@ -4,6 +4,7 @@
  * installation, and scan id + attempt come from the controller, never the container.
  * Every call is fenced by `attempt` (spec §6.2, T10).
  */
+import { deadline } from '@void/deploy-core/async';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { getPlatformCapabilities } from '../capabilities.ts';
 import { createDb } from '../db.ts';
@@ -101,12 +102,11 @@ export class SecurityScanControl extends WorkerEntrypoint<
       typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
         ? Math.min(Math.max(0, timeoutMs), INPUT_WAIT_MS)
         : INPUT_WAIT_MS;
-    const deadline = new AbortController();
-    const timer = setTimeout(() => {
-      deadline.abort(new Error(`the scanner controller stopped waiting after ${wait / 1000} s`));
-    }, wait);
+    using signal = deadline(wait, {
+      reason: () => new Error(`the scanner controller stopped waiting after ${wait / 1000} s`),
+    });
     try {
-      const input = await prepareSecurityScanInput(this.env, db, scanId, attempt, deadline.signal);
+      const input = await prepareSecurityScanInput(this.env, db, scanId, attempt, signal);
       if (input === null) {
         // A scan with nothing to send is stored here (`no changes`, backlog only).
         await recheckPublicRequestForScan(this.env, db, scanId);
@@ -116,8 +116,6 @@ export class SecurityScanControl extends WorkerEntrypoint<
     } catch (error) {
       logFailure('scan input could not be built', scanId, attempt, error);
       return null;
-    } finally {
-      clearTimeout(timer);
     }
   }
 

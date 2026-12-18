@@ -366,6 +366,14 @@ type StaleBody = AnalyticsBody & {
 };
 
 /** Fake only `Date`, so the database driver keeps its real timers. */
+/** Fake timers that keep running in real time, so a test can jump past a deadline. */
+function useDeadlineClock(): void {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+}
+
 function freezeTime(): { advance(ms: number): void } {
   let now = Date.now();
   vi.useFakeTimers({ toFake: ['Date'] });
@@ -615,17 +623,13 @@ describe('GET /projects/:id/analytics cache and read budget', () => {
     const budget = readBudgetNamespace();
     const counter = { SANDBOX_CONCURRENCY_COUNTER: budget.namespace };
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const deadline = new AbortController();
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-      ms === VISIT_QUERIES_TIMEOUT_MS ? deadline.signal : timeout(ms),
-    );
+    useDeadlineClock();
     const signals: Array<AbortSignal | undefined> = [];
     mockCfApi({
       analyticsQuery: async (_url, init) => {
         signals.push(init?.signal ?? undefined);
         if (signals.length === 3) {
-          deadline.abort();
+          vi.advanceTimersByTime(VISIT_QUERIES_TIMEOUT_MS);
         }
         return new Promise<Response>(() => {});
       },
@@ -1195,16 +1199,12 @@ describe('GET /projects/:id/analytics/breakdown', () => {
   it('answers analytics unavailable when the query misses the deadline', async () => {
     const { reader, project } = await setup();
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const deadline = new AbortController();
-    const timeout = AbortSignal.timeout.bind(AbortSignal);
-    vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) =>
-      ms === VISIT_QUERIES_TIMEOUT_MS ? deadline.signal : timeout(ms),
-    );
+    useDeadlineClock();
     let signal: AbortSignal | undefined;
     mockCfApi({
       analyticsQuery: async (_url, init) => {
         signal = init?.signal ?? undefined;
-        deadline.abort();
+        vi.advanceTimersByTime(VISIT_QUERIES_TIMEOUT_MS);
         return new Promise<Response>(() => {});
       },
     });

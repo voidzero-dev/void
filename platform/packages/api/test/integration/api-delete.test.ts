@@ -18,6 +18,7 @@ import {
 import { aiLoggingKey } from '../../src/ai-logging-policy.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as db from '../../src/db.ts';
+import type { ApiEnv } from '../../src/env.ts';
 import app, { FAST_CRON, scheduled } from '../../src/index.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as projectAccess from '../../src/project-access.ts';
@@ -39,6 +40,7 @@ import {
   users,
   projectMembers,
   projectOwnershipPeriods,
+  projectCleanupJobs,
 } from '../../src/schema.ts';
 // oxlint-disable-next-line import/no-namespace -- The test replaces or spies on members of the module object.
 import * as zeroTrustService from '../../src/zero-trust/project.ts';
@@ -1707,5 +1709,54 @@ describe('DELETE /projects/:id — long deployment histories', () => {
     expect(statuses.length).toBeGreaterThan(1);
     expect(await db.getProject(env.db, project.id)).toBeNull();
     expect(await env.ROUTING.get(project.slug)).toBeNull();
+  });
+});
+
+describe('scheduled cleanup retries', () => {
+  it('settles every started job before reporting a failed claim', async () => {
+    for (const name of ['first', 'second']) {
+      await env.db.insert(projectCleanupJobs).values({
+        target: `worker:retry-test:${name}`,
+        project_id: 'prj_gone',
+        kind: 'worker',
+        payload: { namespace: 'void-test', name },
+      });
+    }
+    // The first job's delete hangs until released; the second job's claim fails.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let deleting = false;
+    vi.stubGlobal('fetch', async () => {
+      deleting = true;
+      await released;
+      return cfSuccess(null);
+    });
+    const update = env.db.update.bind(env.db);
+    vi.spyOn(env.db, 'update')
+      .mockImplementationOnce(update)
+      .mockImplementationOnce(() => {
+        throw new Error('claim failed');
+      });
+
+    let settled = false;
+    const run = reconcileProjectCleanupJobs(env.db, env as unknown as ApiEnv['Bindings']).finally(
+      () => {
+        settled = true;
+      },
+    );
+    run.catch(() => {});
+    await vi.waitFor(() => expect(deleting).toBe(true));
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    // The run still owns the first job's delete, so it has not returned.
+    expect(settled).toBe(false);
+    release();
+    await expect(run).rejects.toThrow('claim failed');
+    expect(
+      (await env.db.execute(sql`SELECT target FROM project_cleanup_jobs ORDER BY target`)).rows,
+    ).toEqual([{ target: 'worker:retry-test:second' }]);
   });
 });

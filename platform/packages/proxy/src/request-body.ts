@@ -1,4 +1,5 @@
 import { isRecord } from '@void/deploy-core';
+import { BodyTooLarge, deadline, readBytes } from '@void/deploy-core/async';
 import type { ProxyBody } from './types.ts';
 
 const REQUEST_BODY_DEADLINE_MS = 5000;
@@ -32,27 +33,6 @@ export function requestBodyMaxBytes(path: string): number {
   }
 }
 
-async function beforeDeadline<T>(deadline: number, run: () => Promise<T>): Promise<T> {
-  const remaining = deadline - Date.now();
-  if (remaining <= 0) {
-    throw new RequestBodyError('request body timeout', 408);
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  return Promise.race([
-    run(),
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(
-        () => reject(new RequestBodyError('request body timeout', 408)),
-        remaining,
-      );
-    }),
-  ]).finally(() => {
-    if (timer !== undefined) {
-      clearTimeout(timer);
-    }
-  });
-}
-
 /** Bound public request bodies before JSON parsing or authentication. */
 export async function readRequestJson(request: Request, maxBytes: number): Promise<ProxyBody> {
   const declaredLength = request.headers.get('content-length');
@@ -73,41 +53,22 @@ export async function readRequestJson(request: Request, maxBytes: number): Promi
     throw new RequestBodyError('invalid request body', 400);
   }
   const expectedLength = declaredLength === null ? null : Number(declaredLength);
-  const reader: ReadableStreamDefaultReader<unknown> = request.body.getReader();
-  let bytes = new Uint8Array(Math.min(1024, maxBytes));
-  const deadline = Date.now() + REQUEST_BODY_DEADLINE_MS;
-  let size = 0;
+  const signal = deadline(REQUEST_BODY_DEADLINE_MS, {
+    reason: () => new RequestBodyError('request body timeout', 408),
+  });
+  let bytes: Uint8Array;
   try {
-    for (;;) {
-      const chunk = await beforeDeadline(deadline, () => reader.read());
-      if (chunk.done) {
-        break;
-      }
-      if (!(chunk.value instanceof Uint8Array)) {
-        throw new RequestBodyError('invalid request body', 400);
-      }
-      const nextSize = size + chunk.value.byteLength;
-      if (nextSize > maxBytes) {
-        throw new RequestBodyError('request body too large', 413);
-      }
-      if (nextSize > bytes.byteLength) {
-        const grown = new Uint8Array(Math.min(maxBytes, Math.max(nextSize, bytes.byteLength * 2)));
-        grown.set(bytes.subarray(0, size));
-        bytes = grown;
-      }
-      bytes.set(chunk.value, size);
-      size = nextSize;
+    bytes = await readBytes(request.body, { limit: maxBytes, signal });
+  } catch (error) {
+    if (error instanceof BodyTooLarge) {
+      throw new RequestBodyError('request body too large', 413);
     }
-  } finally {
-    // An uncooperative stream may never settle cancellation. Start cleanup,
-    // but do not let it extend the hard request-body deadline.
-    void reader.cancel().catch(() => {});
-    reader.releaseLock();
+    throw error;
   }
-  if (size === 0 || (expectedLength !== null && size !== expectedLength)) {
+  if (bytes.byteLength === 0 || (expectedLength !== null && bytes.byteLength !== expectedLength)) {
     throw new RequestBodyError('invalid request body length', 400);
   }
-  const body: unknown = JSON.parse(decoder.decode(bytes.subarray(0, size)));
+  const body: unknown = JSON.parse(decoder.decode(bytes));
   if (!isRecord(body)) {
     throw new RequestBodyError('invalid JSON body', 400);
   }

@@ -1,9 +1,10 @@
 import { extname } from 'node:path/posix';
+import { deadline, mapPool, sleep, within } from '@void/deploy-core/async';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { revokedAssetsPrefix } from './asset-inventory.ts';
 import { retryWithBackoff } from './cf-api.ts';
-import { R2_CONCURRENCY, abortable, uploadPool } from './concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from './concurrency.ts';
 import { isrObjectPrefix } from './isr-store.ts';
 import { recentAssetDeploymentsKey } from './routing-records.ts';
 import type { AssetConfig } from './types.ts';
@@ -343,9 +344,8 @@ export async function uploadAssetBuckets(
       try {
         reads.signal.throwIfAborted();
         const readStartedAt = Date.now();
-        parts ??= await abortable(
+        parts ??= await within(reads.signal, () =>
           resolveAssetUploadParts(bucket, bucketIndex, load, reads.signal),
-          reads.signal,
         );
         const postStartedAt = Date.now();
         const upload = createBase64MultipartBody(parts);
@@ -401,17 +401,13 @@ export async function uploadAssetBuckets(
         lastErr instanceof Error ? lastErr.message : lastErr,
       );
 
-      await new Promise((resolve) => {
-        setTimeout(resolve, Math.pow(2, attempts) * retryDelayMs);
-      });
+      await sleep(Math.pow(2, attempts) * retryDelayMs);
 
       if (lastErr instanceof AssetUploadError && lastErr.status === 524) {
         // Gateway error — throttle concurrency + additional backoff
         slots.throttle();
 
-        await new Promise((resolve) => {
-          setTimeout(resolve, Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);
-        });
+        await sleep(Math.pow(2, bucketGatewayErrors) * gatewayDelayMs);
         bucketGatewayErrors++;
         console.warn(
           `[assets] bucket ${bucketIndex + 1} gateway error (524), ` +
@@ -535,12 +531,11 @@ async function resolveAssetUploadParts(
   signal: AbortSignal,
 ): Promise<ReadonlyArray<AssetUploadPart>> {
   const parts: Array<AssetUploadPart> = [];
-  await uploadPool(
+  await mapPool(
     bucket,
-    R2_CONCURRENCY,
     async (hash, index, reads) => {
       // A load that ignores its signal is not waited on once the pool stops.
-      const entry = await abortable(load(hash, reads), reads);
+      const entry = await within(reads, () => load(hash, reads));
       if (!entry) {
         throw new AssetHashMissError(
           `[assets] bucket ${bucketIndex}: hash ${hash} requested by CF but not found. ` +
@@ -550,7 +545,7 @@ async function resolveAssetUploadParts(
       }
       parts[index] = { hash, entry };
     },
-    signal,
+    { concurrency: R2_CALLS_AWAITING_HEADERS, signal },
   );
   return parts;
 }
@@ -672,11 +667,10 @@ export async function computeAssetStreamHashes(
   );
   let tail = new Uint8Array(0);
   let size = 0;
-  const timeout = new AbortController();
-  const timer = setTimeout(
-    () => timeout.abort(new Error('Asset verification exceeded its two-minute deadline.')),
-    2 * 60_000,
-  );
+  using timeout = deadline(2 * 60_000, {
+    parent: signal,
+    reason: () => new Error('Asset verification exceeded its two-minute deadline.'),
+  });
   const update = (bytes: Uint8Array) => {
     for (const encoded of base64Chunks(bytes)) {
       for (const hasher of hashers.values()) {
@@ -684,40 +678,32 @@ export async function computeAssetStreamHashes(
       }
     }
   };
-  try {
-    await consumeStream(
-      body,
-      signal ? AbortSignal.any([signal, timeout.signal]) : timeout.signal,
-      (value) => {
-        size += value.byteLength;
-        if (size > maxBytes) {
-          throw new Error('Asset body exceeded its recorded size.');
-        }
-        // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
-        let offset = 0;
-        if (tail.length > 0) {
-          const count = Math.min(3 - tail.length, value.length);
-          const joined = new Uint8Array(tail.length + count);
-          joined.set(tail);
-          joined.set(value.subarray(0, count), tail.length);
-          offset = count;
-          if (joined.length < 3) {
-            tail = joined;
-            return;
-          }
-          update(joined);
-          tail = new Uint8Array(0);
-        }
-        const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
-        update(value.subarray(offset, aligned));
-        tail = value.slice(aligned);
-      },
-    );
-    if (tail.length > 0) {
-      update(tail);
+  await consumeStream(body, timeout, (value) => {
+    size += value.byteLength;
+    if (size > maxBytes) {
+      throw new Error('Asset body exceeded its recorded size.');
     }
-  } finally {
-    clearTimeout(timer);
+    // Only a two-byte remainder crosses reads; do not copy a large R2 chunk.
+    let offset = 0;
+    if (tail.length > 0) {
+      const count = Math.min(3 - tail.length, value.length);
+      const joined = new Uint8Array(tail.length + count);
+      joined.set(tail);
+      joined.set(value.subarray(0, count), tail.length);
+      offset = count;
+      if (joined.length < 3) {
+        tail = joined;
+        return;
+      }
+      update(joined);
+      tail = new Uint8Array(0);
+    }
+    const aligned = offset + Math.floor((value.length - offset) / 3) * 3;
+    update(value.subarray(offset, aligned));
+    tail = value.slice(aligned);
+  });
+  if (tail.length > 0) {
+    update(tail);
   }
   return {
     size,
@@ -783,7 +769,9 @@ export async function deleteUnreferencedAssets(
     return 0;
   }
 
-  await runUntilFirstError(toDelete, (hash) => kv.delete(`assets/${projectId}/${hash}`));
+  await mapPool(toDelete, (hash) => kv.delete(`assets/${projectId}/${hash}`), {
+    concurrency: STATIC_ASSET_UPLOAD_CONCURRENCY,
+  });
 
   // A direct upload can overwrite an old content-addressed R2 key between
   // retention selection and deletion. Preserve recently uploaded objects so
@@ -793,50 +781,22 @@ export async function deleteUnreferencedAssets(
   const now = Date.now();
   const protectionMs = PENDING_UPLOAD_PROTECTION_SECONDS * 1000;
   const r2ToDelete: Array<string> = [];
-  await runUntilFirstError(toDelete, async (hash) => {
-    const key = `assets/${projectId}/${hash}`;
-    const object = await r2.head(key);
-    if (!object?.uploaded || now - object.uploaded.getTime() >= protectionMs) {
-      r2ToDelete.push(key);
-    }
-  });
+  await mapPool(
+    toDelete,
+    async (hash) => {
+      const key = `assets/${projectId}/${hash}`;
+      const object = await r2.head(key);
+      if (!object?.uploaded || now - object.uploaded.getTime() >= protectionMs) {
+        r2ToDelete.push(key);
+      }
+    },
+    { concurrency: STATIC_ASSET_UPLOAD_CONCURRENCY },
+  );
 
   for (let i = 0; i < r2ToDelete.length; i += R2_DELETE_BATCH) {
     await r2.delete(r2ToDelete.slice(i, i + R2_DELETE_BATCH));
   }
   return r2ToDelete.length;
-}
-
-/**
- * Run `fn` over `items` with bounded concurrency. After the first failure no
- * new items start; in-flight calls settle before that failure is rethrown.
- */
-async function runUntilFirstError<T>(
-  items: ReadonlyArray<T>,
-  fn: (item: T) => Promise<void>,
-): Promise<void> {
-  let index = 0;
-  let failed = false;
-  let firstError: unknown;
-  const worker = async (): Promise<void> => {
-    while (!failed && index < items.length) {
-      const item = items[index++];
-      try {
-        await fn(item);
-      } catch (error) {
-        if (!failed) {
-          failed = true;
-          firstError = error;
-        }
-      }
-    }
-  };
-  await Promise.all(
-    Array.from({ length: Math.min(STATIC_ASSET_UPLOAD_CONCURRENCY, items.length) }, worker),
-  );
-  if (failed) {
-    throw firstError;
-  }
 }
 
 function workerBundlePrefix(projectId: string, deploymentId: string): string {

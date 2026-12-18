@@ -1,11 +1,12 @@
 import { DEPLOY_ASSET_LIMIT, DEPLOY_UPLOAD_URLS_BATCH_LIMIT } from '@void/deploy-core';
+import { deadline, mapPool, readText } from '@void/deploy-core/async';
 import { sql as drizzleSql } from 'drizzle-orm';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { apiError } from '../api-error.ts';
 import { findMissingR2Assets, liveR2AssetSizes } from '../asset-inventory.ts';
 import { activeOAuthApproval, OAuthError } from '../auth/oauth.ts';
-import { R2_CONCURRENCY, uploadPool } from '../concurrency.ts';
+import { R2_CALLS_AWAITING_HEADERS } from '../concurrency.ts';
 import { getProject, getUser, getDeployment, updateDeploymentStatus } from '../db.ts';
 import type { Db } from '../db.ts';
 import { handleManifestOnlyDeploy, WRONG_PROJECT_CREDENTIAL_MESSAGE } from '../deploy/execute.ts';
@@ -28,6 +29,7 @@ import {
 } from '../deployment-execution.ts';
 import type { DeploymentOperation } from '../deployment-execution.ts';
 import type { ApiEnv } from '../env.ts';
+import type { DeploymentRunBudget } from '../invocation-budget.ts';
 import { checkCliVersionOrRespond } from '../middleware/cli-version.ts';
 import { projectAccess } from '../middleware/project-access.ts';
 import { createDeployLogger } from '../observability/logger.ts';
@@ -226,29 +228,33 @@ app.post('/:id/deploy/upload-urls', projectAccess('deploy'), async (context) => 
           );
         }
       }
-      await uploadPool(assets, PRESIGN_BATCH_CONCURRENCY, async (asset) => {
-        const result = await presignAssetPut(
-          {
-            accountId: context.env.CF_ACCOUNT_ID,
-            accessKeyId: context.env.R2_ACCESS_KEY_ID,
-            secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
-            bucket: context.env.R2_STATIC_ASSETS_BUCKET,
-            key: `assets/${projectId}/${asset.blake3}`,
-            md5: asset.md5,
-            contentType: asset.contentType,
-            ttlSeconds:
-              oauthApproval && expiresAt !== undefined
-                ? Math.max(1, Math.min(900, expiresAt - Math.floor(Date.now() / 1000)))
-                : UPLOAD_URL_TTL_SECONDS,
-            ...(oauthApproval ? { ifNoneMatch: '*' as const, contentLength: asset.size } : {}),
-          },
-          signingKeyCache,
-        );
-        // Last-write-wins on duplicate blake3 — see docstring above. Map
-        // assignment is synchronous so concurrent pool tasks do not race
-        // beyond a benign last-writer.
-        urls[asset.blake3] = result;
-      });
+      await mapPool(
+        assets,
+        async (asset) => {
+          const result = await presignAssetPut(
+            {
+              accountId: context.env.CF_ACCOUNT_ID,
+              accessKeyId: context.env.R2_ACCESS_KEY_ID,
+              secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+              bucket: context.env.R2_STATIC_ASSETS_BUCKET,
+              key: `assets/${projectId}/${asset.blake3}`,
+              md5: asset.md5,
+              contentType: asset.contentType,
+              ttlSeconds:
+                oauthApproval && expiresAt !== undefined
+                  ? Math.max(1, Math.min(900, expiresAt - Math.floor(Date.now() / 1000)))
+                  : UPLOAD_URL_TTL_SECONDS,
+              ...(oauthApproval ? { ifNoneMatch: '*' as const, contentLength: asset.size } : {}),
+            },
+            signingKeyCache,
+          );
+          // Last-write-wins on duplicate blake3 — see docstring above. Map
+          // assignment is synchronous so concurrent pool tasks do not race
+          // beyond a benign last-writer.
+          urls[asset.blake3] = result;
+        },
+        { concurrency: PRESIGN_BATCH_CONCURRENCY },
+      );
     },
   );
   if (failed) {
@@ -333,22 +339,26 @@ app.post('/:id/deploy/worker-upload-urls', projectAccess('deploy'), async (conte
     logger,
     { step: 'worker_upload_urls', moduleCount: modules.length },
     async (_tx, signingKeyCache) => {
-      await uploadPool([...modules.keys()], PRESIGN_BATCH_CONCURRENCY, async (index) => {
-        const module = modules[index];
-        urls[index] = await presignAssetPut(
-          {
-            accountId: context.env.CF_ACCOUNT_ID,
-            accessKeyId: context.env.R2_ACCESS_KEY_ID,
-            secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
-            bucket: context.env.R2_STATIC_ASSETS_BUCKET,
-            key: `${prefix}${index}`,
-            contentType: moduleContentType(module.name),
-            contentLength: module.size,
-            ttlSeconds: UPLOAD_URL_TTL_SECONDS,
-          },
-          signingKeyCache,
-        );
-      });
+      await mapPool(
+        [...modules.keys()],
+        async (index) => {
+          const module = modules[index];
+          urls[index] = await presignAssetPut(
+            {
+              accountId: context.env.CF_ACCOUNT_ID,
+              accessKeyId: context.env.R2_ACCESS_KEY_ID,
+              secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+              bucket: context.env.R2_STATIC_ASSETS_BUCKET,
+              key: `${prefix}${index}`,
+              contentType: moduleContentType(module.name),
+              contentLength: module.size,
+              ttlSeconds: UPLOAD_URL_TTL_SECONDS,
+            },
+            signingKeyCache,
+          );
+        },
+        { concurrency: PRESIGN_BATCH_CONCURRENCY },
+      );
     },
   );
   if (failed) {
@@ -430,13 +440,12 @@ async function storeWorkerUploadUrls(
   let unchecked = 0;
   let reads = 0;
   if (suspect.length > 0) {
-    const deadline = new AbortController();
-    const timer = setTimeout(
-      () => deadline.abort(new DOMException('Store check timed out', 'TimeoutError')),
-      STORED_MODULE_CHECK_MS,
-    );
-    try {
-      await uploadPool(suspect, R2_CONCURRENCY, async ([sha256, module, object], _, failed) => {
+    using checks = deadline(STORED_MODULE_CHECK_MS, {
+      reason: () => new DOMException('Store check timed out', 'TimeoutError'),
+    });
+    await mapPool(
+      suspect,
+      async ([sha256, module, object], _, failed) => {
         // An object too large for any module needs no read.
         if (
           object.size <= CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES &&
@@ -450,7 +459,7 @@ async function storeWorkerUploadUrls(
           sha256,
           object,
           CLOUDFLARE_WORKER_SIZE_LIMIT_BYTES,
-          AbortSignal.any([deadline.signal, failed]),
+          AbortSignal.any([checks, failed]),
         );
         if (check === 'missing') {
           missing.push([sha256, module]);
@@ -459,10 +468,9 @@ async function storeWorkerUploadUrls(
         } else if (check !== 'intact') {
           missing.push([sha256, { ...module, replace: check.replace }]);
         }
-      });
-    } finally {
-      clearTimeout(timer);
-    }
+      },
+      { concurrency: R2_CALLS_AWAITING_HEADERS },
+    );
   }
 
   logger.info('worker_upload_urls', 'request', {
@@ -479,23 +487,29 @@ async function storeWorkerUploadUrls(
     logger,
     { step: 'worker_upload_urls', moduleCount: modules.length },
     async (_tx, signingKeyCache) => {
-      await uploadPool(missing, PRESIGN_BATCH_CONCURRENCY, async ([sha256, module]) => {
-        uploads[sha256] = await presignAssetPut(
-          {
-            accountId: context.env.CF_ACCOUNT_ID,
-            accessKeyId: context.env.R2_ACCESS_KEY_ID,
-            secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
-            bucket: context.env.R2_STATIC_ASSETS_BUCKET,
-            key: workerModuleKey(projectId, sha256),
-            md5: module.md5,
-            contentType: 'application/octet-stream',
-            contentLength: module.size,
-            ...(module.replace === undefined ? { ifNoneMatch: '*' } : { ifMatch: module.replace }),
-            ttlSeconds: UPLOAD_URL_TTL_SECONDS,
-          },
-          signingKeyCache,
-        );
-      });
+      await mapPool(
+        missing,
+        async ([sha256, module]) => {
+          uploads[sha256] = await presignAssetPut(
+            {
+              accountId: context.env.CF_ACCOUNT_ID,
+              accessKeyId: context.env.R2_ACCESS_KEY_ID,
+              secretAccessKey: context.env.R2_SECRET_ACCESS_KEY,
+              bucket: context.env.R2_STATIC_ASSETS_BUCKET,
+              key: workerModuleKey(projectId, sha256),
+              md5: module.md5,
+              contentType: 'application/octet-stream',
+              contentLength: module.size,
+              ...(module.replace === undefined
+                ? { ifNoneMatch: '*' }
+                : { ifMatch: module.replace }),
+              ttlSeconds: UPLOAD_URL_TTL_SECONDS,
+            },
+            signingKeyCache,
+          );
+        },
+        { concurrency: PRESIGN_BATCH_CONCURRENCY },
+      );
     },
   );
   if (failed) {
@@ -713,33 +727,14 @@ const ADMISSION_REASON_MAX_CHARS = 4096;
  */
 async function rejectedAdmissionReason(response: Response): Promise<string | null> {
   const type = response.headers.get('content-type') ?? '';
-  const reader: ReadableStreamDefaultReader<Uint8Array> | undefined = response.body?.getReader();
-  if (!reader) {
+  if (type.split(';')[0].trim().toLowerCase() !== 'application/json') {
+    void response.body?.cancel().catch(() => {});
     return null;
-  }
-  const bytes = new Uint8Array(ADMISSION_REASON_MAX_BYTES);
-  let size = 0;
-  try {
-    if (type.split(';')[0].trim().toLowerCase() !== 'application/json') {
-      return null;
-    }
-    for (;;) {
-      const chunk = await reader.read();
-      if (chunk.done) {
-        break;
-      }
-      if (size + chunk.value.byteLength > bytes.byteLength) {
-        return null;
-      }
-      bytes.set(chunk.value, size);
-      size += chunk.value.byteLength;
-    }
-  } finally {
-    void reader.cancel().catch(() => {});
   }
   let body: unknown;
   try {
-    body = JSON.parse(new TextDecoder().decode(bytes.subarray(0, size)));
+    // A body over the limit is cancelled unread past it.
+    body = JSON.parse(await readText(response, { limit: ADMISSION_REASON_MAX_BYTES }));
   } catch {
     return null;
   }
@@ -759,7 +754,7 @@ export async function executeQueuedDeployment(
   env: ApiEnv['Bindings'],
   db: Db,
   operation: DeploymentOperation,
-  deadline: number,
+  budget: DeploymentRunBudget,
 ): Promise<void> {
   const ownerId = operation.owner_id;
   if (!ownerId) {
@@ -862,7 +857,7 @@ export async function executeQueuedDeployment(
       if (operation.build_id) {
         context.set('deployBuild', operation.build_id);
       }
-      context.set('deploymentExecution', { operation, workerFiles, deadline });
+      context.set('deploymentExecution', { operation, workerFiles, budget });
       await next();
     })
     .post('/:id/deploy', projectAccess('deploy'), handleManifestOnlyDeploy);

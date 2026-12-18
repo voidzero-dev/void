@@ -42,7 +42,7 @@ function createEnv(options: {
 } {
   const analyticsWrites: Array<unknown> = [];
   const isrWrites: Array<string> = [];
-  const workerFetch = vi.fn(options.workerFetchImpl);
+  const workerFetch = vi.fn(async (request: Request) => options.workerFetchImpl(request));
   const env = {
     ROUTING: {
       get: async (key: string) => {
