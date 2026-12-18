@@ -54,6 +54,8 @@ type RenderedReactPage = Readonly<{
   /** Resets the page's error boundaries on each update. */
   generation: number;
   discardPageData(this: void): void;
+  /** The page prefetch it was rendered from, which its router facade reports. */
+  prefetchSignal: AbortSignal | undefined;
 }>;
 
 /** What the app shows: a page, the URL it renders at, and a visit React suspends on. */
@@ -190,6 +192,7 @@ const RouteView = React.memo(function RouteView({
       () => renderedRouteUrl(page, url),
       () => routeParams,
       () => routeQuery,
+      () => page.prefetchSignal,
     );
   }, [outerRouter, page, url, routeParams, routeQuery]);
 
@@ -326,6 +329,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
           key: options.pageKey,
           generation: ++pageGeneration,
           discardPageData: options.discardPageData,
+          prefetchSignal: options.prefetchSignal,
         };
         lastRendered = { url: options.url, discardPageData: options.discardPageData };
         // Over a fallback the page replaces it at once; otherwise the current page stays until
@@ -377,6 +381,7 @@ export async function startReactPages(config: ReactPagesConfig): Promise<ReactPa
     key: initialPageKey,
     generation: 0,
     discardPageData() {},
+    prefetchSignal: undefined,
   };
   initialView = { page: initialPage, url: initialRouteUrl, pending: null };
 

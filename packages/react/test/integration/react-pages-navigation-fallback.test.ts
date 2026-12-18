@@ -340,3 +340,60 @@ it('shows a visited page without remounting the fallback while refreshing it', a
     await page.close();
   }
 });
+
+it("gives each page its own prefetch signal, and keeps the leaving page's during a transition", async () => {
+  const page = await browser.newPage();
+  for (const path of ['signal', 'slow']) {
+    await page.route(`**/${path}`, async (route) => {
+      if (route.request().headers()['x-voidpages'] !== 'true') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: { 'X-VoidPages': 'true', 'X-VoidPages-Version': PAGES_PROTOCOL_VERSION },
+        body: JSON.stringify({
+          component: path,
+          props: {},
+          params: {},
+          shared: {},
+          url: `/${path}`,
+          errors: null,
+        }),
+      });
+    });
+  }
+  const signals = () =>
+    page.evaluate(() => {
+      const own = window.__prefetchSignals;
+      return {
+        signalRender: window.__renderSignals['/signal'] === own['/signal'],
+        leaving: window.__leavingSignal === own['/signal'],
+        slowRender: window.__renderSignals['/slow'] === own['/slow'],
+        distinct: !!own['/signal'] && !!own['/slow'] && own['/signal'] !== own['/slow'],
+      };
+    });
+
+  try {
+    // Without a navigation fallback, the page on screen stays while the next one suspends.
+    await page.goto(`${base}?fallback=off`);
+    await page.getByRole('heading', { name: 'Home' }).waitFor();
+    await page.evaluate(() => window.__visit('/signal'));
+    await page.getByRole('heading', { name: 'Signal page' }).waitFor();
+    await page.evaluate(() => window.__visit('/slow'));
+    await page.waitForFunction(() => window.__slowPageRendering === true);
+    await page.getByRole('button', { name: 'Read signal' }).click();
+    await page.evaluate(() => window.__resolveSlowPage?.());
+    await page.getByRole('heading', { name: 'Slow page' }).waitFor();
+    expect(await signals()).toEqual({
+      signalRender: true,
+      leaving: true,
+      slowRender: true,
+      distinct: true,
+    });
+  } finally {
+    await page.evaluate(() => window.__resolveSlowPage?.()).catch(() => {});
+    await page.close();
+  }
+});

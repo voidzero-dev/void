@@ -178,7 +178,10 @@ export type VoidRouter = {
    * `cacheFor`. Always false during SSR.
    */
   isPrefetched(href: string): boolean;
-  /** The rendered visit's page prefetch, including a consumed one-shot prefetch. */
+  /**
+   * The signal of the page prefetch the page reading it was rendered from, including a consumed
+   * one-shot prefetch. Absent after a full load.
+   */
   readonly prefetchSignal?: AbortSignal;
   /** Stable identity shared by this router's facades and prefetch context factories. */
   readonly prefetchScope?: object;
@@ -194,6 +197,11 @@ export type PageUpdateOptions = {
   url: string;
   /** Drops the cached page data the page came from, for a page whose render failed. */
   discardPageData(this: void): void;
+  /**
+   * The signal of the page prefetch this page was rendered from. A router facade for the page
+   * returns it as `prefetchSignal`, so the page reads its own signal while it renders.
+   */
+  prefetchSignal: AbortSignal | undefined;
 };
 
 export type VoidRouterAdapter<Component = unknown> = PageNavigationAdapter & {
@@ -702,6 +710,7 @@ export async function createVoidRouter<Component = unknown>(
         pageKey: key,
         url,
         discardPageData,
+        prefetchSignal: page.prefetchSignal,
       });
     } catch (error) {
       discardPageData();

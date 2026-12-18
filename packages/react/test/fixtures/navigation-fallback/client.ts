@@ -2,6 +2,7 @@ import React from 'react';
 import type { NavigationState, VoidRouter } from 'void/pages-client';
 import { startReactPages } from '../../../src/runtime/pages-client.ts';
 import { useNavigation } from '../../../src/runtime/use-navigation.ts';
+import { useRouter } from '../../../src/runtime/use-router.ts';
 
 declare global {
   interface Window {
@@ -10,10 +11,19 @@ declare global {
     >;
     __navigateInAction(destination: string, method: string): void;
     __finishAction?: () => void;
+    __visit(destination: string): void;
+    // The signal each page's prefetch received, and the one each page read from its router.
+    __prefetchSignals: Record<string, AbortSignal>;
+    __renderSignals: Record<string, AbortSignal | undefined>;
+    __leavingSignal?: AbortSignal;
+    __slowPageRendering?: boolean;
+    __resolveSlowPage?: () => void;
   }
 }
 
 window.__navigationSnapshots = [];
+window.__prefetchSignals = {};
+window.__renderSignals = {};
 
 let router: VoidRouter;
 let nextLayoutInstance = 0;
@@ -81,6 +91,49 @@ function Dashboard() {
   );
 }
 
+function recordPrefetch({ url, signal }: { url: URL; signal: AbortSignal }) {
+  window.__prefetchSignals[url.pathname] = signal;
+}
+
+// Reads its router's prefetch signal while it renders, and again from a click.
+function SignalPage() {
+  const pageRouter = useRouter();
+  React.useState(() => {
+    window.__renderSignals['/signal'] = pageRouter.prefetchSignal;
+  });
+  return React.createElement(
+    'main',
+    null,
+    React.createElement('h1', null, 'Signal page'),
+    React.createElement(
+      'button',
+      {
+        onClick: () => {
+          window.__leavingSignal = pageRouter.prefetchSignal;
+        },
+      },
+      'Read signal',
+    ),
+  );
+}
+
+const slowPageReady = new Promise<void>((resolve) => {
+  window.__resolveSlowPage = resolve;
+});
+
+// Suspends until the test releases it, so the transition to it stays pending.
+function SlowPage() {
+  const pageRouter = useRouter();
+  React.useState(() => {
+    window.__slowPageRendering = true;
+  });
+  React.use(slowPageReady);
+  React.useState(() => {
+    window.__renderSignals['/slow'] = pageRouter.prefetchSignal;
+  });
+  return React.createElement('main', null, React.createElement('h1', null, 'Slow page'));
+}
+
 function NavigationFallback() {
   useRecordNavigation();
   React.useLayoutEffect(() => {
@@ -96,12 +149,20 @@ void startReactPages({
     home: async () => ({ default: Home }),
     dashboard: async () => ({ default: Dashboard }),
     scroll: async () => ({ default: ScrollPage }),
+    signal: async () => ({ default: SignalPage, prefetch: recordPrefetch }),
+    slow: async () => ({ default: SlowPage, prefetch: recordPrefetch }),
   },
   layoutTree: { home: ['layout'], dashboard: ['layout'] },
   routeMeta: {},
   matchRoute: (url) => {
     const path = new URL(url, location.origin).pathname;
-    return path === '/dashboard' ? 'dashboard' : path === '/scroll.html' ? 'scroll' : 'home';
+    const pages = new Map([
+      ['/dashboard', 'dashboard'],
+      ['/scroll.html', 'scroll'],
+      ['/signal', 'signal'],
+      ['/slow', 'slow'],
+    ]);
+    return pages.get(path) ?? 'home';
   },
   staticPageData: false,
   staticPageDataFastPath: false,
@@ -112,6 +173,7 @@ void startReactPages({
   navigationFallback: location.search.includes('fallback=off') ? undefined : NavigationFallback,
 }).then((client) => {
   router = client.router;
+  window.__visit = (destination) => void router.visit(destination).catch(() => {});
   window.__navigateInAction = (destination, method) => {
     React.startTransition(async () => {
       // This fixture exercises the data-ready reveal. Hold its frame until the shell arrives,

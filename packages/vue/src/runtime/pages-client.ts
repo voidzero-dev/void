@@ -70,6 +70,8 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
   let mountedPage: ComponentInternalInstance | null = null;
   const pageOnScreen = () => !!mountedPage && !mountedPage.isUnmounted;
   const routeUrl = ref('');
+  // The page prefetch the page on screen was rendered from; its router facade reports it.
+  let prefetchSignal: AbortSignal | undefined;
   const navigation = reactive(idleNavigationState());
 
   const {
@@ -96,6 +98,7 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
       isLoading: (deferred: DeferredRef) => deferred.loading,
       applyUpdate(pageData, component, layouts, options) {
         currentPageId = pageData.component;
+        prefetchSignal = options.prefetchSignal;
         routeUrl.value = options.url;
         boundaryGeneration.value++;
         if (options.pageKey !== currentPageKey.value) {
@@ -129,6 +132,7 @@ export async function startVuePages(config: VuePagesConfig): Promise<{ router: V
     () => routeUrl.value,
     () => params,
     () => query,
+    () => prefetchSignal,
   );
   setActionRouter(reactiveRouter);
 

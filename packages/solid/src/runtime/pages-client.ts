@@ -55,6 +55,8 @@ export async function startSolidPages(config: SolidPagesConfig): Promise<{ route
   const query = createLivePageQuery(pageQuery);
   const [errors, setErrors] = createSignal<Record<string, string>>({});
   const [routeUrl, setRouteUrl] = createSignal('');
+  // The page prefetch the page on screen was rendered from; its router facade reports it.
+  let prefetchSignal: AbortSignal | undefined;
   const [routeParams, setRouteParams] = createSignal<Record<string, string>>({});
   const [navigation, setNavigation] = createSignal(idleNavigationState());
 
@@ -83,6 +85,7 @@ export async function startSolidPages(config: SolidPagesConfig): Promise<{ route
       }),
       isLoading: (deferred: DeferredValue) => deferred.loading,
       applyUpdate(pageData, component, layoutComponents, options) {
+        prefetchSignal = options.prefetchSignal;
         const nextParams = pageData.params ?? {};
         const current = page();
         // A hot update brings a new component under the same key.
@@ -122,6 +125,7 @@ export async function startSolidPages(config: SolidPagesConfig): Promise<{ route
     () => routeUrl(),
     () => routeParams(),
     () => query,
+    () => prefetchSignal,
   );
   setActionRouter(reactiveRouter);
 

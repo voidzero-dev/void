@@ -5384,6 +5384,20 @@ describe('page client prefetch', () => {
     },
   );
 
+  it('renders each page with the signal of its own prefetch', async () => {
+    // Adapters render before applyUpdate resolves, so a page reading its signal while it renders
+    // reads the one passed here.
+    const applyUpdate = vi.fn<ApplyUpdate>();
+    const { router, pagePrefetch } = await createRouter(() => {}, { adapter: { applyUpdate } });
+    const signalOf = (call: number) =>
+      (pagePrefetch.mock.calls[call][0] as { signal: AbortSignal }).signal;
+    await router.visit('/~ada');
+    expect(applyUpdate.mock.calls[0][3].prefetchSignal).toBe(signalOf(0));
+    await router.visit('/~grace');
+    expect(applyUpdate.mock.calls[1][3].prefetchSignal).toBe(signalOf(1));
+    expect(signalOf(1)).not.toBe(signalOf(0));
+  });
+
   it('hands the one-shot signal to the rendered visit until it leaves', async () => {
     const { router, pagePrefetch } = await createRouter(() => {});
     await router.prefetch('/~ada', { cacheFor: '0s' });

@@ -29,6 +29,8 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
   const errorsStore = writable<Record<string, string>>({});
   const queryStore = writable<Record<string, unknown>>({});
   let routeUrl = '';
+  // The page prefetch the page on screen was rendered from; its router facade reports it.
+  let prefetchSignal: AbortSignal | undefined;
   let routeParams: Record<string, string> = {};
   let routeQuery: Record<string, unknown> = {};
   const routeStore = writable(routeUrl);
@@ -63,6 +65,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
         pageIdStore.set(pageData.component);
         pageKeyStore.set(options.pageKey);
         routeUrl = options.url;
+        prefetchSignal = options.prefetchSignal;
         routeStore.set(routeUrl);
         propsStore.set(pageData.props);
         sharedStore.set(pageData.shared ?? {});
@@ -95,6 +98,7 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
     () => routeUrl,
     () => routeParams,
     () => routeQuery,
+    () => prefetchSignal,
   );
   setActionRouter(router);
 
@@ -131,7 +135,8 @@ export async function startSveltePages(config: SveltePagesConfig): Promise<{ rou
       params: initialPageData.params ?? {},
       errors: initialPageData.errors ?? {},
       query: initialPageData.query ?? {},
-      router,
+      // The facade reports the prefetch signal of the page on screen; the app facade wraps it.
+      router: reactiveRouter,
       routeUrl,
       navigation: idleNavigationState(),
       stores: {
