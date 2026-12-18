@@ -61,20 +61,45 @@ describe('playground/tanstack-start dev', () => {
   });
 });
 
-describe('playground/tanstack-start dev', () => {
+describe.each([
+  { name: 'default config', cloudflare: {}, expectedBinding: undefined },
+  {
+    name: 'R2 binding named ASSETS',
+    cloudflare: { r2_buckets: [{ binding: 'ASSETS', bucket_name: 'files' }] },
+    expectedBinding: 'function',
+  },
+  {
+    name: 'Worker variable named ASSETS',
+    cloudflare: { vars: { ASSETS: 'original-value' } },
+    expectedBinding: 'original-value',
+  },
+])('playground/tanstack-start dev inbox with $name', ({ cloudflare, expectedBinding }) => {
   let fixture: IsolatedPlayground;
   let child: ChildProcess;
 
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(ROOT, PLAYGROUND);
+    fixture = await createIsolatedPlayground(ROOT, PLAYGROUND);
+    writeFileSync(
+      join(fixture.root, 'void.config.ts'),
+      `import { defineConfig } from 'void/config';
+export default defineConfig({
+  worker: { compatibility_date: '2026-02-24' },
+  cloudflare: ${JSON.stringify(cloudflare)},
+});
+`,
+    );
     writeFileSync(
       join(fixture.root, 'src/routes/api/email.ts'),
       `import { createFileRoute } from '@tanstack/react-router';
+import { env } from 'cloudflare:workers';
 import { sendEmail } from 'void/email';
 
 export const Route = createFileRoute('/api/email')({
   server: {
     handlers: {
+      GET: () => Response.json({
+        binding: typeof env.ASSETS === 'string' ? env.ASSETS : typeof env.ASSETS?.put,
+      }),
       POST: async () => Response.json(await sendEmail({
         from: 'sender@example.com',
         to: 'recipient@example.com',
@@ -103,10 +128,15 @@ export const Route = createFileRoute('/api/email')({
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
 
-  it('captures email from a server route with the default dev config', async () => {
+  it('captures email from a server route and preserves existing bindings', async () => {
+    if (expectedBinding !== undefined) {
+      const bindings = await fetch(`${DEV_BASE}/api/email`);
+      expect(bindings.status).toBe(200);
+      expect(await bindings.json()).toEqual({ binding: expectedBinding });
+    }
     const response = await fetch(`${DEV_BASE}/api/email`, { method: 'POST' });
     const body = await response.text();
     expect(response.status, body).toBe(200);
