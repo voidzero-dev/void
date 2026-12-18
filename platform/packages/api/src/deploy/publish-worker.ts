@@ -522,7 +522,7 @@ export async function publishWorkerDeployment(input: {
       ? (JSON.parse(existingRouting) as { suspended?: string })
       : null;
     const zeroTrust = await resolveProjectZeroTrustRouting(txDb, projectId);
-    const appCalls = await publishAppCallRouting(txDb, context.env, project, manifest);
+    const appCalls = await publishAppCallRouting(context.env, project, manifest);
     const routingJson = buildRoutingJson({
       privatePreview: Boolean(project.preview_client_id),
       workerName,
