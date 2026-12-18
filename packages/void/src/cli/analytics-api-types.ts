@@ -23,6 +23,7 @@ export type InsightsMeta = {
   generatedAt: string | null;
   dataThrough: string | null;
   tier: InsightTier;
+  /** Some number is an estimate: merged percentiles, a day spread over buckets, a cut list. */
   estimated: boolean;
   /** The project's oldest stored data, when it starts after the range does. */
   since?: string;

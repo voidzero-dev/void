@@ -7,6 +7,7 @@ import type {
   ErrorsReportBody,
   InsightsMeta,
   ProjectAnalyticsBody,
+  InsightsReportBody,
   ProjectAnalyticsBreakdownBody,
 } from '../../src/cli/analytics-api-types.ts';
 import { reportLines } from '../../src/cli/analytics-reports.ts';
@@ -15,6 +16,8 @@ import type { ProjectAnalyticsArgs } from '../../src/cli/project-args.ts';
 import { runProjectCommand } from '../../src/cli/project-cmd.ts';
 import { captureOutput, linkedProject } from '../helpers/cli-command.ts';
 import { withPlatformDiscovery } from '../helpers/platform-discovery.ts';
+
+type TrafficReportBody = Extract<InsightsReportBody, { report: 'traffic' }>;
 
 function fixture(overrides: Partial<ProjectAnalyticsBody> = {}): ProjectAnalyticsBody {
   return {
@@ -716,6 +719,35 @@ describe('Insights output', () => {
       '',
       'Not found (404): none',
     ]);
+  });
+
+  it('marks traffic counts with ≈ only when the body holds an estimate', () => {
+    const traffic = (estimated: boolean): TrafficReportBody => ({
+      ...reportBase('traffic'),
+      estimated,
+      report: 'traffic',
+      requestsWholeProject: false,
+      viewsHidden: false,
+      totals: {
+        requests: 160,
+        bytes: 0,
+        views: 45,
+        visits: 12,
+        apiRequests: 7,
+        botShare: 0.25,
+        cachedShare: 0.5,
+        change: { requests: null, bytes: null, views: null, visits: null },
+      },
+      series: [],
+    });
+    const totals = (estimated: boolean) =>
+      plain(reportLines(traffic(estimated), { columns: 120, now: NOW })).slice(2, 4);
+
+    expect(totals(false)).toEqual([
+      'Requests 160   Bandwidth 0 B   API 7',
+      'Views 45   Visits 12   Bot share 25%   Cached 50%',
+    ]);
+    expect(totals(true)[0]).toBe('Requests ≈160   Bandwidth 0 B   API ≈7');
   });
 
   it('strips terminal escape codes from every report cell', () => {

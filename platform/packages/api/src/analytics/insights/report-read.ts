@@ -387,13 +387,34 @@ function listMeta(freshness: InsightsFreshness, lists: MetaLists): InsightsListM
   };
 }
 
-/** `rows` are the core rows read, for the fallback times. */
-type MetaArgs = [kind: MetaKind, rows: ReadonlyArray<CoreBucketRow>, lists?: MetaLists];
+/**
+ * `rows` are the core rows read, for the fallback times. `estimated`: the body holds an
+ * estimate besides its lists (merged percentiles, a day of dims spread over smaller buckets).
+ */
+type MetaArgs = [
+  kind: MetaKind,
+  rows: ReadonlyArray<CoreBucketRow>,
+  lists?: MetaLists,
+  estimated?: boolean,
+];
+
+/** Some list was cut, read with a HAVING floor or merged from cut buckets. */
+function listsEstimated(lists: MetaLists | undefined): boolean {
+  return (
+    lists?.results.some((result) => result !== null && !result.hidden && !result.body.complete) ??
+    false
+  );
+}
+
+/** A 1d dims row in buckets smaller than a day is spread by weights: its series are estimates. */
+function spreadsDays(window: VisitWindow, rows: ReadonlyArray<DimsBucketRow>): boolean {
+  return window.bucketSeconds * 1000 < DAY_MS && rows.some((row) => row.grain === '1d');
+}
 
 /** Meta fields of a body. */
 function buildMeta(
   loaded: Loaded,
-  ...[kind, rows, lists]: MetaArgs
+  ...[kind, rows, lists, estimated]: MetaArgs
 ): InsightsMeta & { stale?: InsightsStale } {
   const now = loaded.input.now;
   const value = loaded.freshness.value;
@@ -416,7 +437,7 @@ function buildMeta(
     generatedAt: generated === null ? null : iso(generated),
     dataThrough: through === null ? null : iso(Math.min(through, now)),
     tier: tierOf(value, kind),
-    estimated: true,
+    estimated: estimated === true || listsEstimated(lists),
     ...(loaded.since !== null && loaded.since > from ? { since: iso(loaded.since) } : {}),
     gaps: value.gaps
       .filter((gap) => families.has(gap.family) && gap.to > from && gap.from < now)
@@ -648,10 +669,17 @@ async function overviewBody(loaded: Loaded): Promise<ProjectAnalyticsBody> {
     countries: audienceTop(1).map(([code, [value]]) => ({ code, views: round(value) })),
     devices: audienceTop(2).map(([device, [value]]) => ({ device, views: round(value) })),
     browsers: audienceTop(3).map(([browser, [value]]) => ({ browser, views: round(value) })),
-    ...buildMeta(loaded, input.host === null ? 'core' : 'dims', rows, {
-      kind: 'dims',
-      results: [pages, files, referrers, audience],
-    }),
+    ...buildMeta(
+      loaded,
+      input.host === null ? 'core' : 'dims',
+      rows,
+      { kind: 'dims', results: [pages, files, referrers, audience] },
+      // The bots series, and with a host the views series, come from dims rows.
+      spreadsDays(
+        window,
+        dims.filter((row) => row.dim === 'bots' || (input.host !== null && row.dim === 'pages')),
+      ),
+    ),
   };
 }
 
@@ -716,12 +744,8 @@ async function trafficBody(loaded: Loaded): Promise<TrafficReportBody> {
   ]);
   const buckets = coreBuckets(window, rows);
   const viewsHidden = !input.enabled;
-  let { views, botViews, visits } = viewSeries(
-    window,
-    buckets,
-    effectiveDimsRows(dimsRows),
-    input.host,
-  );
+  const dims = effectiveDimsRows(dimsRows);
+  let { views, botViews, visits } = viewSeries(window, buckets, dims, input.host);
   if (viewsHidden) {
     views = views.map(() => 0);
     botViews = botViews.map(() => 0);
@@ -739,7 +763,7 @@ async function trafficBody(loaded: Loaded): Promise<TrafficReportBody> {
       ? change(rowSum(periods.current, name), rowSum(periods.previous, name))
       : null;
   return {
-    ...head(loaded, 'core', rows),
+    ...head(loaded, 'core', rows, undefined, input.host !== null && spreadsDays(window, dims)),
     report: 'traffic',
     requestsWholeProject: input.host !== null,
     viewsHidden,
@@ -1077,9 +1101,10 @@ async function botsBody(loaded: Loaded): Promise<BotsReportBody> {
     groupTotals.set(entry.group, total);
   }
   const buckets = coreBuckets(window, rows);
+  const botDims = effectiveDimsRows(dimsRows).filter((row) => row.dim === 'bots');
   const byGroup = dimsSeries(
     window,
-    effectiveDimsRows(dimsRows).filter((row) => row.dim === 'bots'),
+    botDims,
     (row) => {
       const perGroup = new Map<string, number>();
       for (const cells of crawlerRows(row, input.host)) {
@@ -1109,7 +1134,13 @@ async function botsBody(loaded: Loaded): Promise<BotsReportBody> {
           }))
       : null;
   return {
-    ...head(loaded, 'dims', rows, { kind: 'dims', results: [crawlers, files] }),
+    ...head(
+      loaded,
+      'dims',
+      rows,
+      { kind: 'dims', results: [crawlers, files] },
+      spreadsDays(window, botDims),
+    ),
     report: 'bots',
     hidden: filesHidden,
     crawlers: crawlerList,
@@ -1215,16 +1246,37 @@ async function performanceBody(loaded: Loaded): Promise<PerformanceReportBody> {
   const buckets = coreBuckets(window, timed);
   const bucketMs = window.bucketSeconds * 1000;
   const binCount = LIST_SPECS.slow_paths.measureColumns.length - 2;
+  const byType = [...groupBy(timed, (row) => row.type)]
+    .map(([type, typeRows]) => ({
+      type,
+      requests: round(rowSum(typeRows, 'requests')),
+      ...latency(typeRows),
+    }))
+    .sort((left, right) => right.requests - left.requests);
+  const slowPaths = pathsHidden
+    ? null
+    : (slow?.body.rows ?? [])
+        .filter((row) => num(row[2]) >= SLOW_PATH_MIN_REQUESTS)
+        .map((row) => {
+          const bins = row.slice(3, 3 + binCount).map(num);
+          return {
+            path: text(row[0]),
+            type: text(row[1]),
+            requests: round(num(row[2])),
+            p50: roundMs(coarseQuantile(bins, 0.5)),
+            p95: roundMs(coarseQuantile(bins, 0.95)),
+          };
+        })
+        .sort((left, right) => (right.p95 ?? 0) - (left.p95 ?? 0) || right.requests - left.requests)
+        .slice(0, ERROR_PATHS_LIMIT);
+  // The type percentiles come from merged histograms, the path ones from coarse bins.
+  const estimated =
+    byType.some((entry) => entry.p50 !== null || entry.p95 !== null) ||
+    (slowPaths?.length ?? 0) > 0;
   return {
-    ...head(loaded, 'core', rows, { kind: 'd5', results: [slow] }),
+    ...head(loaded, 'core', rows, { kind: 'd5', results: [slow] }, estimated),
     report: 'performance',
-    byType: [...groupBy(timed, (row) => row.type)]
-      .map(([type, typeRows]) => ({
-        type,
-        requests: round(rowSum(typeRows, 'requests')),
-        ...latency(typeRows),
-      }))
-      .sort((left, right) => right.requests - left.requests),
+    byType,
     series: times(window).map((t, index) => {
       const points: Record<string, LatencyPoint> = {};
       for (const [type, typeRows] of buckets[index].byType) {
@@ -1232,24 +1284,7 @@ async function performanceBody(loaded: Loaded): Promise<PerformanceReportBody> {
       }
       return { t, byType: points };
     }),
-    slowPaths: pathsHidden
-      ? null
-      : (slow?.body.rows ?? [])
-          .filter((row) => num(row[2]) >= SLOW_PATH_MIN_REQUESTS)
-          .map((row) => {
-            const bins = row.slice(3, 3 + binCount).map(num);
-            return {
-              path: text(row[0]),
-              type: text(row[1]),
-              requests: round(num(row[2])),
-              p50: roundMs(coarseQuantile(bins, 0.5)),
-              p95: roundMs(coarseQuantile(bins, 0.95)),
-            };
-          })
-          .sort(
-            (left, right) => (right.p95 ?? 0) - (left.p95 ?? 0) || right.requests - left.requests,
-          )
-          .slice(0, ERROR_PATHS_LIMIT),
+    slowPaths,
   };
 }
 
@@ -1374,8 +1409,16 @@ async function deploysBody(loaded: Loaded): Promise<DeploysReportBody> {
     }
     serving = top;
   }
+  // Deploy percentiles come from merged histograms.
+  const estimated = entries.some(
+    (entry) =>
+      entry.p50Approx !== null ||
+      entry.p95Approx !== null ||
+      (entry.vsPrevious.before?.p95 ?? null) !== null ||
+      (entry.vsPrevious.after?.p95 ?? null) !== null,
+  );
   return {
-    ...head(loaded, 'core', rows),
+    ...head(loaded, 'core', rows, undefined, estimated),
     report: 'deploys',
     deploys: entries,
     series48h: seriesWindow.buckets.map((bucket, index) => ({

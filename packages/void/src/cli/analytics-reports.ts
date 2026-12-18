@@ -190,14 +190,20 @@ function hiddenLine(hidden: 'not_recorded' | 'analytics_off' | null, what: strin
   return null;
 }
 
+/** `≈` when the body holds an estimate (`estimated`), as the dashboard marks it. */
+function approx(body: InsightsReportBody): string {
+  return body.estimated ? '≈' : '';
+}
+
 function trafficLines(body: Report<'traffic'>, columns: number): Array<string> {
   const { totals } = body;
+  const est = approx(body);
   const lines = [
-    `Requests ≈${number(totals.requests)}${signedPercent(totals.change.requests)}   Bandwidth ${bytes(totals.bytes)}${signedPercent(totals.change.bytes)}   API ≈${number(totals.apiRequests)}`,
+    `Requests ${est}${number(totals.requests)}${signedPercent(totals.change.requests)}   Bandwidth ${bytes(totals.bytes)}${signedPercent(totals.change.bytes)}   API ${est}${number(totals.apiRequests)}`,
   ];
   if (!body.viewsHidden) {
     lines.push(
-      `Views ≈${number(totals.views)}${signedPercent(totals.change.views)}   Visits ≈${number(totals.visits)}${signedPercent(totals.change.visits)}   Bot share ${percent(totals.botShare)}   Cached ${percent(totals.cachedShare)}`,
+      `Views ${est}${number(totals.views)}${signedPercent(totals.change.views)}   Visits ${est}${number(totals.visits)}${signedPercent(totals.change.visits)}   Bot share ${percent(totals.botShare)}   Cached ${percent(totals.cachedShare)}`,
     );
   }
   if (totals.requests === 0) {
@@ -336,7 +342,7 @@ function botsLines(body: Report<'bots'>, columns: number, now: number): Array<st
     columns,
   );
   lines.push(
-    `llms.txt ≈${number(body.cards.llms.requests)}   robots.txt, sitemaps and feeds ≈${number(body.cards.robots.requests)}`,
+    `llms.txt ${approx(body)}${number(body.cards.llms.requests)}   robots.txt, sitemaps and feeds ${approx(body)}${number(body.cards.robots.requests)}`,
   );
   const hidden = hiddenLine(body.hidden, 'the paths agents read');
   if (hidden) {
@@ -358,7 +364,7 @@ function botsLines(body: Report<'bots'>, columns: number, now: number): Array<st
 
 function errorsLines(body: Report<'errors'>, columns: number): Array<string> {
   const lines = [
-    `5xx ${percent(body.rate5xx)}   4xx without 404 ${percent(body.rate4xxExcl404)}   404 ≈${number(body.count404)}   Requests ≈${number(body.totals.requests)}`,
+    `5xx ${percent(body.rate5xx)}   4xx without 404 ${percent(body.rate4xxExcl404)}   404 ${approx(body)}${number(body.count404)}   Requests ${approx(body)}${number(body.totals.requests)}`,
   ];
   if (body.count404 > 0) {
     lines.push(
@@ -512,7 +518,7 @@ export function reportLines(
     return lines;
   }
   if (body.report !== 'deploys' && body.report !== 'performance' && body.report !== 'errors') {
-    lines.push(dim('Preview deployments are not counted. ≈ marks estimates from sampled traffic.'));
+    lines.push(dim('Preview deployments are not counted. ≈ marks estimates.'));
   }
   return lines;
 }

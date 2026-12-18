@@ -478,6 +478,11 @@ GET /projects ──▶ insight_core 5m rows: 20-bucket sparkline, requests5m, h
   (`retryAfterSeconds`), an administrator pause, CORE calls that keep failing, or a degrade
   step above 0. `gaps` include the spans still queued for catch-up.
 - `since` is the oldest stored core bucket of the project, not the row v2 rollout date.
+- `estimated` is set only when the body holds an estimate: a percentile merged from a
+  histogram (performance, deploys), a 1d dims row spread over buckets smaller than a day, or
+  a list that is not complete (cut, read with a HAVING floor, or merged from cut buckets).
+  Analytics Engine sampling is not tracked in the rollups, so it does not set it. The
+  dashboard and the CLI put `≈` on counts only when it is set.
 - Minimal mode is checked at read time on every body: path, referrer and file lists come
   back empty with `hidden: 'not_recorded'` even if older stored rows still hold them.
 - Analytics off: pages and sources answer `hidden: 'analytics_off'`, traffic sets

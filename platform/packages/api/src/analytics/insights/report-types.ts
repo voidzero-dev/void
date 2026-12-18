@@ -96,7 +96,9 @@ export type InsightsDeployMarker = { id: string; deployedAt: string };
 /**
  * Fields every Insights body carries. `generatedAt` is the scheduler's last run and
  * `dataThrough` the end of the newest data; both are `null` before the first run.
- * `estimated` is always true: Analytics Engine samples busy datasets.
+ * `estimated` is true when some number in the body is an estimate: a percentile merged from
+ * a histogram, a day of list data spread over smaller chart buckets, or a list that was cut
+ * or read with a floor. Analytics Engine sampling of a very busy project is not tracked.
  */
 export type InsightsMeta = {
   generatedAt: string | null;

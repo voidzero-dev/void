@@ -237,7 +237,8 @@ describe('GET /projects/:id/analytics from the Insights rollups', () => {
         { device: 'mobile', views: 5 },
       ],
       tier: '5m',
-      estimated: true,
+      // Every list is complete and no day is spread over hours: nothing is estimated.
+      estimated: false,
       gaps: [],
       lists: { tier: '1h', complete: true },
     });

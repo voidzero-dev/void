@@ -377,3 +377,48 @@ describe('change and the view split', () => {
     expect(overview.totals).toMatchObject({ views: 150, navViews: 20, documentViews: 80 });
   });
 });
+
+describe('estimated', () => {
+  it('is set only when a body holds an estimate', async () => {
+    const { id, jwt } = await project();
+    await seedCore(env.db, id, [
+      { grain: '1h', at: LAST_HOUR, requests: 100, views: 10, bins: [0, 0, 0, 100] },
+    ]);
+    await seedDims(env.db, id, 'd1', [
+      { key: ['shop.void.app', '/', 'document'], measures: [10, 4] },
+    ]);
+    const estimated = async (query: string) =>
+      (await get<{ estimated: boolean }>(id, jwt, query)).estimated;
+
+    // Exact sums and complete lists.
+    expect(await estimated('?range=24h&report=traffic')).toBe(false);
+    expect(await estimated('?range=24h&report=pages')).toBe(false);
+    expect(await estimated('?range=24h&report=errors')).toBe(false);
+    // Percentiles merged from a histogram.
+    expect(await estimated('?range=24h&report=performance')).toBe(true);
+
+    // More pages than the hourly list keeps: the list is cut.
+    await seedDims(
+      env.db,
+      id,
+      'd1',
+      Array.from({ length: 101 }, (_, index) => ({
+        key: ['shop.void.app', `/p${index}`, 'document'],
+        measures: [1, 0],
+      })),
+      { bucketStart: LAST_HOUR - HOUR_MS },
+    );
+    expect(await estimated('?range=24h&report=pages')).toBe(true);
+
+    // A day of crawler data spread over the 6 h buckets of 7d.
+    await seedDims(
+      env.db,
+      id,
+      'd4',
+      [{ key: ['shop.void.app', 'GPTBot', 'ai', '/', 1, '2'], measures: [4, 0, 0, 0] }],
+      { grain: '1d', bucketStart: TODAY - DAY_MS },
+    );
+    expect(await estimated('?range=7d&report=bots')).toBe(true);
+    expect(await estimated('?range=30d&report=bots')).toBe(false);
+  });
+});
