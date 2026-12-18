@@ -56,7 +56,7 @@ export { deliverInProcessAppCall } from '../app-call/entry.ts';
 export { admitAppCall } from '../app-call/admit.ts';
 export { enterDevAppCall } from '../app-call/dev-entry.ts';
 import type { DevAppCallEntry } from '../app-call/entry.ts';
-import { recordAppCallScope } from '../app-call/state.ts';
+import { readAppCallScope, recordAppCallScope } from '../app-call/state.ts';
 export { createErrorRenderer } from './errors.ts';
 
 /**
@@ -701,7 +701,8 @@ export function createRoutingRuntime(
       await (options.nodeTarget ? withNodeRequest(run) : run());
     },
     routingMiddleware: (rules) => async (c, next) => {
-      if (originalUrls.has(c.req.raw)) {
+      // The gate checked the route this path runs; dispatch applies no rules to app calls either.
+      if (originalUrls.has(c.req.raw) || readAppCallScope()?.incoming) {
         return next();
       }
       const response = await applyRules(c, rules, false);
@@ -789,9 +790,13 @@ export function createRoutingRuntime(
       }
     },
     applyFallback: (c, rules) =>
-      fallbackHandled.has(c.req.raw) ? Promise.resolve(undefined) : applyRules(c, rules, true),
+      fallbackHandled.has(c.req.raw) || readAppCallScope()?.incoming
+        ? Promise.resolve(undefined)
+        : applyRules(c, rules, true),
     answersWithFallback: (c, rules) =>
-      !fallbackHandled.has(c.req.raw) && matchRule(rules, new URL(c.req.url), false) !== undefined,
+      !fallbackHandled.has(c.req.raw) &&
+      !readAppCallScope()?.incoming &&
+      matchRule(rules, new URL(c.req.url), false) !== undefined,
     markNoMatch,
   };
 }
