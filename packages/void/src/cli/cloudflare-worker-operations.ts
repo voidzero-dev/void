@@ -508,7 +508,8 @@ async function deployPreview(
   if (worker.config.triggers?.length) {
     throw new Error("Preview uploads from Build Output don't support the `triggers` field.");
   }
-  if (worker.keepBindings.size > 0) {
+  const keep = worker.config.unsafe?.metadata?.keep_bindings;
+  if (Array.isArray(keep) && keep.length > 0) {
     throw new Error("Preview uploads from Build Output don't support unsafe metadata.");
   }
   if (worker.containers.length > 0) {

@@ -922,7 +922,9 @@ export type CloudflareBuildOutputWorker = Readonly<{
 }>;
 
 /**
- * The binding types `unsafe.metadata.keep_bindings` lists. The only other metadata Void accepts
+ * The binding types a version keeps from the one before: `unsafe.metadata.keep_bindings` when the
+ * config writes it, otherwise secrets, as cf's uploads did. A written list replaces that default,
+ * so an empty one keeps only the secrets the config declares. The only other metadata Void accepts
  * is `keep_assets`, which a migrated `keep_assets = true` writes. Cloudflare lets an uploaded
  * asset set take precedence over it, and the version API has no other way to keep assets, so it
  * is accepted only next to an asset upload.
@@ -946,7 +948,7 @@ function keepBindingsFromOutput(
       'Cloudflare Worker setting keep_assets needs an assets directory: Void uploads assets with every version and cannot keep the current ones without it.',
     );
   }
-  return new Set<string>(keep);
+  return new Set<string>(keep ?? ['secret_text', 'secret_key']);
 }
 
 /** Read a Build Output's default Worker into the shared upload model. */
@@ -1101,6 +1103,7 @@ async function inheritedBindings(options: {
   for (const binding of secretSources) {
     if (
       (binding.type === 'secret_text' || binding.type === 'secret_key') &&
+      worker.keepBindings.has(binding.type) &&
       !provided.has(binding.name)
     ) {
       inherited.add(binding.name);
