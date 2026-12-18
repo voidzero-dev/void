@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { VoidRouter } from 'void/pages-client';
-import { createSSRApp, defineComponent, h, nextTick, watch } from 'vue';
+import { computed, createSSRApp, defineComponent, h, nextTick, watch } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { useForm as typedUseForm } from '../../src/runtime/use-form.ts';
 import { useIslandForm } from '../../src/runtime/use-island-form.ts';
@@ -552,5 +552,30 @@ describe('useForm action results', () => {
     await form.post();
 
     expect(form.result).toBeUndefined();
+  });
+});
+
+describe('useForm errors kept in a variable', () => {
+  it('reads and lists the latest errors after an edit or a reply', async () => {
+    const { form, visits } = await mountOverlappingForm();
+    const errors = form.errors;
+    const count = computed(() => Object.keys(errors).length);
+
+    // A validator that assigns, then checks whether anything failed.
+    errors.title = 'Required';
+    expect(Object.keys(errors)).toEqual(['title']);
+    expect('title' in errors).toBe(true);
+    expect(errors.title).toBe('Required');
+    expect(count.value).toBe(1);
+
+    const submit = form.post();
+    visits[0].resolve({ errors: { 'profile.name': 'Too short' } });
+    await submit;
+    expect({ ...errors }).toEqual({ 'profile.name': 'Too short' });
+    expect(count.value).toBe(1);
+
+    delete errors['profile.name'];
+    expect(Object.keys(errors)).toEqual([]);
+    expect(count.value).toBe(0);
   });
 });

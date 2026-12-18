@@ -14,7 +14,7 @@ type FormBinding = {
   /** The state `useForm()` and `useIslandForm()` share, to return in a reactive object. */
   shared: {
     data: Record<string, unknown>;
-    errors: ComputedRef<Record<string, string>>;
+    errors: Record<string, string>;
     error: ComputedRef<VoidActionError | null>;
     pending: ComputedRef<boolean>;
     hasChanges: ComputedRef<boolean>;
@@ -52,7 +52,7 @@ export function useFormController(
     shared: {
       data,
       // Apps assign and delete keys of `errors`; the controller applies those edits.
-      errors: computed(() => editableFormErrors(currentErrors.value, controller)),
+      errors: editableFormErrors(() => currentErrors.value, controller),
       error: computed(() => snapshot.value.error),
       pending: computed(() => snapshot.value.pending),
       hasChanges: computed(() => formHasChanges(data, snapshot.value.defaults)),

@@ -237,15 +237,17 @@ describe('createFormController', () => {
 });
 
 describe('editableFormErrors', () => {
-  it('routes assignments and deletions through the controller', () => {
+  it('routes assignments and deletions through the controller, and reads the latest errors', () => {
     const form = createForm(undefined, { title: 'Required', 'title.extra': 'Kept' });
-    const errors = editableFormErrors(form.state.errors, form.controller);
+    const errors = editableFormErrors(() => form.state.errors, form.controller);
     errors['profile.name'] = 'Too short';
     delete errors.title;
+    // A reference kept across edits reads and enumerates the errors as they are now.
+    expect(Object.keys(errors)).toEqual(['title.extra', 'profile.name']);
+    expect('title' in errors).toBe(false);
+    expect(errors['profile.name']).toBe('Too short');
     expect(form.state.errors).toEqual({ 'title.extra': 'Kept', 'profile.name': 'Too short' });
-    expect(JSON.stringify(editableFormErrors(form.state.errors, form.controller))).toBe(
-      JSON.stringify(form.state.errors),
-    );
+    expect(JSON.stringify(errors)).toBe(JSON.stringify(form.state.errors));
   });
 });
 

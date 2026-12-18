@@ -264,28 +264,40 @@ export function formReplyFromAction(reply: ActionResult<unknown, unknown>): Form
 }
 
 /**
- * The errors object of forms whose apps edit `errors` in place (Vue, Svelte). It reads one
- * snapshot's errors; assigning or deleting a key goes through the controller.
+ * The errors object of forms whose apps edit `errors` in place (Vue, Svelte). Reads and
+ * enumeration follow `readErrors()`, so a reference an app keeps stays current after an edit
+ * or a reply; assigning or deleting a key goes through the controller.
  */
 export function editableFormErrors(
-  errors: Readonly<FormErrorMessages>,
+  readErrors: () => Readonly<FormErrorMessages>,
   controller: Pick<FormController, 'setError'>,
 ): FormErrorMessages {
   // oxlint-disable-next-line quality/no-known-value-widening -- The proxy exposes the dynamic field keys of the current errors.
-  return new Proxy<FormErrorMessages>(errors, {
-    set(_target, field, message: string | undefined) {
-      if (typeof field === 'string') {
-        controller.setError(field, message);
-      }
-      return true;
+  return new Proxy<FormErrorMessages>(
+    {},
+    {
+      get: (_target, field) => (typeof field === 'string' ? readErrors()[field] : undefined),
+      has: (_target, field) => Reflect.has(readErrors(), field),
+      ownKeys: () => Reflect.ownKeys(readErrors()),
+      getOwnPropertyDescriptor(_target, field) {
+        const descriptor = Reflect.getOwnPropertyDescriptor(readErrors(), field);
+        // The empty target holds none of these keys, so each must be reported configurable.
+        return descriptor && { ...descriptor, configurable: true };
+      },
+      set(_target, field, message: string | undefined) {
+        if (typeof field === 'string') {
+          controller.setError(field, message);
+        }
+        return true;
+      },
+      deleteProperty(_target, field) {
+        if (typeof field === 'string') {
+          controller.setError(field, undefined);
+        }
+        return true;
+      },
     },
-    deleteProperty(_target, field) {
-      if (typeof field === 'string') {
-        controller.setError(field, undefined);
-      }
-      return true;
-    },
-  });
+  );
 }
 
 /** Submit an island form with fetch, then follow its redirect or reload the page on success. */

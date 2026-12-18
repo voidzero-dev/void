@@ -65,7 +65,7 @@ export function useFormController(
   const recentlySuccessful = $derived(snapshot.recentlySuccessful);
   const result = $derived(snapshot.result);
   const currentDefaults = $derived(snapshot.defaults);
-  const errors = $derived(editableFormErrors(currentErrors, controller));
+  const errors = editableFormErrors(() => currentErrors, controller);
   const hasChanges = $derived(formHasChanges(data, currentDefaults));
   return {
     controller,

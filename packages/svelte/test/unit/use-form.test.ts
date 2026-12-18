@@ -536,3 +536,24 @@ describe('useForm action results', () => {
     expect(form.result).toBeUndefined();
   });
 });
+
+describe('useForm errors kept in a variable', () => {
+  it('reads and lists the latest errors after an edit or a reply', async () => {
+    const { form, visits } = mountOverlappingForm();
+    const errors = form.errors;
+
+    // A validator that assigns, then checks whether anything failed.
+    errors.title = 'Required';
+    expect(Object.keys(errors)).toEqual(['title']);
+    expect('title' in errors).toBe(true);
+    expect(errors.title).toBe('Required');
+
+    const submit = form.post();
+    visits[0].resolve({ errors: { 'profile.name': 'Too short' } });
+    await submit;
+    expect({ ...errors }).toEqual({ 'profile.name': 'Too short' });
+
+    delete errors['profile.name'];
+    expect(Object.keys(errors)).toEqual([]);
+  });
+});
