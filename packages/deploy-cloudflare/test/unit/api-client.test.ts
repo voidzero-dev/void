@@ -243,6 +243,33 @@ describe('createCloudflareApi', () => {
     expect((error as Error).message).toContain('The write may have succeeded');
   });
 
+  it('times out a fetch that ignores its signal', async () => {
+    vi.useFakeTimers();
+    const cloudflare = fakeCloudflare([() => new Promise<Response>(() => {})]);
+    const api = createCloudflareApi({
+      auth: cloudflareBearerAuth('t'),
+      fetch: cloudflare.fetch,
+      deadlineMs: 1000,
+    });
+    const pending = api.requestText('GET', '/x').catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(1001);
+    await expect(Promise.race([pending, Promise.resolve('still waiting')])).resolves.toBeInstanceOf(
+      CloudflareApiTimeoutError,
+    );
+  });
+
+  it('reads an answer of any status, and its body, within the deadline', async () => {
+    const cloudflare = fakeCloudflare([
+      Response.json({ errorCode: 'FLAG_NOT_FOUND' }, { status: 404 }),
+    ]);
+    const api = createCloudflareApi({ auth: cloudflareBearerAuth('t'), fetch: cloudflare.fetch });
+    const answer = await api.requestAnswer('POST', '/x', { json: {} });
+    expect(answer.status).toBe(404);
+    expect(JSON.parse(new TextDecoder().decode(answer.body))).toEqual({
+      errorCode: 'FLAG_NOT_FOUND',
+    });
+  });
+
   it('asks auth for headers on every attempt', async () => {
     let refreshes = 0;
     const cloudflare = fakeCloudflare([

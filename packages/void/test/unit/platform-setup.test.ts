@@ -1,7 +1,7 @@
 import { stripVTControlCharacters } from 'node:util';
 import { createPlatformDeploymentManifest } from '@void/platform';
 import { describe, it, expect, vi } from 'vite-plus/test';
-import { parsePlatformArgs } from '../../src/cli/platform-args.ts';
+import { parsePlatformArgs } from '../../src/cli/platform-argv.ts';
 import type { PlatformInstallPlan } from '../../src/cli/platform-plan.ts';
 import {
   formatPlatformInstallCommand,

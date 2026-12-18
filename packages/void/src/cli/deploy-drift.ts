@@ -24,7 +24,6 @@ import { openMigrationValidationDatabase } from '../migrations/sqlite-validation
 import { listDrizzleArtifacts } from '../migrations/validate.ts';
 import { readProjectPaths } from '../project-paths.ts';
 import { buildEnv } from '../shared/untrusted-env.ts';
-import { log } from './deploy-helpers.ts';
 import { getErrorMessage } from './output.ts';
 import { drizzleKitBin } from './yarn-pnp.ts';
 
@@ -45,17 +44,9 @@ const DRIFT_PROJECT_SKIPPED_ENTRIES = new Set([
 ]);
 
 export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDialect): void {
-  try {
-    if (!hasDeploySchemaDrift(root, dialect)) {
-      return;
-    }
-  } catch (error: unknown) {
-    log.error(getErrorMessage(error));
-    process.exit(1);
+  if (hasDeploySchemaDrift(root, dialect)) {
+    throw new Error(getDeploySchemaDriftMessage(root));
   }
-
-  log.error(getDeploySchemaDriftMessage(root));
-  process.exit(1);
 }
 
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {

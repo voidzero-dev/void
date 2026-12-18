@@ -1,7 +1,21 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { parseProjectArgs, projectSubcommands } from '../../src/cli/project-args.ts';
+import { subcommandMenu } from '../../src/cli/cli-run.ts';
+import { projectCommand } from '../../src/cli/commands/project.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
+
+const projectMenu = subcommandMenu(projectCommand);
 
 describe('parseProjectArgs', () => {
+  it('only defaults to deleting the linked project when the name is omitted', () => {
+    expect(() => parseProjectArgs(['delete', '', '--force'])).toThrow('empty project name');
+    expect(parseProjectArgs(['delete', '--force'])).toEqual({
+      subcommand: 'delete',
+      name: '',
+      force: true,
+    });
+    expect(parseProjectArgs(['delete', 'demo', '-f'])).toMatchObject({ name: 'demo', force: true });
+  });
+
   describe('token', () => {
     it('parses bounded credential creation and revocation', () => {
       expect(
@@ -32,18 +46,28 @@ describe('parseProjectArgs', () => {
       });
     });
 
-    it('rejects missing actions, IDs, and unbounded expiry', () => {
+    it('rejects missing actions, IDs, unbounded expiry, and options of other actions', () => {
       expect(() => parseProjectArgs(['token'])).toThrow('create|list|renew|revoke');
-      expect(() => parseProjectArgs(['token', 'renew'])).toThrow('requires a credential ID');
+      expect(() => parseProjectArgs(['token', 'renew'])).toThrow(
+        'project: Usage: void project token renew <credential-id> [--project <name>] [--expires-in <days>] [--json].',
+      );
       expect(() => parseProjectArgs(['token', 'create', '--expires-in', '91'])).toThrow(
         'integer from 1 to 90',
+      );
+      expect(() => parseProjectArgs(['token', 'list', '--name', 'ci'])).toThrow(
+        "project: Unknown option '--name'.",
+      );
+      expect(() => parseProjectArgs(['token', 'revoke', 'id', '--expires-in', '30'])).toThrow(
+        "project: Unknown option '--expires-in'.",
       );
     });
   });
 
   describe('team', () => {
-    it('opens the team command group without requiring an action', () => {
-      expect(parseProjectArgs(['team'])).toEqual({ subcommand: 'team', action: '' });
+    it('asks for a team command', () => {
+      expect(() => parseProjectArgs(['team'])).toThrow(
+        'project: Usage: void project team <list|invite|invitations|role|remove|revoke|leave|pending|accept|decline>.',
+      );
     });
 
     it('parses project-scoped team commands', () => {
@@ -107,7 +131,10 @@ describe('parseProjectArgs', () => {
       }
       expect(() =>
         parseProjectArgs(['team', 'invite', 'member@example.com', '--role', 'owner']),
-      ).toThrow("Invalid role 'owner'");
+      ).toThrow('project: --role must be reader, collaborator, or admin.');
+      expect(() => parseProjectArgs(['team', 'invite', 'member@example.com'])).toThrow(
+        'project: Usage: void project team invite <email> --role <role> [--project <name>].',
+      );
       expect(() => parseProjectArgs(['team', 'role', 'user_1', 'owner'])).toThrow(
         "Invalid role 'owner'",
       );
@@ -115,19 +142,13 @@ describe('parseProjectArgs', () => {
 
     it('rejects project selection for invitation inbox commands', () => {
       expect(() => parseProjectArgs(['team', 'pending', '--project', 'my-app'])).toThrow(
-        '--project is not used with team pending',
+        "project: Unknown option '--project'.",
       );
     });
   });
 
   describe('zero-trust', () => {
-    it('opens the group and parses every project operation', () => {
-      expect(parseProjectArgs(['zero-trust'])).toEqual({
-        subcommand: 'zero-trust',
-        action: '',
-        projectSlug: '',
-        json: false,
-      });
+    it('parses every project operation', () => {
       for (const action of ['status', 'protect', 'public', 'reconcile'] as const) {
         expect(parseProjectArgs(['zero-trust', action, '--project', 'my-app'])).toEqual({
           subcommand: 'zero-trust',
@@ -144,11 +165,14 @@ describe('parseProjectArgs', () => {
         yes: true,
       });
       expect(() => parseProjectArgs(['zero-trust', 'bypass'])).toThrow('A reason is required');
+      expect(() => parseProjectArgs(['zero-trust', 'status', '--reason', 'x'])).toThrow(
+        "project: Unknown option '--reason'.",
+      );
     });
 
     it('rejects unknown operations and malformed project selection', () => {
-      for (const action of ['remove', 'enable', 'disable']) {
-        expect(() => parseProjectArgs(['zero-trust', action])).toThrow(
+      for (const action of [undefined, 'remove', 'enable', 'disable']) {
+        expect(() => parseProjectArgs(['zero-trust', ...(action ? [action] : [])])).toThrow(
           'status|protect|public|bypass|reconcile',
         );
       }
@@ -157,7 +181,7 @@ describe('parseProjectArgs', () => {
       );
       expect(() =>
         parseProjectArgs(['zero-trust', 'status', '--project', 'one', '--project', 'two']),
-      ).toThrow("Duplicate flag '--project'");
+      ).toThrow('project: --project can only be specified once.');
     });
   });
 
@@ -228,13 +252,13 @@ describe('parseProjectArgs', () => {
 
     it('rejects an invalid --level value', () => {
       expect(() => parseProjectArgs(['logs', '--level', 'fatal'])).toThrow(
-        "project: Invalid --level 'fatal'. Use one of error|warn|info|log|debug|all.",
+        'project: --level must be error, warn, info, log, debug, or all.',
       );
     });
 
     it('rejects unknown flags', () => {
       expect(() => parseProjectArgs(['logs', '--bogus'])).toThrow(
-        "project: Unexpected argument '--bogus'.",
+        "project: Unknown option '--bogus'.",
       );
     });
   });
@@ -303,7 +327,7 @@ describe('parseProjectArgs', () => {
 
     it('rejects unknown flags', () => {
       expect(() => parseProjectArgs(['requests', '--bogus'])).toThrow(
-        "project: Unexpected argument '--bogus'.",
+        "project: Unknown option '--bogus'.",
       );
     });
   });
@@ -330,19 +354,58 @@ describe('parseProjectArgs', () => {
     });
   });
 
+  describe('repeated options', () => {
+    it('refuses a repeat where the last value would silently replace text or a choice', () => {
+      for (const [args, flag] of [
+        [['zero-trust', 'bypass', '--reason', 'a', '--reason', 'b'], 'reason'],
+        [['zero-trust', 'bypass', '--reason', 'a', '--yes', '--yes'], 'yes'],
+        [['zero-trust', 'status', '--json', '--json'], 'json'],
+        [['team', 'invite', 'a@example.com', '--role', 'reader', '--role', 'admin'], 'role'],
+        [['team', 'list', '--project', 'a', '--project', 'b'], 'project'],
+        [['analytics', '--json', '--json'], 'json'],
+        [['analytics', 'on', '--project', 'a', '--project', 'b'], 'project'],
+        [
+          ['security', 'resolve', 'F-1', '--reason', 'fixed', '--comment', 'x', '--comment', 'y'],
+          'comment',
+        ],
+        [
+          ['security', 'resolve', 'F-1', '--reason', 'fixed', '--reason', 'accepted-risk'],
+          'reason',
+        ],
+        [['security', 'list', '--urgent', '--urgent'], 'urgent'],
+      ] as const) {
+        expect(() => parseProjectArgs(args)).toThrow(
+          `project: --${flag} can only be specified once.`,
+        );
+      }
+    });
+
+    it('keeps the last --project for token and purge-cache, as before', () => {
+      expect(
+        parseProjectArgs(['token', 'list', '--project', 'one', '--project', 'two']),
+      ).toMatchObject({ projectSlug: 'two' });
+      expect(parseProjectArgs(['purge-cache', '--project', 'one', '--project', 'two'])).toEqual({
+        subcommand: 'purge-cache',
+        projectSlug: 'two',
+      });
+    });
+  });
+
   describe('unknown-flag rejection', () => {
     // status/link/rollback/cancel previously captured a leading flag as the positional id.
     it('rejects an unknown flag for status instead of capturing it as the name', () => {
-      expect(() => parseProjectArgs(['status', '--foo'])).toThrow("project: Unknown flag '--foo'.");
+      expect(() => parseProjectArgs(['status', '--foo'])).toThrow(
+        "project: Unknown option '--foo'.",
+      );
     });
 
     it('rejects an unknown flag for link', () => {
-      expect(() => parseProjectArgs(['link', '--foo'])).toThrow("project: Unknown flag '--foo'.");
+      expect(() => parseProjectArgs(['link', '--foo'])).toThrow("project: Unknown option '--foo'.");
     });
 
     it('rejects an unknown flag for rollback', () => {
       expect(() => parseProjectArgs(['rollback', '--foo'])).toThrow(
-        "project: Unknown flag '--foo'.",
+        "project: Unknown option '--foo'.",
       );
     });
 
@@ -364,10 +427,10 @@ describe('parseProjectArgs', () => {
     });
 
     it('offers --platform as a rollback flag in the interactive list', () => {
-      const rollback = projectSubcommands.find((entry) => entry.name === 'rollback');
+      const rollback = projectMenu.find((entry) => entry.name === 'rollback');
       expect(rollback?.arg).toBe('[deployId]');
       expect(rollback?.flags).toEqual([
-        expect.objectContaining({ name: '--platform', arg: 'cloudflare' }),
+        expect.objectContaining({ name: '--platform', arg: '<cloudflare>' }),
       ]);
       // The prompt passes the id and each flag value as separate argv items.
       expect(parseProjectArgs(['rollback', 'abc123', '--platform', 'cloudflare'])).toEqual({
@@ -377,26 +440,27 @@ describe('parseProjectArgs', () => {
       });
     });
 
-    it.each([['void'], ['']])('rejects rollback --platform %o', (value) => {
-      expect(() => parseProjectArgs(['rollback', `--platform=${value}`])).toThrow(
-        "accepts only 'cloudflare'",
+    it('rejects rollback --platform other than cloudflare, or without a value', () => {
+      expect(() => parseProjectArgs(['rollback', '--platform=void'])).toThrow(
+        'project: --platform must be cloudflare.',
       );
-    });
-
-    it('rejects rollback --platform without a value', () => {
-      expect(() => parseProjectArgs(['rollback', '--platform'])).toThrow(
-        "accepts only 'cloudflare'",
-      );
+      for (const args of [['--platform='], ['--platform']]) {
+        expect(() => parseProjectArgs(['rollback', ...args])).toThrow(
+          'project: --platform requires a value.',
+        );
+      }
     });
 
     it('rejects --platform for cancel', () => {
       expect(() => parseProjectArgs(['cancel', '--platform', 'cloudflare'])).toThrow(
-        "project: Unknown flag '--platform'.",
+        "project: Unknown option '--platform'.",
       );
     });
 
     it('rejects an unknown flag for cancel', () => {
-      expect(() => parseProjectArgs(['cancel', '--foo'])).toThrow("project: Unknown flag '--foo'.");
+      expect(() => parseProjectArgs(['cancel', '--foo'])).toThrow(
+        "project: Unknown option '--foo'.",
+      );
     });
 
     it('still accepts a valid positional id', () => {
@@ -432,7 +496,41 @@ describe('security', () => {
     );
     expect(() =>
       parseProjectArgs(['security', 'resolve', 'F-1', '--reason', 'bogus', '--comment', 'x']),
-    ).toThrow("project: Invalid --reason 'bogus'. Use one of fixed|false-positive|accepted-risk.");
+    ).toThrow('project: --reason must be fixed, false-positive, or accepted-risk.');
+  });
+
+  it("accepts only each action's own options", () => {
+    expect(() => parseProjectArgs(['security', 'status', '--off'])).toThrow(
+      "project: Unknown option '--off'.",
+    );
+    expect(() => parseProjectArgs(['security', 'list', '--state', 'bad'])).toThrow(
+      'project: --state must be open, resolved, or all.',
+    );
+    expect(() => parseProjectArgs(['security'])).toThrow(
+      'project: Usage: void project security <status|list|show|comment|resolve|reopen|severity|scans|scan|check|model|budget|open>.',
+    );
+  });
+
+  it('takes free text that starts with a dash', () => {
+    expect(parseProjectArgs(['security', 'comment', 'F-4', '- fixed'])).toMatchObject({
+      action: 'comment',
+      id: 'F-4',
+      text: '- fixed',
+    });
+    expect(
+      parseProjectArgs(['security', 'reopen', 'F-4', '--comment', '- not fixed']),
+    ).toMatchObject({ action: 'reopen', comment: '- not fixed' });
+    expect(
+      parseProjectArgs(['zero-trust', 'bypass', '--reason', '-scanner down', '--yes']),
+    ).toMatchObject({ reason: '-scanner down' });
+    expect(parseProjectArgs(['security', 'comment', 'F-4', '--', '-1 was wrong'])).toMatchObject({
+      action: 'comment',
+      id: 'F-4',
+      text: '-1 was wrong',
+    });
+    expect(parseProjectArgs(['security', 'reopen', 'F-4', '--comment=-1 was wrong'])).toMatchObject(
+      { action: 'reopen', comment: '-1 was wrong' },
+    );
   });
 
   it('shows the comment command in its own form when the text is empty', () => {
@@ -443,8 +541,10 @@ describe('security', () => {
 });
 
 describe('parseProjectArgs preview', () => {
-  it('opens the preview help when no action is given', () => {
-    expect(parseProjectArgs(['preview'])).toEqual({ subcommand: 'preview', action: '' });
+  it('asks for a preview command', () => {
+    expect(() => parseProjectArgs(['preview'])).toThrow(
+      'project: Usage: void project preview <delete>.',
+    );
   });
 
   it('parses preview delete with an optional platform', () => {
@@ -462,21 +562,20 @@ describe('parseProjectArgs preview', () => {
   });
 
   it.each([
-    [['preview', 'delete']],
-    [['preview', 'delete', '-x']],
-    [['preview', 'delete', 'pr-64', 'pr-65']],
-    [['preview', 'list']],
-    [['preview', 'delete pr-64']],
-  ])('refuses %j', (args) => {
-    expect(() => parseProjectArgs(args)).toThrow(
-      'project: Usage: void project preview delete <name> [--platform cloudflare].',
-    );
-  });
-
-  it('names the platform it does not accept', () => {
-    expect(() => parseProjectArgs(['preview', 'delete', 'pr-64', '--platform', 'void'])).toThrow(
-      "project: `preview --platform` accepts only 'cloudflare', got 'void'.",
-    );
+    [
+      ['preview', 'delete'],
+      'project: Usage: void project preview delete <name> [--platform <cloudflare>].',
+    ],
+    [['preview', 'delete', '-x'], "project: Unknown option '-x'."],
+    [['preview', 'delete', 'pr-64', 'pr-65'], "project: Unexpected argument 'pr-65'."],
+    [['preview', 'list'], 'project: Usage: void project preview <delete>.'],
+    [['preview', 'delete pr-64'], 'project: Usage: void project preview <delete>.'],
+    [
+      ['preview', 'delete', 'pr-64', '--platform', 'void'],
+      'project: --platform must be cloudflare.',
+    ],
+  ])('refuses %j', (args, message) => {
+    expect(() => parseProjectArgs(args)).toThrow(message);
   });
 });
 
@@ -554,9 +653,7 @@ describe('parseProjectArgs analytics', () => {
     'rejects --limit %o',
     (value) => {
       expect(() => parseProjectArgs(['analytics', '--by', 'path', '--limit', value])).toThrow(
-        value === '-1'
-          ? '--limit requires a value'
-          : `Invalid --limit '${value}'. Use a whole number from 1 to 1000.`,
+        `Invalid --limit '${value}'. Use a whole number from 1 to 1000.`,
       );
     },
   );
@@ -572,7 +669,7 @@ describe('parseProjectArgs analytics', () => {
       '--limit is used only with --by.',
     );
     expect(() => parseProjectArgs(['analytics', 'on', '--by', 'path'])).toThrow(
-      '--by is not used with analytics on.',
+      "project: Unknown option '--by'.",
     );
   });
 
@@ -593,13 +690,13 @@ describe('parseProjectArgs analytics', () => {
 
   it.each(['1h', '365d', '7D'])('rejects --range %o', (range) => {
     expect(() => parseProjectArgs(['analytics', '--range', range])).toThrow(
-      `Invalid --range '${range}'. Use one of 24h|7d|30d|90d.`,
+      'project: --range must be 24h, 7d, 30d, or 90d.',
     );
   });
 
   it('rejects a bad --traffic and a --path without a leading slash', () => {
     expect(() => parseProjectArgs(['analytics', '--traffic', 'robots'])).toThrow(
-      "Invalid --traffic 'robots'",
+      'project: --traffic must be human, bots, or all.',
     );
     expect(() => parseProjectArgs(['analytics', '--path', 'blog'])).toThrow(
       'A path starts with "/"',
@@ -608,26 +705,32 @@ describe('parseProjectArgs analytics', () => {
 
   it('rejects read filters on on/off, unknown words, duplicates, and missing values', () => {
     expect(() => parseProjectArgs(['analytics', 'off', '--range', '7d'])).toThrow(
-      '--range is not used with analytics off.',
+      "project: Unknown option '--range'.",
     );
     expect(() => parseProjectArgs(['analytics', 'on', 'off'])).toThrow(
-      'Usage: void project analytics',
+      "project: Unexpected argument 'off'.",
     );
-    expect(() => parseProjectArgs(['analytics', 'show'])).toThrow('Usage: void project analytics');
+    expect(() => parseProjectArgs(['analytics', 'show'])).toThrow(
+      'project: Usage: void project analytics <on|off>.',
+    );
     expect(() => parseProjectArgs(['analytics', '--range', '7d', '--range', '30d'])).toThrow(
-      "Duplicate flag '--range'",
+      'project: --range can only be specified once.',
     );
     expect(() => parseProjectArgs(['analytics', '--range'])).toThrow('--range requires a value');
     expect(() => parseProjectArgs(['analytics', '--host', '--json'])).toThrow(
       '--host requires a value',
     );
+    expect(() => parseProjectArgs(['analytics', '--since=1d'])).toThrow(
+      "project: Unknown option '--since'.",
+    );
+    // An unknown option is reported before its value can read as a command name.
     expect(() => parseProjectArgs(['analytics', '--since', '1d'])).toThrow(
-      "Unknown flag '--since'",
+      "project: Unknown option '--since'.",
     );
   });
 
   it('is offered in the interactive project list with its on/off hint', () => {
-    const entry = projectSubcommands.find((item) => item.name === 'analytics');
+    const entry = projectMenu.find((item) => item.name === 'analytics');
     expect(entry).toMatchObject({ hint: 'on | off' });
     expect(() => parseProjectArgs(['nope'])).toThrow('logs|analytics|requests');
   });

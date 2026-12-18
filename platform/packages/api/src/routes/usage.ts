@@ -1,8 +1,4 @@
-import {
-  CLOUDFLARE_API_DEADLINE_MS,
-  CloudflareApiError,
-  CLOUDFLARE_CLI_USER_AGENT,
-} from '@void/deploy-cloudflare/api';
+import { apiPath, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { mapPool } from '@void/deploy-core/async';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { and, eq, gt, isNull, lt, or } from 'drizzle-orm';
@@ -242,23 +238,42 @@ function getRequestsDataset(env: { REQUESTS_DATASET?: string; PLATFORM_ENV?: str
   return env.PLATFORM_ENV === 'staging' ? 'void_requests_staging' : 'void_requests';
 }
 
-/** `signal` aborts the request and its body read; callers without one are unchanged. */
+/** How a caller bounds and checks one Analytics Engine SQL query. */
+export type AnalyticsEngineQueryInit = Readonly<{
+  /** Aborts the request and its body read. */
+  signal?: AbortSignal;
+  /**
+   * Sees every answer before its body is read, such as the read budget's 429 check. `signal` is
+   * the request's deadline, for a body read here.
+   */
+  inspectResponse?: (response: Response, signal: AbortSignal) => Promise<Response> | Response;
+}>;
+
+/**
+ * Run one Analytics Engine SQL query through the shared client and return the 2xx body, read to
+ * its end within the request's deadline. Any other status throws a `CloudflareApiError`.
+ */
 export function queryAnalyticsEngine(
   accountId: string,
   apiToken: string,
   query: string,
-  signal?: AbortSignal,
-) {
-  return fetch(`https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiToken}`,
-      'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
-      'Content-Type': 'text/plain',
+  init: AnalyticsEngineQueryInit = {},
+): Promise<string> {
+  const inspect = init.inspectResponse;
+  return platformCloudflareApi(apiToken).requestText(
+    'POST',
+    apiPath`/accounts/${accountId}/analytics_engine/sql`,
+    {
+      rawBody: { body: query, contentType: 'text/plain' },
+      ...(init.signal ? { signal: init.signal } : {}),
+      ...(inspect
+        ? {
+            inspectResponse: (response: Response, _request: string, signal: AbortSignal) =>
+              inspect(response, signal),
+          }
+        : {}),
     },
-    body: query,
-    signal,
-  });
+  );
 }
 
 /**
@@ -273,12 +288,14 @@ async function budgetedAnalyticsQuery(
   apiToken: string,
   query: string,
   budget: ReadBudget | undefined,
-): Promise<Response> {
+): Promise<string> {
   if (!budget) {
     return queryAnalyticsEngine(accountId, apiToken, query);
   }
   await budget.spend(1);
-  return budget.checkAnalyticsResponse(await queryAnalyticsEngine(accountId, apiToken, query));
+  return queryAnalyticsEngine(accountId, apiToken, query, {
+    inspectResponse: (response) => budget.checkAnalyticsResponse(response),
+  });
 }
 
 async function queryProjectUsage(
@@ -300,13 +317,17 @@ async function queryProjectUsage(
       AND timestamp >= toDateTime('${sinceStr}')
   `;
 
-  const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
-
-  if (!response.ok) {
-    throw new Error(`Usage query failed with HTTP ${response.status}`);
+  let text: string;
+  try {
+    text = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
+  } catch (error) {
+    if (error instanceof CloudflareApiError) {
+      throw new Error(`Usage query failed with HTTP ${error.status}`, { cause: error });
+    }
+    throw error;
   }
 
-  const result = await response.json<{ data: ReadonlyArray<AnalyticsRow> }>();
+  const result = JSON.parse(text) as { data: ReadonlyArray<AnalyticsRow> };
   const row = result.data?.[0];
   return {
     requests: Math.round(row?.requests ?? 0),
@@ -426,14 +447,19 @@ async function queryBatchProjectUsageWindows(
     GROUP BY blob1
   `;
 
-    const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
-    if (!response.ok) {
+    let text: string;
+    try {
+      text = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
+    } catch (error) {
+      if (!(error instanceof CloudflareApiError)) {
+        throw error;
+      }
       if (failOnError) {
-        throw new Error(`Usage query failed with HTTP ${response.status}`);
+        throw new Error(`Usage query failed with HTTP ${error.status}`, { cause: error });
       }
       return new Map();
     }
-    const json = await response.json<{ data: ReadonlyArray<BatchAnalyticsRow> }>();
+    const json = JSON.parse(text) as { data: ReadonlyArray<BatchAnalyticsRow> };
     for (const row of json.data ?? []) {
       const previous = usage.get(row.blob1) ?? ZERO_USAGE;
       usage.set(row.blob1, {
@@ -543,13 +569,17 @@ async function queryTopProjectTraffic(
     LIMIT ${limit}
   `;
 
-  const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
-
-  if (!response.ok) {
-    return null;
+  let text: string;
+  try {
+    text = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
+  } catch (error) {
+    if (error instanceof CloudflareApiError) {
+      return null;
+    }
+    throw error;
   }
 
-  const json = await response.json<{ data: ReadonlyArray<TopProjectTrafficRow> }>();
+  const json = JSON.parse(text) as { data: ReadonlyArray<TopProjectTrafficRow> };
   return (json.data ?? []).map((row) => ({
     projectId: row.blob1,
     requests: Math.round(row.requests ?? 0),
@@ -630,13 +660,9 @@ async function queryProjectRequestOverview(
   // A refused budget or a Cloudflare 429 also falls back to the zeros.
   let json: { data: ReadonlyArray<ProjectRequestOverviewRow> };
   try {
-    const response = await budgetedAnalyticsQuery(accountId, apiToken, query, budget);
-
-    if (!response.ok) {
-      return overview;
-    }
-
-    json = await response.json<{ data: ReadonlyArray<ProjectRequestOverviewRow> }>();
+    json = JSON.parse(await budgetedAnalyticsQuery(accountId, apiToken, query, budget)) as {
+      data: ReadonlyArray<ProjectRequestOverviewRow>;
+    };
   } catch {
     return overview;
   }
@@ -797,22 +823,21 @@ export type CloudflareGraphqlInit = Readonly<{
 
 /**
  * POST one query to Cloudflare's GraphQL Analytics API. GraphQL answers with its own JSON,
- * not a v4 envelope, so the 2xx response comes back for the caller to parse; any other status
- * throws a `CloudflareApiError`. The deadline also bounds the caller's body read.
+ * not a v4 envelope, so the 2xx body comes back as text for the caller to parse; any other
+ * status throws a `CloudflareApiError`. The request's deadline covers reading the body.
  */
 export function postCloudflareGraphql(
   apiToken: string,
   query: string,
   init: CloudflareGraphqlInit = {},
-): Promise<Response> {
-  const deadline = AbortSignal.timeout(CLOUDFLARE_API_DEADLINE_MS);
+): Promise<string> {
   const { budget } = init;
-  return platformCloudflareApi(apiToken, init.fetch ? { fetch: init.fetch } : {}).requestResponse(
+  return platformCloudflareApi(apiToken, init.fetch ? { fetch: init.fetch } : {}).requestText(
     'POST',
     '/graphql',
     {
       json: { query },
-      signal: init.signal ? AbortSignal.any([init.signal, deadline]) : deadline,
+      ...(init.signal ? { signal: init.signal } : {}),
       ...(budget ? { inspectResponse: (response) => checkGraphqlResponse(budget, response) } : {}),
     },
   );
@@ -910,9 +935,9 @@ async function queryProjectAiUsage(
 
   // A user read takes one GraphQL unit. UsageCounter passes no budget and stays uncapped.
   await budget?.spend(1, 'graphql');
-  let response: Response;
+  let text: string;
   try {
-    response = await postCloudflareGraphql(apiToken, query, { budget });
+    text = await postCloudflareGraphql(apiToken, query, { budget });
   } catch (error) {
     if (!(error instanceof CloudflareApiError)) {
       throw error;
@@ -925,7 +950,7 @@ async function queryProjectAiUsage(
 
   let result: AiGatewayResponse | null;
   try {
-    result = await response.json<AiGatewayResponse | null>();
+    result = JSON.parse(text) as AiGatewayResponse | null;
   } catch (error) {
     if (failOnError) {
       // oxlint-disable-next-line preserve-caught-error -- The upstream JSON parser error may contain response data.
@@ -1021,9 +1046,9 @@ ${nodes.join('\n')}
 }`;
 
   await budget?.spend(1, 'graphql');
-  let response: Response;
+  let text: string;
   try {
-    response = await postCloudflareGraphql(apiToken, query, { budget, signal });
+    text = await postCloudflareGraphql(apiToken, query, { budget, signal });
   } catch (error) {
     if (error instanceof CloudflareApiError) {
       throw new Error(`AI usage query failed with HTTP ${error.status}`, { cause: error });
@@ -1033,7 +1058,7 @@ ${nodes.join('\n')}
 
   let result: AiUsageBatchResponse | null;
   try {
-    result = await response.json<AiUsageBatchResponse | null>();
+    result = JSON.parse(text) as AiUsageBatchResponse | null;
   } catch {
     // The upstream JSON parser error may contain response data.
     throw new Error('AI usage query returned invalid JSON');

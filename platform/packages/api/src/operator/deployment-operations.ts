@@ -286,17 +286,20 @@ export async function deploymentLogs(
   let result: { data?: ReadonlyArray<LogRow> } | undefined;
   try {
     await budget.spend(1);
-    const response = await platformCloudflareApi(env.CF_API_TOKEN).requestResponse(
+    const text = await platformCloudflareApi(env.CF_API_TOKEN).requestText(
       'POST',
       apiPath`/accounts/${env.CF_ACCOUNT_ID}/analytics_engine/sql`,
       {
         rawBody: { body: query, contentType: 'text/plain' },
-        // The signal also bounds the body read, which the request deadline does not cover.
         signal: AbortSignal.timeout(LOG_QUERY_TIMEOUT_MS),
         inspectResponse: (answer) => budget.checkAnalyticsResponse(answer),
       },
     );
-    result = await response.json<{ data?: ReadonlyArray<LogRow> }>().catch(() => undefined);
+    try {
+      result = JSON.parse(text) as { data?: ReadonlyArray<LogRow> };
+    } catch {
+      result = undefined;
+    }
   } catch (error) {
     if (error instanceof PlatformBusyError) {
       throw operatorBusyError(error);

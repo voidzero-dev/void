@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { VoidRouter } from 'void/pages-client';
-import { createSSRApp, defineComponent, h, nextTick, watch } from 'vue';
+import { computed, createSSRApp, defineComponent, h, nextTick, watch, watchEffect } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 import { useForm as typedUseForm } from '../../src/runtime/use-form.ts';
 import { useIslandForm } from '../../src/runtime/use-island-form.ts';
@@ -68,6 +68,16 @@ async function mountForm(
 }
 
 describe('useForm reset', () => {
+  it('clears only errors whose values changed during reset', async () => {
+    const form = await mountForm({ title: 'Saved', note: '' });
+    form.data.title = '';
+    form.setError('title', 'Required');
+    form.setError('note', 'Too short');
+    form.reset('title');
+    expect(form.data.title).toBe('Saved');
+    expect(form.errors).toEqual({ note: 'Too short' });
+  });
+
   it('reset() restores submitted values after success', async () => {
     const form = await mountForm({ title: '', body: '' });
     form.data.title = 'Hello';
@@ -121,6 +131,33 @@ describe('useForm reset', () => {
 });
 
 describe('useForm setError', () => {
+  it.each(['setError', 'assignment'])('isolates field validators using %s', async (method) => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { title: '', body: '' }));
+    const stops = ['title', 'body'].map((field) =>
+      watchEffect(() => {
+        if (!form.data[field]) {
+          if (method === 'setError') {
+            form.setError(field, 'Required');
+          } else {
+            form.errors[field] = 'Required';
+          }
+        }
+      }),
+    );
+    try {
+      await nextTick();
+      expect({ ...form.errors }).toEqual({ title: 'Required', body: 'Required' });
+      form.clearErrors('title');
+      form.data.body = 'New body';
+      await nextTick();
+      expect({ ...form.errors }).toEqual({});
+    } finally {
+      for (const stop of stops) {
+        stop();
+      }
+    }
+  });
+
   it('clears errors after repeated nested object and array edits', async () => {
     const app = createSSRApp(
       defineComponent({
@@ -141,6 +178,26 @@ describe('useForm setError', () => {
     );
     app.provide('__void_router', { visit: async () => ({}) });
     await renderToString(app);
+  });
+
+  it('lets a synchronous watcher consume the same error twice', () => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { email: '' }));
+    const messages: Array<string> = [];
+    const stop = watch(
+      () => form.errors.email,
+      (message) => {
+        if (message) {
+          messages.push(message);
+          form.clearErrors('email');
+        }
+      },
+      { flush: 'sync' },
+    );
+    form.setError('email', 'Invalid');
+    form.setError('email', 'Invalid');
+    stop();
+    expect(messages).toEqual(['Invalid', 'Invalid']);
+    expect(form.errors).toEqual({});
   });
 
   it('sets a field error and clears it when data changes', async () => {
@@ -398,6 +455,45 @@ describe('useIslandForm overlapping submits', () => {
 });
 
 describe('useForm edits made during a submit', () => {
+  it('keeps a second submission pending when a watcher submits on reset', async () => {
+    const { form, visits } = await mountOverlappingForm({ resetOnSuccess: true });
+    form.data.title = 'First';
+    let second: Promise<void> | undefined;
+    const stop = watch(
+      () => form.data.title,
+      () => {
+        second = form.post();
+      },
+      { flush: 'sync' },
+    );
+    const first = form.post();
+    visits[0].resolve({});
+    await first;
+    stop();
+    expect(visits).toHaveLength(2);
+    expect(form.pending).toBe(true);
+    visits[1].resolve({ errors: { title: 'Required' } });
+    await second;
+    expect(form.errors.title).toBe('Required');
+    expect(form.pending).toBe(false);
+  });
+
+  it('enables inputs before a post-render watcher focuses the first invalid field', async () => {
+    const { form, visits } = await mountOverlappingForm();
+    const pending: Array<boolean> = [];
+    const stop = watch(
+      () => form.errors.title,
+      () => pending.push(form.pending),
+      { flush: 'post' },
+    );
+    const submit = form.post();
+    visits[0].resolve({ errors: { title: 'Invalid' } });
+    await submit;
+    await nextTick();
+    stop();
+    expect(pending).toEqual([false]);
+  });
+
   it('sends the form data when data is set to undefined', async () => {
     const { form, visits, sent } = await mountOverlappingForm();
     form.data.title = 'Sent';
@@ -552,5 +648,45 @@ describe('useForm action results', () => {
     await form.post();
 
     expect(form.result).toBeUndefined();
+  });
+});
+
+describe('useForm errors kept in a variable', () => {
+  it('supports watching the errors object directly', async () => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { email: '' }));
+    const seen: Array<Record<string, string>> = [];
+    const stop = watch(form.errors, (errors) => seen.push({ ...errors }));
+    try {
+      form.setError('email', 'Required');
+      await nextTick();
+      form.data.email = 'user@example.com';
+      await nextTick();
+      expect(seen).toEqual([{ email: 'Required' }, {}]);
+    } finally {
+      stop();
+    }
+  });
+
+  it('reads and lists the latest errors after an edit or a reply', async () => {
+    const { form, visits } = await mountOverlappingForm();
+    const errors = form.errors;
+    const count = computed(() => Object.keys(errors).length);
+
+    // A validator that assigns, then checks whether anything failed.
+    errors.title = 'Required';
+    expect(Object.keys(errors)).toEqual(['title']);
+    expect('title' in errors).toBe(true);
+    expect(errors.title).toBe('Required');
+    expect(count.value).toBe(1);
+
+    const submit = form.post();
+    visits[0].resolve({ errors: { 'profile.name': 'Too short' } });
+    await submit;
+    expect({ ...errors }).toEqual({ 'profile.name': 'Too short' });
+    expect(count.value).toBe(1);
+
+    delete errors['profile.name'];
+    expect(Object.keys(errors)).toEqual([]);
+    expect(count.value).toBe(0);
   });
 });

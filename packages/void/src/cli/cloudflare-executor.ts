@@ -9,6 +9,7 @@ import {
   CloudflareApiError,
   CloudflareApiTimeoutError,
   apiPath,
+  cloudflareApiWithSignal,
 } from '@void/deploy-cloudflare/api';
 import type { CloudflareApi, CloudflareApiResult } from '@void/deploy-cloudflare/api';
 import { setFlagValue } from '@void/deploy-cloudflare/flags';
@@ -120,15 +121,19 @@ class CloudflareOperationScope {
   async #connect(): Promise<CloudflareApi> {
     const init = this.execution.apiBaseUrl ? { apiBaseUrl: this.execution.apiBaseUrl } : {};
     if (this.execution.apiToken) {
-      return cloudflareApiForToken(this.execution.apiToken, init);
+      return cloudflareApiWithSignal(
+        cloudflareApiForToken(this.execution.apiToken, init),
+        this.signal,
+      );
     }
     const credentials = await readCloudflareCredentials(this.execution.root);
     if (!credentials) {
       throw new Error(AUTHENTICATION_REQUIRED);
     }
-    return cloudflareApiForCredentials(credentials, init);
+    return cloudflareApiWithSignal(cloudflareApiForCredentials(credentials, init), this.signal);
   }
 
+  /** The client for this operation. Every request it sends stops at the operation's deadline. */
   api(): Promise<CloudflareApi> {
     this.#api ??= this.#connect();
     return this.#api;
@@ -175,14 +180,13 @@ class CloudflareOperationScope {
     path: string,
     init: Omit<NonNullable<Parameters<CloudflareApi['request']>[2]>, 'signal'> = {},
   ): Promise<T> {
-    return (await this.api()).request<T>(method, path, { ...init, signal: this.signal });
+    return (await this.api()).request<T>(method, path, init);
   }
 
   async list<T>(path: string, query?: Record<string, string>): Promise<Array<T>> {
     return (await this.api()).paginate<T>(path, {
       perPage: 100,
       maxPages: 100,
-      signal: this.signal,
       ...(query ? { query } : {}),
     });
   }
@@ -293,6 +297,7 @@ async function d1(
         api: await scope.api(),
         path: apiPath`/accounts/${scope.accountId()}/d1/database/${database.id}/import`,
         file: resolve(scope.cwd, operation.file),
+        signal: scope.signal,
       });
       return succeeded([]);
     }
@@ -401,7 +406,7 @@ async function readAllQueues(scope: CloudflareOperationScope): Promise<Array<Que
     const body = await api.requestEnvelope<Array<Queue>>(
       'GET',
       apiPath`/accounts/${scope.accountId()}/queues`,
-      { query: { page }, signal: scope.signal },
+      { query: { page } },
     );
     const totalPages = body.result_info?.total_pages;
     if (body.result_info?.page !== page || typeof totalPages !== 'number' || totalPages > 1000) {

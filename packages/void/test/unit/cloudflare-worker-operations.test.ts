@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -15,7 +14,10 @@ import { createHasher } from 'blake3-jit';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { prepareCfStaticBuildOutput } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
-import { runCloudflareWorkerOperation } from '../../src/cli/cloudflare-worker-operations.ts';
+import {
+  cloudflareContainerRegistry,
+  runCloudflareWorkerOperation,
+} from '../../src/cli/cloudflare-worker-operations.ts';
 import type { CloudflareWorkerOperation } from '../../src/cli/cloudflare-worker-operations.ts';
 import {
   createActiveSecretPinner,
@@ -25,6 +27,7 @@ import { Buffer } from '../../src/cli/node-buffer.ts';
 import { expectSameJson, output, roots } from '../helpers/cf-version-fixture.ts';
 import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 import type { FakeCloudflareRequest } from '../helpers/cloudflare-api-fake.ts';
+import { stubDocker } from '../helpers/docker-stub.ts';
 
 const ACCOUNT = 'account-id';
 const ACTIVE = '11111111-1111-4111-8111-111111111111';
@@ -42,7 +45,6 @@ function run(
   buildOutput?: CfBuildOutput,
   extra: {
     root?: string;
-    save?: (reference: string) => Promise<Uint8Array<ArrayBuffer>>;
     retry?: CloudflareApiRetryPolicy;
   } = {},
 ) {
@@ -53,7 +55,6 @@ function run(
       accountId: ACCOUNT,
       root: extra.root ?? tmpdir(),
       ...(buildOutput ? { buildOutput } : {}),
-      ...(extra.save ? { containerImages: { save: extra.save } } : {}),
     },
     operation,
   );
@@ -683,37 +684,23 @@ describe('exports', () => {
   });
 });
 
-describe('Containers', () => {
-  const encoder = new TextEncoder();
-  const sha = (bytes: string) => createHash('sha256').update(bytes).digest('hex');
+it.each([
+  ['https://api.cloudflare.com/client/v4', {}, 'registry.cloudflare.com'],
+  ['https://api.fed.cloudflare.com/client/v4', {}, 'registry.fed.cloudflare.com'],
+  ['https://api.staging.cloudflare.com/client/v4', {}, 'staging.registry.cloudflare.com'],
+  ['http://127.0.0.1:8787/client/v4', {}, 'registry.cloudflare.com'],
+  [
+    'https://api.cloudflare.com/client/v4',
+    { CLOUDFLARE_CONTAINER_REGISTRY: 'registry.example.test' },
+    'registry.example.test',
+  ],
+])('pushes images for %s to the registry wrangler uses', (apiBaseUrl, env, registry) => {
+  expect(cloudflareContainerRegistry(apiBaseUrl, env)).toBe(registry);
+});
 
-  /** A minimal `docker save` archive: one regular file per entry. */
-  function tar(files: Record<string, string>): Uint8Array<ArrayBuffer> {
-    const chunks: Array<Uint8Array> = [];
-    for (const [name, content] of Object.entries(files)) {
-      const body = encoder.encode(content);
-      const header = new Uint8Array(512);
-      header.set(encoder.encode(name), 0);
-      header.set(encoder.encode('0000644\0'), 100);
-      header.set(encoder.encode(`${body.byteLength.toString(8).padStart(11, '0')}\0`), 124);
-      header.set(encoder.encode('        '), 148);
-      header[156] = '0'.charCodeAt(0);
-      header.set(encoder.encode('ustar\u000000'), 257);
-      const checksum = header.reduce((sum, byte) => sum + byte, 0);
-      header.set(encoder.encode(`${checksum.toString(8).padStart(6, '0')}\0 `), 148);
-      chunks.push(header, body, new Uint8Array((512 - (body.byteLength % 512)) % 512));
-    }
-    chunks.push(new Uint8Array(1024));
-    const out = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0));
-    let offset = 0;
-    for (const chunk of chunks) {
-      out.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return out;
-  }
-
-  it('pushes a local image from docker save to the account registry, then prepares it', async () => {
+// The Docker stand-in is an executable script, which Windows does not launch by path.
+describe.skipIf(process.platform === 'win32')('Containers', () => {
+  it('pushes a local image with docker push to the account registry, then prepares it', async () => {
     const remote = `registry.cloudflare.com/${ACCOUNT}/sandbox@sha256:${'d'.repeat(64)}`;
     const prepared = await output({
       durable_objects: { bindings: [{ name: 'SANDBOX', class_name: 'Sandbox' }] },
@@ -737,39 +724,11 @@ describe('Containers', () => {
           images: { default: { localReference: 'void-sandbox:fixture' } },
         }),
       });
-      const config = '{"architecture":"amd64","os":"linux"}';
-      const archive = tar({
-        'manifest.json': JSON.stringify([
-          { Config: `${sha(config)}.json`, RepoTags: ['void-sandbox:fixture'], Layers: ['l.tar'] },
+      const digest = `sha256:${'e'.repeat(64)}`;
+      const docker = await stubDocker({
+        'image inspect': JSON.stringify([
+          `registry.cloudflare.com/${ACCOUNT}/void-sandbox@${digest}`,
         ]),
-        [`${sha(config)}.json`]: config,
-        'l.tar': 'layer-bytes',
-      });
-      const saved: Array<string> = [];
-      const registry: Array<string> = [];
-      vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
-        const request = new Request(input, init);
-        const url = new URL(request.url);
-        registry.push(`${request.method} ${url.host}${url.pathname}`);
-        if (request.method === 'HEAD') {
-          return new Response(null, { status: 404 });
-        }
-        if (request.method === 'POST') {
-          return new Response(null, {
-            status: 202,
-            headers: { location: `${url.pathname}upload-1` },
-          });
-        }
-        if (url.pathname.includes('/manifests/')) {
-          const bytes = new Uint8Array(await request.arrayBuffer());
-          return new Response(null, {
-            status: 201,
-            headers: {
-              'docker-content-digest': `sha256:${createHash('sha256').update(bytes).digest('hex')}`,
-            },
-          });
-        }
-        return new Response(null, { status: 201 });
       });
       const namespace = 'c'.repeat(32);
       let image = '';
@@ -815,23 +774,22 @@ describe('Containers', () => {
         },
         { type: 'versions.upload', ...target },
         prepared,
-        {
-          save: async (reference) => {
-            saved.push(reference);
-            return archive;
-          },
-        },
       );
       const outcome = await result;
       expect(outcome.stderr).toBe('');
       expect(outcome).toMatchObject({ status: 0, data: { versionId: UPLOADED } });
-      expect(saved).toEqual(['void-sandbox:fixture']);
-      expect(image).toMatch(
-        new RegExp(`^registry\\.cloudflare\\.com/${ACCOUNT}/void-sandbox@sha256:[0-9a-f]{64}$`),
-      );
-      expect(registry).toContain(
-        `PUT registry.cloudflare.com/v2/${ACCOUNT}/void-sandbox/manifests/fixture`,
-      );
+      expect(image).toBe(`registry.cloudflare.com/${ACCOUNT}/void-sandbox@${digest}`);
+      const tagged = `registry.cloudflare.com/${ACCOUNT}/void-sandbox:fixture`;
+      // The password reaches `docker login` on stdin only, never as an argument.
+      expect(await docker.calls()).toEqual([
+        {
+          args: ['login', '--password-stdin', '--username', 'v1', 'registry.cloudflare.com'],
+          stdin: 'registry-password',
+        },
+        { args: ['tag', 'void-sandbox:fixture', tagged], stdin: '' },
+        { args: ['push', tagged], stdin: '' },
+        { args: ['image', 'inspect', tagged, '--format', '{{ json .RepoDigests }}'], stdin: '' },
+      ]);
       expect(uploadBody(requests).body.containers).toEqual([
         { name: 'sandbox', class_name: 'Sandbox', images: { default: image } },
       ]);

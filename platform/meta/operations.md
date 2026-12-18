@@ -26,6 +26,8 @@ vp run check:platform
 vp test run
 ```
 
+Before changing Workers or applying migrations, hosted deploys check the API’s `HYPERDRIVE` binding in the selected environment. Grant the deploy token Hyperdrive Read and disable query caching on that configuration. The API deploy sets `PLATFORM_AUTH_DATABASE_UNCACHED=true` only after Cloudflare confirms caching is off. Keep it off so sign-ins and session revocations take effect immediately.
+
 The normal Void Cloud deployment script updates the email gateway and tail Workers in parallel. If either fails, it waits for both to finish and stops before dispatch or migrations. Dispatch depends on tail. After dispatch succeeds, the script applies PostgreSQL migrations and deploys the API, then the proxy, then the dashboard. The proxy needs the API’s `/internal/authorize-proxy` route to check sessions and project credentials.
 
 The email gateway must already be able to relay requests from pages the new API serves, such as the email confirmation form. The first email rollout uses the separate order in [Configure the shared mail zone](#configure-the-shared-mail-zone). The API hosts the build scheduler and build-container Durable Objects.
@@ -124,7 +126,7 @@ Expect 0: the 1.8.0 operator route always returned 503 on hosted. If it is not 0
 
 The production deploy workflow runs these read-only database queries before rolling out any Workers. Inspect its saved-setting count and any rows when monitoring this release. It also reports the gateway's `collect_logs` value when the deployment token has AI Gateway Read permission; otherwise check that setting in Cloudflare.
 
-Never roll the hosted API back to 1.8.x. Its AI logging route returns 503 without `PLATFORM_AUTH_DATABASE_UNCACHED`, which hosted never sets, so every AI call through a 1.8.x proxy and every `project ai-logging` command would fail. `worker rollback-all` from the first release after 1.8.0 selects a 1.8.x API, so roll back single Workers instead. Rolling only the proxy back to 1.8.0 works against the newer API.
+Never roll the hosted API back to 1.8.x. Its AI logging route returns 503 without `PLATFORM_AUTH_DATABASE_UNCACHED`, which those hosted versions did not set, so every AI call through a 1.8.x proxy and every `project ai-logging` command would fail. `worker rollback-all` from the first release after 1.8.0 selects a 1.8.x API, so roll back single Workers instead. Rolling only the proxy back to 1.8.0 works against the newer API.
 
 ### Selected projects only security mode
 

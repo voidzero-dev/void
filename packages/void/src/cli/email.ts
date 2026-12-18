@@ -51,22 +51,19 @@ export async function runEmailCommand(root: string, args: EmailArgs): Promise<vo
     return runEmailCloudflareCommand(root, args);
   }
   if (args.subcommand === 'setup') {
-    log.error(
+    throw new Error(
       'email: `void email setup` sets email up on your OWN Cloudflare account — run it with `--platform cloudflare`. The Void platform needs no setup: deploy, and `void email alias` shows your address.',
     );
-    process.exit(1);
   }
   if (args.subcommand === 'status') {
-    log.error(
+    throw new Error(
       'email: `void email status` checks email on your own Cloudflare account. Run it with `--platform cloudflare`. On the Void platform, use `void email usage` and `void email destinations`.',
     );
-    process.exit(1);
   }
 
   const token = getToken(root);
   if (!token) {
-    log.error('Not logged in. Run `void account login` first.');
-    process.exit(1);
+    throw new Error('Not logged in. Run `void account login` first.');
   }
 
   const client = new PlatformClient(token, { root });
@@ -137,8 +134,7 @@ export async function emailAlias(
   }
   if (!opts.yes) {
     if (!(opts.isInteractive ?? (process.stdin.isTTY && process.stdout.isTTY))) {
-      log.error('email: the alias is permanent. Pass --yes to set it without a prompt.');
-      process.exit(1);
+      throw new Error('email: the alias is permanent. Pass --yes to set it without a prompt.');
     }
     const ok = await confirm({
       message: `Set the permanent email alias "${name}"? It cannot be changed or removed later; the slug address keeps working.`,
@@ -239,8 +235,7 @@ export async function emailDisallow(
   const rows = await client.listEmailDestinations(projectId);
   const dest = rows.find((d) => d.address.toLowerCase() === address.toLowerCase());
   if (!dest) {
-    log.error(`destination: '${address}' is not in the project's allowlist.`);
-    process.exit(1);
+    throw new Error(`destination: '${address}' is not in the project's allowlist.`);
   }
   await client.removeEmailDestination(projectId, dest.id);
   printSuccess(

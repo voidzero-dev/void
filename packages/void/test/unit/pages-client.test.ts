@@ -3,6 +3,7 @@ import { createServer } from 'node:http';
 import { Hono } from 'hono';
 import { matchedRoutes } from 'hono/route';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import type { Mock } from 'vite-plus/test';
 import type { RouteDestination } from 'void/routes';
 import { applyHeaderRules } from '../../../edge/src/headers.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
@@ -22,7 +23,7 @@ import {
   submitIslandAction,
   submitAction,
 } from '../../src/pages/client.ts';
-import type { VoidRouterConfig } from '../../src/pages/client.ts';
+import type { PageUpdateOptions, VoidRouterConfig } from '../../src/pages/client.ts';
 import { generateComponentManifest } from '../../src/pages/manifest.ts';
 import { createPageNavigationEngine } from '../../src/pages/navigation-engine.ts';
 import { clientRoutingRules } from '../../src/pages/plugin.ts';
@@ -623,6 +624,8 @@ describe('Pages serialization compatibility', () => {
   });
 });
 
+type ApplyUpdate = VoidRouterConfig['adapter']['applyUpdate'];
+
 describe('createVoidRouter', () => {
   it.each(['navigation', 'prefetch', 'static', 'action'] as const)(
     'preserves rich data through %s and cached visits',
@@ -1096,7 +1099,8 @@ describe('createVoidRouter', () => {
       }
       return response;
     });
-    const { router } = await createTestRouter();
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({ adapter: { applyUpdate } });
     vi.stubGlobal('document', {
       ...documentStub,
       getElementById: vi.fn((id: string) => (id === 'details' ? { scrollIntoView } : null)),
@@ -1104,6 +1108,7 @@ describe('createVoidRouter', () => {
 
     await submitAction(router, '/editor?save', { method: 'POST' });
 
+    expect(applyUpdate.mock.calls[0][3].url).toBe('/destination#details');
     expect(scrollIntoView).toHaveBeenCalledOnce();
     expect(history.pushState).toHaveBeenCalledWith(expect.anything(), '', '/destination#details');
   });
@@ -1460,21 +1465,213 @@ describe('createVoidRouter', () => {
     await expect(createTestRouter()).rejects.toThrow('pages: Missing initial page payload.');
   });
 
-  it.each([
-    [{}, false],
-    [{ method: 'POST' }, true],
-    [{ preserveState: true }, true],
-    [{ method: 'POST', preserveState: false }, false],
-  ] as const)('passes page preservation to the adapter for %j', async (options, preserveState) => {
-    stubClientGlobals();
+  /** A router on `/posts/1` whose visits answer with `posts/[id]` or `about`. */
+  function setupPostsRouter(applyUpdate: Mock<ApplyUpdate> = vi.fn<ApplyUpdate>()) {
+    const documentStub = stubClientGlobals();
+    window.location.pathname = '/posts/1';
+    documentStub.getElementById.mockImplementation((id: string) => {
+      if (id === '__VOID_PAGE_DATA__') {
+        return {
+          textContent: JSON.stringify({
+            component: 'posts/[id]',
+            props: {},
+            params: { id: '1' },
+            url: '/posts/1',
+          }),
+        };
+      }
+      return id === 'app' ? { getAttribute: vi.fn((): string | null => null) } : null;
+    });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => pageJson({ component: 'home', props: {} })),
+      vi.fn(async (url: string) => {
+        const path = url.split('?')[0];
+        const post = /^\/posts\/(\w+)$/.exec(path);
+        return pageJson(
+          post
+            ? { component: 'posts/[id]', props: {}, params: { id: post[1] }, url }
+            : { component: 'about', props: {}, params: {}, url },
+        );
+      }),
     );
-    const applyUpdate = vi.fn();
-    const { router } = await createTestRouter({ adapter: { applyUpdate } });
-    await router.visit('/next', options);
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState });
+    return createTestRouter({
+      adapter: { applyUpdate },
+      components: { 'posts/[id]': loadComponent, about: loadComponent },
+      matchRoute: (path) => (path.startsWith('/posts/') ? 'posts/[id]' : 'about'),
+    }).then(({ router, initialPageKey }) => ({
+      router,
+      initialPageKey,
+      lastKey: () => (applyUpdate.mock.calls.at(-1)![3] as { pageKey: string }).pageKey,
+    }));
+  }
+
+  describe('static-host URLs', () => {
+    // Static page data serves every query and spelling of /docs, so its url is just the path.
+    async function visit(url: string) {
+      stubClientGlobals();
+      vi.mocked(history.pushState).mockImplementation((_state, _title, next) => {
+        const target = new URL(String(next), window.location.origin);
+        Object.assign(window.location, {
+          pathname: target.pathname,
+          search: target.search,
+          hash: target.hash,
+        });
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => Response.json({ component: 'home', props: {}, url: '/docs' })),
+      );
+      const applyUpdate = vi.fn<ApplyUpdate>();
+      const { router } = await createTestRouter({
+        routeMeta: { home: { prerender: true } },
+        staticPageData: true,
+        staticPageDataFastPath: true,
+        adapter: { applyUpdate },
+      });
+      try {
+        await router.visit(url);
+        const rendered = applyUpdate.mock.calls.at(-1)![3].url;
+        return { rendered, committed: router.url.pathname + router.url.search + router.url.hash };
+      } finally {
+        router.flushAll();
+      }
+    }
+
+    it("keeps the visitor's query on a page rendered from static page data", async () => {
+      expect(await visit('/docs?sort=new#intro')).toEqual({
+        rendered: '/docs?sort=new#intro',
+        committed: '/docs?sort=new#intro',
+      });
+    });
+
+    it.each(['/docs.html?sort=new', '/docs/?sort=new'])(
+      'keeps the page path when the host spells it %s',
+      async (url) => {
+        expect(await visit(url)).toEqual({
+          rendered: '/docs?sort=new',
+          committed: '/docs?sort=new',
+        });
+      },
+    );
+  });
+
+  describe('hydration URL', () => {
+    // Static page data for /posts/1 leaves out the visitor's query.
+    async function hydrate(ssr: string | null) {
+      const documentStub = stubClientGlobals();
+      window.location.pathname = '/posts/1';
+      window.location.search = '?sort=new';
+      documentStub.getElementById.mockImplementation((id: string) => {
+        if (id === '__VOID_PAGE_DATA__') {
+          return {
+            textContent: JSON.stringify({ component: 'home', props: {}, url: '/posts/1' }),
+          };
+        }
+        return id === 'app' ? { getAttribute: vi.fn(() => ssr) } : null;
+      });
+      const onRouteChange = vi.fn();
+      const { initialRouteUrl, commitInitialRender } = await createTestRouter({ onRouteChange });
+      commitInitialRender();
+      return { initialRouteUrl, routeChanges: onRouteChange.mock.calls };
+    }
+
+    it('hydrates server HTML at its prerendered URL, then moves to the browser URL', async () => {
+      expect(await hydrate(null)).toEqual({
+        initialRouteUrl: '/posts/1',
+        routeChanges: [['/posts/1?sort=new']],
+      });
+    });
+
+    it('renders a page without server HTML at the browser URL', async () => {
+      expect(await hydrate('false')).toEqual({
+        initialRouteUrl: '/posts/1?sort=new',
+        routeChanges: [],
+      });
+    });
+  });
+
+  describe('page identity', () => {
+    // A page's identity is its component plus its route params; query and hash don't count.
+    const setup = () => setupPostsRouter();
+
+    it.each([
+      ['a link to other params', '/posts/2', {}, false],
+      ['back/forward to other params', '/posts/2', { _popstate: true }, false],
+      ['a query-only link', '/posts/1?page=2', {}, true],
+      ['a link to the same URL', '/posts/1', {}, true],
+      ['a form post that renders the same page', '/posts/1', { method: 'POST' }, true],
+      ['back/forward to the same page', '/posts/1?ref=back', { _popstate: true }, true],
+      ['preserveState: true across params', '/posts/2', { preserveState: true }, true],
+      ['preserveState: false for the same identity', '/posts/1', { preserveState: false }, false],
+      ['preserveState: true to another page component', '/about', { preserveState: true }, false],
+    ] as const)('%s keeps the instance: %s', async (_case, url, options, kept) => {
+      const { router, initialPageKey, lastKey } = await setup();
+      await router.visit(url, options);
+      expect(lastKey() === initialPageKey).toBe(kept);
+    });
+
+    it('keeps the instance on router.refresh()', async () => {
+      const { router, initialPageKey, lastKey } = await setup();
+      await router.refresh();
+      expect(lastKey()).toBe(initialPageKey);
+    });
+
+    it('compares with the page on screen, not the first one', async () => {
+      const { router, initialPageKey, lastKey } = await setup();
+      await router.visit('/posts/2', { preserveState: true });
+      const kept = lastKey();
+      expect(kept).toBe(initialPageKey);
+      await router.visit('/posts/2?sort=new');
+      expect(lastKey()).toBe(kept);
+      await router.visit('/posts/1');
+      expect(lastKey()).not.toBe(kept);
+    });
+
+    it('compares with the page on screen while an earlier visit has not rendered', async () => {
+      // As in React: a visit whose transition has not committed stays pending, and the next
+      // visit's render replaces it, so it never shows.
+      let replacePending: (() => void) | undefined;
+      const applyUpdate = vi.fn<ApplyUpdate>(() => {
+        replacePending?.();
+        return new Promise<boolean>((resolve) => {
+          replacePending = () => resolve(false);
+          if (applyUpdate.mock.calls.length > 1) {
+            resolve(true);
+          }
+        });
+      });
+      const { router, initialPageKey, lastKey } = await setupPostsRouter(applyUpdate);
+      const leaving = router.visit('/posts/2');
+      await vi.waitFor(() => expect(applyUpdate).toHaveBeenCalledTimes(1));
+      await router.visit('/posts/1?sort=new');
+      await leaving;
+      expect(lastKey()).toBe(initialPageKey);
+    });
+  });
+
+  describe('visit completion', () => {
+    // An adapter whose render of the next page never finishes, such as a React transition
+    // that waits on the very visit being awaited.
+    const neverRenders = () => vi.fn<ApplyUpdate>(() => new Promise<void>(() => {}));
+    const settledWithin = (promise: Promise<unknown>) =>
+      Promise.race([
+        promise.then(() => 'settled'),
+        new Promise((resolve) => {
+          setTimeout(resolve, 50, 'pending');
+        }),
+      ]);
+
+    it("resolves at the page data with resolveOn: 'data', before the page renders", async () => {
+      const { router } = await setupPostsRouter(neverRenders());
+      await expect(settledWithin(router.visit('/posts/2', { resolveOn: 'data' }))).resolves.toBe(
+        'settled',
+      );
+    });
+
+    it('waits for the page to render by default', async () => {
+      const { router } = await setupPostsRouter(neverRenders());
+      await expect(settledWithin(router.visit('/posts/2'))).resolves.toBe('pending');
+    });
   });
 
   it('exposes the rendered page query to usePageQuery()', async () => {
@@ -1595,9 +1792,12 @@ describe('createVoidRouter', () => {
     layout.resolve({ default: layoutComponent });
 
     await expect(visit).resolves.toEqual(pageData);
-    expect(applyUpdate).toHaveBeenCalledWith(pageData, component, [layoutComponent], {
-      preserveState: false,
-    });
+    expect(applyUpdate).toHaveBeenCalledWith(
+      pageData,
+      component,
+      [layoutComponent],
+      expect.objectContaining({ pageKey: expect.any(String) }),
+    );
     expect(pageLoader).toHaveBeenCalledOnce();
     expect(layoutLoader).toHaveBeenCalledOnce();
   });
@@ -2525,7 +2725,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'next' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
     expect(rejectDeferred).toHaveBeenCalledTimes(1);
 
@@ -2713,11 +2913,13 @@ describe('createVoidRouter', () => {
       'fetch',
       vi.fn(async () => pageJson({ component: 'home', props: {}, url: '/db', errors: null })),
     );
-    const { router } = await createTestRouter();
+    const applyUpdate = vi.fn();
+    const { router } = await createTestRouter({ adapter: { applyUpdate } });
 
     await router.visit('/db?create', { method: 'POST' });
     await router.visit('/db?create', { method: 'POST' });
 
+    expect(applyUpdate.mock.calls[0][3].url).toBe('/db');
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalledTimes(2);
     expect(history.replaceState).toHaveBeenLastCalledWith(expect.anything(), '', '/db');
@@ -2843,7 +3045,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'fast' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
   });
 
@@ -2991,7 +3193,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'next' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
 
     fetchMock.mockClear();
@@ -3094,7 +3296,7 @@ describe('createVoidRouter', () => {
       expect.objectContaining({ component: 'docs' }),
       {},
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
   });
 
@@ -3155,7 +3357,7 @@ describe('createVoidRouter', () => {
       }),
       expect.anything(),
       [],
-      expect.objectContaining({ preserveState: expect.any(Boolean) }),
+      expect.objectContaining({ pageKey: expect.any(String) }),
     );
     expect(rejectDeferred).not.toHaveBeenCalled();
 
@@ -4254,7 +4456,7 @@ describe('preserveState history updates (#506)', () => {
       expect.objectContaining({ component: 'settings' }),
       expect.anything(),
       expect.anything(),
-      { preserveState: true },
+      expect.objectContaining({ url: '/settings' }),
     );
     expect(history.pushState).toHaveBeenCalledTimes(1);
     expect(history.pushState).toHaveBeenCalledWith(
@@ -4271,7 +4473,7 @@ describe('preserveState history updates (#506)', () => {
 
     await r.visit('/settings?tab=a#top', { preserveState: true, replace: true });
 
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ url: '/settings?tab=a#top' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalledWith(
       expect.objectContaining({ __voidScrollKey: expect.any(String) }),
@@ -4289,7 +4491,8 @@ describe('preserveState history updates (#506)', () => {
     await r.refresh();
 
     expect(fetch).toHaveBeenCalledWith('/case?tab=a', expect.anything());
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    // The same page keeps its instance.
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ pageKey: '0' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalledWith(
       expect.objectContaining({ __voidScrollKey: expect.any(String) }),
@@ -4304,7 +4507,7 @@ describe('preserveState history updates (#506)', () => {
 
     await r.refresh({ preserveState: undefined, preserveScroll: undefined, replace: undefined });
 
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ pageKey: '0' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).toHaveBeenCalled();
   });
@@ -4313,9 +4516,9 @@ describe('preserveState history updates (#506)', () => {
     const { applyUpdate } = setup();
     const r = await router(applyUpdate);
 
-    await r.visit('/settings', { preserveState: true, _popstate: true, _scrollPosition: null });
+    await r.visit('/settings', { _popstate: true, _scrollPosition: null });
 
-    expect(applyUpdate.mock.calls[0][3]).toEqual({ preserveState: true });
+    expect(applyUpdate.mock.calls[0][3]).toMatchObject({ url: '/settings' });
     expect(history.pushState).not.toHaveBeenCalled();
     expect(history.replaceState).not.toHaveBeenCalled();
   });
@@ -4364,10 +4567,17 @@ describe('superseded navigation commits (#507)', () => {
     );
     const updateGates = new Map<string, Promise<void>>();
     const rendered: Array<string> = [];
-    const applyUpdate = vi.fn((pageData: { url?: string }) => {
-      rendered.push(pageData.url ?? '');
-      return updateGates.get(pageData.url ?? '');
-    });
+    const applyUpdate = vi.fn(
+      (
+        pageData: { url?: string },
+        _component: unknown,
+        _layouts: unknown,
+        _update: PageUpdateOptions,
+      ): Promise<boolean | void> | undefined => {
+        rendered.push(pageData.url ?? '');
+        return updateGates.get(pageData.url ?? '');
+      },
+    );
     const rejectDeferred = vi.fn((_ref: unknown, error: unknown) => error);
     return { documentStub, fetchGates, updateGates, rendered, applyUpdate, rejectDeferred };
   }
@@ -4393,6 +4603,54 @@ describe('superseded navigation commits (#507)', () => {
   async function entered(page: ReturnType<typeof setup>, url: string) {
     await vi.waitFor(() => expect(page.rendered).toContain(url));
   }
+
+  it('drops a render a newer visit replaces before it shows, even one that renders nothing', async () => {
+    const page = setup();
+    const a = gate();
+    // Like React: the page on screen stays while the transition to /a is pending, and the
+    // adapter drops that render when a newer visit supersedes it.
+    page.applyUpdate.mockImplementation((pageData, _component, _layouts, update) => {
+      page.rendered.push(pageData.url ?? '');
+      if (pageData.url !== '/a') {
+        return undefined;
+      }
+      return new Promise<boolean>((resolve) => {
+        update.superseded.addEventListener('abort', () => resolve(false), { once: true });
+        void a.promise.then(() => resolve(true));
+      });
+    });
+    const r = await router(page);
+    const pageFetch = vi.mocked(fetch);
+    const answerPage = () =>
+      pageJson({
+        component: 'a',
+        url: '/a',
+        props: {},
+        params: { id: 'other' },
+        query: { tab: 'all' },
+      });
+    // The form on the page on screen posts to an action that answers with a conflict.
+    pageFetch.mockImplementation(async (_input, init) =>
+      init?.method === 'POST' ? new Response('Conflict', { status: 409 }) : answerPage(),
+    );
+
+    const visitA = r.visit('/a');
+    await entered(page, '/a');
+    await expect(r.visit('/', { method: 'POST', data: {} })).rejects.toMatchObject({
+      status: 409,
+    });
+    expect(page.applyUpdate.mock.calls[0][3].superseded.aborted).toBe(true);
+    // The render of /a finishes after the visit that replaced it.
+    a.release();
+    await expect(visitA).resolves.toBeUndefined();
+
+    expect(vi.mocked(history.pushState)).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/');
+    expect(r.params).toEqual({});
+    expect(r._pageQuery).toEqual({});
+    expect(r.url.pathname).toBe('/');
+    expect(page.documentStub).toMatchObject({ title: 'Home' });
+  });
 
   it('commits each visit in order when they do not overlap', async () => {
     const page = setup();
@@ -4623,12 +4881,16 @@ describe('superseded navigation commits (#507)', () => {
       expect(r.url.pathname).toBe('/');
       expect(page.documentStub).toMatchObject({ title: 'Home' });
       expect(page.rendered).toEqual(['/b', '']);
+      // The committed page comes back as the instance it had before B replaced it.
+      expect(page.applyUpdate.mock.calls[1]?.[3].pageKey).not.toBe(
+        page.applyUpdate.mock.calls[0]?.[3].pageKey,
+      );
       expect(page.applyUpdate).toHaveBeenNthCalledWith(
         2,
         expect.objectContaining({ component: 'home' }),
         expect.anything(),
         expect.anything(),
-        { preserveState: false },
+        expect.objectContaining({ url: '/' }),
       );
       // Only B's own pending Deferred value is rejected.
       expect(page.rejectDeferred).toHaveBeenCalledTimes(1);
@@ -4668,11 +4930,12 @@ describe('superseded navigation commits (#507)', () => {
       await expect(r.visit('/a', { method: 'post', data: { name: 'x' } })).rejects.toBe(error);
 
       expect(history.pushState).toHaveBeenCalledTimes(1);
+      // The same page keeps its instance, and so the form's state.
       expect(page.applyUpdate).toHaveBeenLastCalledWith(
         committedA,
         expect.anything(),
         expect.anything(),
-        { preserveState: true },
+        expect.objectContaining({ pageKey: page.applyUpdate.mock.calls[0]?.[3].pageKey }),
       );
       expect(window.location.pathname).toBe('/a');
     });
@@ -5173,6 +5436,38 @@ describe('page client prefetch', () => {
     },
   );
 
+  it('renders each page with the signal of its own prefetch', async () => {
+    // Adapters render before applyUpdate resolves, so a page reading its signal while it renders
+    // reads the one passed here.
+    const applyUpdate = vi.fn<ApplyUpdate>();
+    const { router, pagePrefetch } = await createRouter(() => {}, { adapter: { applyUpdate } });
+    const signalOf = (call: number) =>
+      (pagePrefetch.mock.calls[call][0] as { signal: AbortSignal }).signal;
+    await router.visit('/~ada');
+    expect(applyUpdate.mock.calls[0][3].prefetchSignal).toBe(signalOf(0));
+    await router.visit('/~grace');
+    expect(applyUpdate.mock.calls[1][3].prefetchSignal).toBe(signalOf(1));
+    expect(signalOf(1)).not.toBe(signalOf(0));
+  });
+
+  it('shares a signal when the visit import resolves before the hover import', async () => {
+    const prefetch = vi.fn();
+    const module = { default: {}, prefetch };
+    const hover = controlledPromise<typeof module>();
+    const load = vi.fn(async () => module).mockImplementationOnce(() => hover.promise);
+    const { router } = await createRouter(() => {}, {
+      components: { home: loadComponent, 'people/[username]': load },
+    });
+    const warming = router.prefetch('/~ada');
+    await router.visit('/~ada');
+    const signal = router.prefetchSignal;
+    hover.resolve(module);
+    await warming;
+    await settle();
+    expect(prefetch).toHaveBeenCalledOnce();
+    expect(signal).toBe(prefetch.mock.calls[0][0].signal);
+  });
+
   it('hands the one-shot signal to the rendered visit until it leaves', async () => {
     const { router, pagePrefetch } = await createRouter(() => {});
     await router.prefetch('/~ada', { cacheFor: '0s' });
@@ -5543,6 +5838,7 @@ describe('page client prefetch', () => {
     await settle();
 
     expect(prefetchContext).not.toHaveBeenCalled();
+    expect(router.prefetchSignal).toBeUndefined();
   });
 
   it('calls it once for every spelling of the same destination', async () => {

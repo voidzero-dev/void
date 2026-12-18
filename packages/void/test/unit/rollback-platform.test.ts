@@ -4,6 +4,11 @@ import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 const mockReadDeploymentPlatform = vi.fn();
 const mockReadCloudflareWorkerStatus = vi.fn();
 const mockActivateCloudflareExistingVersion = vi.fn();
+const mockGetToken = vi.fn<() => string | null>();
+const mockReadProjectConfig = vi.fn<() => { projectId: string; slug: string } | null>();
+const mockListDeployments = vi.fn();
+const mockRollback = vi.fn();
+const spinner = { start: vi.fn(), stop: vi.fn() };
 
 vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   cancel: vi.fn(),
@@ -15,9 +20,15 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
 }));
 vi.mock('../../src/cli/project.ts', () => ({
   readDeploymentPlatform: mockReadDeploymentPlatform,
-  readProjectConfig: () => null,
+  readProjectConfig: () => mockReadProjectConfig(),
 }));
-vi.mock('../../src/cli/auth.ts', () => ({ getToken: () => null }));
+vi.mock('../../src/cli/auth.ts', () => ({ getToken: () => mockGetToken() }));
+vi.mock('../../src/cli/client.ts', () => ({
+  PlatformClient: class {
+    listDeployments = mockListDeployments;
+    rollback = mockRollback;
+  },
+}));
 vi.mock('../../src/cli/cloudflare-operations.ts', () => ({
   activateCloudflareExistingVersion: mockActivateCloudflareExistingVersion,
   readCloudflareWorkerStatus: mockReadCloudflareWorkerStatus,
@@ -46,7 +57,9 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.spyOn(console, 'log').mockImplementation(() => {});
   vi.spyOn(output, 'printSuccess').mockImplementation(() => {});
-  vi.spyOn(output, 'createSpinner').mockReturnValue({ start: vi.fn(), stop: vi.fn() } as never);
+  vi.spyOn(output, 'createSpinner').mockReturnValue(spinner as never);
+  mockGetToken.mockReturnValue(null);
+  mockReadProjectConfig.mockReturnValue(null);
   vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
     throw new Error(`process.exit:${code ?? 0}`);
   }) as never);
@@ -126,9 +139,54 @@ describe('void project rollback --platform cloudflare', () => {
   it('follows the saved Void platform without --platform', async () => {
     mockReadDeploymentPlatform.mockReturnValue('void');
 
-    await expect(runRollbackCommand('/app', 'old-version')).rejects.toThrow('process.exit:1');
+    await expect(runRollbackCommand('/app', 'old-version')).rejects.toThrow(
+      'Not logged in. Run `void account login` first.',
+    );
 
     expect(mockReadCloudflareWorkerStatus).not.toHaveBeenCalled();
-    expect(log.error).toHaveBeenCalledWith('Not logged in. Run `void account login` first.');
+  });
+
+  it('stops the spinner once and fails when the Cloudflare activation fails', async () => {
+    mockReadDeploymentPlatform.mockReturnValue('cloudflare');
+    mockActivateCloudflareExistingVersion.mockRejectedValueOnce(new Error('activation failed'));
+
+    await expect(runRollbackCommand('/app', 'old-version')).rejects.toThrow('activation failed');
+
+    expect(spinner.stop.mock.calls).toEqual([['Rollback failed.']]);
+    expect(output.printSuccess).not.toHaveBeenCalled();
+  });
+});
+
+describe('void project rollback on the Void platform', () => {
+  beforeEach(() => {
+    mockReadDeploymentPlatform.mockReturnValue('void');
+    mockGetToken.mockReturnValue('token');
+    mockReadProjectConfig.mockReturnValue({ projectId: 'project-1', slug: 'app' });
+    mockListDeployments.mockResolvedValue({
+      activeDeploymentId: 'new',
+      deployments: [
+        { id: 'new', status: 'live', retained: true },
+        { id: 'old', status: 'live', retained: true },
+      ],
+    });
+  });
+
+  it('reports a rejected rollback with the server error, without rewording it', async () => {
+    mockRollback.mockResolvedValueOnce({ ok: false, error: 'Deployment is no longer retained.' });
+
+    await expect(runRollbackCommand('/app', 'old')).rejects.toThrow(
+      new Error('Deployment is no longer retained.'),
+    );
+
+    expect(spinner.stop.mock.calls).toEqual([['Rollback complete.']]);
+    expect(output.printSuccess).not.toHaveBeenCalled();
+  });
+
+  it('stops the spinner once and fails when the rollback request fails', async () => {
+    mockRollback.mockRejectedValueOnce(new Error('Rollback failed: 500'));
+
+    await expect(runRollbackCommand('/app', 'old')).rejects.toThrow('Rollback failed: 500');
+
+    expect(spinner.stop.mock.calls).toEqual([['Rollback failed.']]);
   });
 });

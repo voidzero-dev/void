@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { parseAccountArgs } from '../../src/cli/account-args.ts';
+import { parseAccountArgs } from '../helpers/cli-args.ts';
 
 const apiUrl = 'https://api.example.test';
 const state = vi.hoisted(() => ({
@@ -103,7 +103,7 @@ describe('void account logout', () => {
       subcommand: 'logout',
       everywhere: true,
     });
-    expect(() => parseAccountArgs(['logout', '--all'])).toThrow('Usage');
+    expect(() => parseAccountArgs(['logout', '--all'])).toThrow("Unknown option '--all'");
   });
 
   it('ends every session on the platform before removing the local token', async () => {

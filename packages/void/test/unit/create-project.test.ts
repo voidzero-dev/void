@@ -131,6 +131,9 @@ describe('promptAndCreateProject', () => {
 
     expect(mockError).toHaveBeenCalledWith(
       expect.stringContaining('Choose a name with at least six characters.'),
+      {
+        output: process.stderr,
+      },
     );
     expect(mockError.mock.calls[0]?.[0]).not.toContain('{');
     expect(client.createProject).toHaveBeenNthCalledWith(2, 'longer-app');
@@ -214,6 +217,9 @@ describe('promptAndCreateProject', () => {
     expect(secondPrompt.validate('shorter-app')).toBeUndefined();
     expect(mockError).toHaveBeenCalledWith(
       expect.stringContaining('slug must be at most 56 characters'),
+      {
+        output: process.stderr,
+      },
     );
     expect(config).toEqual({ projectId: 'proj_new', slug: 'shorter-app' });
   });

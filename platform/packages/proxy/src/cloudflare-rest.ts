@@ -12,12 +12,6 @@ import type { ProxyEnv } from './types.ts';
 /** With the `u` flag, matches a surrogate only when it is not part of a pair. */
 const UNPAIRED_SURROGATE = /\p{Surrogate}/u;
 
-/**
- * How long a REST fallback may spend reading a buffered body. The client's own deadline
- * stops at the headers of a raw response; a streamed body is the caller's to bound.
- */
-export const REST_BODY_DEADLINE_MS = 60_000;
-
 /** Error for a key {@link restObjectPath} refuses. */
 export const INVALID_REST_KEY =
   'key must be well-formed Unicode and not empty, "." or ".." when the project has no deployed Worker';
@@ -27,8 +21,13 @@ export const INVALID_REST_KEY =
  * with deploys, and a tenant's binding call fails like the binding would.
  */
 export function proxyCloudflareApi(env: ProxyEnv['Bindings']): CloudflareApi {
+  return cloudflareApiForBearer(env.CF_API_TOKEN);
+}
+
+/** The proxy's client for one bearer token. It never repeats a request. */
+export function cloudflareApiForBearer(token: string): CloudflareApi {
   return createCloudflareApi({
-    auth: cloudflareBearerAuth(env.CF_API_TOKEN),
+    auth: cloudflareBearerAuth(token),
     retry: { attempts: 1, baseDelayMs: 0, maxDelayMs: 0 },
   });
 }

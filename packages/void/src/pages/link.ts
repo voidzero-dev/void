@@ -27,6 +27,11 @@ export type BaseLinkProps = {
   method?: NavigationMethod | Lowercase<NavigationMethod> | undefined;
   data?: Record<string, unknown> | undefined;
   preserveScroll?: boolean | undefined;
+  /**
+   * Whether the page component keeps its instance. Unset keeps it when the destination has the
+   * same page component and route params (the query and hash don't count), and mounts a new
+   * one otherwise. `true` keeps it across params; `false` always mounts a new one.
+   */
   preserveState?: boolean | undefined;
   replace?: boolean | undefined;
   reloadDocument?: boolean | undefined;

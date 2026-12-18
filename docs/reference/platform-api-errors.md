@@ -174,4 +174,6 @@ Every other failure has a code too, such as `invalid_json`, `invalid_request` or
 
 Platforms released before 1.19 put a sentence in `error` for most failures, such as `project not found`, and sometimes leave out `message`. Current CLIs recognize the sentences they act on, so they work with those platforms. A script that calls an older platform should fall back to `error` when there is no `message`.
 
-`void` CLIs before 1.19 branch on some of those sentences themselves, such as `invalid or expired token` to sign in again or `platform busy` to wait, so the platform still sends those sentences to them. The CLI says which version it is in the `X-Void-CLI-Version` header. A request without that header, or from a newer CLI, gets codes.
+The platform reads `X-Void-CLI-Version` and sends older CLIs the sentences they act on. Clients that send version 1.19 or later get codes.
+
+Requests without that header also get codes, with two exceptions for older CLIs that omit their version. On HTTP 503, platform discovery can return `Platform disabled` so `void platform status` recognizes paused traffic. Operator deployment logs can return `platform busy` so `--follow` waits and retries.

@@ -1,19 +1,17 @@
 import { parsePlatformPlanId } from '@void/platform/plans';
 import { parsePlanSecurityCapInput } from '@void/platform/security-policy';
-import { parseConfigFlags } from './platform-config-args.ts';
+import type { CliInput } from './cli-command.ts';
 
-const PLATFORM_PLAN_ACTIONS = [
-  'show',
-  'add',
-  'set',
-  'reset',
-  'archive',
-  'restore',
-  'remove',
-  'default',
-  'sync',
-] as const;
-type PlatformPlanAction = (typeof PLATFORM_PLAN_ACTIONS)[number];
+type PlatformPlanAction =
+  | 'show'
+  | 'add'
+  | 'set'
+  | 'reset'
+  | 'archive'
+  | 'restore'
+  | 'remove'
+  | 'default'
+  | 'sync';
 export type PlatformPlansArgs = Readonly<{
   subcommand: 'config';
   configGroup: 'plans';
@@ -31,64 +29,33 @@ export type PlatformPlansArgs = Readonly<{
   yes: boolean;
 }>;
 
-export function parsePlatformPlansArgs(args: ReadonlyArray<string>): PlatformPlansArgs {
-  const { positional, flags, values } = parseConfigFlags(args, 'plans', [
-    'connection',
-    'file',
-    'name',
-    'copy',
-    'replacement',
-    'security-cap',
-  ]);
-  const [action = '', target = '', ...extra] = positional;
-  if (extra.length || (action && !PLATFORM_PLAN_ACTIONS.includes(action as PlatformPlanAction))) {
-    throw new Error(
-      `platform: Usage: void platform config plans [${PLATFORM_PLAN_ACTIONS.join('|')}] [plan-id] [options].`,
-    );
-  }
-  const needsTarget = action && action !== 'show' && action !== 'sync';
-  if ((needsTarget && !target) || ((!action || action === 'sync') && target)) {
-    throw new Error(
-      `platform: ${action || 'config plans'} ${needsTarget ? 'requires' : 'does not accept'} a plan ID.`,
-    );
-  }
-  for (const id of [target, values.get('copy'), values.get('replacement')]) {
-    if (!id) {
-      continue;
+/** `void platform config plans [action]`. Without an action, opens interactive configuration. */
+export function toPlatformPlansArgs(input: CliInput): PlatformPlansArgs {
+  const string = (name: string) => input.values[name] as string | undefined;
+  const flag = (name: string) => input.values[name] === true;
+  const target = (input.args.id as string | undefined) ?? '';
+  for (const id of [target, string('copy'), string('replacement')]) {
+    if (id) {
+      parsePlatformPlanId(id);
     }
-    parsePlatformPlanId(id);
   }
-  if (flags.has('plan') && flags.has('yes')) {
+  if (flag('plan') && flag('yes')) {
     throw new Error('platform: --plan and --yes cannot be combined.');
-  }
-  if ((!action || action === 'show') && (flags.has('plan') || flags.has('yes'))) {
-    throw new Error('platform: Select a configuration change before using --plan or --yes.');
-  }
-  for (const [name, actions] of [
-    ['file', ['add', 'set']],
-    ['name', ['add', 'set']],
-    ['copy', ['add']],
-    ['replacement', ['remove']],
-    ['security-cap', ['add', 'set']],
-  ] as const) {
-    if (values.has(name) && !(actions as ReadonlyArray<string>).includes(action)) {
-      throw new Error(`platform: --${name} is only valid for ${actions.join(' or ')}.`);
-    }
   }
   return {
     subcommand: 'config',
     configGroup: 'plans',
-    action: action as PlatformPlanAction | '',
+    action: (input.path[3] ?? '') as PlatformPlanAction | '',
     target,
-    connection: values.get('connection') ?? '',
-    file: values.get('file') ?? '',
-    name: values.get('name') ?? '',
-    copy: values.get('copy') ?? '',
-    replacement: values.get('replacement') ?? '',
-    securityCap: parseSecurityCapFlag(values.get('security-cap')),
-    json: flags.has('json'),
-    plan: flags.has('plan'),
-    yes: flags.has('yes'),
+    connection: string('connection') ?? '',
+    file: string('file') ?? '',
+    name: string('name') ?? '',
+    copy: string('copy') ?? '',
+    replacement: string('replacement') ?? '',
+    securityCap: parseSecurityCapFlag(string('security-cap')),
+    json: flag('json'),
+    plan: flag('plan'),
+    yes: flag('yes'),
   };
 }
 

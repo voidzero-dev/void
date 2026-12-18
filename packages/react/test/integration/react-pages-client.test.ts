@@ -21,6 +21,14 @@ import {
   writeHeadOverrideFixture,
 } from '../../../../test/pages-client-contract.ts';
 import {
+  registerSharedFormTests,
+  writeFormContractFixtures,
+} from '../../../../test/pages-form-contract.ts';
+import {
+  registerPageIdentityTests,
+  writePageIdentityFixture,
+} from '../../../../test/pages-identity-contract.ts';
+import {
   defineSharedIslandHmrTests,
   defineSharedClientPropsDevTests,
   defineSharedPagePrefetchHmrTest,
@@ -285,6 +293,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 }`,
   );
   await writeHeadOverrideFixture(REACT_PAGES_ROOT, 'react');
+  await writePageIdentityFixture(REACT_PAGES_ROOT, 'react');
+  await writeFormContractFixtures(REACT_PAGES_ROOT, 'react');
   await writeLiveStatusFixture(REACT_PAGES_ROOT, 'react');
   await writeFile(
     join(REACT_PAGES_ROOT, 'pages/shallow.server.ts'),
@@ -982,6 +992,7 @@ function registerClientTests(getBase: () => string, coverage: 'smoke' | 'full') 
   if (coverage === 'smoke') {
     return;
   }
+  registerPageIdentityTests({ getBase, newPage, waitForHydration });
 
   let BASE: string;
   beforeAll(() => {
@@ -1960,6 +1971,8 @@ describe('react-pages client (preview)', { retry: 2 }, () => {
   });
 
   defineClientTests(() => PREVIEW_BASE);
+  describe.concurrent('shared form behavior', () =>
+    registerSharedFormTests({ getBase: () => PREVIEW_BASE, getBrowser: () => browser }));
   defineTransitionAwaitTests(
     () => PREVIEW_BASE,
     () => serverOutput(),

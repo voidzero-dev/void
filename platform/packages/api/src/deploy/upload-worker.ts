@@ -1,5 +1,13 @@
-import { cloudflareWorkerMetadata, CLOUDFLARE_CLI_USER_AGENT } from '@void/deploy-cloudflare/api';
-import type { CloudflareWorkerBinding, CloudflareWorkerScript } from '@void/deploy-cloudflare/api';
+import {
+  apiPath,
+  CLOUDFLARE_API_BASE_URL,
+  cloudflareWorkerMetadata,
+} from '@void/deploy-cloudflare/api';
+import type {
+  CloudflareApiAnswer,
+  CloudflareWorkerBinding,
+  CloudflareWorkerScript,
+} from '@void/deploy-cloudflare/api';
 import { deadline } from '@void/deploy-core/async';
 import { eq } from 'drizzle-orm';
 import type { Context } from 'hono';
@@ -14,6 +22,7 @@ import {
 } from '../assets.ts';
 import type { AssetEntry, AssetManifestEntry } from '../assets.ts';
 import { retryWithBackoff } from '../cf-api.ts';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { getProjectSecrets, upsertProjectSecret } from '../db.ts';
 import type { ApiEnv } from '../env.ts';
 import type { InvocationBudget } from '../invocation-budget.ts';
@@ -254,20 +263,15 @@ function savedUploadReplayCode(body: string): number | undefined {
 
 /** Whether the dispatch script exists and carries the uploaded migration tag. */
 async function workerScriptSaved(
-  url: string,
-  headers: Readonly<Record<string, string>>,
+  apiToken: string,
+  path: string,
   migrationTag: string | undefined,
 ): Promise<boolean> {
   try {
-    const response = await fetch(url, { headers, signal: AbortSignal.timeout(30_000) });
-    if (!response.ok) {
-      void response.body?.cancel().catch(() => {});
-      return false;
-    }
-    const body = await response.json<{
-      result?: { script?: { migration_tag?: unknown } | null } | null;
-    } | null>();
-    const script = body?.result?.script;
+    const saved = await platformCloudflareApi(apiToken, { deadlineMs: 30_000 }).request<{
+      script?: { migration_tag?: unknown } | null;
+    } | null>('GET', path);
+    const script = saved?.script;
     return !!script && (migrationTag === undefined || script.migration_tag === migrationTag);
   } catch {
     return false;
@@ -784,13 +788,9 @@ export async function uploadDeploymentWorker(input: {
     emit({ event: 'snapshot_done' });
   }
 
-  const workerUploadUrl = `https://api.cloudflare.com/client/v4/accounts/${context.env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}`;
-  input.workerUploadUrl = workerUploadUrl;
+  const workerUploadPath = apiPath`/accounts/${context.env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${dispatchNamespace}/scripts/${workerName}`;
+  input.workerUploadUrl = `${CLOUDFLARE_API_BASE_URL}${workerUploadPath}`;
   const maxAttempts = CF_RETRY.maxRetries + 1;
-  const cfHeaders = {
-    Authorization: `Bearer ${context.env.CF_API_TOKEN}`,
-    'User-Agent': CLOUDFLARE_CLI_USER_AGENT,
-  };
   // Set once an attempt fails after Cloudflare may already have saved it.
   let maybeSaved = false;
   // A replay only rewrites this deployment's own script: the name is unique
@@ -798,8 +798,8 @@ export async function uploadDeploymentWorker(input: {
   // the uploaded migration tag is this upload.
   const savedDespiteFailure = async (fields: Record<string, unknown>) => {
     const saved = await workerScriptSaved(
-      workerUploadUrl,
-      cfHeaders,
+      context.env.CF_API_TOKEN,
+      workerUploadPath,
       durableObjectMigrations?.new_tag,
     );
     if (saved) {
@@ -878,20 +878,33 @@ export async function uploadDeploymentWorker(input: {
       attempt === CF_RETRY.maxRetries ||
       watchdog.fired() === 'deadline' ||
       budget.remainingMs() < WORKER_UPLOAD_MIN_ATTEMPT_MS + CF_RETRY.delayMs * 2 ** attempt;
-    let cfResponse: Response | undefined;
+    // Set when Cloudflare's answer arrives, so a body that drops still has its status.
+    let cfStatus: number | undefined;
+    let cfResponse: CloudflareApiAnswer;
     let cfBody: string;
     // The fields of a transport failure this attempt hands to a retry.
     let retried: Record<string, unknown> | undefined;
     // The request and its response body are retried together: a connection
     // that drops while the body is read fails like one that drops earlier.
     try {
-      cfResponse = await fetch(workerUploadUrl, {
-        method: 'PUT',
-        headers: { ...cfHeaders, 'Content-Type': upload.contentType },
-        body: withKnownLength(upload.stream, upload.length),
-        signal: watchdog.signal,
-      });
-      cfBody = await cfResponse.text();
+      // The watchdog bounds the request and its answer, so the client adds no deadline.
+      cfResponse = await platformCloudflareApi(context.env.CF_API_TOKEN).requestAnswer(
+        'PUT',
+        workerUploadPath,
+        {
+          rawBody: {
+            body: withKnownLength(upload.stream, upload.length),
+            contentType: upload.contentType,
+          },
+          signal: watchdog.signal,
+          deadlineMs: Number.POSITIVE_INFINITY,
+          inspectResponse: (response) => {
+            cfStatus = response.status;
+            return response;
+          },
+        },
+      );
+      cfBody = new TextDecoder().decode(cfResponse.body);
     } catch (error) {
       const failure = upload.failure();
       // A base pack slice that fails, or a stall while the base is read, stops
@@ -940,17 +953,17 @@ export async function uploadDeploymentWorker(input: {
         maxAttempts,
         latencyMs: Date.now() - attemptStart,
         code: timedOut ? 'timeout' : 'transport',
-        status: cfResponse?.status,
+        status: cfStatus,
         err: cause instanceof Error ? cause.message : String(cause),
         ...uploadFields(upload, watchdog, attemptStart, budget),
       };
       // A 4xx stays final even when its body drops, unless it replays an
       // upload that was saved. Any other failure is retried.
-      if (cfResponse && !cfResponse.ok && cfResponse.status < 500) {
+      if (cfStatus !== undefined && !isOkStatus(cfStatus) && cfStatus < 500) {
         if (maybeSaved && (await savedDespiteFailure(fields))) {
           return true;
         }
-        throw new Error(`worker upload failed (HTTP ${cfResponse.status})`, { cause: error });
+        throw new Error(`worker upload failed (HTTP ${cfStatus})`, { cause: error });
       }
       if (isFinal()) {
         // This attempt or an earlier one may have been saved.
@@ -997,7 +1010,7 @@ export async function uploadDeploymentWorker(input: {
       }
     }
 
-    if (!cfResponse.ok) {
+    if (!isOkStatus(cfResponse.status)) {
       const fields = {
         attempt,
         maxAttempts,
@@ -1097,4 +1110,8 @@ export async function uploadDeploymentWorker(input: {
 
   emit({ event: 'worker_upload_done' });
   return { workerBindings, assetConfig };
+}
+
+function isOkStatus(status: number): boolean {
+  return status >= 200 && status < 300;
 }

@@ -290,9 +290,9 @@ function isoSeconds(date: Date): string {
 class CloudflareAnalyticsAuthError extends Error {}
 
 /** The reply body as JSON, or `null` when it is not JSON. */
-async function readJson(response: Response): Promise<Record<string, unknown> | null> {
+function parseRecord(text: string): Record<string, unknown> | null {
   try {
-    const value: unknown = await response.json();
+    const value: unknown = JSON.parse(text);
     return isRecord(value) ? value : null;
   } catch {
     return null;
@@ -324,14 +324,19 @@ async function postCloudflareGraphql<T>(
   // Built outside the try, so an invalid CLOUDFLARE_API_HEADERS stops the command with cf's message.
   const api = cloudflareApiForToken(bearer, { apiBaseUrl, fetch: fetchImpl });
   const scrub = (value: string): string => value.split(bearer).join('[redacted]');
-  let response: Response;
+  let status = 0;
+  let text: string;
   try {
-    // A query only reads, so it is safe to repeat after a 5xx. The signal bounds the body read too.
-    response = await api.requestResponse('POST', '/graphql', {
+    // A query only reads, so it is safe to repeat after a 5xx. The signal bounds the retries.
+    text = await api.requestText('POST', '/graphql', {
       json: body,
       idempotent: true,
       deadlineMs: GRAPHQL_TIMEOUT_MS,
       signal: AbortSignal.timeout(GRAPHQL_TIMEOUT_MS),
+      inspectResponse: (response) => {
+        status = response.status;
+        return response;
+      },
     });
   } catch (error) {
     if (error instanceof CloudflareApiError) {
@@ -354,7 +359,7 @@ async function postCloudflareGraphql<T>(
       ),
     );
   }
-  const record = await readJson(response);
+  const record = parseRecord(text);
   const errors: ReadonlyArray<unknown> = Array.isArray(record?.errors) ? record.errors : [];
   const messages = errors.flatMap((error) => {
     const message = graphqlMessage(error);
@@ -367,9 +372,7 @@ async function postCloudflareGraphql<T>(
   }
   if (messages.length > 0 || !record) {
     throw new Error(
-      scrub(
-        `Cloudflare analytics answered ${response.status}${messages[0] ? `: ${messages[0]}` : ''}`,
-      ),
+      scrub(`Cloudflare analytics answered ${status}${messages[0] ? `: ${messages[0]}` : ''}`),
     );
   }
   return read(record.data);

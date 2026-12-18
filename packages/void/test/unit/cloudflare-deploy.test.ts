@@ -108,7 +108,6 @@ import { openDeployLog } from '../../src/cli/log-file.ts';
 import type { CliLogger } from '../../src/cli/log-file.ts';
 import { migrateLegacyVoidConfig } from '../../src/cli/migrate.ts';
 import { FRAMEWORK_PRESETS } from '../../src/cli/preset.ts';
-import { parseProjectArgs } from '../../src/cli/project-args.ts';
 import { provisionCloudflareResources } from '../../src/cli/provision.ts';
 import {
   FRIENDLY_BINDING_NAMES,
@@ -124,7 +123,8 @@ import {
 import { readConfig } from '../../src/config.ts';
 import { detectFramework } from '../../src/plugin-inference.ts';
 import { hasOwnKey } from '../../src/shared/has-own-key.ts';
-import { fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
+import { parseProjectArgs } from '../helpers/cli-args.ts';
+import { cloudflareApiFailure, fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 import { listen } from '../helpers/local-fixtures.ts';
 
 // `runDeploy` calls `runCloudflareDeploy` without deps. A test that starts from `runDeploy` sets
@@ -209,17 +209,31 @@ const silentCliLog: CliLogger = {
 
 /** Capture the real renderer so successful native deploys must emit an enclosed summary. */
 async function captureDeployOutput(run: () => Promise<void>): Promise<string> {
-  const chunks: Array<string> = [];
-  const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-    chunks.push(String(chunk));
-    return true;
-  });
+  return (await captureDeployStreams(run)).stdout;
+}
+
+/** What a deploy wrote to each stream; errors go to stderr. */
+async function captureDeployStreams(
+  run: () => Promise<void>,
+): Promise<{ stdout: string; stderr: string }> {
+  const chunks = { stdout: [] as Array<string>, stderr: [] as Array<string> };
+  const spies = (['stdout', 'stderr'] as const).map((stream) =>
+    vi.spyOn(process[stream], 'write').mockImplementation((chunk) => {
+      chunks[stream].push(String(chunk));
+      return true;
+    }),
+  );
   try {
     await run();
   } finally {
-    write.mockRestore();
+    for (const spy of spies) {
+      spy.mockRestore();
+    }
   }
-  return stripVTControlCharacters(chunks.join(''));
+  return {
+    stdout: stripVTControlCharacters(chunks.stdout.join('')),
+    stderr: stripVTControlCharacters(chunks.stderr.join('')),
+  };
 }
 
 /** Synthetic real ids (shape-valid) for drift/provision fixtures. */
@@ -311,6 +325,89 @@ it('does not change traffic when another Cloudflare deployment has the staged sp
 
   expect(writes).toEqual([stagedTraffic]);
   expect(result).toMatchObject({ ok: false, reason: 'deployment-changed', beforeActivation: true });
+});
+
+it('stops a publish that failed with a 502 while another deploy went live', async () => {
+  const root = await makeProject({
+    'wrangler.json': JSON.stringify({ name: 'site', workers_dev: true }),
+  });
+  const live = '11111111-1111-4111-8111-111111111111';
+  const other = '33333333-3333-4333-8333-333333333333';
+  const built = join(root, 'dist');
+  await mkdir(built);
+  await writeFile(join(built, 'index.js'), 'export default { fetch: () => new Response("ok") };');
+  await writeFile(
+    join(built, 'wrangler.json'),
+    JSON.stringify({
+      name: 'site',
+      main: 'index.js',
+      compatibility_date: '2026-09-29',
+      routes: [{ pattern: 'site.example.com/*', zone_name: 'example.com' }],
+      triggers: { crons: ['0 * * * *'] },
+    }),
+  );
+  const buildOutput = await prepareCfBuildOutput(built, 'account-id');
+  assert(buildOutput);
+  onTestFinished(() => buildOutput.dispose());
+  // Deploy A's publish fails before Cloudflare applies it, and deploy B goes live meanwhile.
+  let deployment = { id: 'live-deployment', versions: [{ version_id: live, percentage: 100 }] };
+  const { api, requests } = fakeCloudflareApi(({ method, path }) => {
+    if (method === 'GET' && path.endsWith('/workers/scripts/site/deployments')) {
+      return { deployments: [deployment] };
+    }
+    if (method === 'GET' && path.endsWith('/workers/scripts/site/settings')) {
+      return { bindings: [] };
+    }
+    if (method === 'GET' && path.endsWith(`/workers/workers/site/versions/${other}`)) {
+      return { id: other, urls: ['https://site.example.workers.dev'] };
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers')) {
+      return cloudflareApiFailure(409, 10_014, 'A Worker with this name already exists');
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers/site/versions')) {
+      deployment = { id: 'deployment-b', versions: [{ version_id: other, percentage: 100 }] };
+      return new Response('<title>502 Bad Gateway</title>', { status: 502 });
+    }
+    return undefined;
+  });
+  const operations: Array<string> = [];
+  const runWrangler: CloudflareDeployRun = (operation) => {
+    operations.push(operation.type);
+    if (!isCloudflareWorkerOperation(operation)) {
+      return cleanExit;
+    }
+    return runCloudflareWorkerOperation(
+      { api, accountId: 'account-id', root, buildOutput },
+      operation,
+    );
+  };
+
+  const result = await activateCloudflareVersionPrimitive({
+    runWrangler,
+    configPath: join(root, 'wrangler.json'),
+    workerName: 'site',
+    workersDevSubdomain: 'example',
+    atomic: true,
+    message: 'Deploy A',
+    verifyUploader: () => true,
+    fetch: async () => Response.json({ ready: true }),
+    versionHistoryRetryDelaysMs: [],
+  });
+
+  expect(result).toMatchObject({
+    ok: false,
+    reason: 'atomic-failed',
+    diagnostic: expect.stringContaining('may or may not have gone live'),
+  });
+  expect(
+    requests.filter(
+      ({ method, path }) => method === 'POST' && path.endsWith('/workers/workers/site/versions'),
+    ),
+  ).toHaveLength(1);
+  expect(operations.filter((type) => type.startsWith('triggers.'))).toEqual([]);
+  expect(
+    requests.filter(({ path }) => /\/(routes|schedules|domains|subdomain)\b/.test(path)),
+  ).toEqual([]);
 });
 
 it('reports successful staging cleanup when deployment status catches up after the activation check', async () => {
@@ -610,9 +707,12 @@ describe('Cloudflare activation diagnostics', () => {
           ok: false,
           exitCode: 1,
         });
-        expect(output).toHaveBeenCalledWith(expect.stringContaining(diagnostic));
+        expect(output).toHaveBeenCalledWith(expect.stringContaining(diagnostic), {
+          output: process.stderr,
+        });
         expect(output).toHaveBeenCalledWith(
           expect.stringContaining('Detailed log: /tmp/deploy-diagnostic.jsonl'),
+          { output: process.stderr },
         );
       } finally {
         output.mockRestore();
@@ -2128,7 +2228,9 @@ it('reaches the native Worker build for VitePress with a configured Void backend
     await expect(
       runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
     ).rejects.toBeInstanceOf(ExitError);
-    expect(output).toHaveBeenCalledWith('deploy: build failed — Reached the Worker build');
+    expect(output).toHaveBeenCalledWith('deploy: build failed — Reached the Worker build', {
+      output: process.stderr,
+    });
     expect(runBuild).toHaveBeenCalledOnce();
   } finally {
     output.mockRestore();
@@ -2934,7 +3036,7 @@ describe('existing Cloudflare site handoff', () => {
     // The candidate reports itself ready.
     vi.stubGlobal('fetch', async () => Response.json({ ready: true, versionId: next }));
     const deploy = () => runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps);
-    const output = await captureDeployOutput(async () => {
+    const { stderr: output } = await captureDeployStreams(async () => {
       await expect(deploy()).rejects.toBeInstanceOf(ExitError);
     });
     const message = output.replaceAll(/\s+/g, ' ');
@@ -4715,7 +4817,9 @@ describe('runCloudflareDeploy — static, SPA, and SSG apps', () => {
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
       expect(exitCalls).toEqual([1]);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('CF_ACCESS_READINESS_ORIGIN'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('CF_ACCESS_READINESS_ORIGIN'), {
+        output: process.stderr,
+      });
       expect(trace).not.toContain('build');
       expect(operations.some(isUploadOperation)).toBe(false);
     } finally {
@@ -10155,7 +10259,9 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('_journal.json is malformed'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('_journal.json is malformed'), {
+        output: process.stderr,
+      });
     } finally {
       output.mockRestore();
     }
@@ -10262,12 +10368,16 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('0001_auth.sql'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('0001_auth.sql'), {
+        output: process.stderr,
+      });
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('Repair the unapplied migration'),
+        { output: process.stderr },
       );
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('cannot repair existing invalid SQL'),
+        { output: process.stderr },
       );
       expect(wranglerArgs.some((args) => args[0] === 'd1')).toBe(false);
       expect(trace).not.toContain('upload');
@@ -11769,7 +11879,9 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('v2'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('v2'), {
+        output: process.stderr,
+      });
     } finally {
       output.mockRestore();
     }
@@ -11850,6 +11962,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
       ).rejects.toBeInstanceOf(ExitError);
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('generated config must include API_TOKEN in `secrets.required`'),
+        { output: process.stderr },
       );
     } finally {
       output.mockRestore();
@@ -14690,7 +14803,7 @@ describe('runCloudflareDeploy — previews', () => {
       }
       return args[0] === 'deployments' ? { ...cleanExit, status: 1, errorCode: 10_007 } : cleanExit;
     });
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, {
           ...base.deps,
@@ -14709,7 +14822,7 @@ describe('runCloudflareDeploy — previews', () => {
     const root = await spa();
     const { previewUrl: _, ...withoutUrl } = previewRecord;
     const { deps, exitCalls } = previewHarness(withoutUrl);
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
       ).rejects.toThrow(ExitError),
@@ -14754,7 +14867,7 @@ describe('runCloudflareDeploy — previews', () => {
     vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', undefined);
     const root = await spa(config);
     const { deps, exitCalls, wranglerArgs } = previewHarness();
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview }, silentCliLog, deps),
       ).rejects.toThrow(ExitError),
@@ -14771,7 +14884,7 @@ describe('runCloudflareDeploy — previews', () => {
       'routes/index.ts': 'export const GET = () => "hi";\n',
     });
     const { deps, exitCalls, wranglerArgs } = previewHarness();
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(root, { platform: 'cloudflare', preview: 'pr-64' }, silentCliLog, deps),
       ).rejects.toThrow(ExitError),
@@ -14789,7 +14902,7 @@ describe('runCloudflareDeploy — previews', () => {
       'wrangler.jsonc': JSON.stringify({ name: 'staticapp', account_id: 'acc123' }),
     });
     const { deps, exitCalls, wranglerArgs } = previewHarness();
-    const output = await captureDeployOutput(() =>
+    const { stderr: output } = await captureDeployStreams(() =>
       expect(
         runCloudflareDeploy(
           root,

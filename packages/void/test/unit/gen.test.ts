@@ -2,19 +2,19 @@ import { writeFileSync } from 'node:fs';
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { log, outro } from '@voidzero-dev/vite-plus-prompts';
+import { outro } from '@voidzero-dev/vite-plus-prompts';
 import { toSlash } from 'pathslash';
 import { parseSync } from 'vite';
 import { describe, it, expect, afterEach, beforeEach, vi } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { parseGenArgs } from '../../src/cli/gen-args.ts';
 import type { GenArgs } from '../../src/cli/gen-args.ts';
 import { runGenCommand, formatTimestamp, detectValidator } from '../../src/cli/gen.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { createPagesStarterTemplate } from '../../src/cli/template.ts';
 import { collectMigrations } from '../../src/migrations/collect.ts';
 import { assertJournalCoherence } from '../../src/migrations/validate.ts';
+import { parseGenArgs } from '../helpers/cli-args.ts';
 
 const mockSelect =
   vi.fn<
@@ -168,21 +168,14 @@ async function seedSchema(): Promise<void> {
   );
 }
 
-/** Runs `void gen`, expects it to call `process.exit`, and returns the logged errors. */
+/** Runs `void gen`, expects it to fail, and returns the error message. */
 async function expectExit(args: GenArgs): Promise<string> {
-  vi.mocked(log.error).mockClear();
-  const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => {
-    throw new Error('process.exit');
-  });
-  try {
-    await expect(runGenCommand(TMP, args)).rejects.toThrow('process.exit');
-  } finally {
-    exitSpy.mockRestore();
-  }
-  return vi
-    .mocked(log.error)
-    .mock.calls.map((call) => String(call[0]))
-    .join('\n');
+  const error: unknown = await runGenCommand(TMP, args).then(
+    () => expect.fail('Expected `void gen` to fail.'),
+    (error: unknown) => error,
+  );
+  expect(error).toBeInstanceOf(Error);
+  return (error as Error).message;
 }
 
 beforeEach(() => {

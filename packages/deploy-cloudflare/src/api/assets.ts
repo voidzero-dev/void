@@ -160,14 +160,13 @@ export async function createCloudflareAssetSession(
       let status: number | undefined;
       let body: string;
       try {
-        const response = await api.requestResponse('POST', path, {
+        body = await api.requestText('POST', path, {
           json: { manifest: entries },
           inspectResponse: (response) => {
             status = response.status;
             return response;
           },
         });
-        body = await response.text();
       } catch (error) {
         if (status !== undefined && status < 500 && status >= 400) {
           throw error instanceof CloudflareApiError
@@ -396,14 +395,13 @@ export async function uploadCloudflareAssetBuckets(
   let completionJwt: string | undefined;
 
   async function post(upload: BucketBody): Promise<string | undefined> {
-    const response = await api.requestResponse('POST', path, {
+    const text = await api.requestText('POST', path, {
       query: { base64: true },
       // The client never retries a streamed body; each attempt here builds a new one.
       rawBody: { body: upload.body, contentType: upload.contentType },
       auth: () => ({ Authorization: `Bearer ${session.jwt}` }),
       deadlineMs: BUCKET_DEADLINE_MS,
     });
-    const text = await response.text();
     const uploaded = envelopeResult(text);
     // Like Wrangler, a 2xx without an envelope `result` is retried.
     if (!uploaded) {

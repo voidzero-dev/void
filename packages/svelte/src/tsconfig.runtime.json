@@ -1,5 +1,5 @@
 {
   "extends": "../tsconfig.json",
   "include": [],
-  "files": ["runtime/index.ts"]
+  "files": ["runtime/index.ts", "runtime/pages-client.ts"]
 }

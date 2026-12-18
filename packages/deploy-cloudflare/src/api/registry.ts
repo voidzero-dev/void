@@ -27,15 +27,15 @@ export const OCI_INDEX_MEDIA_TYPES: ReadonlyArray<string> = [
   'application/vnd.docker.distribution.manifest.list.v2+json',
 ];
 
-/** Short-lived push and pull credentials for this account's Cloudflare registry, as a Basic header. */
-export async function cloudflareRegistryCredentials(
+/** Short-lived push and pull credentials for this account's Cloudflare registry. */
+export async function readCloudflareRegistryCredentials(
   api: CloudflareApi,
   accountId: string,
-  init: Readonly<{ expirationMinutes?: number; signal?: AbortSignal }> = {},
-): Promise<string> {
+  init: Readonly<{ registry?: string; expirationMinutes?: number; signal?: AbortSignal }> = {},
+): Promise<{ username: string; password: string }> {
   const credentials = await api.request<{ username?: unknown; password?: unknown }>(
     'POST',
-    apiPath`/accounts/${accountId}/containers/registries/${CLOUDFLARE_REGISTRY}/credentials`,
+    apiPath`/accounts/${accountId}/containers/registries/${init.registry ?? CLOUDFLARE_REGISTRY}/credentials`,
     {
       json: { expiration_minutes: init.expirationMinutes ?? 15, permissions: ['push', 'pull'] },
       ...(init.signal ? { signal: init.signal } : {}),
@@ -44,7 +44,17 @@ export async function cloudflareRegistryCredentials(
   if (typeof credentials?.username !== 'string' || typeof credentials.password !== 'string') {
     throw new Error('Cloudflare answered the registry credentials request without a password.');
   }
-  return `Basic ${btoa(`${credentials.username}:${credentials.password}`)}`;
+  return { username: credentials.username, password: credentials.password };
+}
+
+/** The same credentials as a Basic `Authorization` header, for the fetch push. */
+export async function cloudflareRegistryCredentials(
+  api: CloudflareApi,
+  accountId: string,
+  init: Readonly<{ expirationMinutes?: number; signal?: AbortSignal }> = {},
+): Promise<string> {
+  const { username, password } = await readCloudflareRegistryCredentials(api, accountId, init);
+  return `Basic ${btoa(`${username}:${password}`)}`;
 }
 
 /** A registry refused a request. `status` is its HTTP status. */

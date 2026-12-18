@@ -165,6 +165,37 @@ describe('queryProjectAiUsage strict accounting', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(`invalid ${apiToken}`));
     await expect(query()).rejects.toThrow('AI usage query returned invalid JSON');
   });
+
+  it('stops reading an answer whose body stalls after its first byte', async () => {
+    let cancelled = false;
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new Uint8Array([0x7b]));
+          },
+          cancel() {
+            cancelled = true;
+          },
+        }),
+      ),
+    );
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const settled = query().then(
+      () => 'resolved',
+      (error: unknown) => error as Error,
+    );
+    await vi.waitFor(() => expect(fetch).toHaveBeenCalled());
+    await vi.advanceTimersByTimeAsync(60_000);
+    const outcome = await Promise.race([settled, Promise.resolve('still reading')]);
+
+    expect(outcome).toBeInstanceOf(Error);
+    expect((outcome as Error).message).toContain('timed out after 60 seconds');
+    expect(cancelled).toBe(true);
+  });
 });
 
 describe('queryProjectAiUsage best-effort compatibility', () => {

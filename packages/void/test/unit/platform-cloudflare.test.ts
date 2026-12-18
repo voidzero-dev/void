@@ -263,6 +263,41 @@ describe('platform Cloudflare client', () => {
     },
   );
 
+  it.each([
+    ['KV value', (client: PlatformCloudflareClient) => client.getKvValue('account', 'kv', 'key')],
+    ['R2 object', (client: PlatformCloudflareClient) => client.getR2Object('account', 'r2', 'key')],
+  ])('stops reading a %s whose body stalls after its first byte', async (_kind, read) => {
+    let cancelled = false;
+    const client = new PlatformCloudflareClient('token', {
+      fetcher: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([0x7b]));
+            },
+            cancel() {
+              cancelled = true;
+            },
+          }),
+        ),
+    });
+    vi.useFakeTimers();
+    try {
+      const settled = read(client).then(
+        () => expectedRejection(),
+        (error: unknown) => error as Error,
+      );
+      await vi.advanceTimersByTimeAsync(60_000);
+      const error = await Promise.race([settled, Promise.resolve('still reading')]);
+
+      expect(error).toBeInstanceOf(Error);
+      expect((error as Error).message).toContain('Cloudflare API request timed out');
+      expect(cancelled).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('does not infer missing onboarding from a failed network request', async () => {
     let attempts = 0;
     const client = new PlatformCloudflareClient('token', {

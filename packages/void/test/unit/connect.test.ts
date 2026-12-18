@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { pathExists } from '../../../../test/path-exists.ts';
-import { parseConnectArgs } from '../../src/cli/connect-args.ts';
 import { runConnectCommand } from '../../src/cli/connect.ts';
 import { promptPlatformUrl } from '../../src/cli/platform-cmd.ts';
 import { getActivePlatformConnection } from '../../src/cli/platform-registry.ts';
+import { parseConnectArgs } from '../helpers/cli-args.ts';
 
 const mocks = vi.hoisted(() => ({
   cloudflare: vi.fn(),
