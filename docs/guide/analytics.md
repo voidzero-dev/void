@@ -91,7 +91,7 @@ Read the labels as follows:
 - **Served from cache or storage.** In `traffic`, this share counts requests answered from the cache, fresh or stale, and static files read from storage after a cache miss. It is not a cache hit rate. The **Cache** chart shows each status on its own.
 - **Bandwidth from `Content-Length`.** Bytes come from the response's `Content-Length` header, so a streamed response without one counts as 0 bytes.
 
-When your platform starts building reports, it fills in the last 90 days. Days from before your platform's upgrade to Insights have no visit, cache, content or deploy data, and they include requests to preview deployments. A report says how many spans have no data, for example after an outage.
+When your platform starts building reports, it fills in the last 90 days. Days from before your platform's upgrade to Insights have no visit, cache, content or deploy data, and they include requests to preview deployments. Those days also mark bots only on page views, so their bot requests, bot share and bot 4xx answers come out low. Page views from before Void 1.15.0 have no request host: they count when a report covers all hosts, and under no single host. A report says how many spans have no data, for example after an outage.
 
 ## Views per page and user agent
 
