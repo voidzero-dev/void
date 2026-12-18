@@ -27,7 +27,7 @@ Use this API for built Cloudflare Worker apps, SPAs, and static sites, including
 
 A Sandbox must reference an image you already pushed: set `sandbox.platformImage` to its digest-pinned reference in the platform's registry. Preparation doesn't build or push images, so a `sandbox.image` Dockerfile without `platformImage` throws the same error as `void deploy`. Private previews don't run Sandboxes; publish the app instead.
 
-Live streams keep their Durable Objects between deployments only while the build exports the same class. Preparation can't read the active deployment, so the platform checks the class when you publish. If an app resource now takes the deployed class name, publishing fails and names it. See [deploying live streams](/guide/live#deploying).
+Live streams keep their Durable Objects between deployments only while the build exports the same class. Preparation can't read the active deployment, so the platform checks the class when you publish. If the class changed, publishing fails with the name to restore. Commit `void.lock.json` so the build server uses the recorded name. See [deploying live streams](/guide/live#deploying).
 
 Run preparation inside the same isolated environment as the app build. App configuration and build plugins execute project code; keep platform credentials on the publishing server.
 

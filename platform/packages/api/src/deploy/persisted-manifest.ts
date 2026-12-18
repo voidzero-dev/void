@@ -9,7 +9,7 @@ import type {
 export type PreviousDeployManifest = {
   queues?: Array<{ name: string }>;
   websocket?: DeployManifest['websocket'];
-  live?: Pick<LiveManifestMeta, 'className' | 'classes' | 'migrations'>;
+  live?: Pick<LiveManifestMeta, 'bindingName' | 'className' | 'classes' | 'migrations'>;
 };
 
 function isStringArray(value: unknown): value is Array<string> {
@@ -56,6 +56,7 @@ function isWebSocket(value: unknown): value is WebSocketManifestMeta {
 function isLive(value: unknown): value is NonNullable<PreviousDeployManifest['live']> {
   return (
     isRecord(value) &&
+    typeof value.bindingName === 'string' &&
     typeof value.className === 'string' &&
     isStringArray(value.classes) &&
     (value.migrations === undefined ||
