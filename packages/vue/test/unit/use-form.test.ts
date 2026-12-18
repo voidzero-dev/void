@@ -435,6 +435,22 @@ describe('useIslandForm overlapping submits', () => {
 });
 
 describe('useForm edits made during a submit', () => {
+  it('enables inputs before a post-render watcher focuses the first invalid field', async () => {
+    const { form, visits } = await mountOverlappingForm();
+    const pending: Array<boolean> = [];
+    const stop = watch(
+      () => form.errors.title,
+      () => pending.push(form.pending),
+      { flush: 'post' },
+    );
+    const submit = form.post();
+    visits[0].resolve({ errors: { title: 'Invalid' } });
+    await submit;
+    await nextTick();
+    stop();
+    expect(pending).toEqual([false]);
+  });
+
   it('sends the form data when data is set to undefined', async () => {
     const { form, visits, sent } = await mountOverlappingForm();
     form.data.title = 'Sent';

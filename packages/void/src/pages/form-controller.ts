@@ -196,7 +196,10 @@ export function createFormController(init: {
     }
 
     try {
-      await settled?.(reply);
+      // Without a callback, finish before watchers run for the new validation errors.
+      if (settled) {
+        await settled(reply);
+      }
     } finally {
       if (request === latestRequest) {
         finish(reply, data, resetOnSuccess, showsSuccessOnCommit);
