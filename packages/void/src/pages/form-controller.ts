@@ -59,8 +59,11 @@ export type FormController = {
   subscribe(this: void, listener: () => void): () => void;
   /** Report an edit to the data, which clears the errors of the fields that changed. */
   dataChanged(this: void): void;
-  /** Apply validation errors from a new page response, even if its messages repeat. */
-  syncPageErrors(this: void, errors: Readonly<FormErrorMessages>): void;
+  /**
+   * Show the validation errors of the page's response. Each response brings its own errors
+   * object, so the same object is the same response rendered again.
+   */
+  syncPageErrors(this: void, errors: Readonly<FormErrorMessages> | null): void;
   /** Send the data. A newer submission owns the state, even when an older one completes. */
   submit(
     this: void,
@@ -87,12 +90,20 @@ export function createFormController(init: {
   defaults: FormValues;
   data: FormDataAccess;
   pageErrors?: Readonly<FormErrorMessages> | null | undefined;
+  /**
+   * Run a write to the data together with clearing the errors it made stale. Solid passes its
+   * `batch`: its effects would otherwise run inside the write, before the clearing, which
+   * would then drop an error a validator set for the new data.
+   */
+  batch?: ((write: () => void) => void) | undefined;
 }): FormController {
+  const batch = init.batch ?? ((write: () => void) => write());
   const initialDefaults = cloneFormValue(init.defaults);
-  let pageErrors = init.pageErrors ?? NO_ERRORS;
-  let showingPageErrors = Object.keys(pageErrors).length > 0;
+  // A form shows the errors of the newest response that carries any: a page response or
+  // its own reply. A response without errors leaves the errors and their edits as they are.
+  let pageResponse = init.pageErrors ?? null;
   let snapshot: FormSnapshot = {
-    errors: pageErrors,
+    errors: pageResponse ?? NO_ERRORS,
     error: null,
     pending: false,
     wasSuccessful: false,
@@ -133,13 +144,15 @@ export function createFormController(init: {
     if (Object.keys(snapshot.errors).length) {
       observed = cloneFormValue(init.data.read());
     }
-    writing = true;
-    try {
-      init.data.write(values, replace);
-    } finally {
-      writing = false;
-    }
-    dataChanged();
+    batch(() => {
+      writing = true;
+      try {
+        init.data.write(values, replace);
+      } finally {
+        writing = false;
+      }
+      dataChanged();
+    });
   }
 
   async function submit(
@@ -153,9 +166,6 @@ export function createFormController(init: {
     }: FormSubmission = {},
   ) {
     const request = ++latestRequest;
-    // A submit takes ownership of this form. Dropping the native POST errors when
-    // its page commits must not clear a newer validation result or onError edit.
-    showingPageErrors = false;
     clearTimeout(successTimer);
     update({
       errors: NO_ERRORS,
@@ -249,18 +259,13 @@ export function createFormController(init: {
     },
     dataChanged,
     syncPageErrors(errors) {
-      // A new response can repeat a message that an edit cleared. Adapters may also
-      // supply a fresh empty object on every render, which must preserve client errors.
-      if (errors === pageErrors) {
+      if (errors === pageResponse) {
         return;
       }
-      pageErrors = errors;
-      const hasErrors = Object.keys(errors).length > 0;
-      if (!hasErrors && !showingPageErrors) {
-        return;
+      pageResponse = errors;
+      if (errors && Object.keys(errors).length > 0) {
+        update({ errors });
       }
-      showingPageErrors = hasErrors;
-      update({ errors });
     },
     submit,
     reset(...args) {

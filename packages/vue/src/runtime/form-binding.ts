@@ -67,6 +67,9 @@ export function useFormController(
     snapshot,
     shared: {
       data,
+      // `useForm()` returns this inside `reactive()`, which leaves it unwrapped: Vue asks the
+      // proxy for `__v_raw`, which it reads from the reactive `errors` and finds set. Wrapping
+      // would read the old message on assignment and subscribe a validator to its own error.
       errors: editableFormErrors(() => errors, controller),
       error: computed(() => snapshot.value.error),
       pending: computed(() => snapshot.value.pending),

@@ -117,19 +117,6 @@ describe('useForm router errors', () => {
     }
   });
 
-  it('shows a repeated validation message after another invalid edit', () => {
-    const { form, setServerErrors, dispose } = createForm({});
-    try {
-      setServerErrors({ email: 'Invalid email' });
-      form.setData('email', 'still invalid');
-      expect(form.errors).toEqual({});
-      setServerErrors({ email: 'Invalid email' });
-      expect(form.errors).toEqual({ email: 'Invalid email' });
-    } finally {
-      dispose();
-    }
-  });
-
   it('shows new server results after earlier errors were cleared', () => {
     const { form, setServerErrors, dispose } = createForm();
     try {

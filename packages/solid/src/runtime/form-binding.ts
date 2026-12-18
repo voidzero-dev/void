@@ -25,6 +25,7 @@ export function useFormController(
   const [data, setDataStore] = createStore(cloneFormValue(defaults));
   const controller = createFormController({
     defaults,
+    batch,
     // Untracked: later errors reach the controller through syncPageErrors below. A tracked read
     // would rebuild the form in whichever computation called useForm.
     pageErrors: typeof pageErrors === 'function' ? untrack(pageErrors) : pageErrors,
@@ -85,8 +86,11 @@ export function useFormController(
     hasChanges: isServer ? hasChanges : createMemo(hasChanges),
     setData(field, value) {
       // The store merges an object into the one it holds; the controller compares what it kept.
-      setDataStore(field, value);
-      controller.dataChanged();
+      // Effects wait for the batch, so a validator's error for the new value outlives the edit.
+      batch(() => {
+        setDataStore(field, value);
+        controller.dataChanged();
+      });
     },
   };
 }

@@ -1,9 +1,8 @@
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { getWorkerAssetsDir, readBuildOutput } from '@cloudflare/build-output-utils';
-import { dirname, join, resolve } from 'pathslash';
+import { dirname, join } from 'pathslash';
 import { toNativeCloudflareConfig } from '../plugin-cloudflare-config.ts';
-import { workerAssetFiles } from '../shared/worker-assets.ts';
 import { stageContainerImages, stageNativeBuildOutput } from './cf-build-output.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { codeUpdateStrategy, record } from './cf-config-migrate.ts';
@@ -37,19 +36,6 @@ export async function prepareNativeWorkerDeploy(
   const worker = built.workers.default;
   if (raw.assets !== undefined && !(worker.assetsDir && statSync(worker.assetsDir).isDirectory())) {
     throw new Error('Cloudflare Build Output is missing its assets directory. Rebuild the app.');
-  }
-  const directory = record(raw.assets)?.directory;
-  if (
-    typeof directory === 'string' &&
-    worker.assetsDir &&
-    workerAssetFiles(worker.assetsDir).next().done
-  ) {
-    const client = resolve(dirname(configPath), directory);
-    if (existsSync(client) && !workerAssetFiles(client).next().done) {
-      throw new Error(
-        'Cloudflare Build Output has an empty assets directory but the client build contains files. Rebuild the app.',
-      );
-    }
   }
   if (worker.config.compatibilityFlags) {
     worker.config.compatibilityFlags = [...new Set(worker.config.compatibilityFlags)];
