@@ -4,22 +4,26 @@ import { committedRouteUrl, pageRouteUrl, prerenderedRouteUrl } from '../../src/
 
 describe('page route URLs', () => {
   it('renders a visit at its page data URL and hash', () => {
-    expect(pageRouteUrl('/posts?page=2', '/posts?page=2#top')).toBe('/posts?page=2#top');
+    expect(pageRouteUrl('/posts?page=2', { fetchUrl: '/posts?page=2', hash: '#top' })).toBe(
+      '/posts?page=2#top',
+    );
     // A rewrite keeps the public URL the page data names.
-    expect(pageRouteUrl('/~1', '/~1')).toBe('/~1');
-    expect(pageRouteUrl('', '/fallback?x=1#h')).toBe('/fallback?x=1#h');
+    expect(pageRouteUrl('/~1', { fetchUrl: '/~1', hash: '' })).toBe('/~1');
+    expect(pageRouteUrl('', { fetchUrl: '/fallback?x=1', hash: '#h' })).toBe('/fallback?x=1#h');
   });
 
   it("keeps the visitor's query when static page data left it out", () => {
-    expect(pageRouteUrl('/docs', '/docs?tab=api')).toBe('/docs?tab=api');
-    expect(pageRouteUrl('/docs', '/docs.html?tab=api#h')).toBe('/docs?tab=api#h');
-    expect(pageRouteUrl('/docs', '/docs/index.html')).toBe('/docs');
+    expect(pageRouteUrl('/docs', { fetchUrl: '/docs?tab=api', hash: '' })).toBe('/docs?tab=api');
+    expect(pageRouteUrl('/docs', { fetchUrl: '/docs.html?tab=api', hash: '#h' })).toBe(
+      '/docs?tab=api#h',
+    );
+    expect(pageRouteUrl('/docs', { fetchUrl: '/docs/index.html', hash: '' })).toBe('/docs');
     // Data for another path is not static data for this visit.
-    expect(pageRouteUrl('/login', '/account?next=1')).toBe('/login');
+    expect(pageRouteUrl('/login', { fetchUrl: '/account?next=1', hash: '' })).toBe('/login');
   });
 
   it('encodes the decoded path page data holds', () => {
-    expect(pageRouteUrl('/café', '/caf%C3%A9?x=1')).toBe('/caf%C3%A9?x=1');
+    expect(pageRouteUrl('/café', { fetchUrl: '/caf%C3%A9?x=1', hash: '' })).toBe('/caf%C3%A9?x=1');
   });
 
   it("follows the browser once a visit committed, keeping the page's spelling of its path", () => {

@@ -28,6 +28,11 @@ export function registerSharedFormTests({
     return page;
   }
 
+  /** The loader's per-response stamp on the errors page, which changes when a response commits. */
+  function renderedOn(page: Page): () => Promise<string | null> {
+    return () => page.getByTestId('rendered-at').textContent();
+  }
+
   async function readJson(locator: Locator): Promise<unknown> {
     const value = await locator.textContent();
     assert(value !== null, 'Expected serialized JSON text.');
@@ -38,6 +43,7 @@ export function registerSharedFormTests({
     expect,
   }) => {
     const page = await newPage();
+    const rendered = renderedOn(page);
     try {
       await page.goto(BASE + '/form-contract/errors');
       await page.waitForSelector('#app[data-hydrated="true"]');
@@ -54,16 +60,32 @@ export function registerSharedFormTests({
       ]);
       await page.waitForSelector('#app[data-hydrated="true"]');
       expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
+
+      // A refresh answers without errors, so it leaves the native errors in place.
+      const native = await rendered();
+      await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+      await expect.poll(rendered).not.toBe(native);
+      expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
+      expect(await readJson(page.getByTestId('other-errors'))).toEqual({
+        title: 'Title is required',
+      });
+
       // A page-level error belongs to its field like any other: editing the field clears it.
       await page.getByLabel('Title', { exact: true }).fill('Draft');
       await expect.poll(() => readJson(page.getByTestId('errors'))).toEqual({});
 
-      // A client retry gets its own validation result as the page drops the native errors.
+      // A client retry gets its own validation result. The other form keeps the native errors:
+      // the retry's response judged only the submitting form, and errors stay until edited.
       await page.getByLabel('Title', { exact: true }).fill('');
+      const beforeRetry = await rendered();
       await page.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect.poll(() => readJson(page.getByTestId('other-errors'))).toEqual({});
+      // The retry's response renders the page again with a new loader result.
+      await expect.poll(rendered).not.toBe(beforeRetry);
       await expect.poll(() => page.getByTestId('pending').textContent()).toBe('false');
       expect(await readJson(page.getByTestId('errors'))).toEqual({ title: 'Title is required' });
+      expect(await readJson(page.getByTestId('other-errors'))).toEqual({
+        title: 'Title is required',
+      });
     } finally {
       await page.context().close();
     }
@@ -118,6 +140,30 @@ export function registerSharedFormTests({
       await page.getByRole('button', { name: 'Reset' }).click();
       expect(await title.inputValue()).toBe('');
       expect(await readJson(page.getByTestId('errors'))).toEqual({ note: 'Set while saving' });
+    } finally {
+      await page.context().close();
+    }
+  });
+
+  it('useForm shows the errors of each page action posted without it, after an edit too', async ({
+    expect,
+  }) => {
+    const page = await newPage();
+    const errors = () => readJson(page.getByTestId('errors'));
+    try {
+      await page.goto(BASE + '/form-contract/errors');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      // A page action that no form submitted answers the whole page, so every form shows it.
+      await page.getByRole('button', { name: 'Post without form', exact: true }).click();
+      await expect.poll(errors).toEqual({ title: 'Title is required' });
+      expect(await readJson(page.getByTestId('other-errors'))).toEqual({
+        title: 'Title is required',
+      });
+      await page.getByLabel('Title', { exact: true }).fill('Draft');
+      await expect.poll(errors).toEqual({});
+      // The next response repeats the message; it is a new response, so the form shows it.
+      await page.getByRole('button', { name: 'Post without form', exact: true }).click();
+      await expect.poll(errors).toEqual({ title: 'Title is required' });
     } finally {
       await page.context().close();
     }
@@ -183,6 +229,43 @@ export function registerSharedFormTests({
     }
   });
 
+  it('useForm reruns a field validator only when its own field changes', async ({ expect }) => {
+    const page = await newPage();
+    const errors = () => readJson(page.getByTestId('checked-errors'));
+    try {
+      await page.goto(BASE + '/form-contract/fields');
+      await page.waitForSelector('#app[data-hydrated="true"]');
+      await expect.poll(errors).toEqual({ title: 'Required', note: 'Required' });
+
+      // The title validator reads only the title, so a note edit leaves it idle.
+      await page.getByRole('button', { name: 'Clear title error', exact: true }).click();
+      await expect.poll(errors).toEqual({ note: 'Required' });
+      await page.getByLabel('Checked note', { exact: true }).fill('Hello');
+      await expect.poll(errors).toEqual({});
+
+      // The note validator, which assigns its error in Vue and Svelte, ignores title edits.
+      await page.getByLabel('Checked note', { exact: true }).fill('');
+      await expect.poll(errors).toEqual({ note: 'Required' });
+      await page.getByRole('button', { name: 'Clear note error', exact: true }).click();
+      await expect.poll(errors).toEqual({});
+      await page.getByLabel('Checked title', { exact: true }).fill('Draft');
+      await page.evaluate(
+        () =>
+          new Promise((resolve) => {
+            requestAnimationFrame(resolve);
+          }),
+      );
+      expect(await errors()).toEqual({});
+
+      // A reset that empties the note runs its validator, whose error describes the reset value.
+      await page.getByLabel('Checked note', { exact: true }).fill('Hello');
+      await page.getByRole('button', { name: 'Reset checked note', exact: true }).click();
+      await expect.poll(errors).toEqual({ note: 'Required' });
+    } finally {
+      await page.context().close();
+    }
+  });
+
   it('useIslandForm resets nested defaults after a nested edit', async ({ expect }) => {
     const page = await newPage();
     const errors: Array<string> = [];
@@ -210,7 +293,7 @@ export function registerSharedFormTests({
 const ERRORS_SERVER = `import { object, optional, pipe, string, minLength } from 'valibot';
 import { defineHandler } from 'void';
 
-export const loader = defineHandler(() => ({}));
+export const loader = defineHandler(() => ({ renderedAt: crypto.randomUUID() }));
 export const action = defineHandler.withValidator({
   body: object({
     title: pipe(string(), minLength(1, 'Title is required')),
@@ -222,9 +305,10 @@ export const action = defineHandler.withValidator({
 const FORM_CONTRACT_PAGES: Record<PagesFramework, Record<string, string>> = {
   react: {
     'errors.tsx': `import { useEffect } from 'react';
-import { Form, useForm } from '@void/react';
+import { Form, useForm, useRouter } from '@void/react';
 
-export default function FormContractErrors() {
+export default function FormContractErrors(props: { renderedAt?: string }) {
+  const router = useRouter();
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
   const other = useForm('/form-contract/errors', { title: '', note: '' });
   useEffect(() => {
@@ -235,6 +319,7 @@ export default function FormContractErrors() {
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>
       <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
       <output data-testid="pending">{String(form.pending)}</output>
+      <output data-testid="rendered-at">{props.renderedAt}</output>
       <label>
         Title
         <input value={form.data.title} onChange={(event) => form.setData('title', event.currentTarget.value)} />
@@ -242,8 +327,39 @@ export default function FormContractErrors() {
       <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
       <button type="button" onClick={() => form.reset()}>Reset</button>
+      <button type="button" onClick={() => void router.refresh()}>Refresh</button>
+      <button type="button" onClick={() => void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {})}>Post without form</button>
       <button type="submit">Save</button>
     </Form>
+  );
+}
+`,
+    'fields.tsx': `import { useEffect } from 'react';
+import { useForm } from '@void/react';
+
+export default function FormContractFields() {
+  const checked = useForm('/form-contract/errors', { title: '', note: '' });
+  useEffect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  }, [checked.data.title]);
+  useEffect(() => {
+    if (!checked.data.note) checked.setError('note', 'Required');
+  }, [checked.data.note]);
+  return (
+    <div>
+      <output data-testid="checked-errors">{JSON.stringify(checked.errors)}</output>
+      <label>
+        Checked title
+        <input value={checked.data.title} onChange={(event) => checked.setData('title', event.currentTarget.value)} />
+      </label>
+      <label>
+        Checked note
+        <input value={checked.data.note} onChange={(event) => checked.setData('note', event.currentTarget.value)} />
+      </label>
+      <button type="button" onClick={() => checked.clearErrors('title')}>Clear title error</button>
+      <button type="button" onClick={() => checked.clearErrors('note')}>Clear note error</button>
+      <button type="button" onClick={() => checked.reset('note')}>Reset checked note</button>
+    </div>
   );
 }
 `,
@@ -271,7 +387,12 @@ export default function NestedIslandForm() {
   vue: {
     'errors.vue': `<script setup lang="ts">
 import { onMounted, watchEffect } from 'vue';
-import { Form, useForm } from '@void/vue';
+import { Form, useForm, useRouter } from '@void/vue';
+defineProps<{ renderedAt?: string }>();
+const router = useRouter();
+function postWithoutForm() {
+  void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {});
+}
 const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
 const other = useForm('/form-contract/errors', { title: '', note: '' });
 // Vue runs a watchEffect once during the server render, where there is no document.
@@ -288,12 +409,40 @@ onMounted(() => {
     <output data-testid="errors">{{ JSON.stringify(form.errors) }}</output>
     <output data-testid="other-errors">{{ JSON.stringify(other.errors) }}</output>
     <output data-testid="pending">{{ String(form.pending) }}</output>
+    <output data-testid="rendered-at">{{ renderedAt }}</output>
     <label>Title<input v-model="form.data.title" /></label>
     <button type="button" @click="form.setError('title', 'Invalid')">Set title error</button>
     <button type="button" @click="form.setError('note', 'Set while saving')">Set note error</button>
     <button type="button" @click="form.reset()">Reset</button>
+    <button type="button" @click="router.refresh()">Refresh</button>
+    <button type="button" @click="postWithoutForm">Post without form</button>
     <button type="submit">Save</button>
   </Form>
+</template>
+`,
+    'fields.vue': `<script setup lang="ts">
+import { onMounted, watchEffect } from 'vue';
+import { useForm } from '@void/vue';
+const checked = useForm('/form-contract/errors', { title: '', note: '' });
+onMounted(() => {
+  watchEffect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  });
+  watchEffect(() => {
+    if (!checked.data.note) checked.errors.note = 'Required';
+  });
+});
+</script>
+
+<template>
+  <div>
+    <output data-testid="checked-errors">{{ JSON.stringify(checked.errors) }}</output>
+    <label>Checked title<input v-model="checked.data.title" /></label>
+    <label>Checked note<input v-model="checked.data.note" /></label>
+    <button type="button" @click="checked.clearErrors('title')">Clear title error</button>
+    <button type="button" @click="checked.clearErrors('note')">Clear note error</button>
+    <button type="button" @click="checked.reset('note')">Reset checked note</button>
+  </div>
 </template>
 `,
     'island.island.vue': `<script setup lang="ts">
@@ -321,7 +470,9 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   },
   svelte: {
     'errors.svelte': `<script lang="ts">
-  import { Form, useForm } from '@void/svelte';
+  import { Form, useForm, useRouter } from '@void/svelte';
+  let { renderedAt }: { renderedAt?: string } = $props();
+  const router = useRouter();
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
   const other = useForm('/form-contract/errors', { title: '', note: '' });
   $effect(() => {
@@ -334,12 +485,35 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   <output data-testid="errors">{JSON.stringify(form.errors)}</output>
   <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
   <output data-testid="pending">{String(form.pending)}</output>
+  <output data-testid="rendered-at">{renderedAt}</output>
   <label>Title<input bind:value={form.data.title} /></label>
   <button type="button" onclick={() => form.setError('title', 'Invalid')}>Set title error</button>
   <button type="button" onclick={() => form.setError('note', 'Set while saving')}>Set note error</button>
   <button type="button" onclick={() => form.reset()}>Reset</button>
+  <button type="button" onclick={() => void router.refresh()}>Refresh</button>
+  <button type="button" onclick={() => void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {})}>Post without form</button>
   <button type="submit">Save</button>
 </Form>
+`,
+    'fields.svelte': `<script lang="ts">
+  import { useForm } from '@void/svelte';
+  const checked = useForm('/form-contract/errors', { title: '', note: '' });
+  $effect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  });
+  $effect(() => {
+    if (!checked.data.note) checked.errors.note = 'Required';
+  });
+</script>
+
+<div>
+  <output data-testid="checked-errors">{JSON.stringify(checked.errors)}</output>
+  <label>Checked title<input bind:value={checked.data.title} /></label>
+  <label>Checked note<input bind:value={checked.data.note} /></label>
+  <button type="button" onclick={() => checked.clearErrors('title')}>Clear title error</button>
+  <button type="button" onclick={() => checked.clearErrors('note')}>Clear note error</button>
+  <button type="button" onclick={() => checked.reset('note')}>Reset checked note</button>
+</div>
 `,
     'island.island.svelte': `<script lang="ts">
   import NestedIslandForm from './_NestedIslandForm.svelte' with { island: 'load' };
@@ -362,9 +536,10 @@ const form = useIslandForm({ profile: { name: 'Ada' } });
   },
   solid: {
     'errors.tsx': `import { createEffect } from 'solid-js';
-import { Form, useForm } from '@void/solid';
+import { Form, useForm, useRouter } from '@void/solid';
 
-export default function FormContractErrors() {
+export default function FormContractErrors(props: { renderedAt?: string }) {
+  const router = useRouter();
   const form = useForm('/form-contract/errors', { title: '', note: '' }, { throwOnError: false });
   const other = useForm('/form-contract/errors', { title: '', note: '' });
   createEffect(() => {
@@ -376,6 +551,7 @@ export default function FormContractErrors() {
       <output data-testid="errors">{JSON.stringify(form.errors)}</output>
       <output data-testid="other-errors">{JSON.stringify(other.errors)}</output>
       <output data-testid="pending">{String(form.pending)}</output>
+      <output data-testid="rendered-at">{props.renderedAt}</output>
       <label>
         Title
         <input value={form.data.title} onInput={(event) => form.setData('title', event.currentTarget.value)} />
@@ -383,8 +559,39 @@ export default function FormContractErrors() {
       <button type="button" onClick={() => form.setError('title', 'Invalid')}>Set title error</button>
       <button type="button" onClick={() => form.setError('note', 'Set while saving')}>Set note error</button>
       <button type="button" onClick={() => form.reset()}>Reset</button>
+      <button type="button" onClick={() => void router.refresh()}>Refresh</button>
+      <button type="button" onClick={() => void router.visit('/form-contract/errors', { method: 'POST', data: { title: '' } }).catch(() => {})}>Post without form</button>
       <button type="submit">Save</button>
     </Form>
+  );
+}
+`,
+    'fields.tsx': `import { createEffect } from 'solid-js';
+import { useForm } from '@void/solid';
+
+export default function FormContractFields() {
+  const checked = useForm('/form-contract/errors', { title: '', note: '' });
+  createEffect(() => {
+    if (!checked.data.title) checked.setError('title', 'Required');
+  });
+  createEffect(() => {
+    if (!checked.data.note) checked.setError('note', 'Required');
+  });
+  return (
+    <div>
+      <output data-testid="checked-errors">{JSON.stringify(checked.errors)}</output>
+      <label>
+        Checked title
+        <input value={checked.data.title} onInput={(event) => checked.setData('title', event.currentTarget.value)} />
+      </label>
+      <label>
+        Checked note
+        <input value={checked.data.note} onInput={(event) => checked.setData('note', event.currentTarget.value)} />
+      </label>
+      <button type="button" onClick={() => checked.clearErrors('title')}>Clear title error</button>
+      <button type="button" onClick={() => checked.clearErrors('note')}>Clear note error</button>
+      <button type="button" onClick={() => checked.reset('note')}>Reset checked note</button>
+    </div>
   );
 }
 `,
