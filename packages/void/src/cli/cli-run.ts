@@ -159,11 +159,17 @@ export function menuChoiceArgs(result: SubcommandResult, command: CliCommand): A
 
 /** Prints an error on stderr, as one JSON object with `--json`, and exits 1. */
 async function reportCliError(error: unknown, argv: ReadonlyArray<string>): Promise<never> {
+  await printCliError(error, wantsJson(argv));
+  process.exit(1);
+}
+
+/** Prints a failed command's error on stderr: as one JSON object with `json`, else as text. */
+export async function printCliError(error: unknown, json: boolean): Promise<void> {
   const { OperatorClientError } = await import('./operator-client.ts');
   const message = formatCloudflareUserMessage(
     error instanceof Error ? error.message : String(error),
   );
-  if (wantsJson(argv)) {
+  if (json) {
     const { PlatformApiError } = await import('./client.ts');
     process.stderr.write(
       `${JSON.stringify(
@@ -183,10 +189,8 @@ async function reportCliError(error: unknown, argv: ReadonlyArray<string>): Prom
       error instanceof OperatorClientError && error.details !== undefined
         ? `${message}\n${error.partial ? 'Partial result' : 'Details'}:\n${JSON.stringify(error.details, null, 2)}`
         : message,
-      { output: process.stderr },
     );
   }
-  process.exit(1);
 }
 
 function statusField(status: number | undefined): { status?: number } {

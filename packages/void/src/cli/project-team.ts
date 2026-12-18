@@ -105,12 +105,11 @@ export async function runProjectTeamCommand(root: string, args: ProjectTeamArgs)
     log.info(`Platform: ${formatUrl(apiUrl)}`);
   }
   if (!token) {
-    log.error(
+    throw new Error(
       apiUrl
         ? `Not logged in to ${apiUrl}. Run \`void connect ${apiUrl}\` to sign in.`
         : 'Not logged in. Run `void account login` first.',
     );
-    process.exit(1);
   }
   const client = new PlatformClient(token, apiUrl ? { apiUrl } : { root });
 

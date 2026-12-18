@@ -1168,21 +1168,16 @@ function prepareSingleStatement(
  * Exits with a friendly message when the URL has never been stored (404);
  * other errors propagate so the caller's top-level handler can report them.
  */
-async function fetchRemoteDatabaseUrl(
-  client: PlatformClient,
-  projectId: string,
-  messages: { output?: Writable } = {},
-): Promise<string> {
+async function fetchRemoteDatabaseUrl(client: PlatformClient, projectId: string): Promise<string> {
   try {
     const result = await client.getDatabaseUrl(projectId);
     return result.url;
   } catch (err) {
     if (err instanceof PlatformApiError && err.status === 404) {
-      log.error(
+      throw new Error(
         "This project's database URL isn't stored on the platform yet. Run `void db set-url` once to populate it, then retry.",
-        messages,
+        { cause: err },
       );
-      process.exit(1);
     }
     throw err;
   }
@@ -1417,11 +1412,9 @@ async function runExecute(
       } else {
         const dbUrl = process.env.DATABASE_URL;
         if (!dbUrl) {
-          log.error(
+          throw new Error(
             'DATABASE_URL is required in the shell for a direct Cloudflare remote database command.',
-            messages,
           );
-          process.exit(1);
         }
         await executeExternalSql(dialect, dbUrl, sql, printResults);
       }
@@ -1431,14 +1424,12 @@ async function runExecute(
 
     const token = getToken(root);
     if (!token) {
-      log.error('Not logged in. Run `void account login` first.', messages);
-      process.exit(1);
+      throw new Error('Not logged in. Run `void account login` first.');
     }
 
     const projectConfig = readProjectConfig(root);
     if (!projectConfig) {
-      log.error('No project linked. Run `void deploy` first or link a project.', messages);
-      process.exit(1);
+      throw new Error('No project linked. Run `void deploy` first or link a project.');
     }
 
     // The platform proxy returns the first statement's result only.
@@ -1457,7 +1448,7 @@ async function runExecute(
     if (dialect !== 'sqlite') {
       // External database: fetch the connection string from the platform, then connect directly.
       const client = new PlatformClient(token, { root });
-      const dbUrl = await fetchRemoteDatabaseUrl(client, projectConfig.projectId, messages);
+      const dbUrl = await fetchRemoteDatabaseUrl(client, projectConfig.projectId);
 
       await executeExternalSql(dialect, dbUrl, sql, printResults);
       finish();
@@ -1520,8 +1511,7 @@ async function runExecute(
 
     if (!res.ok) {
       const text = await res.text().catch(() => res.statusText);
-      log.error(`db: Proxy request failed with ${res.status}: '${text}'.`, messages);
-      process.exit(1);
+      throw new Error(`db: Proxy request failed with ${res.status}: '${text}'.`);
     }
 
     const data = await res.json<{
@@ -1550,8 +1540,7 @@ async function runExecute(
   const { databasePath: dbPath } = getLocalD1Target(root);
 
   if (!existsSync(dbPath)) {
-    log.error('No local database found. Start the dev server first.', messages);
-    process.exit(1);
+    throw new Error('No local database found. Start the dev server first.');
   }
 
   const sql = readSql();
