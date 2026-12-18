@@ -1839,6 +1839,39 @@ describe('PUT /projects/:id/analytics/people', () => {
     });
   });
 
+  it('keeps the marker of an "on" that commits after an "off" but writes its marker first', async () => {
+    const { owner, project } = await setup();
+    expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+    // The "off" commits, then a second "on" runs in full before the "off" writes its marker.
+    let after: (() => Promise<unknown>) | null = null;
+    const realTransaction = env.db.transaction.bind(env.db);
+    setTestDb(
+      withTestTransaction(env.db, async (fn, config) => {
+        const result = await realTransaction(fn, config);
+        const change = after;
+        after = null;
+        await change?.();
+        return result;
+      }),
+    );
+    onTestFinished(() => setTestDb(env.db));
+
+    after = async () => {
+      expect((await putPeople(project.id, owner.jwt, { enabled: true })).status).toBe(200);
+      expect(await peopleState(project.id)).toMatchObject({ generation: 2, marker: '2' });
+    };
+    const off = await putPeople(project.id, owner.jwt, { enabled: false });
+
+    expect(off.status).toBe(200);
+    expect(after).toBeNull();
+    // The last commit is the "on", so dispatch must still see generation 2.
+    expect(await peopleState(project.id)).toMatchObject({
+      enabled: true,
+      generation: 2,
+      marker: '2',
+    });
+  });
+
   it('rejects a body without a boolean', async () => {
     const { owner, project } = await setup();
     const res = await putPeople(project.id, owner.jwt, { enabled: 'yes' });

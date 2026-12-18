@@ -6,7 +6,8 @@
  *        when it was off, since)
  *   off: the erase key shared, lock the project row, check the caller again ─▶ UPDATE
  *        projects (enabled = false, since = NULL) + DELETE people_stats
- *   then, best effort: put project-people:<id> = generation, or delete it
+ *   then, best effort: read the project row again FOR SHARE ─▶ put project-people:<id> =
+ *        generation while it is on, else delete it
  *
  * Postgres decides: the usage consumer and the lane write only while the saved switch is on
  * with the same generation, so a late or failed marker write never stores a person for an
@@ -59,6 +60,32 @@ async function writePeopleMarker(
         setTimeout(resolve, MARKER_RETRY_MS);
       });
     }
+  }
+}
+
+/**
+ * Makes the marker match the project row as it is now, read `FOR SHARE` and held until the
+ * KV write is done, as the hourly fix-up does. A switch that commits after the read waits
+ * for this write and then makes its own, so when "off" and "on" arrive together the last
+ * write matches the last commit. A failure is logged; the hourly fix-up repairs it.
+ */
+async function syncPeopleMarker(db: Db, routing: KVNamespace, projectId: string): Promise<void> {
+  try {
+    await db.transaction(async (tx) => {
+      const [row] = (
+        await tx.execute<{ generation: number | null }>(sql`
+          SELECT CASE WHEN people_enabled AND status = 'active' THEN people_generation END
+            AS generation
+          FROM projects WHERE id = ${projectId} FOR SHARE`)
+      ).rows;
+      const generation = row?.generation ?? null;
+      await writePeopleMarker(routing, projectId, generation === null ? null : Number(generation));
+    });
+  } catch (error) {
+    console.error('[people] marker write failed; the hourly prune repairs it', {
+      project: projectId,
+      code: peopleErrorCode(error),
+    });
   }
 }
 
@@ -118,7 +145,7 @@ export async function savePeopleSetting(
   if (!row || row instanceof Response) {
     return row ?? null;
   }
-  await writePeopleMarker(env.ROUTING, projectId, enabled ? Number(row.generation) : null);
+  await syncPeopleMarker(db, env.ROUTING, projectId);
   return {
     projectId,
     enabled,
