@@ -64,6 +64,14 @@ it('packages real Worker and asset bytes without credentials or provider calls',
     }),
   ).not.toBe(digest);
 });
+it('refuses to package the project root as a static site', async () => {
+  rmSync(join(root, 'dist'), { recursive: true });
+  writeFileSync(join(root, 'index.html'), '<h1>Home</h1>');
+  mkdirSync(join(root, '.git'));
+  writeFileSync(join(root, '.git/config'), '[remote "origin"]');
+
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(/is the project root/);
+});
 it.each([
   [{}, 'BROWSER'],
   [{ cloudflare: { browser: { binding: 'SCREENSHOT' } } }, 'SCREENSHOT'],
