@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { deployArtifactDigest } from '@void/deploy-core';
+import { deployArtifactDigest, validateManifestShape } from '@void/deploy-core';
 import { beforeEach, afterEach, it, expect, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { prepareDeployArtifact } from '../../src/deploy.ts';
@@ -34,6 +34,7 @@ beforeEach(async () => {
 afterEach(async () => {
   await rm(root, { recursive: true, force: true });
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 it('packages real Worker and asset bytes without credentials or provider calls', async () => {
   const result = await prepareDeployArtifact(root);
@@ -423,4 +424,60 @@ it.each([
 ])('refuses %j', async (config, message) => {
   await writeConfig(config);
   await expect(prepareDeployArtifact(root)).rejects.toThrow(message);
+});
+
+it('declares apps, and callers with the routes whose allowApps lists them', async () => {
+  const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+  await writeFile(
+    join(root, 'void.config.ts'),
+    `export default {
+      apps: { inbox: { project: 'inbox-prod' }, archive: { project: undefined } },
+      callers: { dashboard: 'dashboard-prod', feeds: 'feed-importer', staging: undefined },
+    };`,
+  );
+  const route = (allowApps: string) =>
+    `export const allowApps = ${allowApps};\nexport const GET = () => new Response('ok');\nexport const POST = GET;`;
+  await mkdir(join(root, 'routes/api/notifications'), { recursive: true });
+  await writeFile(join(root, 'routes/api/notifications/[id].ts'), route("['dashboard', 'feeds']"));
+  // 'retired' was removed from callers; this file still lists it.
+  await writeFile(join(root, 'routes/api/presence.ts'), route("['dashboard', 'retired']"));
+  await writeFile(join(root, 'routes/api/[...rest].ts'), route("['staging']"));
+  await writeFile(
+    join(root, 'routes/api/private.ts'),
+    "export const GET = () => new Response('private');",
+  );
+
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+
+  expect(manifest.version).toBe(12);
+  expect(manifest.apps).toEqual({ inbox: { project: 'inbox-prod' } });
+  expect(manifest.callers).toEqual({
+    dashboard: {
+      project: 'dashboard-prod',
+      routes: expect.arrayContaining(['/api/notifications/:id', '/api/presence']),
+    },
+    feeds: { project: 'feed-importer', routes: ['/api/notifications/:id'] },
+  });
+  expect(manifest.callers?.dashboard.routes).toHaveLength(2);
+  expect(validateManifestShape(manifest)).toBeNull();
+  expect(log).toHaveBeenCalledWith(
+    expect.stringContaining(
+      "routes: allowApps in 'api/presence.ts' lists 'retired', which callers in void.config.ts gives no project",
+    ),
+  );
+  // An unset project grants nothing, as if the caller were removed.
+  expect(log).toHaveBeenCalledWith(expect.stringContaining("api/[...rest].ts' lists 'staging'"));
+});
+
+it('declares neither apps nor callers for an app without them', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(
+    join(root, 'routes/ping.ts'),
+    "export const allowApps = ['dashboard-unlisted'];\nexport const GET = () => new Response('ok');",
+  );
+  vi.spyOn(console, 'log').mockImplementation(() => {});
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.version).toBe(3);
+  expect(manifest).not.toHaveProperty('apps');
+  expect(manifest).not.toHaveProperty('callers');
 });

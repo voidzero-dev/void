@@ -216,6 +216,27 @@ describe('buildVoidManifest', () => {
       }).version,
     ).toBe(6);
   });
+  it('declares apps and callers at version 12 only when the app has them', () => {
+    for (const absent of [{}, { apps: {}, callers: {} }]) {
+      const manifest = buildVoidManifest({ bindings: makeBindings(), ...absent });
+      expect(manifest.version).toBe(3);
+      expect(manifest).not.toHaveProperty('apps');
+      expect(manifest).not.toHaveProperty('callers');
+    }
+    const caller = buildVoidManifest({
+      bindings: makeBindings(),
+      apps: { inbox: { project: 'inbox-prod' } },
+    });
+    expect(caller).toMatchObject({ version: 12, apps: { inbox: { project: 'inbox-prod' } } });
+    expect(caller).not.toHaveProperty('callers');
+    const callers = {
+      dashboard: { project: 'dashboard-prod', routes: ['/api/notifications/:id'] },
+    };
+    const callee = buildVoidManifest({ bindings: makeBindings(), callers });
+    expect(callee).toMatchObject({ version: 12, callers });
+    expect(callee).not.toHaveProperty('apps');
+    expect(validateManifestShape(callee)).toBeNull();
+  });
   it('advertises authenticated email protocol only for a managed inbound handler', () => {
     expect(
       buildVoidManifest({ bindings: makeBindings(), hasEmailHandlers: true }).emailProtocolVersion,

@@ -32,6 +32,7 @@ import { detectPreset } from './cli/preset.ts';
 import { findStaticOutputProblem } from './cli/static-output.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
+import { appCallRoutes, appCallTargets } from './router/app-callers.ts';
 import { hasEmailHandlers } from './router/email.ts';
 import { hasWorkerReadiness } from './shared/worker-readiness.ts';
 import { validateSsrEntry } from './ssr/entry.ts';
@@ -165,6 +166,9 @@ export async function prepareDeployArtifact(
   if (analysis.framework && analysis.workflows.length) {
     throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
   }
+  if (analysis.framework && (config.apps !== undefined || config.callers !== undefined)) {
+    throw new Error('deploy: apps and callers are currently supported in Void apps only.');
+  }
   if (analysis.bindings.needsSandbox || analysis.bindings.needsLive) {
     throw new Error(
       'Artifact preparation does not yet support Sandbox or Live resources. Use void deploy for those apps.',
@@ -215,6 +219,8 @@ export async function prepareDeployArtifact(
       webSockets: websockets,
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(config.cloudflare, analysis.workflows),
+      apps: appCallTargets(config),
+      callers: appCallRoutes(config, scan.routes),
       ssr:
         ssr ||
         scan.routes.length > 0 ||
