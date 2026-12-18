@@ -2,7 +2,7 @@
  * Upload a Worker version from a Cloudflare Build Output through the Workers API:
  *
  *   POST /accounts/{account}/workers/workers {name}               (a deploy's guarded create)
- *   container images: docker save → registry push → image preparation
+ *   container images: docker login → docker push → image preparation
  *   assets: upload session → buckets → completion token (BLAKE3 hashes)
  *   POST /accounts/{account}/workers/workers/{worker}/versions[?deploy=true]   (JSON, base64 modules)
  *
@@ -23,15 +23,14 @@ import { convertToWranglerConfig } from '@cloudflare/config';
 import type { ParsedBuildOutputWorkerConfig } from '@cloudflare/config';
 import type { CloudflareVersionActivationOptions } from '@void/deploy-cloudflare';
 import {
-  CLOUDFLARE_REGISTRY,
   CLOUDFLARE_UNKNOWN_ASSET_TYPE,
   CloudflareApiError,
+  CloudflareApiTimeoutError,
   apiPath,
   cloudflareAssetHash,
-  cloudflareRegistryCredentials,
   encodeWorkerVersionBody,
   prepareContainerImage,
-  pushOciImage,
+  readCloudflareRegistryCredentials,
   uploadCloudflareAssets,
 } from '@void/deploy-cloudflare/api';
 import type {
@@ -44,7 +43,7 @@ import type {
   CloudflareWorkerPlacement,
   CloudflareWorkerScript,
 } from '@void/deploy-cloudflare/api';
-import { deadline, sleep } from '@void/deploy-core/async';
+import { deadline, retry, sleep } from '@void/deploy-core/async';
 import { createHasher } from 'blake3-jit';
 import mime from 'mime';
 import { extname, join, relative, toSlash } from 'pathslash';
@@ -57,7 +56,7 @@ import {
   knownUploadBinding,
   unsafeUploadBinding,
 } from './cloudflare-upload-bindings.ts';
-import { readDockerArchive } from './docker-archive.ts';
+import type { ContainerImagePush } from './container-image.ts';
 
 type BuildOutput = Awaited<ReturnType<typeof readBuildOutput>>;
 type BuildOutputExports = NonNullable<ParsedBuildOutputWorkerConfig['exports']>;
@@ -130,10 +129,12 @@ const VERSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 /** Cloudflare refused an `inherit` binding whose source has no such binding. */
 const INVALID_INHERIT_BINDING = 10_057;
 
-/** Reads local container images for the registry push. Tests inject one; deploys use Docker. */
+/** Pushes local container images to the account registry. Tests inject one; deploys use Docker. */
 export type CloudflareContainerImages = Readonly<{
-  /** The `docker save` archive of a local image. */
-  save(reference: string): Promise<Uint8Array<ArrayBuffer>>;
+  /** The registry host: `registry.cloudflare.com`, or the region's or environment's. */
+  registry: string;
+  /** Push a local image; resolves to the pushed image by digest. `signal` stops the push. */
+  push(localReference: string, target: ContainerImagePush, signal?: AbortSignal): Promise<string>;
 }>;
 
 /** Worker binding types whose value comes from a secret rather than the build output. */
@@ -631,29 +632,32 @@ function containerPlansFromOutput(
 }
 
 /**
- * Push a local image to this account's registry: `docker save`, then the OCI push, so no
- * `docker login` or `docker push` runs. Returns the image by digest.
+ * Push a local image to this account's registry with `docker push`, as `wrangler containers push`
+ * does: fresh 15-minute credentials, given to `docker login` on stdin. Returns the image by digest.
  */
 async function pushLocalContainerImage(
   api: CloudflareApi,
   accountId: string,
   reference: string,
   images: CloudflareContainerImages,
+  signal: AbortSignal | undefined,
 ): Promise<string> {
-  const image = readDockerArchive(await images.save(reference));
   const name = reference.slice(reference.lastIndexOf('/') + 1);
   const colon = name.lastIndexOf(':');
-  const repository = `${accountId}/${colon === -1 ? name : name.slice(0, colon)}`;
-  const digest = await pushOciImage({
-    target: {
-      repository,
-      authorization: await cloudflareRegistryCredentials(api, accountId),
-    },
-    manifest: image.manifest,
-    blobs: [image.config, ...image.layers],
-    ...(colon === -1 ? {} : { reference: name.slice(colon + 1) }),
+  const credentials = await readCloudflareRegistryCredentials(api, accountId, {
+    registry: images.registry,
+    ...(signal ? { signal } : {}),
   });
-  return `${CLOUDFLARE_REGISTRY}/${repository}@${digest}`;
+  return await images.push(
+    reference,
+    {
+      registry: images.registry,
+      repository: `${accountId}/${colon === -1 ? name : name.slice(0, colon)}`,
+      tag: colon === -1 ? 'latest' : name.slice(colon + 1),
+      ...credentials,
+    },
+    signal,
+  );
 }
 
 async function prepareContainerMetadata(
@@ -661,6 +665,7 @@ async function prepareContainerMetadata(
   accountId: string,
   plans: ReadonlyArray<ContainerPlan>,
   images: CloudflareContainerImages,
+  signal: AbortSignal | undefined,
 ): Promise<Array<CloudflareWorkerContainer>> {
   const deadline = Date.now() + 15 * 60_000;
   const prepared = new Map<string, string>();
@@ -673,7 +678,7 @@ async function prepareContainerMetadata(
       let image = prepared.get(reference);
       if (!image) {
         image = local
-          ? await pushLocalContainerImage(api, accountId, reference, images)
+          ? await pushLocalContainerImage(api, accountId, reference, images, signal)
           : reference;
         await prepareContainerImage(api, accountId, image, { deadline });
         prepared.set(reference, image);
@@ -1203,6 +1208,8 @@ export type CloudflareWorkerVersionUpload = Readonly<{
   /** With `deploy`, fail with CloudflareWorkerExistsError rather than touch an existing Worker. */
   createOnly?: boolean;
   containerImages: CloudflareContainerImages;
+  /** Stops the upload, including a running `docker push`, such as at the operation's deadline. */
+  signal?: AbortSignal;
 }>;
 
 /** Upload a version from the Build Output, and deploy it when asked. */
@@ -1236,7 +1243,13 @@ export async function uploadCloudflareWorkerVersion(
   ]);
   await preflightWorkflowExports(api, accountId, workerName, worker.exports);
   await preflightContainerApplications(api, accountId, plans, inherited.source, workerName);
-  const containers = await prepareContainerMetadata(api, accountId, plans, upload.containerImages);
+  const containers = await prepareContainerMetadata(
+    api,
+    accountId,
+    plans,
+    upload.containerImages,
+    upload.signal,
+  );
   const jwt = await uploadBuildOutputAssets(api, accountId, output, workerName);
   const body = await encodeWorkerVersionBody({
     mainModule: worker.mainModule,
@@ -1268,23 +1281,26 @@ export async function uploadCloudflareWorkerVersion(
     annotations: { 'workers/message': upload.message ?? '' },
     ...(await packageDependencies(output.directory)),
   });
+  const versionsPath = apiPath`/accounts/${accountId}/workers/workers/${workerName}/versions`;
+  const post = (idempotent: boolean) =>
+    api.request<CloudflareWorkerVersionReply>('POST', versionsPath, {
+      ...(deploy ? { query: { deploy: true } } : {}),
+      json: body,
+      idempotent,
+      // Match cf's schema negotiation for Workflow exports and execution settings.
+      ...(Object.values(worker.exports ?? {}).some((entry) => entry.type === 'workflow')
+        ? { headers: { 'Cloudflare-Workers-Script-Api-Date': '2026-11-09' } }
+        : {}),
+      ...(upload.signal ? { signal: upload.signal } : {}),
+    });
   let uploaded: CloudflareWorkerVersionReply;
   try {
-    uploaded = await api.request<CloudflareWorkerVersionReply>(
-      'POST',
-      apiPath`/accounts/${accountId}/workers/workers/${workerName}/versions`,
-      {
-        ...(deploy ? { query: { deploy: true } } : {}),
-        json: body,
-        // A gateway error may follow an applied upload. Repeating it at most adds an identical
-        // version, and with `deploy` deploys the same code again, so retry it as cf did.
-        idempotent: true,
-        // Match cf's schema negotiation for Workflow exports and execution settings.
-        ...(Object.values(worker.exports ?? {}).some((entry) => entry.type === 'workflow')
-          ? { headers: { 'Cloudflare-Workers-Script-Api-Date': '2026-11-09' } }
-          : {}),
-      },
-    );
+    // A gateway error may follow an applied upload. Repeating an upload at most adds an identical
+    // version, so the client retries it. Repeating a publish could overwrite a deployment made
+    // since, so a publish is retried only once the live deployment shows it did not land.
+    uploaded = deploy
+      ? await publishVersion(api, accountId, workerName, () => post(false), upload.signal)
+      : await post(true);
   } catch (cause) {
     throw missingSecretsError(cause, worker.secretNames) ?? cause;
   }
@@ -1308,6 +1324,75 @@ export async function uploadCloudflareWorkerVersion(
     );
   }
   return { id: versionId, urls: uploaded.urls };
+}
+
+/** The latest deployment of a Worker, or undefined before its first. */
+async function readLatestDeployment(
+  api: CloudflareApi,
+  accountId: string,
+  workerName: string,
+  signal: AbortSignal | undefined,
+): Promise<{ id: string; versionId: string | undefined } | undefined> {
+  type Deployments = {
+    deployments?: Array<{ id?: string; versions?: Array<{ version_id?: string }> }>;
+  };
+  let reply: Deployments;
+  try {
+    reply = await api.request<Deployments>(
+      'GET',
+      apiPath`/accounts/${accountId}/workers/scripts/${workerName}/deployments`,
+      signal ? { signal } : {},
+    );
+  } catch (error) {
+    // A Worker created moments ago may not list deployments yet.
+    if (error instanceof CloudflareApiError && error.status === 404) {
+      return undefined;
+    }
+    throw error;
+  }
+  const latest = reply.deployments?.[0];
+  return latest?.id ? { id: latest.id, versionId: latest.versions?.[0]?.version_id } : undefined;
+}
+
+/** A failure after which Cloudflare may or may not have applied the request. */
+function isAmbiguousFailure(error: unknown): boolean {
+  return (
+    (error instanceof CloudflareApiError && error.status >= 500) ||
+    error instanceof CloudflareApiTimeoutError ||
+    // fetch rejects with a TypeError when the connection fails.
+    error instanceof TypeError
+  );
+}
+
+/**
+ * Publish a version, retrying a gateway error, timeout or dropped connection only after the live
+ * deployment shows the publish did not land. When it did, the published version is read back
+ * instead of publishing it again over a deployment that may have followed.
+ */
+async function publishVersion(
+  api: CloudflareApi,
+  accountId: string,
+  workerName: string,
+  publish: () => Promise<CloudflareWorkerVersionReply>,
+  signal: AbortSignal | undefined,
+): Promise<CloudflareWorkerVersionReply> {
+  const before = await readLatestDeployment(api, accountId, workerName, signal);
+  return await retry(
+    async (attempt) => {
+      if (attempt > 0) {
+        const live = await readLatestDeployment(api, accountId, workerName, signal);
+        if (live && live.id !== before?.id && live.versionId) {
+          return await api.request<CloudflareWorkerVersionReply>(
+            'GET',
+            apiPath`/accounts/${accountId}/workers/workers/${workerName}/versions/${live.versionId}`,
+            signal ? { signal } : {},
+          );
+        }
+      }
+      return await publish();
+    },
+    { delays: [500, 1500, 3000], retryOn: isAmbiguousFailure, signal },
+  );
 }
 
 async function packageDependencies(

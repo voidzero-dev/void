@@ -32,7 +32,7 @@ import {
   uploadCloudflareWorkerVersion,
 } from './cloudflare-worker-upload.ts';
 import type { CloudflareContainerImages } from './cloudflare-worker-upload.ts';
-import { saveContainerImage } from './container-image.ts';
+import { pushContainerImage } from './container-image.ts';
 
 type Json = Record<string, unknown>;
 
@@ -97,7 +97,7 @@ export type CloudflareWorkerOperationContext = Readonly<{
    * stages the prebuilt Worker its `configPath` names (`main` with `no_bundle`).
    */
   buildOutput?: CfBuildOutput;
-  /** Reads local Container images for the registry push. Defaults to `docker save`. */
+  /** Pushes local Container images to the registry. Defaults to `docker push`. */
   containerImages?: CloudflareContainerImages;
   /** Stops every request, such as at the operation's deadline. */
   signal?: AbortSignal;
@@ -162,6 +162,22 @@ function operationFailure(error: unknown): CloudflareCommandResult {
   return failed(error instanceof Error ? error.message : String(error));
 }
 
+/**
+ * The registry `wrangler containers push` uses: `CLOUDFLARE_CONTAINER_REGISTRY`, else the one
+ * beside the pinned API (FedRAMP's, staging's), else `registry.cloudflare.com`.
+ */
+export function cloudflareContainerRegistry(
+  apiBaseUrl: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  if (env.CLOUDFLARE_CONTAINER_REGISTRY) {
+    return env.CLOUDFLARE_CONTAINER_REGISTRY;
+  }
+  const host = URL.canParse(apiBaseUrl) ? new URL(apiBaseUrl).hostname : '';
+  const pinned = /^api(\.fed)?(\.staging)?\.cloudflare\.com$/.exec(host);
+  return `${pinned?.[2] ? 'staging.' : ''}registry${pinned?.[1] ?? ''}.cloudflare.com`;
+}
+
 /** The client with `signal` on every request, alongside any signal the request has. */
 function withSignal(api: CloudflareApi, signal: AbortSignal | undefined): CloudflareApi {
   if (!signal) {
@@ -187,9 +203,12 @@ class WorkerOperationScope {
   readonly accountId: string;
   readonly workerName: string;
   readonly configPath: string | undefined;
+  /** Stops work outside the client too, such as a `docker push`. */
+  readonly signal: AbortSignal | undefined;
 
   constructor(context: CloudflareWorkerOperationContext, operation: CloudflareWorkerOperation) {
     this.api = withSignal(context.api, context.signal);
+    this.signal = context.signal;
     this.accountId = context.accountId;
     this.configPath = operation.configPath && resolve(context.root, operation.configPath);
     const name = operation.workerName ?? this.config().name;
@@ -449,7 +468,11 @@ async function uploadVersion(
           ...(operation.type === 'worker.deploy' && operation.createOnly
             ? { createOnly: true }
             : {}),
-          containerImages: context.containerImages ?? { save: saveContainerImage },
+          containerImages: context.containerImages ?? {
+            registry: cloudflareContainerRegistry(scope.api.baseUrl),
+            push: pushContainerImage,
+          },
+          ...(scope.signal ? { signal: scope.signal } : {}),
         }),
     );
   };

@@ -66,6 +66,7 @@ export {
   OCI_MANIFEST_MEDIA_TYPES,
   OciRegistryError,
   cloudflareRegistryCredentials,
+  readCloudflareRegistryCredentials,
   ociBlobExists,
   ociManifestExists,
   prepareContainerImage,
