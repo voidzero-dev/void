@@ -9,6 +9,7 @@ import {
   spawnFixtureServer,
   startServer,
 } from './integration-helpers.ts';
+import type { IsolatedPlayground } from './integration-helpers.ts';
 
 // Adapter packages typecheck their tests without Void's Worker types, so load the test app at
 // runtime instead of importing its types.
@@ -157,7 +158,7 @@ async function expectRequestContext(
 export function definePagesAsyncContextContract(fixture: PagesAsyncContextFixture): void {
   describe('request context during a page render', () => {
     let root: string;
-    let cleanup: () => void;
+    let cleanup: IsolatedPlayground['cleanup'] | undefined;
 
     beforeAll(async () => {
       ({ root, cleanup } = await createIsolatedPlayground(
@@ -188,8 +189,8 @@ export default { plugins: [voidPlugin(), ${fixture.plugin.name}()] };
       await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
     }, 120_000);
 
-    afterAll(() => {
-      cleanup?.();
+    afterAll(async () => {
+      await cleanup?.();
     });
 
     it('keeps each request context through the render in a production build', async () => {

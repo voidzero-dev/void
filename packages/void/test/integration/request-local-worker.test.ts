@@ -12,6 +12,7 @@ import {
   spawnFixtureServer,
   startServer,
 } from '../../../../test/integration-helpers.ts';
+import type { IsolatedPlayground } from '../../../../test/integration-helpers.ts';
 import { compileRouteTable, compileWorkerEntry } from '../../src/router/compile.ts';
 import type { ScanResult } from '../../src/router/scan.ts';
 import { createTestApp } from '../../src/testing/index.ts';
@@ -379,7 +380,7 @@ export default function TrailPage({ loaded, streamed }: Props) {
 `,
   };
   let root: string;
-  let cleanup: () => void;
+  let cleanup: IsolatedPlayground['cleanup'] | undefined;
 
   beforeAll(async () => {
     // The playground brings its installed `@void/react` and React; its own app files go.
@@ -403,8 +404,8 @@ export default function TrailPage({ loaded, streamed }: Props) {
     await execFileAsync('vp', ['build'], { cwd: root, stdio: 'pipe' });
   }, 120_000);
 
-  afterAll(() => {
-    cleanup?.();
+  afterAll(async () => {
+    await cleanup?.();
   });
 
   it('shares one value across middleware, the loader and defer()', async () => {
