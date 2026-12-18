@@ -259,6 +259,28 @@ async function createMiniflare(
   );
 }
 
+/**
+ * A stand-in app behind a binding that behaves like a Worker service binding: the call rejects
+ * with the signal's reason once its signal aborts, whether or not the handler ever answers.
+ */
+function standInBinding(handler: TestAppHandler) {
+  return {
+    fetch: (request: Request) =>
+      new Promise<Response>((resolve, reject) => {
+        const { signal } = request;
+        if (signal.aborted) {
+          reject(signal.reason);
+          return;
+        }
+        const abort = () => reject(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        (async () => await handler(request))()
+          .then(resolve, reject)
+          .finally(() => signal.removeEventListener('abort', abort));
+      }),
+  };
+}
+
 /** The call a test caller stands for, as the hop in front of the app would deliver it. */
 function testAppCall(caller: TestAppCaller): DeliveredAppCall {
   const { person } = caller;
@@ -327,9 +349,7 @@ export async function createTestEnv(options: TestEnvOptions = {}): Promise<TestE
   const runtimeEnv = Object.create(env) as Record<string, unknown>;
   for (const [name, handler] of Object.entries(options.apps ?? {})) {
     if (handler) {
-      runtimeEnv[appCallBindingName(name)] = {
-        fetch: async (request: Request) => await handler(request),
-      };
+      runtimeEnv[appCallBindingName(name)] = standInBinding(handler);
     }
   }
 
