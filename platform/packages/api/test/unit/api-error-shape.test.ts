@@ -1,4 +1,4 @@
-import { globSync, readFileSync } from 'node:fs';
+import { glob, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseSync } from 'vite';
 import { describe, expect, it } from 'vite-plus/test';
@@ -98,8 +98,8 @@ function stringValue(node: AstNode): string | null {
   return null;
 }
 
-function violations(file: string): Array<string> {
-  const text = readFileSync(join(source, file), 'utf8');
+async function violations(file: string): Promise<Array<string>> {
+  const text = await readFile(join(source, file), 'utf8');
   const { program } = parseSync(file, text, { lang: file.endsWith('x') ? 'tsx' : 'ts' });
   const found: Array<string> = [];
   const at = (node: AstNode) => `${file}:${text.slice(0, node.start).split('\n').length}`;
@@ -134,9 +134,9 @@ function violations(file: string): Array<string> {
   return found;
 }
 
-function apiSourceFiles(): Array<string> {
+async function apiSourceFiles(): Promise<Array<string>> {
   const files: Array<string> = [];
-  for (const file of globSync('**/*.{ts,tsx}', { cwd: source })) {
+  for await (const file of glob('**/*.{ts,tsx}', { cwd: source })) {
     const path = file.replaceAll('\\', '/');
     if (path.endsWith('.d.ts') || SHAPE_BUILDERS.has(path) || path in OUTSIDE_API) {
       continue;
@@ -147,12 +147,9 @@ function apiSourceFiles(): Array<string> {
 }
 
 describe('API error responses', () => {
-  it('answer with a snake_case code and a message through apiError()', () => {
-    const found: Array<string> = [];
-    for (const file of apiSourceFiles()) {
-      found.push(...violations(file));
-    }
-    expect(found).toEqual([]);
+  it('answer with a snake_case code and a message through apiError()', async () => {
+    const found = await Promise.all((await apiSourceFiles()).map((file) => violations(file)));
+    expect(found.flat()).toEqual([]);
   });
 
   it('type-check only snake_case codes', () => {
