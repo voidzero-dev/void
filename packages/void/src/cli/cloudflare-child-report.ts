@@ -2,7 +2,7 @@ import { cloudflareCommandDiagnostic } from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { redactMessage } from '../shared/env-mask.ts';
 import { WRANGLER_AUTH_CREDENTIAL_ENV_VARS } from '../shared/untrusted-env.ts';
-import type { DeployWranglerRun } from './deploy-types.ts';
+import type { CloudflareDeployRun } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 
 /** True only for an operation that completed with status 0, without a signal or an error. */
@@ -192,9 +192,9 @@ function logCloudflareOp(
  * Inputs (`opts.input` carries secret values) and result data are never logged.
  */
 export function observeCloudflareRunner(
-  run: DeployWranglerRun,
+  run: CloudflareDeployRun,
   reporter: CloudflareChildReporter,
-): DeployWranglerRun {
+): CloudflareDeployRun {
   return async (operation: CloudflareOperation, opts) => {
     const startedAt = Date.now();
     let result: CloudflareCommandResult;

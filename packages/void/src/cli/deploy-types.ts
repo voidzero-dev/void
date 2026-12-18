@@ -1,21 +1,10 @@
-import type {
-  activateCloudflareVersion,
-  readExistingCloudflareWorker,
-  assertCloudflareDurableObjectLifecycleSupported,
-} from '@void/deploy-cloudflare';
 import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import type { VoidConfig } from '../config.ts';
 import type { runMySqlMigrations } from '../migrations/runner-mysql.ts';
 import type { runPgMigrations } from '../migrations/runner-pg.ts';
 import type { EmailHandlersScan } from '../router/email.ts';
-import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
-import type { ensureCloudflareAuthSecret } from './deploy-cloudflare-auth.ts';
-import type { prepareCloudflareFrameworkArtifact } from './deploy-cloudflare-static.ts';
-import type {
-  assertRemoteMigrationsDeployable,
-  checkWranglerMigrationApplySet,
-  validateAuthMigrationSchema,
-} from './deploy-migrations.ts';
+import type { CloudflareExecution } from './cloudflare-executor.ts';
+import type { DeployProgress } from './deploy-progress.ts';
 import type { renderAddressMap } from './email-cloudflare.ts';
 import type { EmailDns, EmailFetch } from './email-cloudflare.ts';
 import type {
@@ -23,11 +12,8 @@ import type {
   EnvSchemaProbeResult,
   EnvSchemaValidateResult,
 } from './env-schema-probe.ts';
-import type { dischargeSelfHostEnvContext } from './env-validation.ts';
-import type { EmittedWorkerVarsResult } from './env-validation.ts';
 import type { CliLogger } from './log-file.ts';
 import type { DeploymentPlatform } from './project.ts';
-import type { provisionCloudflareResources } from './provision.ts';
 import type { DeployEvent, DeployTargetAdapter } from './types.ts';
 
 export type DeployVerification = { ok: true; reason?: never } | { ok: false; reason: string };
@@ -91,113 +77,72 @@ export type ResourceSummary = {
  */
 export type BindingIdentitySnapshot = Map<string, string>;
 
-/** Result of one orchestrator-owned wrangler invocation (whoami/migrate/deploy). */
-export type DeployWranglerRunResult = CloudflareCommandResult;
-
-export type DeployWranglerRun = (
+/** Runs one Cloudflare operation against the deploy's pinned account and API. */
+export type CloudflareDeployRun = (
   operation: CloudflareOperation,
-  opts: { capture: boolean; input?: string },
-) => DeployWranglerRunResult | Promise<DeployWranglerRunResult>;
+  opts: Pick<CloudflareExecution, 'capture' | 'input' | 'buildOutput'>,
+) => CloudflareCommandResult | Promise<CloudflareCommandResult>;
 
 /**
- * Injectable seams for {@link runCloudflareDeploy}, so the whole orchestration
- * is unit-testable with NO real wrangler / network / Cloudflare account — the
- * same pattern the provisioner (`cli/provision.ts`) and the self-host secret
- * units (`cli/env-validation.ts`) use.
+ * The external boundaries of {@link runCloudflareDeploy}. Each defaults to the real one; tests
+ * replace them to run the whole deploy without a Cloudflare account, a build or a terminal.
+ * Everything else the deploy does runs for real against these.
  */
 export interface CloudflareDeployDeps {
-  /** Interactive migration choice; persisted in void.config.ts before provisioning. */
-  confirmIsrSetup?: (message: string) => Promise<boolean>;
-  readExistingWorker?: typeof readExistingCloudflareWorker;
-  /** Fail closed on a pending existing-Worker Durable Object class migration. */
-  assertDurableObjectLifecycle?: typeof assertCloudflareDurableObjectLifecycleSupported;
-  /** wrangler runner for the orchestrator's own whoami/migrate/deploy calls. */
-  runWrangler?: DeployWranglerRun;
-  /** Run the project's `vite build`. Throws or rejects on a nonzero build. */
-  runBuild?: (env: NodeJS.ProcessEnv) => void | Promise<void>;
+  /** Run one Cloudflare operation (default: the in-process executor against the Cloudflare API). */
+  runCloudflare?: (
+    operation: CloudflareOperation,
+    execution: Omit<CloudflareExecution, 'root'>,
+  ) => CloudflareCommandResult | Promise<CloudflareCommandResult>;
+  /** Run the project's build. Throws or rejects on a nonzero build. */
+  runBuild?: (env: NodeJS.ProcessEnv, progress?: DeployProgress) => void | Promise<void>;
   /** Run a static/SPA/SSG preset build command. Throws or rejects on a nonzero build. */
-  runStaticBuild?: (command: string, env: NodeJS.ProcessEnv) => void | Promise<void>;
-  /** Prepare a standalone framework Worker/config after its native build. */
-  prepareFrameworkArtifact?: typeof prepareCloudflareFrameworkArtifact;
-  /** Upload, readiness-probe, and activate the verified Worker Version. */
-  activateVersion?: typeof activateCloudflareVersion;
+  runStaticBuild?: (
+    command: string,
+    env: NodeJS.ProcessEnv,
+    progress?: DeployProgress,
+  ) => void | Promise<void>;
   /**
-   * Wrangler-uploader content-hash seam (default: {@link hashWranglerUploader}). Snapshotted
-   * BEFORE the build and re-checked AFTER, so a build that overwrote the wrangler bundle the
-   * credentialed remote migrate / deploy execute fails closed before either runs.
-   */
-  hashWranglerUploader?: (root: string) => string | undefined;
-  /** Provisioner seam (default: `provisionCloudflareResources`). */
-  provision?: typeof provisionCloudflareResources;
-  /** Parent-side secret-gate discharge seam (default: {@link dischargeSelfHostEnvContext}). */
-  dischargeSelfHostEnv?: typeof dischargeSelfHostEnvContext;
-  /** Persistent Better Auth secret seam (default: {@link ensureCloudflareAuthSecret}). */
-  ensureAuthSecret?: typeof ensureCloudflareAuthSecret;
-  /** Generated-deploy-config verification seam (default: {@link verifyGeneratedDeployConfig}). */
-  verifyDeployConfig?: typeof verifyGeneratedDeployConfig;
-  /** Resolve the generated config selected by the fresh deploy pointer. */
-  resolveGeneratedConfigPath?: (root: string) => string;
-  /** Pre-remote-migrate gate seam (default: {@link assertRemoteMigrationsDeployable}). */
-  assertMigrationsDeployable?: typeof assertRemoteMigrationsDeployable;
-  /** Migration apply-set equality gate seam (default: {@link checkWranglerMigrationApplySet}). */
-  checkMigrationApplySet?: typeof checkWranglerMigrationApplySet;
-  /** PostgreSQL migration runner (default: {@link runPgMigrations}). */
-  applyPostgresMigrations?: typeof runPgMigrations;
-  /** MySQL migration runner (default: {@link runMySqlMigrations}). */
-  applyMySqlMigrations?: typeof runMySqlMigrations;
-  /**
-   * Auth-schema validation seam (default: {@link validateAuthMigrationSchema}).
-   * Runs POST-build: reads the generated auth schema the build emitted
-   * (`.void/better-auth-schema.ts`) and asserts the checked-in migrations produce it.
-   */
-  validateAuthMigrations?: typeof validateAuthMigrationSchema;
-  /**
-   * Isolated env-schema probe seam (default: the {@link EnvSchemaProbeInput}
-   * subprocess). Receives a scrubbed env and returns the env-INSENSITIVE schema facts
-   * (server and required key names), derived by importing env.ts in the
-   * child, so the parent runs no project code. A `schema-error` (env.ts failed to
-   * evaluate, or a validator threw) fails the deploy closed.
+   * Read the env-INSENSITIVE schema facts (server and required key names) by importing env.ts
+   * in an uncredentialed subprocess, so the parent runs no project code. A `schema-error`
+   * fails the deploy closed.
    */
   resolveSchemaFacts?: (
     input: EnvSchemaProbeInput,
     env: NodeJS.ProcessEnv,
   ) => EnvSchemaProbeResult | Promise<EnvSchemaProbeResult>;
   /**
-   * Isolated emitted-var validation seam (default: the {@link EnvSchemaProbeInput}
-   * subprocess in `validate-emitted` mode). Runs POST-build: validates the REAL emitted
-   * worker `vars` against the schema's validators in the child and returns the FAILING
-   * key NAMES only, which fold into the secret-gate context so a malformed required
-   * value fails the deploy closed before any remote mutation.
+   * Validate the emitted Worker `vars` against the schema's validators in the same subprocess,
+   * returning the FAILING key NAMES only.
    */
   validateEmittedVars?: (
     input: EnvSchemaProbeInput,
     env: NodeJS.ProcessEnv,
   ) => EnvSchemaValidateResult | Promise<EnvSchemaValidateResult>;
-  /**
-   * Emitted-worker-vars read seam (default: {@link readEmittedWorkerVars}).
-   * Runs POST-build: reads the REAL `vars` map the build baked into
-   * `dist/ssr/wrangler.json` — the ground truth the plaintext-server-key + secret gate
-   * validate.
-   */
-  readEmittedWorkerVars?: (root: string, configPath?: string) => EmittedWorkerVarsResult;
-  /**
-   * Override CI / non-interactive detection for the email step prompt (default: wrangler's
-   * own {@link isWranglerNonInteractiveOrCI}, so Void and wrangler call the same run
-   * interactive).
-   */
-  isCI?: boolean;
-  /**
-   * The one-Enter email prompt (default: clack `confirm`, default Yes). Receives the question
-   * and resolves the answer; a cancelled prompt is `false`.
-   */
+  /** Apply PostgreSQL migrations to `DATABASE_URL`. */
+  applyPostgresMigrations?: typeof runPgMigrations;
+  /** Apply MySQL migrations to `DATABASE_URL`. */
+  applyMySqlMigrations?: typeof runMySqlMigrations;
+  /** Ask whether to enable ISR caching during the existing Worker handoff. */
+  confirmIsrSetup?: (message: string) => Promise<boolean>;
+  /** Ask the one-Enter email setup question. A cancelled prompt is `false`. */
   confirmEmailSetup?: (message: string) => Promise<boolean>;
+  /** Whether the run is non-interactive (default: Wrangler's own CI / non-TTY detection). */
+  isCI?: boolean;
   /** Public-DNS probes for the email preflight (default: `node:dns/promises`). */
   emailDns?: EmailDns;
-  /** `fetch` for the two bearer calls wrangler has no command for (default: global `fetch`). */
-  emailFetch?: EmailFetch;
-  /** Override `process.exit` (tests assert the exit code without halting). */
+  /** Leave the process with this code (tests assert the code without halting). */
   exit?: (code: number) => never;
 }
+
+/** {@link CloudflareDeployDeps} with every default resolved once, at the deploy's entry. */
+export type ResolvedCloudflareDeployDeps = Required<CloudflareDeployDeps> & {
+  /**
+   * Whether the deploy stages a Build Output and uploads it straight to the Cloudflare API.
+   * False when `runCloudflare` is replaced, so the replacement sees the upload too.
+   */
+  stagesBuildOutput: boolean;
+};
 
 export type CloudflareAuthSecretFailureReason =
   | 'uploader-changed'
@@ -262,7 +207,7 @@ export interface CloudflareEmailStepInput {
   accountId: string;
   /** The ONE pinned transport (3a) — the two bearer `fetch` calls follow it like every wrangler child. */
   apiBaseUrl: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
   /** wrangler's gate ({@link isWranglerNonInteractiveOrCI}) or the test override. */
   nonInteractive: boolean;
   confirm: (message: string) => Promise<boolean>;

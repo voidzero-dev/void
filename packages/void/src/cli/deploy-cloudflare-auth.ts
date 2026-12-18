@@ -24,7 +24,7 @@ import { executeCloudflareOperation } from './cloudflare-executor.ts';
 import { prepareExistingCloudflareDeploy } from './cloudflare-link.ts';
 import { log } from './deploy-helpers.ts';
 import { CloudflareAuthSecretError, BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
-import type { DeployWranglerRun, DeployWranglerRunResult } from './deploy-types.ts';
+import type { CloudflareDeployRun } from './deploy-types.ts';
 import {
   listSelfHostSecretNames,
   SelfHostFirstDeployError,
@@ -38,7 +38,7 @@ export function createDeployWranglerRunner(
   root: string,
   accountId: string | undefined,
   apiBaseUrl: string,
-): DeployWranglerRun {
+): CloudflareDeployRun {
   return (operation, opts) =>
     executeCloudflareOperation(operation, {
       root,
@@ -143,7 +143,7 @@ export async function chooseCloudflareDeployAccount(options: {
   beforeWranglerRun: () => boolean;
   configPath: string;
   root: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
 }): Promise<string> {
   const session = await ensureCloudflareAuthentication({
     beforeRun: options.beforeWranglerRun,
@@ -221,7 +221,7 @@ export function formatCloudflareAccountAccessDenied(
 
 /** The session behind a refused Cloudflare call, so its error can name the user and account. */
 export async function readCloudflareDeploySession(
-  runWrangler: DeployWranglerRun,
+  runWrangler: CloudflareDeployRun,
   configPath: string,
 ): Promise<CloudflareAuthSession | null> {
   const identity = await runWrangler(
@@ -241,7 +241,7 @@ export async function confirmCloudflareWorkerAccess(options: {
   accountId: string;
   configPath: string;
   workerName: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
 }): Promise<boolean> {
   const read = await options.runWrangler(
     {
@@ -305,10 +305,10 @@ const fail = (
  * so an auth failure can never be read as a Cloudflare upload error.
  */
 export async function readWranglerAuthToken(
-  runWrangler: DeployWranglerRun,
+  runWrangler: CloudflareDeployRun,
   configPath: string,
 ): Promise<WranglerAuthTokenResult> {
-  let result: DeployWranglerRunResult;
+  let result: CloudflareCommandResult;
   try {
     result = await Promise.resolve(
       runWrangler({ type: 'auth.token', configPath }, { capture: true }),
@@ -333,7 +333,7 @@ export async function readWranglerAuthToken(
 
 /** {@link readWranglerAuthToken} for callers that only need the token; every failure is `null`. */
 export async function runWranglerAuthToken(
-  runWrangler: DeployWranglerRun,
+  runWrangler: CloudflareDeployRun,
   configPath: string,
 ): Promise<string | null> {
   const read = await readWranglerAuthToken(runWrangler, configPath);
@@ -353,7 +353,7 @@ export async function ensureCloudflareAuthSecret(options: {
   configPath: string;
   accountId?: string;
   workerName: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
   beforeWranglerRun?: () => boolean;
 }): Promise<{ created: boolean; workerWasMissing?: true; candidateSecret?: string }> {
   let workerWasMissing = false;
@@ -403,7 +403,7 @@ export async function ensureCloudflareAuthSecret(options: {
     return { created: true, workerWasMissing: true, candidateSecret: secret };
   }
   beforeRun();
-  let put: DeployWranglerRunResult;
+  let put: CloudflareCommandResult;
   try {
     put = await Promise.resolve(
       options.runWrangler(

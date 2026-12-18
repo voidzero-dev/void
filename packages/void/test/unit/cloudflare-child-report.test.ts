@@ -1,4 +1,5 @@
 import { cloudflareCommandDiagnostic } from '@void/deploy-cloudflare';
+import type { CloudflareCommandResult } from '@void/deploy-cloudflare';
 import { describe, expect, it } from 'vite-plus/test';
 import {
   createCloudflareChildReporter,
@@ -8,7 +9,6 @@ import {
   observeCloudflareRunner,
   scrubCloudflareResult,
 } from '../../src/cli/cloudflare-child-report.ts';
-import type { DeployWranglerRunResult } from '../../src/cli/deploy-types.ts';
 import type { CliLogger } from '../../src/cli/log-file.ts';
 
 const TOKEN = 'fake-cloudflare-api-token-0123456789';
@@ -93,7 +93,7 @@ describe('observeCloudflareRunner', () => {
   it('learns the auth.token bearer and never logs its stdout, data or input', async () => {
     const { log, calls } = recordingLog();
     const reporter = createCloudflareChildReporter(log, {});
-    const results: Record<string, DeployWranglerRunResult> = {
+    const results: Record<string, CloudflareCommandResult> = {
       'auth.token': {
         status: 0,
         stdout: `{"token":"${TOKEN}"}`,

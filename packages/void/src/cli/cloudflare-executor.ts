@@ -23,13 +23,13 @@ import { parse } from 'jsonc-parser';
 import { resolve } from 'pathslash';
 import type { CloudflareConfig } from '../config.ts';
 import { workflowSettingsFit } from '../workflows/limits.ts';
+import type { CfBuildOutput } from './cf-build-output.ts';
 import { isD1Bookmark } from './cf-command-values.ts';
 import { importD1SqlFile } from './cf-d1-import.ts';
 import { applyD1Migrations, listPendingD1Migrations } from './cloudflare-d1-migrations.ts';
 import {
   cloudflareOperationTimeoutMessage,
   cloudflareOperationTimeoutMs,
-  remainingCloudflareTimeMs,
 } from './cloudflare-operation-timeout.ts';
 import {
   readCloudflareCredentials,
@@ -62,6 +62,8 @@ export type CloudflareExecution = Readonly<{
   input?: string;
   /** Write the diagnostic of a failure to the terminal unless the caller captures it. */
   capture: boolean;
+  /** The deploy's prepared Build Output, which Worker uploads and Previews send. */
+  buildOutput?: CfBuildOutput;
 }>;
 
 const AUTHENTICATION_REQUIRED =
@@ -1192,16 +1194,21 @@ function dispatch(
 }
 
 /**
- * Worker versions, deployments, Previews and triggers. A deploy with a prepared Build Output
- * runs these through its activation runner; here an upload stages the prebuilt Worker its
- * config names, and a Preview without that Build Output is refused.
+ * Worker versions, deployments, Previews and triggers. An upload sends the execution's Build
+ * Output, or stages the prebuilt Worker its config names; a Preview without one is refused.
  */
 async function workerOperation(
   operation: CloudflareWorkerOperation,
   scope: CloudflareOperationScope,
 ): Promise<CloudflareCommandResult> {
   return runCloudflareWorkerOperation(
-    { api: await scope.api(), accountId: scope.accountId(), root: scope.cwd, signal: scope.signal },
+    {
+      api: await scope.api(),
+      accountId: scope.accountId(),
+      root: scope.cwd,
+      buildOutput: scope.execution.buildOutput,
+      signal: scope.signal,
+    },
     operation,
   );
 }
@@ -1233,7 +1240,7 @@ async function runWithinDeadline(
   try {
     // A tail streams until the user stops it.
     if (operation.type !== 'tail') {
-      timeoutMs = remainingCloudflareTimeMs(cloudflareOperationTimeoutMs(operation.type));
+      timeoutMs = cloudflareOperationTimeoutMs(operation.type);
       timer = setTimeout(() => deadline.abort(), timeoutMs);
     }
     const result = await dispatch(

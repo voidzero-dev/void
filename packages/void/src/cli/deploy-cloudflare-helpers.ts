@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import {
+  activateCloudflareVersion,
   assertCloudflareBindingsPreserved,
   parseCloudflareVersionMessage,
   resolveCloudflareVersionMessage,
@@ -13,9 +14,7 @@ import {
 import type {
   ApprovedCloudflareKvBinding,
   ExistingCloudflareWorker,
-  activateCloudflareVersion,
 } from '@void/deploy-cloudflare';
-import type { CloudflareApi } from '@void/deploy-cloudflare/api';
 import { join } from 'pathslash';
 import { materializeCloudflareConfig } from '../cloudflare-config.ts';
 import { trustedCloudflareWorkerAccessHeaders } from '../shared/cf-access.ts';
@@ -40,10 +39,6 @@ import {
 } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import {
-  remainingCloudflareTimeMs,
-  withCloudflareOperationDeadline,
-} from './cloudflare-operation-timeout.ts';
-import {
   createCloudflareEmptyCronPublisher,
   createCloudflareEmptyDomainPublisher,
 } from './cloudflare-operations.ts';
@@ -53,11 +48,7 @@ import {
   resolveCloudflareReadinessAccessOrigin,
   resolveCloudflareWorkersDevSubdomain,
 } from './cloudflare-readiness.ts';
-import { cloudflareApiForProject } from './cloudflare-session.ts';
-import {
-  isCloudflareWorkerOperation,
-  runCloudflareWorkerOperation,
-} from './cloudflare-worker-operations.ts';
+import { isCloudflareWorkerOperation } from './cloudflare-worker-operations.ts';
 import {
   assertWranglerUploaderUnchanged,
   hashCfUploader,
@@ -66,7 +57,6 @@ import {
 import {
   chooseCloudflareDeployAccount,
   confirmCloudflareWorkerAccess,
-  createDeployWranglerRunner,
   formatCloudflareAccountAccessDenied,
   isCloudflareAccessDenied,
   readCloudflareDeploySession,
@@ -75,11 +65,11 @@ import { log } from './deploy-helpers.ts';
 import { withDeployEstimate } from './deploy-progress.ts';
 import type { DeployProgress } from './deploy-progress.ts';
 import { resolveDeployTransport } from './deploy-transport.ts';
-import type { CloudflareDeployDeps, DeployWranglerRun } from './deploy-types.ts';
+import type { CloudflareDeployRun, ResolvedCloudflareDeployDeps } from './deploy-types.ts';
 import type { CliLogger } from './log-file.ts';
 import { createSpinner, getErrorMessage } from './output.ts';
 import { resolveWorkersDevComplianceRegion } from './provision.ts';
-import type { ComplianceRegion } from './provision.ts';
+import type { ComplianceRegion, RunWrangler } from './provision.ts';
 import {
   acknowledgeWranglerManagedQueueRemovals,
   readWranglerPublishedTrafficSnapshot,
@@ -106,16 +96,14 @@ export function discoverRootWranglerConfig(root: string): string {
 
 /**
  * Pin both uploaders before the first authenticated command. Every later credentialed run
- * checks the same baseline, so project code can never swap the executable under the session.
- * Injected test runners (`activateVersion` / `runWrangler`) bypass the pinned cf uploader.
+ * checks the same baseline, so project code can never swap the code that runs with the session.
+ * The Build Output toolchain is pinned only when the deploy stages one.
  */
-function createCloudflareUploaderPins(root: string, deps: CloudflareDeployDeps) {
-  const usesCf = !deps.activateVersion && !deps.runWrangler;
-  const hashUploader = deps.hashWranglerUploader ?? hashWranglerUploader;
-  const wranglerUploaderHashBefore = hashUploader(root);
-  const cfUploaderHashBefore = usesCf ? hashCfUploader() : undefined;
+function createCloudflareUploaderPins(root: string, stagesBuildOutput: boolean) {
+  const wranglerUploaderHashBefore = hashWranglerUploader(root);
+  const cfUploaderHashBefore = stagesBuildOutput ? hashCfUploader() : undefined;
   return {
-    usesCf,
+    stagesBuildOutput,
     cfUploaderIsPinned: () => {
       const matched =
         cfUploaderHashBefore !== undefined && cfUploaderHashBefore === hashCfUploader();
@@ -125,7 +113,10 @@ function createCloudflareUploaderPins(root: string, deps: CloudflareDeployDeps) 
       return matched;
     },
     assertUploaderStillPinned: () => {
-      const check = assertWranglerUploaderUnchanged(wranglerUploaderHashBefore, hashUploader(root));
+      const check = assertWranglerUploaderUnchanged(
+        wranglerUploaderHashBefore,
+        hashWranglerUploader(root),
+      );
       if (!check.ok) {
         log.error(
           [
@@ -152,14 +143,14 @@ export type CloudflareDeployConnection = {
   apiBaseUrl: string;
   /** The workers.dev region, pinned with the API base. Undefined if it does not resolve. */
   complianceRegion: ComplianceRegion | undefined;
-  usesCf: boolean;
+  stagesBuildOutput: boolean;
   cfUploaderIsPinned: () => boolean;
   assertUploaderStillPinned: () => boolean;
   accountId: string;
   workersDevSubdomain: string | undefined;
   /** Validated operator origin that may receive readiness Access credentials. */
   readinessAccessOrigin: string | undefined;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
   /** The root config, read again after a first-run account choice. */
   rootConfig: Record<string, unknown>;
 };
@@ -172,7 +163,7 @@ export async function connectCloudflareDeployAccount(options: {
   root: string;
   configPath: string;
   rootConfig: Record<string, unknown>;
-  deps: CloudflareDeployDeps;
+  deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare' | 'stagesBuildOutput'>;
   persistAccount: boolean;
   /** `CF_ACCESS_READINESS_ORIGIN` as recorded before project code ran. */
   readinessAccessOrigin: string | null | undefined;
@@ -194,13 +185,13 @@ export async function connectCloudflareDeployAccount(options: {
     readWranglerTopLevelString(rootConfig, 'compliance_region'),
   );
   // Pin the uploaders before the first authenticated command, including account discovery.
-  const pins = createCloudflareUploaderPins(root, deps);
+  const pins = createCloudflareUploaderPins(root, deps.stagesBuildOutput);
   let accountId =
     readWranglerTopLevelString(rootConfig, 'account_id') ??
     (process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || undefined);
   if (!accountId) {
     const accountRunner = observeCloudflareRunner(
-      deps.runWrangler ?? createDeployWranglerRunner(root, undefined, apiBaseUrl),
+      (operation, opts) => deps.runCloudflare(operation, { ...opts, apiBaseUrl }),
       reporter,
     );
     try {
@@ -237,7 +228,7 @@ export async function connectCloudflareDeployAccount(options: {
     workersDevSubdomain,
     readinessAccessOrigin,
     runWrangler: observeCloudflareRunner(
-      deps.runWrangler ?? createDeployWranglerRunner(root, accountId, apiBaseUrl),
+      (operation, opts) => deps.runCloudflare(operation, { ...opts, accountId, apiBaseUrl }),
       reporter,
     ),
     rootConfig,
@@ -306,62 +297,37 @@ export function assertCloudflareDeployTargetUnchanged(options: {
 }
 
 /**
- * Run the Worker operations of a deploy with a prepared Build Output against the Cloudflare API,
- * and every other operation through `runWrangler`. Without a Build Output, `runWrangler` runs all.
+ * The deploy runner, with Worker uploads and Previews sending the prepared Build Output. Without
+ * one, an upload stages the prebuilt Worker its config names.
  */
 export function createCloudflareActivationRunner(options: {
-  root: string;
   buildOutput: CfBuildOutput | null;
-  accountId: string;
-  apiBaseUrl: string;
   /** Already observed by the connection. */
-  runWrangler: DeployWranglerRun;
-  reporter: CloudflareChildReporter;
-}): DeployWranglerRun {
-  const { root, buildOutput, accountId, apiBaseUrl, runWrangler } = options;
+  runWrangler: CloudflareDeployRun;
+}): CloudflareDeployRun {
+  const { buildOutput, runWrangler } = options;
   if (!buildOutput) {
     return runWrangler;
   }
-  let api: Promise<CloudflareApi> | undefined;
-  const runWorkerOperation = observeCloudflareRunner(
-    withCloudflareOperationDeadline(async (operation) => {
-      if (!isCloudflareWorkerOperation(operation)) {
-        throw new Error(`Unsupported Cloudflare activation operation: ${operation.type}`);
-      }
-      api ??= cloudflareApiForProject(root, { apiBaseUrl });
-      let client: CloudflareApi;
-      try {
-        client = await api;
-      } catch (error) {
-        api = undefined;
-        const message = getErrorMessage(error);
-        return { status: 1, stdout: '', stderr: message, errors: [{ message }] };
-      }
-      return runCloudflareWorkerOperation(
-        {
-          api: client,
-          accountId,
-          root,
-          buildOutput,
-          signal: AbortSignal.timeout(remainingCloudflareTimeMs()),
-        },
-        operation,
-      );
-    }),
-    options.reporter,
-  );
   return (operation, command) =>
-    isCloudflareWorkerOperation(operation)
-      ? runWorkerOperation(operation, command)
-      : runWrangler(operation, command);
+    runWrangler(
+      operation,
+      isCloudflareWorkerOperation(operation) ? { ...command, buildOutput } : command,
+    );
+}
+
+/** The provisioner's runner, on the deploy's Cloudflare boundary. */
+export function createCloudflareProvisionRunner(
+  deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare'>,
+): RunWrangler {
+  return (operation, context) => deps.runCloudflare(operation, { ...context, capture: true });
 }
 
 /** Pin the active version when its local Workflow qualifies a removal for atomic publication. */
 export async function activeWorkflowVersionForRemoval(
   options: Parameters<typeof readExistingCloudflareWorker>[0],
-  readWorker: typeof readExistingCloudflareWorker = readExistingCloudflareWorker,
 ): Promise<string> {
-  const active = await readWorker(options);
+  const active = await readExistingCloudflareWorker(options);
   const ownsWorkflow = active.bindings.some(
     (binding) =>
       binding.type === 'workflow' &&
@@ -410,8 +376,7 @@ export function cloudflareCandidateActivationOptions(options: {
   workersDevSubdomain: string | undefined;
   /** Validated operator origin from the deploy connection. */
   readinessAccessOrigin: string | undefined;
-  runWrangler: DeployWranglerRun;
-  readExistingWorker: CloudflareDeployDeps['readExistingWorker'];
+  runWrangler: CloudflareDeployRun;
   existingWorker: ExistingCloudflareWorker | null;
   pinnedHandoffLink: CloudflareLink | null;
   initialCloudflareCandidate: CloudflareCandidateReceipt | null;
@@ -448,7 +413,7 @@ export function cloudflareCandidateActivationOptions(options: {
           if (!options.assertUploaderStillPinned()) {
             throw new Error('The deployment uploader changed.');
           }
-          const uploaded = await (options.readExistingWorker ?? readExistingCloudflareWorker)({
+          const uploaded = await readExistingCloudflareWorker({
             runWrangler,
             configPath,
             workerName,
@@ -518,7 +483,7 @@ function createCloudflareEmptyTriggerPublishers(options: {
   apiBaseUrl: string;
   configPath: string;
   workerName: string;
-  runWrangler: DeployWranglerRun;
+  runWrangler: CloudflareDeployRun;
 }) {
   return {
     publishEmptyCustomDomains: createCloudflareEmptyDomainPublisher(options),
@@ -596,14 +561,13 @@ export async function reportCloudflareActivationFailure(
 }
 
 export async function activateCloudflareVersionWithProgress(
-  activate: typeof activateCloudflareVersion,
   options: Parameters<typeof activateCloudflareVersion>[0],
   estimate?: DeployProgress,
 ): ReturnType<typeof activateCloudflareVersion> {
   const progress = estimate ? withDeployEstimate(createSpinner(), estimate) : createSpinner();
   progress.start('Checking the current Worker deployment...');
   try {
-    const result = await activate({
+    const result = await activateCloudflareVersion({
       ...options,
       onProgress: (message) => progress.message(message),
     });
@@ -622,7 +586,7 @@ export async function activateCloudflareVersionWithProgress(
 /** Format an activation failure, first reading who Cloudflare refused when it refused access. */
 export async function describeCloudflareActivationError(
   result: Exclude<CloudflareActivationResult, { ok: true }>,
-  connection: { accountId: string; configPath: string; runWrangler: DeployWranglerRun },
+  connection: { accountId: string; configPath: string; runWrangler: CloudflareDeployRun },
 ): Promise<string> {
   const session = isActivationAccessDenied(result)
     ? await readCloudflareDeploySession(connection.runWrangler, connection.configPath)

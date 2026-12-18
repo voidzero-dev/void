@@ -1,16 +1,24 @@
 import { readConfig, isNodeTarget } from '../config.ts';
+import { runMySqlMigrations } from '../migrations/runner-mysql.ts';
+import { runPgMigrations } from '../migrations/runner-pg.ts';
 import { detectFramework } from '../plugin-inference.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
 import type { CfBuildOutput } from './cf-build-output.ts';
 import { readCloudflareCandidate } from './cloudflare-candidate.ts';
 import { createCloudflareChildReporter } from './cloudflare-child-report.ts';
 import { hasDeployConfigSource } from './cloudflare-deploy/classify.ts';
+import { executeCloudflareOperation } from './cloudflare-executor.ts';
+import { confirmCloudflareIsrSetup } from './cloudflare-isr.ts';
 import { readCloudflareLink } from './cloudflare-link.ts';
 import { withRecordedReadinessAccessOrigin } from './cloudflare-readiness.ts';
 import {
   hasConfiguredVoidWorkerRoutingRules,
   removeDeployPointer,
+  resolveEnvSchemaFactsDefault,
+  validateEmittedVarsDefault,
 } from './deploy-artifact-validation.ts';
+import { runDeployBuild } from './deploy-build.ts';
+import { isWranglerNonInteractiveOrCI } from './deploy-cloudflare-auth.ts';
 import { buildCloudflareWorker } from './deploy-cloudflare-build.ts';
 import { prepareCloudflareWorkerMigrations } from './deploy-cloudflare-migrate.ts';
 import {
@@ -23,12 +31,17 @@ import {
   resolveCloudflareVoidStaticPreset,
   runCloudflareStaticDeploy,
 } from './deploy-cloudflare-static.ts';
-import { log } from './deploy-helpers.ts';
+import { log, resolveFullDeployBuildCommand } from './deploy-helpers.ts';
 import { logD1RestoreAfterDeployFailure } from './deploy-migrations.ts';
 import { DeployProgress } from './deploy-progress.ts';
 import { printDeploySuccess } from './deploy-summary.ts';
-import type { RunDeployOptions, CloudflareDeployDeps } from './deploy-types.ts';
-import { renderAddressMap } from './email-cloudflare.ts';
+import type {
+  RunDeployOptions,
+  CloudflareDeployDeps,
+  ResolvedCloudflareDeployDeps,
+} from './deploy-types.ts';
+import { createNodeEmailDns, renderAddressMap } from './email-cloudflare.ts';
+import { confirm, isCancel } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { FRAMEWORK_PRESETS } from './preset.ts';
 
@@ -65,8 +78,6 @@ export async function runCloudflareDeploy(
     }
     return exitProcess(code);
   };
-  // Every step below, including the static branch, reads exit from deps.
-  deps = { ...deps, exit };
   // One redactor for the whole deploy, so a bearer learned by one child is scrubbed everywhere.
   const reporter = createCloudflareChildReporter(cliLog);
   const seedConfig =
@@ -92,6 +103,57 @@ export async function runCloudflareDeploy(
     detectedFramework && hasOwnKey(FRAMEWORK_PRESETS, detectedFramework.name)
       ? FRAMEWORK_PRESETS[detectedFramework.name]
       : undefined;
+  // Every step below, including the static branch, reads these instead of its own defaults.
+  const boundaries: ResolvedCloudflareDeployDeps = {
+    runCloudflare:
+      deps.runCloudflare ??
+      ((operation, execution) => executeCloudflareOperation(operation, { ...execution, root })),
+    stagesBuildOutput: deps.runCloudflare === undefined,
+    runBuild:
+      deps.runBuild ??
+      ((env, progress) => {
+        const { command, label } = resolveFullDeployBuildCommand(
+          root,
+          voidConfig.inference?.build,
+          frameworkPreset?.buildCommand,
+        );
+        return runDeployBuild({
+          command,
+          label,
+          cwd: root,
+          env,
+          cliLog,
+          usualMs: progress?.usual('build'),
+          step: progress?.step(),
+        });
+      }),
+    runStaticBuild:
+      deps.runStaticBuild ??
+      ((command, env, progress) =>
+        runDeployBuild({
+          command,
+          label: command,
+          cwd: root,
+          env,
+          cliLog,
+          usualMs: progress?.usual('build'),
+          step: progress?.step(),
+        })),
+    resolveSchemaFacts: deps.resolveSchemaFacts ?? resolveEnvSchemaFactsDefault,
+    validateEmittedVars: deps.validateEmittedVars ?? validateEmittedVarsDefault,
+    applyPostgresMigrations: deps.applyPostgresMigrations ?? runPgMigrations,
+    applyMySqlMigrations: deps.applyMySqlMigrations ?? runMySqlMigrations,
+    confirmIsrSetup: deps.confirmIsrSetup ?? confirmCloudflareIsrSetup,
+    confirmEmailSetup:
+      deps.confirmEmailSetup ??
+      (async (message) => {
+        const answer = await confirm({ message, initialValue: true });
+        return !isCancel(answer) && answer === true;
+      }),
+    isCI: deps.isCI ?? isWranglerNonInteractiveOrCI(),
+    emailDns: deps.emailDns ?? (await createNodeEmailDns()),
+    exit,
+  };
   cliLog.info('cloudflare_deploy_start', {
     provision: options.provision === true ? true : undefined,
   });
@@ -134,7 +196,7 @@ export async function runCloudflareDeploy(
       voidConfig,
       staticPreset,
       cliLog,
-      deps,
+      boundaries,
       initialCloudflareLink,
       initialCloudflareCandidate,
       reporter,
@@ -178,7 +240,7 @@ export async function runCloudflareDeploy(
     root,
     voidConfig,
     options,
-    deps,
+    deps: boundaries,
     exit,
     cliLog,
     reporter,
@@ -203,7 +265,7 @@ export async function runCloudflareDeploy(
     const build = await buildCloudflareWorker({
       root,
       voidConfig,
-      deps,
+      deps: boundaries,
       exit: stagedExit,
       retainOutput: (output) => {
         stagedOutput = output;
@@ -217,7 +279,15 @@ export async function runCloudflareDeploy(
       cliLog,
       progress,
     });
-    const deployment = { root, deps, exit: stagedExit, cliLog, source, preflight, build };
+    const deployment = {
+      root,
+      deps: boundaries,
+      exit: stagedExit,
+      cliLog,
+      source,
+      preflight,
+      build,
+    };
     const migration = await prepareCloudflareWorkerMigrations({
       ...deployment,
       skipMigrations: options.skipMigrations,

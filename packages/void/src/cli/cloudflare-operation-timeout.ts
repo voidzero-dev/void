@@ -1,5 +1,4 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-import type { CloudflareCommandRunner, CloudflareOperation } from '@void/deploy-cloudflare';
+import type { CloudflareOperation } from '@void/deploy-cloudflare';
 
 /**
  * cf limits each API request to 60 seconds, but not an upload's body or an
@@ -37,50 +36,4 @@ export function cloudflareOperationTimeoutMessage(
   ms: number,
 ): string {
   return `Void stopped waiting for Cloudflare operation ${type} after ${formatDuration(ms)}. Check your network connection and https://www.cloudflarestatus.com. Before retrying a write, verify whether Cloudflare already applied it.`;
-}
-
-// A prebuilt operation may page through several cf commands, or use the HTTP uploader.
-// Its deadline follows those async calls, including nested resource and credential checks.
-const operationDeadline = new AsyncLocalStorage<{ expiresAt: number; message: string }>();
-
-export function remainingCloudflareTimeMs(maxMs?: number): number {
-  const deadline = operationDeadline.getStore();
-  if (!deadline) {
-    return maxMs ?? OPERATION_TIMEOUT_MS;
-  }
-  const remaining = Math.ceil(deadline.expiresAt - performance.now());
-  if (remaining <= 0) {
-    throw new Error(deadline.message);
-  }
-  return Math.min(remaining, maxMs ?? remaining);
-}
-
-export function withCloudflareOperationDeadline(
-  run: CloudflareCommandRunner,
-): CloudflareCommandRunner {
-  return (operation, options) => {
-    const timeoutMs = cloudflareOperationTimeoutMs(operation.type);
-    const expiresAt = performance.now() + timeoutMs;
-    const error = cloudflareOperationTimeoutMessage(operation.type, timeoutMs);
-    return operationDeadline.run({ expiresAt, message: error }, async () => {
-      try {
-        const result = await run(operation, options);
-        if (
-          performance.now() < expiresAt ||
-          (result.status === 0 && !result.error && !result.signal)
-        ) {
-          return result;
-        }
-        const stderr = result.stderr.includes(error)
-          ? result.stderr
-          : [result.stderr, error].filter(Boolean).join('\n');
-        return { ...result, stderr, error };
-      } catch (cause) {
-        if (performance.now() < expiresAt) {
-          throw cause;
-        }
-        return { status: 1, stdout: '', stderr: error, error };
-      }
-    });
-  };
 }
