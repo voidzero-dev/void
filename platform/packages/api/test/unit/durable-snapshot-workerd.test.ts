@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { resolve } from 'node:path';
 import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
@@ -18,11 +18,13 @@ async function runSnapshotWorker(contents: string) {
           path: resolve(root, 'test.mjs'),
           contents,
         },
-        ...['worker-upload.ts', 'provisioning/durable-snapshot.ts'].map((name) => ({
-          type: 'ESModule' as const,
-          path: resolve(root, name),
-          contents: stripTypeScriptTypes(readFileSync(resolve(root, name), 'utf8')),
-        })),
+        ...(await Promise.all(
+          ['worker-upload.ts', 'provisioning/durable-snapshot.ts'].map(async (name) => ({
+            type: 'ESModule' as const,
+            path: resolve(root, name),
+            contents: stripTypeScriptTypes(await readFile(resolve(root, name), 'utf8')),
+          })),
+        )),
       ],
     }),
   );

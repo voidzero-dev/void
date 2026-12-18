@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
@@ -34,14 +34,14 @@ describe('git deploy metadata', () => {
   });
 
   // Git hooks and credential helpers must see childEnv, not process.env.
-  it.skipIf(process.platform === 'win32')('runs the git children under childEnv', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'void-git-meta-'));
+  it.skipIf(process.platform === 'win32')('runs the git children under childEnv', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'void-git-meta-'));
     const saved = process.env.CF_ACCESS_CLIENT_SECRET;
     try {
-      mkdirSync(join(dir, 'bin'), { recursive: true });
+      await mkdir(join(dir, 'bin'), { recursive: true });
       const shim = join(dir, 'bin', 'git');
-      writeFileSync(shim, '#!/bin/sh\necho "seen=${CF_ACCESS_CLIENT_SECRET:-none}"\n');
-      chmodSync(shim, 0o755);
+      await writeFile(shim, '#!/bin/sh\necho "seen=${CF_ACCESS_CLIENT_SECRET:-none}"\n');
+      await chmod(shim, 0o755);
       process.env.CF_ACCESS_CLIENT_SECRET = 'svc-secret.access';
 
       const scrubbed = collectGitDeployMetadata(dir, null, {}, { PATH: join(dir, 'bin') });
@@ -64,7 +64,7 @@ describe('git deploy metadata', () => {
       } else {
         process.env.CF_ACCESS_CLIENT_SECRET = saved;
       }
-      rmSync(dir, { recursive: true, force: true });
+      await rm(dir, { recursive: true, force: true });
     }
   });
 

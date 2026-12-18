@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { expect, it, onTestFinished } from 'vite-plus/test';
@@ -12,20 +12,22 @@ import {
 const imports = "import { defineWorkflow } from 'void/workflows';";
 const definition = imports + '\nexport default defineWorkflow({ async run() {} });';
 
-function project(files: Record<string, string>): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-workflows-'));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
-  for (const [name, source] of Object.entries(files)) {
-    const file = join(root, 'workflows', name);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
-  }
+async function project(files: Record<string, string>): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-workflows-'));
+  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
+  await Promise.all(
+    Object.entries(files).map(async ([name, source]) => {
+      const file = join(root, 'workflows', name);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, source);
+    }),
+  );
   return root;
 }
 
-it('discovers nested JSX definitions and skips private paths, declarations and dependencies', () => {
+it('discovers nested JSX definitions and skips private paths, declarations and dependencies', async () => {
   const jsx = definition.replace('run() {}', 'run() { return <p>Hello</p>; }');
-  const root = project({
+  const root = await project({
     'mail/welcome.tsx': jsx,
     'digest.jsx': jsx,
     '_private/job.ts': definition,
@@ -44,8 +46,8 @@ it('discovers nested JSX definitions and skips private paths, declarations and d
   ]);
 });
 
-it('ignores unrelated modules, re-exports and local functions with the same name', () => {
-  const root = project({
+it('ignores unrelated modules, re-exports and local functions with the same name', async () => {
+  const root = await project({
     'ordinary.ts': 'const defineWorkflow = (x) => x; export default defineWorkflow({});',
     'unfinished.ts': 'export default { run() { return ); } }',
     'barrel.ts': "export { default } from './private';",
@@ -57,8 +59,8 @@ it('ignores unrelated modules, re-exports and local functions with the same name
   expect(scanWorkflowModules(root)).toEqual([]);
 });
 
-it('reads local value aliases and pinned names without evaluating user code', () => {
-  const root = project({
+it('reads local value aliases and pinned names without evaluating user code', async () => {
+  const root = await project({
     'digest.ts': `${imports}
       const job = defineWorkflow<{ id: string }>;
       const Digest = job({ name: 'daily', async run() {} });
@@ -88,12 +90,13 @@ it.each([
     /Use an ES module/,
   ],
   ["module.exports = require('void/workflows')['defineWorkflow']({});", /Use an ES module/],
-] as const)('reports invalid Workflow definitions', (source, error) => {
-  expect(() => scanWorkflowModules(project({ 'job.ts': source }))).toThrow(error);
+] as const)('reports invalid Workflow definitions', async (source, error) => {
+  const root = await project({ 'job.ts': source });
+  expect(() => scanWorkflowModules(root)).toThrow(error);
 });
 
-it('rejects colliding generated names across directories', () => {
-  const root = project({ 'order/notify.ts': definition, 'order_notify.ts': definition });
+it('rejects colliding generated names across directories', async () => {
+  const root = await project({ 'order/notify.ts': definition, 'order_notify.ts': definition });
   expect(() => scanWorkflowModules(root)).toThrow('duplicate generated name');
 });
 
@@ -134,8 +137,8 @@ it('rejects authored Workflow binding and provider-name collisions', () => {
   }
 });
 
-it('packages configured limits, retention and schedules without delegating account-level names to apps', () => {
-  const root = project({
+it('packages configured limits, retention and schedules without delegating account-level names to apps', async () => {
+  const root = await project({
     'job.ts':
       "import {defineWorkflow} from 'void/workflows'; export default defineWorkflow({async run(){}});",
   });

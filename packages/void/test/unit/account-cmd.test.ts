@@ -1,8 +1,9 @@
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const apiUrl = 'https://platform.example.test';
 
@@ -61,8 +62,8 @@ const originalPath = process.env.PATH;
 const originalPlatform = process.platform;
 let stdout: Array<string> = [];
 
-function temporaryDirectory(prefix: string): string {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
+async function temporaryDirectory(prefix: string): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), prefix));
   directories.push(directory);
   return directory;
 }
@@ -91,8 +92,8 @@ function output(): string {
   return stripVTControlCharacters(stdout.join(''));
 }
 
-beforeEach(() => {
-  state.home = temporaryDirectory('void-account-home-');
+beforeEach(async () => {
+  state.home = await temporaryDirectory('void-account-home-');
   state.entries = 0;
   state.failure = null;
   state.passwords.clear();
@@ -106,23 +107,25 @@ beforeEach(() => {
   vi.resetModules();
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   Object.defineProperty(process, 'platform', { value: originalPlatform });
   process.env.PATH = originalPath;
   delete process.env.VOID_API_URL;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.VOID_TOKEN;
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 describe.skipIf(process.platform === 'win32')('void account token', () => {
-  function fakeXclip(): string {
-    const bin = temporaryDirectory('void-fake-xclip-');
+  async function fakeXclip(): Promise<string> {
+    const bin = await temporaryDirectory('void-fake-xclip-');
     // Like the real xclip, serve the selection from a background child that inherits stdio.
-    writeFileSync(
+    await writeFile(
       join(bin, 'xclip'),
       [
         '#!/bin/sh',
@@ -132,46 +135,46 @@ describe.skipIf(process.platform === 'win32')('void account token', () => {
         '',
       ].join('\n'),
     );
-    chmodSync(join(bin, 'xclip'), 0o755);
+    await chmod(join(bin, 'xclip'), 0o755);
     return bin;
   }
 
   it('returns while the clipboard owner keeps running in the background', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     process.env.VOID_TOKEN = 'secret-token';
-    const bin = fakeXclip();
+    const bin = await fakeXclip();
     process.env.PATH = `${bin}:/usr/bin:/bin`;
     const { run } = await setup();
 
     await run('token');
 
-    expect(existsSync(join(bin, 'background-exited'))).toBe(false);
-    expect(readFileSync(join(bin, 'args'), 'utf8')).toBe('-selection clipboard');
-    expect(readFileSync(join(bin, 'input'), 'utf8')).toBe('secret-token');
+    expect(await pathExists(join(bin, 'background-exited'))).toBe(false);
+    expect(await readFile(join(bin, 'args'), 'utf8')).toBe('-selection clipboard');
+    expect(await readFile(join(bin, 'input'), 'utf8')).toBe('secret-token');
     expect(output()).toContain('✓ Token copied to clipboard.');
   }, 10_000);
 
   it('falls back to wl-copy when xclip is unavailable', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     process.env.VOID_TOKEN = 'secret-token';
-    const bin = temporaryDirectory('void-fake-wl-copy-');
-    writeFileSync(join(bin, 'wl-copy'), '#!/bin/sh\ncat > "$(dirname "$0")/input"\n');
-    chmodSync(join(bin, 'wl-copy'), 0o755);
+    const bin = await temporaryDirectory('void-fake-wl-copy-');
+    await writeFile(join(bin, 'wl-copy'), '#!/bin/sh\ncat > "$(dirname "$0")/input"\n');
+    await chmod(join(bin, 'wl-copy'), 0o755);
     process.env.PATH = `${bin}:/usr/bin:/bin`;
     const { run } = await setup();
 
     await run('token');
 
-    expect(readFileSync(join(bin, 'input'), 'utf8')).toBe('secret-token');
+    expect(await readFile(join(bin, 'input'), 'utf8')).toBe('secret-token');
     expect(output()).toContain('✓ Token copied to clipboard.');
   });
 
   it('gives up on a clipboard tool that never exits', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     process.env.VOID_TOKEN = 'secret-token';
-    const bin = temporaryDirectory('void-stuck-xclip-');
-    writeFileSync(join(bin, 'xclip'), '#!/bin/sh\nexec sleep 60\n');
-    chmodSync(join(bin, 'xclip'), 0o755);
+    const bin = await temporaryDirectory('void-stuck-xclip-');
+    await writeFile(join(bin, 'xclip'), '#!/bin/sh\nexec sleep 60\n');
+    await chmod(join(bin, 'xclip'), 0o755);
     process.env.PATH = `${bin}:/usr/bin:/bin`;
     const { run } = await setup();
 
@@ -183,7 +186,7 @@ describe.skipIf(process.platform === 'win32')('void account token', () => {
   it('warns when no clipboard tool is installed', async () => {
     Object.defineProperty(process, 'platform', { value: 'linux' });
     process.env.VOID_TOKEN = 'secret-token';
-    process.env.PATH = temporaryDirectory('void-empty-path-');
+    process.env.PATH = await temporaryDirectory('void-empty-path-');
     const { run } = await setup();
 
     await run('token');
@@ -231,7 +234,7 @@ describe('void account logout without a keychain', () => {
     const { mkdirSync } = await import('node:fs');
     mkdirSync(join(state.home, '.void'));
     const configPath = join(state.home, '.void', 'config.json');
-    writeFileSync(
+    await writeFile(
       configPath,
       JSON.stringify({
         tokens: { [apiUrl]: 'legacy-token', 'https://other.example.test': 'other' },
@@ -243,7 +246,7 @@ describe('void account logout without a keychain', () => {
     await expect(run('logout')).rejects.toThrow(
       'keychain: The system keychain is locked or unavailable (The user name or passphrase you entered is not correct). Unlock it, or set one up, and try again.',
     );
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual({
+    expect(JSON.parse(await readFile(configPath, 'utf8'))).toEqual({
       tokens: { 'https://other.example.test': 'other' },
     });
     const { getToken } = await import('../../src/cli/auth.ts');
@@ -292,7 +295,7 @@ describe('saved token reads', () => {
   it('fall back to a legacy config token when the keychain cannot be read', async () => {
     const { mkdirSync } = await import('node:fs');
     mkdirSync(join(state.home, '.void'));
-    writeFileSync(
+    await writeFile(
       join(state.home, '.void', 'config.json'),
       JSON.stringify({ tokens: { [apiUrl]: 'legacy-token' } }),
     );

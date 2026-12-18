@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { log } from '@voidzero-dev/vite-plus-prompts';
@@ -39,18 +39,18 @@ let root: string;
 let output: Array<string>;
 let stdinTty: PropertyDescriptor | undefined;
 let stdoutTty: PropertyDescriptor | undefined;
-const read = (): State =>
-  JSON.parse(readFileSync(join(root, 'auth-fixture.json'), 'utf8')) as State;
-const write = (state: State) =>
-  writeFileSync(join(root, 'auth-fixture.json'), JSON.stringify(state));
+const read = async (): Promise<State> =>
+  JSON.parse(await readFile(join(root, 'auth-fixture.json'), 'utf8')) as State;
+const write = async (state: State) =>
+  await writeFile(join(root, 'auth-fixture.json'), JSON.stringify(state));
 const pin =
   '{\n // Existing deployment target must not change on login.\n "account_id": "individual-id", "name": "existing-worker"\n}';
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'void-auth-session-'));
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'void-auth-session-'));
   fixture.cli = join(import.meta.dirname, '../fixtures/cloudflare-auth-cli.mjs');
-  write({ session: oldSession, nextLogin: newSession, commands: [] });
-  writeFileSync(join(root, 'wrangler.jsonc'), pin);
+  await write({ session: oldSession, nextLogin: newSession, commands: [] });
+  await writeFile(join(root, 'wrangler.jsonc'), pin);
   for (const key of [
     'CLOUDFLARE_API_TOKEN',
     'CF_API_TOKEN',
@@ -81,7 +81,7 @@ beforeEach(() => {
   }
 });
 
-afterEach(() => {
+afterEach(async () => {
   for (const [stream, descriptor] of [
     [process.stdin, stdinTty],
     [process.stdout, stdoutTty],
@@ -94,7 +94,7 @@ afterEach(() => {
   }
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 describe('Cloudflare session switching through the bundled CLI runner', () => {
@@ -103,11 +103,11 @@ describe('Cloudflare session switching through the bundled CLI runner', () => {
     await expect(runCloudflareCommand(root, { subcommand: 'login' })).rejects.toThrow(
       'interactive terminal',
     );
-    expect(read().commands).toEqual([]);
+    expect((await read()).commands).toEqual([]);
   });
 
   it('requires a valid identity response after explicit login', async () => {
-    write({ ...read(), badWhoami: true });
+    await write({ ...(await read()), badWhoami: true });
     await expect(runCloudflareCommand(root, { subcommand: 'login' })).rejects.toThrow(
       'usable session',
     );
@@ -124,20 +124,20 @@ describe('Cloudflare session switching through the bundled CLI runner', () => {
     expect(String(error)).toContain('CLOUDFLARE_EMAIL');
     expect(String(error)).not.toContain('synthetic-global-key');
     expect(String(error)).not.toContain('credential-email@example.test');
-    expect(read().commands).toEqual([]);
+    expect((await read()).commands).toEqual([]);
   });
 
   it('explicit login replaces the old session without retargeting the project', async () => {
     await runCloudflareCommand(root, { subcommand: 'login' });
-    expect(read().session?.email).toBe(newSession.email);
+    expect((await read()).session?.email).toBe(newSession.email);
     expect(output).toEqual(['Successfully logged in to Cloudflare.']);
-    expect(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')).toBe(pin);
+    expect(await readFile(join(root, 'wrangler.jsonc'), 'utf8')).toBe(pin);
     await runCloudflareCommand(root, { subcommand: 'status' });
     expect(output.join('\n')).toContain(newSession.email);
     expect(output.join('\n')).toContain('OAuth Token');
     expect(output.join('\n')).toContain('work-id');
     expect(output.join('\n')).toContain('individual-id');
-    expect(read().credentialStores).toEqual(['true', 'true', 'true']);
+    expect((await read()).credentialStores).toEqual(['true', 'true', 'true']);
   });
 
   it.each(['automatic authentication', 'status'])(
@@ -152,8 +152,8 @@ describe('Cloudflare session switching through the bundled CLI runner', () => {
           runWrangler: createBundledCloudflareAuthRunner(root),
         });
       }
-      expect(read().commands.some((args) => args.type === 'auth.login')).toBe(false);
-      expect(read().session).toEqual(oldSession);
+      expect((await read()).commands.some((args) => args.type === 'auth.login')).toBe(false);
+      expect((await read()).session).toEqual(oldSession);
     },
   );
 
@@ -166,21 +166,24 @@ describe('Cloudflare session switching through the bundled CLI runner', () => {
       );
       expect(String(error)).toContain(name);
       expect(String(error)).not.toContain('synthetic-secret-never-print');
-      expect(read().commands).toEqual([]);
+      expect((await read()).commands).toEqual([]);
     },
   );
 
   it('keeps the old session when browser login fails', async () => {
-    write({ ...read(), failLogin: true });
+    await write({ ...(await read()), failLogin: true });
     await expect(runCloudflareCommand(root, { subcommand: 'login' })).rejects.toThrow(
       'did not complete',
     );
-    expect(read().session).toEqual(oldSession);
+    expect((await read()).session).toEqual(oldSession);
     expect(output.join('\n')).not.toContain('Signed in to Cloudflare');
   });
 
   it('status names the cf profile holding the session', async () => {
-    write({ ...read(), session: { ...oldSession, profile: 'personal' } as typeof oldSession });
+    await write({
+      ...(await read()),
+      session: { ...oldSession, profile: 'personal' } as typeof oldSession,
+    });
     await runCloudflareCommand(root, { subcommand: 'status' });
     expect(output.join('\n')).toContain('cf profile: personal');
   });

@@ -1,8 +1,8 @@
-import { execSync } from 'node:child_process';
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect, it } from 'vite-plus/test';
+import { execAsync } from './child-process.ts';
 import { createPackageFixtureDir } from './fixture-dir.ts';
 import { killChild, spawnTestServer, startServer } from './integration-helpers.ts';
 import type { StartedServer } from './integration-helpers.ts';
@@ -34,11 +34,11 @@ const LAYOUT_CSS = '.root-layout { --root-layout-marker: 1; }\n';
  * import, so that page doesn't load the layout's styles.
  */
 export function definePagesRootLayoutEntryTest(app: PagesRootLayoutApp): void {
-  it('builds the root layout as a client entry unless a page skips it', () => {
-    const root = createPackageFixtureDir(app.packageDir, '__tmp_root_layout_');
+  it('builds the root layout as a client entry unless a page skips it', async () => {
+    const root = await createPackageFixtureDir(app.packageDir, '__tmp_root_layout_');
     try {
       const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
-      write(root, {
+      await write(root, {
         'vite.config.mjs': `import { voidPlugin } from 'void';
 import { ${app.pluginName} } from ${JSON.stringify(plugin)};
 export default { plugins: [voidPlugin(), ${app.pluginName}()] };
@@ -50,21 +50,21 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
         ...app.files,
       });
 
-      const shared = build(root);
+      const shared = await build(root);
       expect(shared.layoutIsEntry).toBe(true);
       expect(shared.layoutIsLazy).toBe(true);
-      expect(shared.layoutPreloadedIn('index')).toBe(true);
-      expect(shared.layoutCssIn('index')).toBe(true);
-      expect(shared.layoutCssIn('about')).toBe(true);
+      expect(await shared.layoutPreloadedIn('index')).toBe(true);
+      expect(await shared.layoutCssIn('index')).toBe(true);
+      expect(await shared.layoutCssIn('about')).toBe(true);
 
-      write(root, app.aboutWithoutLayout);
-      const optOut = build(root);
+      await write(root, app.aboutWithoutLayout);
+      const optOut = await build(root);
       expect(optOut.layoutIsEntry).toBe(false);
       expect(optOut.layoutIsLazy).toBe(true);
-      expect(optOut.layoutCssIn('index')).toBe(true);
-      expect(optOut.layoutCssIn('about')).toBe(false);
+      expect(await optOut.layoutCssIn('index')).toBe(true);
+      expect(await optOut.layoutCssIn('about')).toBe(false);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   }, 240_000);
 
@@ -82,11 +82,11 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
     },
   ])(
     'leaves the client input alone when $when',
-    ({ config }) => {
-      const root = createPackageFixtureDir(app.packageDir, '__tmp_root_layout_input_');
+    async ({ config }) => {
+      const root = await createPackageFixtureDir(app.packageDir, '__tmp_root_layout_input_');
       try {
         const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
-        write(root, {
+        await write(root, {
           'vite.config.mjs': `import { voidPlugin } from 'void';
 import { ${app.pluginName} } from ${JSON.stringify(plugin)};
 export default { plugins: [voidPlugin(), ${app.pluginName}()], ${config} };
@@ -98,26 +98,26 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
           'src/extra.ts': "console.log('app script marker');\n",
           ...app.files,
         });
-        const out = build(root);
+        const out = await build(root);
         expect(out.layoutIsEntry).toBe(false);
-        expect(out.layoutCssIn('index')).toBe(true);
+        expect(await out.layoutCssIn('index')).toBe(true);
         if (config.includes('extra.ts')) {
-          expect(out.assetsInclude('app script marker')).toBe(true);
+          expect(await out.assetsInclude('app script marker')).toBe(true);
         }
       } finally {
-        rmSync(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true });
       }
     },
     240_000,
   );
 
   it('shows the error page when the root layout throws as it loads in the browser', async () => {
-    const root = createPackageFixtureDir(app.packageDir, '__tmp_root_layout_error_');
+    const root = await createPackageFixtureDir(app.packageDir, '__tmp_root_layout_error_');
     let server: StartedServer | undefined;
     const browser = await launchPagesBrowser();
     try {
       const plugin = pathToFileURL(join(app.packageDir, 'dist/plugin.mjs')).href;
-      write(root, {
+      await write(root, {
         'vite.config.mjs': `import { voidPlugin } from 'void';
 import { ${app.pluginName} } from ${JSON.stringify(plugin)};
 export default { plugins: [voidPlugin(), ${app.pluginName}()] };
@@ -133,15 +133,15 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
         ...app.errorPage,
       });
       const [layoutFile] = Object.keys(app.files).filter((file) => /^pages\/layout\./.test(file));
-      const layout = readFileSync(join(root, layoutFile), 'utf8');
-      writeFileSync(
+      const layout = await readFile(join(root, layoutFile), 'utf8');
+      await writeFile(
         join(root, layoutFile),
         layout.replace(
           "import './layout.css';",
           "import './layout.css';\nimport '../src/client-throw';",
         ),
       );
-      execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+      await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
       server = await startServer(
         (port) =>
           spawnTestServer(
@@ -171,61 +171,64 @@ export default defineConfig({ output: 'static', worker: { compatibility_date: '2
       if (server) {
         await killChild(server.child);
       }
-      rmSync(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true });
     }
   }, 240_000);
 }
 
-function write(root: string, files: Record<string, string>): void {
-  for (const [file, content] of Object.entries(files)) {
-    mkdirSync(dirname(join(root, file)), { recursive: true });
-    writeFileSync(join(root, file), content);
-  }
+async function write(root: string, files: Record<string, string>): Promise<void> {
+  await Promise.all(
+    Object.entries(files).map(async ([file, content]) => {
+      await mkdir(dirname(join(root, file)), { recursive: true });
+      await writeFile(join(root, file), content);
+    }),
+  );
 }
 
 type ViteManifestChunk = { file: string; isEntry?: boolean; dynamicImports?: Array<string> };
 
-function build(root: string): {
+async function build(root: string): Promise<{
   /** Whether the client build has the root layout as an entry of its own. */
   layoutIsEntry: boolean;
   /** Whether the Pages client entry imports the root layout with `import()`. */
   layoutIsLazy: boolean;
-  layoutPreloadedIn: (page: 'index' | 'about') => boolean;
-  layoutCssIn: (page: 'index' | 'about') => boolean;
+  layoutPreloadedIn: (page: 'index' | 'about') => Promise<boolean>;
+  layoutCssIn: (page: 'index' | 'about') => Promise<boolean>;
   /** Whether a built client script contains `text`. */
-  assetsInclude: (text: string) => boolean;
-} {
-  rmSync(join(root, 'dist'), { recursive: true, force: true });
+  assetsInclude: (text: string) => Promise<boolean>;
+}> {
+  await rm(join(root, 'dist'), { recursive: true, force: true });
   // The native loader keeps the config's imports in the adapter package scope.
-  execSync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
+  await execAsync('vp build --configLoader native', { cwd: root, stdio: 'pipe' });
   const client = join(root, 'dist/client');
-  const manifest = JSON.parse(readFileSync(join(client, '.vite/manifest.json'), 'utf8')) as Record<
-    string,
-    ViteManifestChunk
-  >;
+  const manifest = JSON.parse(
+    await readFile(join(client, '.vite/manifest.json'), 'utf8'),
+  ) as Record<string, ViteManifestChunk>;
   const entry = manifest['virtual:void-pages-client'];
   expect(entry?.isEntry, 'the pages client entry').toBe(true);
 
-  const layoutCss = readdirSync(join(client, 'assets')).find(
-    (file) =>
-      file.endsWith('.css') &&
-      readFileSync(join(client, 'assets', file), 'utf8').includes('--root-layout-marker'),
+  const cssFiles = (await readdir(join(client, 'assets'))).filter((file) => file.endsWith('.css'));
+  const cssTexts = await Promise.all(
+    cssFiles.map((file) => readFile(join(client, 'assets', file), 'utf8')),
   );
+  const layoutCss = cssFiles.find((_, index) => cssTexts[index].includes('--root-layout-marker'));
   expect(layoutCss, 'the layout stylesheet').toBeDefined();
   const layoutKey = Object.keys(manifest).find((key) => /^pages\/layout\.\w+$/.test(key));
-  const html = (page: string) => readFileSync(join(client, `${page}.html`), 'utf8');
+  const html = (page: string) => readFile(join(client, `${page}.html`), 'utf8');
   return {
     layoutIsEntry: layoutKey !== undefined && manifest[layoutKey].isEntry === true,
     layoutIsLazy: layoutKey !== undefined && (entry.dynamicImports ?? []).includes(layoutKey),
-    layoutPreloadedIn: (page) =>
+    layoutPreloadedIn: async (page) =>
       layoutKey !== undefined &&
-      html(page).includes(`<link rel="modulepreload" href="/${manifest[layoutKey].file}"`),
-    layoutCssIn: (page) =>
-      readFileSync(join(client, `${page}.html`), 'utf8').includes(`/assets/${layoutCss}`),
-    assetsInclude: (text) =>
-      readdirSync(join(client, 'assets')).some(
-        (file) =>
-          file.endsWith('.js') && readFileSync(join(client, 'assets', file), 'utf8').includes(text),
-      ),
+      (await html(page)).includes(`<link rel="modulepreload" href="/${manifest[layoutKey].file}"`),
+    layoutCssIn: async (page) =>
+      (await readFile(join(client, `${page}.html`), 'utf8')).includes(`/assets/${layoutCss}`),
+    assetsInclude: async (text) => {
+      const files = (await readdir(join(client, 'assets'))).filter((file) => file.endsWith('.js'));
+      const texts = await Promise.all(
+        files.map((file) => readFile(join(client, 'assets', file), 'utf8')),
+      );
+      return texts.some((content) => content.includes(text));
+    },
   };
 }

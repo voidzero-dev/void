@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expect } from 'vite-plus/test';
@@ -74,10 +74,12 @@ import Badge from '../src/Badge.vue' with { island: 'load' };
     const scope = html.slice(start, html.indexOf('>', start)).split(' ')[0];
     expect(css, file).toContain(`.note[${scope}]{outline-width:11px}`);
   },
-  checkBuild({ page, root }) {
-    expect(page('404.html').html).toContain('<h1>Setup ran</h1>');
-    expect(page('state.html').html).toMatch(/id="__VOID_APP_STATE__">[^<]*state from Vue setup/);
-    const data = readFileSync(join(root, 'dist/client/_void/pages/state.json'), 'utf8');
+  async checkBuild({ page, root }) {
+    expect((await page('404.html')).html).toContain('<h1>Setup ran</h1>');
+    expect((await page('state.html')).html).toMatch(
+      /id="__VOID_APP_STATE__">[^<]*state from Vue setup/,
+    );
+    const data = await readFile(join(root, 'dist/client/_void/pages/state.json'), 'utf8');
     expect(data).not.toContain('state from Vue setup');
   },
 });

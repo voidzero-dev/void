@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -58,7 +58,7 @@ beforeEach(async () => {
   platformRequests = [];
   platformResponse = async () => Response.json({ ok: true });
   vi.stubGlobal('fetch', fetchPlatform);
-  state.home = mkdtempSync(join(tmpdir(), 'void-account-logout-'));
+  state.home = await mkdtemp(join(tmpdir(), 'void-account-logout-'));
   state.passwords.clear();
   delete process.env.VOID_API_URL;
   delete process.env.VOID_TOKEN;
@@ -78,12 +78,12 @@ beforeEach(async () => {
   savePlatformToken('saved-token', apiUrl);
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.unstubAllGlobals();
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   delete process.env.VOID_API_URL;
   delete process.env.VOID_TOKEN;
-  rmSync(state.home, { force: true, recursive: true });
+  await rm(state.home, { force: true, recursive: true });
 });
 
 async function logout(everywhere: boolean) {

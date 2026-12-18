@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { onTestFinished, vi } from 'vite-plus/test';
@@ -38,8 +38,8 @@ export function captureOutput(): { output: () => string; clear: () => void; rest
  * Points HOME and the platform registry at a new temp directory that holds one
  * connected platform. Returns the directory so the caller can remove it.
  */
-export function setIsolatedHome(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'void-home-'));
+export async function setIsolatedHome(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'void-home-'));
   process.env.HOME = dir;
   process.env.USERPROFILE = dir;
   process.env.VOID_PLATFORM_REGISTRY_DIR = join(dir, 'registry');
@@ -63,15 +63,15 @@ function saveTestConnection(): void {
  * A temp project folder linked to `project_1` on the test platform, with a
  * token in the env. The registry lives inside it; both go when the test ends.
  */
-export function linkedProject({ slug }: { slug: string }): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-linked-'));
-  onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+export async function linkedProject({ slug }: { slug: string }): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-linked-'));
+  onTestFinished(async () => await rm(root, { recursive: true, force: true }));
   vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', join(root, '.registry'));
   vi.stubEnv('VOID_TOKEN', 'test-token');
   vi.stubEnv('VOID_API_URL', 'https://api.example.test');
   saveTestConnection();
-  mkdirSync(join(root, '.void'));
-  writeFileSync(
+  await mkdir(join(root, '.void'));
+  await writeFile(
     join(root, '.void', 'project.json'),
     JSON.stringify({
       platform: 'void',

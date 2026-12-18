@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
@@ -28,13 +28,13 @@ vi.mock('void/sandbox', () => ({
 
 type TestRoute = (context: Context<CloudEnv>) => Promise<Response>;
 
-let fixture: ReturnType<typeof prepareKitchenSinkPlatformFixture>;
+let fixture: Awaited<ReturnType<typeof prepareKitchenSinkPlatformFixture>>;
 let app: Hono<CloudEnv>;
 beforeAll(async () => {
-  fixture = prepareKitchenSinkPlatformFixture({ email: true, sandbox: true, runtime: true });
+  fixture = await prepareKitchenSinkPlatformFixture({ email: true, sandbox: true, runtime: true });
   // These handler tests use mocked bindings before `void init` has generated
   // .void/tsconfig.json. The separate fixture build test checks generated types.
-  writeFileSync(join(fixture.root, 'tsconfig.json'), '{}');
+  await writeFile(join(fixture.root, 'tsconfig.json'), '{}');
   const email = (await import(join(fixture.root, 'routes/api/acceptance/email.ts'))) as {
     GET: TestRoute;
     POST: TestRoute;

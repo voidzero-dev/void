@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, it } from 'vite-plus/test';
@@ -7,21 +7,23 @@ import { configureVitePlusScaffold, readVitePin } from '../../src/cli/init-vite-
 import { SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES } from '../../src/cli/template.ts';
 
 const roots: Array<string> = [];
-function temporaryProject(): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-viteplus-config-'));
+async function temporaryProject(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-viteplus-config-'));
   roots.push(root);
   return root;
 }
-afterEach(() => {
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
-it('preserves pnpm catalogs, build approvals, comments, and unrelated overrides', () => {
-  const root = temporaryProject();
+it('preserves pnpm catalogs, build approvals, comments, and unrelated overrides', async () => {
+  const root = await temporaryProject();
   const file = join(root, 'pnpm-workspace.yaml');
-  writeFileSync(
+  await writeFile(
     file,
     '# Workspace policy\npackages: [apps/*]\ncatalog: { typescript: "^7.0.2" }\n' +
       'allowBuilds: { esbuild: false, workerd: true }\n' +
@@ -29,7 +31,7 @@ it('preserves pnpm catalogs, build approvals, comments, and unrelated overrides'
       'peerDependencyRules: { allowedVersions: { react: "19" } }\n',
   );
   configureVitePlusScaffold(root, 'pnpm', {});
-  const content = readFileSync(file, 'utf8');
+  const content = await readFile(file, 'utf8');
   expect(content).toContain('# Workspace policy');
   expect(parse(content)).toEqual({
     packages: ['apps/*'],
@@ -40,30 +42,30 @@ it('preserves pnpm catalogs, build approvals, comments, and unrelated overrides'
   });
 });
 
-it('preserves Yarn registry settings while selecting the supported node-modules linker', () => {
-  const root = temporaryProject();
-  writeFileSync(join(root, '.yarnrc.yml'), 'npmRegistryServer: https://registry.npmjs.org\n');
+it('preserves Yarn registry settings while selecting the supported node-modules linker', async () => {
+  const root = await temporaryProject();
+  await writeFile(join(root, '.yarnrc.yml'), 'npmRegistryServer: https://registry.npmjs.org\n');
   const pkg = { resolutions: { foo: '^2.0.0' } };
   configureVitePlusScaffold(root, 'yarn', pkg);
   expect(pkg.resolutions).toEqual({
     foo: '^2.0.0',
     vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite,
   });
-  expect(parse(readFileSync(join(root, '.yarnrc.yml'), 'utf8'))).toEqual({
+  expect(parse(await readFile(join(root, '.yarnrc.yml'), 'utf8'))).toEqual({
     npmRegistryServer: 'https://registry.npmjs.org',
     nodeLinker: 'node-modules',
   });
 });
 
-it('fails before overwriting malformed workspace configuration', () => {
-  const root = temporaryProject();
+it('fails before overwriting malformed workspace configuration', async () => {
+  const root = await temporaryProject();
   const file = join(root, 'pnpm-workspace.yaml');
   const malformed = 'overrides: [unclosed\n';
-  writeFileSync(file, malformed);
+  await writeFile(file, malformed);
   expect(() => configureVitePlusScaffold(root, 'pnpm', {})).toThrow(
     'Could not parse pnpm-workspace.yaml',
   );
-  expect(readFileSync(file, 'utf8')).toBe(malformed);
+  expect(await readFile(file, 'utf8')).toBe(malformed);
 });
 
 it.each([
@@ -73,6 +75,6 @@ it.each([
   ['bun', { overrides: { vite: SCAFFOLD_VITE_PLUS_DEV_DEPENDENCIES.vite } }, undefined],
   ['yarn', { resolutions: { vite: '8.4.4' } }, '8.4.4'],
   ['pnpm', { pnpm: { overrides: { 'vite@*': '^8.2.0' } } }, '^8.2.0'],
-] as const)('reads the %s Vite pin from %j', (packageManager, pkg, pin) => {
-  expect(readVitePin(temporaryProject(), packageManager, pkg)).toBe(pin);
+] as const)('reads the %s Vite pin from %j', async (packageManager, pkg, pin) => {
+  expect(readVitePin(await temporaryProject(), packageManager, pkg)).toBe(pin);
 });

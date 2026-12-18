@@ -1,16 +1,9 @@
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 
 const apiUrl = 'https://platform.example.test';
 const state = vi.hoisted(() => ({ home: '', locked: true, reads: 0 }));
@@ -50,8 +43,8 @@ vi.mock('../../src/database-providers/neon.ts', () => ({
 
 const directories: Array<string> = [];
 
-function temporaryDirectory(prefix: string): string {
-  const directory = mkdtempSync(join(tmpdir(), prefix));
+async function temporaryDirectory(prefix: string): Promise<string> {
+  const directory = await mkdtemp(join(tmpdir(), prefix));
   directories.push(directory);
   return directory;
 }
@@ -71,15 +64,18 @@ function printed(): string {
   return stripVTControlCharacters(calls.map(([chunk]) => String(chunk)).join('\n'));
 }
 
-function project(database: 'pg' | 'sqlite'): string {
-  const root = temporaryDirectory('void-db-keychain-');
+async function project(database: 'pg' | 'sqlite'): Promise<string> {
+  const root = await temporaryDirectory('void-db-keychain-');
   // SQLite is the default database.
-  writeFileSync(
+  await writeFile(
     join(root, 'void.config.ts'),
     database === 'pg' ? "export default { database: 'pg' };\n" : 'export default {};\n',
   );
-  mkdirSync(join(root, 'db', 'migrations'), { recursive: true });
-  writeFileSync(join(root, 'db', 'migrations', '0001_init.sql'), 'CREATE TABLE notes (id TEXT);\n');
+  await mkdir(join(root, 'db', 'migrations'), { recursive: true });
+  await writeFile(
+    join(root, 'db', 'migrations', '0001_init.sql'),
+    'CREATE TABLE notes (id TEXT);\n',
+  );
   return root;
 }
 
@@ -89,7 +85,7 @@ async function runDb(root: string, args: import('../../src/cli/db-args.ts').DbAr
 }
 
 beforeEach(async () => {
-  state.home = temporaryDirectory('void-db-keychain-home-');
+  state.home = await temporaryDirectory('void-db-keychain-home-');
   state.locked = true;
   state.reads = 0;
   neon.provision.mockReset();
@@ -117,18 +113,20 @@ beforeEach(async () => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   delete process.env.VOID_API_URL;
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
-  for (const directory of directories.splice(0)) {
-    rmSync(directory, { force: true, recursive: true });
-  }
+  await Promise.all(
+    directories.splice(0).map(async (directory) => {
+      await rm(directory, { force: true, recursive: true });
+    }),
+  );
 });
 
 describe('local database commands with a locked keychain', () => {
   it('show status for an unlinked project', async () => {
-    const root = project('sqlite');
+    const root = await project('sqlite');
 
     await runDb(root, { action: 'status' });
 
@@ -136,29 +134,29 @@ describe('local database commands with a locked keychain', () => {
   });
 
   it('rename migrations in an unlinked project', async () => {
-    const root = project('sqlite');
+    const root = await project('sqlite');
 
     await runDb(root, { action: 'rename-migrations' });
 
     expect(state.reads).toBe(0);
-    expect(readdirSync(join(root, 'db', 'migrations'))).toEqual([
+    expect(await readdir(join(root, 'db', 'migrations'))).toEqual([
       expect.stringMatching(/^\d{14}_init\.sql$/),
     ]);
   });
 
   it('connect an unlinked project to a database', async () => {
-    const root = project('pg');
+    const root = await project('pg');
 
     await runDb(root, { action: 'connect', url: 'postgresql://user:pass@localhost:5432/notes' });
 
     expect(state.reads).toBe(0);
-    expect(readFileSync(join(root, '.env'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.env'), 'utf8')).toContain(
       'DATABASE_URL="postgresql://user:pass@localhost:5432/notes"',
     );
   });
 
   it('fail to connect a linked project before writing .env', async () => {
-    const root = project('pg');
+    const root = await project('pg');
     const { writeProjectConfig } = await import('../../src/cli/project.ts');
     writeProjectConfig(root, { platformUrl: apiUrl, projectId: 'prj_1', slug: 'notes' });
 
@@ -168,13 +166,13 @@ describe('local database commands with a locked keychain', () => {
       "auth: The system keychain is locked or unavailable, so your saved login can't be read.",
     );
 
-    expect(existsSync(join(root, '.env'))).toBe(false);
+    expect(await pathExists(join(root, '.env'))).toBe(false);
   });
 });
 
 describe('database commands for a linked project', () => {
   it('show local migration status when the keychain is locked', async () => {
-    const root = await linked(project('sqlite'));
+    const root = await linked(await project('sqlite'));
 
     await runDb(root, { action: 'status' });
 
@@ -185,19 +183,19 @@ describe('database commands for a linked project', () => {
   });
 
   it('provision nothing when the keychain is locked', async () => {
-    const root = await linked(project('pg'));
+    const root = await linked(await project('pg'));
 
     await expect(runDb(root, { action: 'connect', provider: 'neon' })).rejects.toThrow(
       "auth: The system keychain is locked or unavailable, so your saved login can't be read.",
     );
 
     expect(neon.provision).not.toHaveBeenCalled();
-    expect(existsSync(join(root, '.env'))).toBe(false);
+    expect(await pathExists(join(root, '.env'))).toBe(false);
   });
 
   it('keep a newly provisioned database URL when the platform update fails', async () => {
     state.locked = false;
-    const root = await linked(project('pg'));
+    const root = await linked(await project('pg'));
     // Discovery is briefly unavailable, which the client tolerates; the URL update itself fails.
     const fetch = vi
       .spyOn(globalThis, 'fetch')
@@ -216,7 +214,7 @@ describe('database commands for a linked project', () => {
       expect.objectContaining({ method: 'PUT' }),
     );
     expect(neon.provision).toHaveBeenCalledTimes(1);
-    expect(readFileSync(join(root, '.env'), 'utf8')).toContain(
+    expect(await readFile(join(root, '.env'), 'utf8')).toContain(
       'DATABASE_URL="postgresql://user:pass@neon.example.test:5432/notes"',
     );
   });

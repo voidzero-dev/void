@@ -1,4 +1,4 @@
-import { rmSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import react from '@vitejs/plugin-react';
 import { chromium } from 'playwright';
@@ -36,7 +36,7 @@ let renderer: Awaited<ReturnType<typeof loadPagesRenderer>> | undefined;
 let browser: Browser | undefined;
 
 beforeAll(async () => {
-  root = createPackageFixtureDir(REACT_19_0, '.tmp-react-19-0-');
+  root = await createPackageFixtureDir(REACT_19_0, '.tmp-react-19-0-');
   renderer = await loadPagesRenderer({
     root,
     mode: 'production',
@@ -60,7 +60,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await browser?.close();
   await renderer?.close();
-  rmSync(root, { recursive: true, force: true });
+  await rm(root, { recursive: true, force: true });
 });
 
 it('reveals streamed Suspense content under a nonce policy on React 19.0', async () => {

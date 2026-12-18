@@ -1,9 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CANCEL_SYMBOL, cancel, confirm, log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { spawnAsync } from '../../../../test/child-process.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { initialCommitCommand, setupGit } from '../../src/cli/init-git.ts';
 
 vi.mock('node:child_process', async (importOriginal) => {
@@ -27,14 +29,14 @@ vi.mock('@voidzero-dev/vite-plus-prompts', async (importOriginal) => {
 let root: string;
 const ttyDescriptor = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY');
 
-beforeEach(() => {
+beforeEach(async () => {
   vi.mocked(confirm).mockReset();
-  root = mkdtempSync(join(tmpdir(), 'void-init-git-'));
+  root = await mkdtemp(join(tmpdir(), 'void-init-git-'));
   vi.stubEnv('CI', '');
   Object.defineProperty(process.stdin, 'isTTY', { configurable: true, get: () => true });
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
   vi.clearAllMocks();
   vi.unstubAllEnvs();
@@ -43,7 +45,7 @@ afterEach(() => {
   } else {
     Reflect.deleteProperty(process.stdin, 'isTTY');
   }
-  rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 
 describe('init Git setup', () => {
@@ -52,7 +54,7 @@ describe('init Git setup', () => {
     vi.stubEnv('GIT_CONFIG_COUNT', '1');
     vi.stubEnv('GIT_CONFIG_KEY_0', 'init.defaultBranch');
     vi.stubEnv('GIT_CONFIG_VALUE_0', 'custom-default');
-    writeFileSync(join(root, 'app.ts'), 'export {};\n');
+    await writeFile(join(root, 'app.ts'), 'export {};\n');
 
     expect(await setupGit(root)).toBe(true);
     expect(confirm).toHaveBeenCalledWith({
@@ -60,15 +62,21 @@ describe('init Git setup', () => {
       initialValue: true,
     });
     expect(spawnSync).toHaveBeenCalledTimes(1);
-    expect(existsSync(join(root, '.git'))).toBe(true);
+    expect(await pathExists(join(root, '.git'))).toBe(true);
     expect(
-      spawnSync('git', ['symbolic-ref', '--short', 'HEAD'], {
-        cwd: root,
-        encoding: 'utf8',
-      }).stdout.trim(),
+      (
+        await spawnAsync('git', ['symbolic-ref', '--short', 'HEAD'], {
+          cwd: root,
+          encoding: 'utf8',
+        })
+      ).stdout.trim(),
     ).toBe('custom-default');
-    expect(spawnSync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root }).status).not.toBe(0);
-    expect(spawnSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).stdout).toBe('');
+    expect(
+      (await spawnAsync('git', ['rev-parse', '--verify', 'HEAD'], { cwd: root })).status,
+    ).not.toBe(0);
+    expect((await spawnAsync('git', ['ls-files'], { cwd: root, encoding: 'utf8' })).stdout).toBe(
+      '',
+    );
   });
 
   it.each(['decline', 'no-git', 'CI', 'non-TTY'])('skips initialization for %s', async (reason) => {
@@ -82,7 +90,7 @@ describe('init Git setup', () => {
 
     expect(await setupGit(root, reason === 'no-git' ? false : undefined)).toBe(false);
     expect(spawnSync).not.toHaveBeenCalled();
-    expect(existsSync(join(root, '.git'))).toBe(false);
+    expect(await pathExists(join(root, '.git'))).toBe(false);
     expect(confirm).toHaveBeenCalledTimes(reason === 'decline' ? 1 : 0);
   });
 
@@ -91,25 +99,25 @@ describe('init Git setup', () => {
     vi.spyOn(process.stdin, 'isTTY', 'get').mockReturnValue(false);
     expect(await setupGit(root, true)).toBe(true);
     expect(confirm).not.toHaveBeenCalled();
-    expect(existsSync(join(root, '.git'))).toBe(true);
+    expect(await pathExists(join(root, '.git'))).toBe(true);
   });
 
   it.each(['directory', 'file'])(
     'preserves an existing repository and its subfolders when .git is a %s',
     async (kind) => {
       if (kind === 'directory') {
-        mkdirSync(join(root, '.git'));
+        await mkdir(join(root, '.git'));
       } else {
-        writeFileSync(join(root, '.git'), 'gitdir: /worktree/metadata\n');
+        await writeFile(join(root, '.git'), 'gitdir: /worktree/metadata\n');
       }
       const child = join(root, 'apps', 'web');
-      mkdirSync(child, { recursive: true });
+      await mkdir(child, { recursive: true });
 
       expect(await setupGit(root)).toBe(false);
       expect(await setupGit(child, true)).toBe(false);
       expect(confirm).not.toHaveBeenCalled();
       expect(spawnSync).not.toHaveBeenCalled();
-      expect(existsSync(join(child, '.git'))).toBe(false);
+      expect(await pathExists(join(child, '.git'))).toBe(false);
     },
   );
 

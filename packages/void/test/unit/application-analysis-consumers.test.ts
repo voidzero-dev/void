@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { ResolvedConfig } from 'vite';
@@ -16,8 +16,12 @@ vi.mock('../../src/plugin-cloudflare.ts', () => import('../helpers/cloudflare-vi
 
 const roots: Array<string> = [];
 
-function project(config: VoidConfig, files: Record<string, string>, framework = false): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-analysis-consumers-'));
+async function project(
+  config: VoidConfig,
+  files: Record<string, string>,
+  framework = false,
+): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-analysis-consumers-'));
   roots.push(root);
   const allFiles = {
     'package.json': JSON.stringify({
@@ -28,11 +32,13 @@ function project(config: VoidConfig, files: Record<string, string>, framework = 
     'void.json': JSON.stringify(config),
     ...files,
   };
-  for (const [path, code] of Object.entries(allFiles)) {
-    const file = join(root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, code);
-  }
+  await Promise.all(
+    Object.entries(allFiles).map(async ([path, code]) => {
+      const file = join(root, path);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, code);
+    }),
+  );
   return root;
 }
 
@@ -52,21 +58,26 @@ async function pluginConfig(root: string): Promise<Record<string, unknown>> {
     throw new Error('Expected the Cloudflare config or framework Wrangler sync plugin.');
   }
   await handler.call({} as never, { command: 'serve' } as ResolvedConfig);
-  return JSON.parse(readFileSync(join(root, 'wrangler.jsonc'), 'utf8')) as Record<string, unknown>;
+  return JSON.parse(await readFile(join(root, 'wrangler.jsonc'), 'utf8')) as Record<
+    string,
+    unknown
+  >;
 }
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  for (const root of roots.splice(0)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+  await Promise.all(
+    roots.splice(0).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('application analysis consumer parity', () => {
   it.each([undefined, false, true])(
     'carries D1 replication opt-in to native resources: %s',
     async (readReplication) => {
-      const root = project(
+      const root = await project(
         { database: { readReplication }, inference: { bindings: { db: 'APP_DB' } } },
         {},
       );
@@ -82,7 +93,7 @@ describe('application analysis consumer parity', () => {
   it.each(['CACHE', false] as const)(
     'retains storage, auth and live with a partial KV override of %s',
     async (kv) => {
-      const root = project(
+      const root = await project(
         { inference: { bindings: { kv } } },
         {
           'routes/api/data.ts': `import { storage } from 'void/storage';
@@ -137,7 +148,7 @@ export const live = defineLiveStream({ id: 'app' });`,
   it.each(['CACHE', false] as const)(
     'retains framework storage with a partial KV override of %s',
     async (kv) => {
-      const root = project(
+      const root = await project(
         { inference: { bindings: { kv } } },
         {
           'src/routes/+page.server.ts': `import { storage } from 'void/storage';
@@ -181,7 +192,7 @@ export const load = () => ({ storage, kv });`,
   ] as const)(
     'plans and emits a migration-only $database database (framework: $framework)',
     async ({ database, framework }) => {
-      const root = project(
+      const root = await project(
         {
           ...(database === 'pg' && { database }),
           sourceDir: 'app',

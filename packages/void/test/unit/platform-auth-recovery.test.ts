@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { platformAuthenticationRecoveryMessage } from '@void/platform';
@@ -96,15 +96,15 @@ const fakeDatabase = {
 
 let directory: string;
 
-beforeEach(() => {
+beforeEach(async () => {
   state.queries = [];
-  directory = mkdtempSync(join(tmpdir(), 'void-auth-recovery-'));
+  directory = await mkdtemp(join(tmpdir(), 'void-auth-recovery-'));
   vi.spyOn(console, 'log').mockImplementation(() => {});
 });
 
-afterEach(() => {
+afterEach(async () => {
   vi.restoreAllMocks();
-  rmSync(directory, { force: true, recursive: true });
+  await rm(directory, { force: true, recursive: true });
 });
 
 function recordedRecovery(): PlatformAuthenticationRecovery {
@@ -118,7 +118,7 @@ function recordedRecovery(): PlatformAuthenticationRecovery {
 describe('void platform config auth recover', () => {
   it('signs the recovery with the auth-recovery key derived from the root', async () => {
     const file = join(directory, 'recovery.json');
-    writeFileSync(
+    await writeFile(
       file,
       JSON.stringify({
         administratorUserId: 'admin-1',

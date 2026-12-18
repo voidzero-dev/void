@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import spawn from 'cross-spawn';
 import { expect, it, onTestFinished } from 'vite-plus/test';
@@ -26,15 +26,15 @@ export const live = defineLiveStream({
 }
 
 it('keeps a live stream working after its module is edited in dev', async () => {
-  const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+  const fixture = await createIsolatedPlayground(repository, 'playground/ssr');
   onTestFinished(fixture.cleanup);
-  const write = (path: string, source: string) => {
+  const write = async (path: string, source: string) => {
     const file = join(fixture.root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  write('src/live.ts', streamModule('v1'));
-  write(
+  await write('src/live.ts', streamModule('v1'));
+  await write(
     'routes/api/feed.ts',
     `import { defineHandler } from 'void';
 import { live, version } from '../../src/live.ts';
@@ -59,7 +59,7 @@ export const PUT = defineHandler(async (c) => {
 
   await waitForVersion('v1');
   // Evaluating the edited module defines the 'feed' stream a second time.
-  write('src/live.ts', streamModule('v2'));
+  await write('src/live.ts', streamModule('v2'));
   await waitForVersion('v2');
 
   const connectionId = 'connection-after-edit';
@@ -120,16 +120,16 @@ async function* readFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<str
 
 // A built Worker evaluates each module once, so a second definition of an id is a mistake.
 it('rejects two streams with the same id in a built Worker', async () => {
-  const fixture = createIsolatedPlayground(repository, 'playground/ssr');
+  const fixture = await createIsolatedPlayground(repository, 'playground/ssr');
   onTestFinished(fixture.cleanup);
-  const write = (path: string, source: string) => {
+  const write = async (path: string, source: string) => {
     const file = join(fixture.root, path);
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, source);
   };
-  write('src/live-a.ts', streamModule('a'));
-  write('src/live-b.ts', streamModule('b'));
-  write(
+  await write('src/live-a.ts', streamModule('a'));
+  await write('src/live-b.ts', streamModule('b'));
+  await write(
     'routes/api/feeds.ts',
     `import { defineHandler } from 'void';
 export const GET = defineHandler(async (c) => {

@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
@@ -36,7 +36,7 @@ const document = {
 
 describe('platform discovery', () => {
   it('groups the current platform first and explains how to select another platform', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-list-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-list-'));
     vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     try {
@@ -91,12 +91,12 @@ describe('platform discovery', () => {
     } finally {
       vi.restoreAllMocks();
       vi.unstubAllEnvs();
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
 
   it('shows saved lifecycle progress when live discovery is blocked by maintenance', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-status-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-status-'));
     vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.stubGlobal(
@@ -141,11 +141,11 @@ describe('platform discovery', () => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
   it('reports a disabled platform and how to enable it', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-status-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-status-'));
     vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     const fetcher = vi.fn(async () =>
@@ -184,11 +184,11 @@ describe('platform discovery', () => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
   it('reports an upgrade or repair, not a disabled platform, while maintenance pauses traffic', async () => {
-    const directory = mkdtempSync(join(tmpdir(), 'void-status-'));
+    const directory = await mkdtemp(join(tmpdir(), 'void-status-'));
     vi.stubEnv('VOID_PLATFORM_REGISTRY_DIR', directory);
     const output = vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.stubGlobal(
@@ -224,7 +224,7 @@ describe('platform discovery', () => {
       vi.restoreAllMocks();
       vi.unstubAllGlobals();
       vi.unstubAllEnvs();
-      rmSync(directory, { recursive: true, force: true });
+      await rm(directory, { recursive: true, force: true });
     }
   });
   it.each([

@@ -1,20 +1,11 @@
-import { execFileSync } from 'node:child_process';
-import {
-  mkdirSync,
-  rmSync,
-  writeFileSync,
-  symlinkSync,
-  realpathSync,
-  existsSync,
-  readFileSync,
-  readdirSync,
-} from 'node:fs';
+import { mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type spawn from 'cross-spawn';
 import { chromium } from 'playwright';
 import type { Browser, Page } from 'playwright';
 import { afterAll, beforeAll, describe, expect, it } from 'vite-plus/test';
 import { collectBrowserDiagnostics } from '../../../../test/browser-helpers.ts';
+import { execFileAsync } from '../../../../test/child-process.ts';
 import {
   createIsolatedPlayground,
   killChild,
@@ -23,6 +14,7 @@ import {
 } from '../../../../test/integration-helpers.ts';
 import type { IsolatedPlayground, StartedServer } from '../../../../test/integration-helpers.ts';
 import { launchPagesBrowser } from '../../../../test/pages-browser.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import { PAGES_PROTOCOL_VERSION } from '../../../edge/src/pages-protocol.ts';
 import { deserializePageData } from '../../src/pages/serialize.ts';
 
@@ -44,10 +36,10 @@ function pageErrorsSuite(framework: PageErrorsFramework): void {
   let browser: Browser;
   let base: string;
   const extension = framework === 'vue' ? 'vue' : framework === 'svelte' ? 'svelte' : 'tsx';
-  function write(path: string, source: string) {
+  async function write(path: string, source: string) {
     const file = join(fixture.root, path);
-    mkdirSync(join(file, '..'), { recursive: true });
-    writeFileSync(file, source);
+    await mkdir(join(file, '..'), { recursive: true });
+    await writeFile(file, source);
   }
   function component(content: string, script = '', layout = false) {
     if (framework === 'vue') {
@@ -59,23 +51,25 @@ function pageErrorsSuite(framework: PageErrorsFramework): void {
     return `import { Link, useShared, useParams, useRouter } from '@void/${framework}'; export default function Component(props) { const shared = useShared(); const params = useParams(); const error = props.error; ${script} return <>${content}${layout ? '{props.children}' : ''}</>; }`;
   }
   beforeAll(async () => {
-    fixture = createIsolatedPlayground(
+    fixture = await createIsolatedPlayground(
       repository,
       framework === 'react' ? 'playground/node-app' : `playground/${framework}-pages`,
     );
     const nodeServer = join(fixture.root, 'node_modules/@hono/node-server');
-    if (!existsSync(nodeServer)) {
-      mkdirSync(join(nodeServer, '..'), { recursive: true });
-      symlinkSync(
-        realpathSync(join(repository, 'playground/node-app/node_modules/@hono/node-server')),
+    if (!(await pathExists(nodeServer))) {
+      await mkdir(join(nodeServer, '..'), { recursive: true });
+      await symlink(
+        await realpath(join(repository, 'playground/node-app/node_modules/@hono/node-server')),
         nodeServer,
         process.platform === 'win32' ? 'junction' : 'dir',
       );
     }
-    for (const dir of ['pages', 'routes', 'middleware', 'db']) {
-      rmSync(join(fixture.root, dir), { recursive: true, force: true });
-    }
-    write(
+    await Promise.all(
+      ['pages', 'routes', 'middleware', 'db'].map(async (dir) => {
+        await rm(join(fixture.root, dir), { recursive: true, force: true });
+      }),
+    );
+    await write(
       'tsconfig.json',
       JSON.stringify({
         compilerOptions: {
@@ -86,16 +80,16 @@ function pageErrorsSuite(framework: PageErrorsFramework): void {
         },
       }),
     );
-    write(
+    await write(
       'void.config.ts',
       `import { defineConfig } from 'void/config'; export default defineConfig({target:'node',head:{titleTemplate:'%s | Error tests'}});`,
     );
-    write(
+    await write(
       'middleware/shared.ts',
       `import { defineMiddleware } from 'void/handler'; export default defineMiddleware(async (c,next)=>{c.set('shared',{viewer:'alice',...(c.req.header('X-Test-No-Root') ? { noRoot: true } : {}),...(c.req.header('X-Test-Broken-Error') ? { brokenError: true } : {})}); c.header('X-Security','retained'); const guard=c.req.header('X-Test-Guard'); if(guard==='not-found') return c.notFound(); if(guard==='explicit') return c.text('Hidden by guard',404); const page=c.isPageRequest(); await next(); if(guard==='after-not-found') c.res=await c.notFound(); c.header('X-Page-Request',String(page));});`,
     );
-    write('pages/style.css', 'nav { color: rgb(20, 80, 100); }');
-    write(
+    await write('pages/style.css', 'nav { color: rgb(20, 80, 100); }');
+    await write(
       'middleware/status.ts',
       `import { defineMiddleware } from 'void/handler';
 import { HTTPException } from 'hono/http-exception';
@@ -123,40 +117,46 @@ export default defineMiddleware(async (c, next) => {
     } else {
       rootLayout = `import './style.css'; ${rootLayout}`;
     }
-    write(`pages/layout.${extension}`, rootLayout);
-    write(
+    await write(`pages/layout.${extension}`, rootLayout);
+    await write(
       `pages/index.${extension}`,
       component(
         '<h1>Home page</h1>',
         "const router = useRouter(); if(typeof window!=='undefined') window.testRouter=router;",
       ),
     );
-    write(
+    await write(
       `pages/_not-found.${extension}`,
       component(
         '<h1>Missing page</h1><p>{error.message}</p>',
         "if(shared.noRoot) throw new Error('UNUSED_ROOT_BOUNDARY');",
       ),
     );
-    write(`pages/_error.${extension}`, component('<h1>Error page</h1><p>{error.message}</p>'));
-    write(
+    await write(
+      `pages/_error.${extension}`,
+      component('<h1>Error page</h1><p>{error.message}</p>'),
+    );
+    await write(
       'pages/_not-found.server.ts',
       `import { defineHead } from 'void/handler';
 export const head = defineHead<{ error: { status: number } }>((_c, { error }) => ({ title: error.status === 404 ? 'Page not found' : 'Unexpected status' }));`,
     );
     if (framework === 'vue') {
-      write(
+      await write(
         `pages/_not-found.${extension}`,
         component(
           '<h1>Missing page</h1><p>{{error.message}}</p>',
           "if(shared.noRoot) throw new Error('UNUSED_ROOT_BOUNDARY');",
         ),
       );
-      write(`pages/_error.${extension}`, component('<h1>Error page</h1><p>{{error.message}}</p>'));
+      await write(
+        `pages/_error.${extension}`,
+        component('<h1>Error page</h1><p>{{error.message}}</p>'),
+      );
     }
-    write(`pages/items/[id].${extension}`, component('<h1>Item</h1>'));
-    write(`pages/status/[code].${extension}`, component('<h1>Status page</h1>'));
-    write(
+    await write(`pages/items/[id].${extension}`, component('<h1>Item</h1>'));
+    await write(`pages/status/[code].${extension}`, component('<h1>Status page</h1>'));
+    await write(
       'pages/status/[code].server.ts',
       `import { defineHandler } from 'void/handler';
 export const loader = defineHandler(c => {
@@ -166,20 +166,23 @@ export const loader = defineHandler(c => {
 });`,
     );
     for (const name of ['falsy', 'island-falsy.island']) {
-      write(`pages/${name}.${extension}`, component('<h1>Broken view</h1>', 'throw undefined;'));
+      await write(
+        `pages/${name}.${extension}`,
+        component('<h1>Broken view</h1>', 'throw undefined;'),
+      );
     }
-    write(
+    await write(
       'pages/items/[id].server.ts',
       `import { defineHandler } from 'void/handler'; import { HTTPException } from 'hono/http-exception'; export const loader = defineHandler(c=>{const id=c.req.param('id'); if(id==='returned') return c.notFound(); if(id==='thrown') throw new HTTPException(404,{message:'Deleted item'}); if(id==='unexpected') throw Object.assign(new Error('SECRET_SERVER_MARKER'),{secret:'SECRET_CUSTOM_MARKER'}); return {};});`,
     );
-    write(
+    await write(
       `pages/crash.${extension}`,
       component(
         '<h1>Crash route</h1>',
         `if(typeof window!=='undefined') throw new Error('SECRET_CLIENT_MARKER');`,
       ),
     );
-    write(
+    await write(
       `pages/nested/layout.${extension}`,
       component(
         '<section data-layout="nested"></section>',
@@ -187,13 +190,13 @@ export const loader = defineHandler(c => {
         true,
       ),
     );
-    write(`pages/nested/_error.${extension}`, component('<h1>Nested error</h1>'));
-    write(
+    await write(`pages/nested/_error.${extension}`, component('<h1>Nested error</h1>'));
+    await write(
       `pages/nested/deep/_error.${extension}`,
       component('<h1>Broken fallback</h1>', "throw new Error('SECRET_FALLBACK_MARKER');"),
     );
     for (const prefix of ['nested', 'nested/deep']) {
-      write(
+      await write(
         `pages/${prefix}/[kind].${extension}`,
         component(
           '<h1>Nested route</h1>',
@@ -201,37 +204,37 @@ export const loader = defineHandler(c => {
         ),
       );
     }
-    write(
+    await write(
       `pages/client-only.${extension}`,
       component(
         '<h1>Client only</h1>',
         "if(typeof window==='undefined') throw new Error('SECRET_SSR_DISABLED');",
       ),
     );
-    write(
+    await write(
       'pages/client-only.server.ts',
       'export const ssr = false; export const loader = () => new Response(null,{status:404});',
     );
-    write(
+    await write(
       `pages/retry.${extension}`,
       component(
         '<h1>Recovered page</h1>',
         "if(typeof window!=='undefined'&&!window.recovered) throw new Error('SECRET_RETRY');",
       ),
     );
-    write(
+    await write(
       `pages/fatal/[kind].${extension}`,
       component(
         '<h1>Fatal route</h1>',
         "if(typeof window!=='undefined') throw new Error('SECRET_FATAL');",
       ),
     );
-    write(
+    await write(
       'routes/old-terminal.ts',
       "export default (c) => c.redirect('/fatal/terminal?from=old');",
     );
     const errorMeta = "error.origin + '|' + error.id + '|' + (error.stack ? 'stack' : 'no-stack')";
-    write(
+    await write(
       `pages/_error.${extension}`,
       component(
         framework === 'vue'
@@ -240,8 +243,8 @@ export const loader = defineHandler(c => {
         "if(params.kind==='terminal'||shared.brokenError) throw new Error('SECRET_TERMINAL');",
       ),
     );
-    write(`pages/chunk-probe.${extension}`, component('<h1>Chunk probe</h1>'));
-    write(
+    await write(`pages/chunk-probe.${extension}`, component('<h1>Chunk probe</h1>'));
+    await write(
       `pages/click-throws.${extension}`,
       framework === 'vue'
         ? component(
@@ -258,14 +261,14 @@ export const loader = defineHandler(c => {
             ),
     );
     if (framework === 'vue') {
-      write(
+      await write(
         'pages/mounted-throws.vue',
         component(
           '<h1>Mounted route</h1>',
           "import { onMounted } from 'vue'; onMounted(() => { throw new Error('SECRET_MOUNTED_MARKER'); });",
         ),
       );
-      write(
+      await write(
         'pages/before-update-throws.vue',
         component(
           '<h1>Before update route</h1><input id="draft" /><button id="bump" @click="count++">Bump {{count}}</button>',
@@ -274,7 +277,7 @@ export const loader = defineHandler(c => {
       );
       // A shared layout whose template fails only for the second page, and pages whose
       // template, or the update patching it, fails after a click.
-      write(
+      await write(
         'pages/proof/layout.vue',
         component(
           '<p id="proof-layout">{{ params.name === "two" ? boom() : "Proof layout" }}</p>',
@@ -282,18 +285,18 @@ export const loader = defineHandler(c => {
           true,
         ),
       );
-      write(
+      await write(
         'pages/proof/[name].vue',
         component('<h1>Proof page</h1><Link id="to-two" href="/proof/two">Two</Link>'),
       );
-      write(
+      await write(
         'pages/render-update-throws.vue',
         component(
           '<h1>Render update route</h1><input id="draft" /><button id="break" @click="broken = true">Break</button><p>{{ broken ? boom() : "Fine" }}</p>',
           "import { ref } from 'vue'; const broken = ref(false); function boom(){ throw new Error('SECRET_RENDER_UPDATE_MARKER'); }",
         ),
       );
-      write(
+      await write(
         'pages/patch-throws.vue',
         component(
           '<h1>Patch route</h1><button id="break" @click="attrs = { \'bad name\': 1 }">Break</button><p v-bind="attrs">Fine</p>',
@@ -301,7 +304,7 @@ export const loader = defineHandler(c => {
         ),
       );
       // A layout part that appears once the page is on screen, such as a menu.
-      write(
+      await write(
         'pages/menu/layout.vue',
         component(
           '<button id="open-menu" @click="show = true">Menu</button><Boom v-if="show" />',
@@ -309,8 +312,8 @@ export const loader = defineHandler(c => {
           true,
         ),
       );
-      write('pages/menu/draft.vue', component('<h1>Menu route</h1><input id="draft" />'));
-      write(
+      await write('pages/menu/draft.vue', component('<h1>Menu route</h1><input id="draft" />'));
+      await write(
         'pages/directive-throws.vue',
         component(
           '<h1>Directive route</h1><input id="draft" /><p v-boom>{{count}}</p><button id="bump" @click="count++">Bump</button>',
@@ -318,17 +321,17 @@ export const loader = defineHandler(c => {
         ),
       );
     }
-    write(
+    await write(
       `pages/frozen.${extension}`,
       component(
         '<h1>Frozen route</h1>',
         `if(typeof window!=='undefined') throw Object.freeze(new Error('SECRET_FROZEN_MARKER'));`,
       ),
     );
-    write(`pages/nested/other.${extension}`, component('<h1>Other nested page</h1>'));
-    write(`pages/islands/index.island.${extension}`, component('<h1>Island document</h1>'));
-    write('pages/islands/index.server.ts', 'export const loader = c => c.notFound();');
-    write(`pages/islands/_not-found.${extension}`, component('<h1>Missing island page</h1>'));
+    await write(`pages/nested/other.${extension}`, component('<h1>Other nested page</h1>'));
+    await write(`pages/islands/index.island.${extension}`, component('<h1>Island document</h1>'));
+    await write('pages/islands/index.server.ts', 'export const loader = c => c.notFound();');
+    await write(`pages/islands/_not-found.${extension}`, component('<h1>Missing island page</h1>'));
     const counter =
       framework === 'react'
         ? "import {useState} from 'react'; export default function Counter(){const [n,setN]=useState(0);return <button onClick={()=>setN(n+1)}>Count: {n}</button>}"
@@ -337,31 +340,31 @@ export const loader = defineHandler(c => {
           : framework === 'vue'
             ? '<script setup>import {ref} from "vue"; const n=ref(0);</script><template><button @click="n++">Count: {{n}}</button></template>'
             : '<script>let n=$state(0);</script><button onclick={()=>n++}>Count: {n}</button>';
-    write(`pages/islands/_Counter.${extension}`, counter);
+    await write(`pages/islands/_Counter.${extension}`, counter);
     let islandLayout = component('<Counter />', '', true);
     const counterImport = `import Counter from './_Counter.${extension}' with {island:'load'};`;
     islandLayout =
       framework === 'vue' || framework === 'svelte'
         ? islandLayout.replace('import { Link,', counterImport + '\n import { Link,')
         : counterImport + islandLayout;
-    write(`pages/islands/layout.island.${extension}`, islandLayout);
+    await write(`pages/islands/layout.island.${extension}`, islandLayout);
     for (const section of ['alpha', 'beta']) {
-      write(
+      await write(
         `pages/${section}/index.${extension}`,
         component(
           '<h1>Section page</h1>',
           "if(typeof window!=='undefined') throw new Error('SECRET_SECTION');",
         ),
       );
-      write(`pages/${section}/_error.${extension}`, component(`<h1>${section} error</h1>`));
+      await write(`pages/${section}/_error.${extension}`, component(`<h1>${section} error</h1>`));
     }
-    write(`pages/hmr/index.${extension}`, component('<h1>HMR route</h1>'));
-    write(
+    await write(`pages/hmr/index.${extension}`, component('<h1>HMR route</h1>'));
+    await write(
       'pages/hmr/index.server.ts',
       'export const loader = () => new Response(null,{status:404});',
     );
-    write('routes/api/missing.ts', `export const GET = c => c.text('API missing',404);`);
-    build();
+    await write('routes/api/missing.ts', `export const GET = c => c.text('API missing',404);`);
+    await build();
     server = await startBuiltServer();
     base = server.base;
     browser = await launchPagesBrowser();
@@ -376,8 +379,8 @@ export const loader = defineHandler(c => {
       30_000,
     );
   }
-  function build() {
-    execFileSync('vp', ['build'], {
+  async function build() {
+    await execFileAsync('vp', ['build'], {
       cwd: fixture.root,
       stdio: 'pipe',
       timeout: 60_000,
@@ -504,7 +507,7 @@ export const loader = defineHandler(c => {
     if (child) {
       await killChild(child);
     }
-    fixture?.cleanup();
+    await fixture?.cleanup();
   });
   it.each(['not-found', 'after-not-found'])(
     'uses the root not-found for middleware guards (%s) and preserves explicit responses',
@@ -1073,7 +1076,7 @@ export const loader = defineHandler(c => {
 
   it('refreshes boundary metadata when files are added and removed during development', async () => {
     await killChild(child);
-    write('public/download', 'Download bytes');
+    await write('public/download', 'Download bytes');
     const dev = await startServer(
       (port) =>
         (child = spawnTestServer(
@@ -1094,11 +1097,11 @@ export const loader = defineHandler(c => {
       expect(missing.status).toBe(404);
       expect(await missing.text()).toContain('Missing page');
       const file = `pages/hmr/_not-found.${extension}`;
-      write(file, component('<h1>HMR missing page</h1>'));
+      await write(file, component('<h1>HMR missing page</h1>'));
       await expect
         .poll(async () => (await fetch(dev.base + '/hmr')).text(), { timeout: 10_000 })
         .toContain('HMR missing page');
-      rmSync(join(fixture.root, file));
+      await rm(join(fixture.root, file));
       await expect
         .poll(async () => (await fetch(dev.base + '/hmr')).text(), { timeout: 10_000 })
         .not.toContain('HMR missing page');
@@ -1138,11 +1141,11 @@ export const loader = defineHandler(c => {
       }
     } finally {
       await killChild(child);
-      rmSync(join(fixture.root, 'public/download'));
+      await rm(join(fixture.root, 'public/download'));
     }
 
-    write('public/404.html', '<h1>Static fallback</h1>');
-    write(
+    await write('public/404.html', '<h1>Static fallback</h1>');
+    await write(
       'void.config.ts',
       "import { defineConfig } from 'void/config'; export default defineConfig({target:'node',routing:{trailingSlash:true}});",
     );
@@ -1170,27 +1173,30 @@ export const loader = defineHandler(c => {
     } finally {
       await page.close();
       await killChild(child);
-      rmSync(join(fixture.root, 'public/404.html'));
+      await rm(join(fixture.root, 'public/404.html'));
     }
   });
   it('reloads once then shows the fallback without boundaries, and serves public/500.html', async () => {
     await killChild(child);
     const removed = new Map<string, string>();
-    for (const path of readdirSync(join(fixture.root, 'pages'), {
-      recursive: true,
-    }) as Array<string>) {
-      if (/(?:^|[\\/])_(?:error|not-found)\./.test(path)) {
-        removed.set(path, readFileSync(join(fixture.root, 'pages', path), 'utf8'));
-        rmSync(join(fixture.root, 'pages', path));
-      }
-    }
+    await Promise.all(
+      (await readdir(join(fixture.root, 'pages'), { recursive: true })).map(async (path) => {
+        if (/(?:^|[\\/])_(?:error|not-found)\./.test(path)) {
+          removed.set(path, await readFile(join(fixture.root, 'pages', path), 'utf8'));
+          await rm(join(fixture.root, 'pages', path));
+        }
+      }),
+    );
     expect(removed.size).toBeGreaterThan(0);
-    write(
+    await write(
       'void.config.ts',
       `import { defineConfig } from 'void/config'; export default defineConfig({target:'node'});`,
     );
-    write('public/500.html', '<!doctype html><title>Custom</title><h1>Custom server error</h1>');
-    build();
+    await write(
+      'public/500.html',
+      '<!doctype html><title>Custom</title><h1>Custom server error</h1>',
+    );
+    await build();
     server = await startBuiltServer();
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
@@ -1232,63 +1238,65 @@ export const loader = defineHandler(c => {
     } finally {
       await page.close();
       await killChild(child);
-      rmSync(join(fixture.root, 'public/500.html'));
+      await rm(join(fixture.root, 'public/500.html'));
       for (const [path, source] of removed) {
-        write(join('pages', path), source);
+        await write(join('pages', path), source);
       }
     }
   });
 
   it('generates a server-only static 404 without request middleware or hydration data', async () => {
     await killChild(child);
-    for (const path of [
-      'pages/hmr',
-      'pages/alpha',
-      'pages/beta',
-      'pages/fatal',
-      'pages/retry.' + extension,
-      'pages/islands',
-      'pages/nested',
-      'pages/crash.' + extension,
-      'pages/client-only.' + extension,
-      'pages/client-only.server.ts',
-      'pages/items',
-      'pages/falsy.' + extension,
-      'pages/island-falsy.island.' + extension,
-    ]) {
-      rmSync(join(fixture.root, path), { recursive: true, force: true });
-    }
-    write(
+    await Promise.all(
+      [
+        'pages/hmr',
+        'pages/alpha',
+        'pages/beta',
+        'pages/fatal',
+        'pages/retry.' + extension,
+        'pages/islands',
+        'pages/nested',
+        'pages/crash.' + extension,
+        'pages/client-only.' + extension,
+        'pages/client-only.server.ts',
+        'pages/items',
+        'pages/falsy.' + extension,
+        'pages/island-falsy.island.' + extension,
+      ].map(async (path) => {
+        await rm(join(fixture.root, path), { recursive: true, force: true });
+      }),
+    );
+    await write(
       'void.config.ts',
       "import { defineConfig } from 'void/config'; export default defineConfig({target:'node',output:'static'});",
     );
-    execFileSync('vp', ['build'], {
+    await execFileAsync('vp', ['build'], {
       cwd: fixture.root,
       stdio: 'pipe',
       timeout: 60_000,
       env: { ...process.env, NODE_ENV: 'production' },
     });
-    const html = readFileSync(join(fixture.root, 'dist/client/404.html'), 'utf8');
+    const html = await readFile(join(fixture.root, 'dist/client/404.html'), 'utf8');
     expect(html).toContain('Missing page');
     expect(html).toContain('data-layout="root"');
     expect(html).toContain('stylesheet');
     expect(html).not.toContain('__VOID_PAGE_DATA__');
     expect(html).not.toContain('type="module"');
     expect(html).not.toContain('alice');
-    expect(existsSync(join(fixture.root, 'dist/client/_void/pages/404.json'))).toBe(false);
+    expect(await pathExists(join(fixture.root, 'dist/client/_void/pages/404.json'))).toBe(false);
     if (framework === 'react') {
-      rmSync(join(fixture.root, 'pages/index.tsx'));
-      write(
+      await rm(join(fixture.root, 'pages/index.tsx'));
+      await write(
         'void.config.ts',
         "import { defineConfig } from 'void/config'; export default defineConfig({target:'cloudflare',output:'static'});",
       );
-      execFileSync('vp', ['build'], {
+      await execFileAsync('vp', ['build'], {
         cwd: fixture.root,
         stdio: 'pipe',
         timeout: 60_000,
         env: { ...process.env, NODE_ENV: 'production' },
       });
-      const native404 = readFileSync(join(fixture.root, 'dist/client/404.html'), 'utf8');
+      const native404 = await readFile(join(fixture.root, 'dist/client/404.html'), 'utf8');
       expect(native404).toContain('Missing page');
       expect(native404).not.toContain('__VOID_PAGE_DATA__');
       expect(native404).not.toContain('type="module"');

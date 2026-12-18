@@ -1,15 +1,8 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  utimesSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdir, readFile, realpath, rm, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   acquireProvisionLock,
   createDefaultRunWrangler,
@@ -63,8 +56,8 @@ const WINDOWS_NO_SIGNALS = 'signal delivery to another process is POSIX-only (se
 async function waitForPid(pidFile: string, timeoutMs: number): Promise<number | undefined> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (existsSync(pidFile)) {
-      const raw = readFileSync(pidFile, 'utf8');
+    if (await pathExists(pidFile)) {
+      const raw = await readFile(pidFile, 'utf8');
       if (raw.length > 0) {
         return Number(raw);
       }
@@ -76,29 +69,29 @@ async function waitForPid(pidFile: string, timeoutMs: number): Promise<number | 
   return undefined;
 }
 
-describe('createDefaultRunWrangler — normal close confirms the whole GROUP', () => {
-  const GROUP_CLOSE_TMP = packageFixturePath(import.meta.dirname, '.tmp-group-close');
-  beforeEach(() => {
-    rmSync(GROUP_CLOSE_TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
-    mkdirSync(GROUP_CLOSE_TMP, { recursive: true });
+describe('createDefaultRunWrangler — normal close confirms the whole GROUP', async () => {
+  const GROUP_CLOSE_TMP = await packageFixturePath(import.meta.dirname, '.tmp-group-close');
+  beforeEach(async () => {
+    await rm(GROUP_CLOSE_TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    await mkdir(GROUP_CLOSE_TMP, { recursive: true });
   });
-  afterEach(() => {
+  afterEach(async () => {
     // Windows may retain the exited child's cwd handle briefly after the
     // liveness assertion passes. Retry removal without weakening that assertion.
-    rmSync(GROUP_CLOSE_TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+    await rm(GROUP_CLOSE_TMP, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   });
 
   it('an exit-0 leader that leaves a SAME-GROUP grandchild alive: the runner resolves only after the group is dead', async () => {
     // `close` fires when the leader exits, but a same-group grandchild can outlive it.
     const gcPidFile = join(GROUP_CLOSE_TMP, 'gc.pid');
     const gc = join(GROUP_CLOSE_TMP, 'gc.cjs');
-    writeFileSync(
+    await writeFile(
       gc,
       `require('fs').writeFileSync(${JSON.stringify(gcPidFile)}, String(process.pid));\n` +
         `setInterval(() => {}, 1 << 30);\n`,
     );
     const leader = join(GROUP_CLOSE_TMP, 'leader.cjs');
-    writeFileSync(
+    await writeFile(
       leader,
       `const { spawn } = require('child_process');\n` +
         `const fs = require('fs');\n` +
@@ -118,7 +111,7 @@ describe('createDefaultRunWrangler — normal close confirms the whole GROUP', (
     // The clean exit is reported only after the grandchild was reaped.
     expect(result.status).toBe(0);
     expect(result.signal).toBeNull();
-    const gcPid = Number(readFileSync(gcPidFile, 'utf8'));
+    const gcPid = Number(await readFile(gcPidFile, 'utf8'));
     expect(Number.isInteger(gcPid)).toBe(true);
     let alive = true;
     try {
@@ -135,14 +128,14 @@ describe('createDefaultRunWrangler — normal close confirms the whole GROUP', (
   }, 15_000);
 });
 
-describe('createDefaultRunWrangler — signal-path kill failure quarantines the lock (child-process)', () => {
-  const SIGNAL_KILL_TMP = packageFixturePath(import.meta.dirname, '.tmp-signal-kill');
-  beforeEach(() => {
-    rmSync(SIGNAL_KILL_TMP, { recursive: true, force: true });
-    mkdirSync(SIGNAL_KILL_TMP, { recursive: true });
+describe('createDefaultRunWrangler — signal-path kill failure quarantines the lock (child-process)', async () => {
+  const SIGNAL_KILL_TMP = await packageFixturePath(import.meta.dirname, '.tmp-signal-kill');
+  beforeEach(async () => {
+    await rm(SIGNAL_KILL_TMP, { recursive: true, force: true });
+    await mkdir(SIGNAL_KILL_TMP, { recursive: true });
   });
-  afterEach(() => {
-    rmSync(SIGNAL_KILL_TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(SIGNAL_KILL_TMP, { recursive: true, force: true });
   });
 
   it('SIGTERM + an injected kill FAILURE: the parent dies with mutex + sidecar RETAINED; the gate blocks until the child dies', async (ctx) => {
@@ -152,7 +145,7 @@ describe('createDefaultRunWrangler — signal-path kill failure quarantines the 
     const appRoot = join(SIGNAL_KILL_TMP, 'app');
     const pidFile = join(SIGNAL_KILL_TMP, 'child.pid');
     const hungCli = join(SIGNAL_KILL_TMP, 'hung.cjs');
-    writeFileSync(
+    await writeFile(
       hungCli,
       `require('fs').writeFileSync(process.argv[2], String(process.pid));\n` +
         `process.on('SIGTERM', () => {});\n` +
@@ -160,7 +153,7 @@ describe('createDefaultRunWrangler — signal-path kill failure quarantines the 
     );
     const parentScript = join(SIGNAL_KILL_TMP, 'parent.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       parentScript,
       `import { mkdirSync, writeFileSync } from 'node:fs';\n` +
         `import { join } from 'node:path';\n` +
@@ -199,18 +192,18 @@ describe('createDefaultRunWrangler — signal-path kill failure quarantines the 
       });
       expect(signal).toBe('SIGTERM');
       // The quarantine ran before the re-raise, so the exit sweep left the lock on disk.
-      const cfgReal = realpathSync(join(appRoot, 'wrangler.jsonc'));
+      const cfgReal = await realpath(join(appRoot, 'wrangler.jsonc'));
       const lockMutex = `${cfgReal}.void-provision.lock.lock`;
       const sidecar = `${cfgReal}.void-provision.lock.quarantine.json`;
-      expect(existsSync(lockMutex)).toBe(true);
-      expect(existsSync(sidecar)).toBe(true);
-      const recorded = JSON.parse(readFileSync(sidecar, 'utf8')) as Record<string, unknown>;
+      expect(await pathExists(lockMutex)).toBe(true);
+      expect(await pathExists(sidecar)).toBe(true);
+      const recorded = JSON.parse(await readFile(sidecar, 'utf8')) as Record<string, unknown>;
       expect(recorded.pid).toBe(childPid);
       expect(String(recorded.reason)).toMatch(/SIGTERM/);
       // The child is still alive, so the gate fails closed even on a stale mutex.
       expect(() => process.kill(childPid!, 0)).not.toThrow();
       const old = new Date(Date.now() - 3_600_000);
-      utimesSync(lockMutex, old, old);
+      await utimes(lockMutex, old, old);
       await expect(acquireProvisionLock(cfgReal, { stale: 2000, retries: 0 })).rejects.toThrow(
         /QUARANTINED/,
       );
@@ -222,9 +215,9 @@ describe('createDefaultRunWrangler — signal-path kill failure quarantines the 
       }
       expect(await waitForDead(childPid!, 5000)).toBe(true);
       const lock = await acquireProvisionLock(cfgReal, { stale: 2000, retries: 5 });
-      expect(existsSync(sidecar)).toBe(false);
+      expect(await pathExists(sidecar)).toBe(false);
       await lock.release();
-      expect(existsSync(lockMutex)).toBe(false);
+      expect(await pathExists(lockMutex)).toBe(false);
     } finally {
       // Never leak processes, even on assertion failure.
       try {
@@ -243,21 +236,21 @@ describe('createDefaultRunWrangler — signal-path kill failure quarantines the 
   }, 30_000);
 });
 
-describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals coalesced, teardown bounded, spawns rejected', () => {
-  const COORDINATOR_TMP = packageFixturePath(import.meta.dirname, '.tmp-signal-coordinator');
-  beforeEach(() => {
-    rmSync(COORDINATOR_TMP, { recursive: true, force: true });
-    mkdirSync(COORDINATOR_TMP, { recursive: true });
+describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals coalesced, teardown bounded, spawns rejected', async () => {
+  const COORDINATOR_TMP = await packageFixturePath(import.meta.dirname, '.tmp-signal-coordinator');
+  beforeEach(async () => {
+    await rm(COORDINATOR_TMP, { recursive: true, force: true });
+    await mkdir(COORDINATOR_TMP, { recursive: true });
   });
-  afterEach(() => {
-    rmSync(COORDINATOR_TMP, { recursive: true, force: true });
+  afterEach(async () => {
+    await rm(COORDINATOR_TMP, { recursive: true, force: true });
   });
 
   it('a SECOND concurrently-active wrangler child is rejected PRE-SPAWN (at most one registrant)', async () => {
     // Calls within a provision are sequential and one provision runs per process, so a
     // second active child is a caller bug.
     const slowChild = join(COORDINATOR_TMP, 'slow-child.cjs');
-    writeFileSync(
+    await writeFile(
       slowChild,
       `setTimeout(() => { console.log(JSON.stringify({ operationResult: 1 })); process.exit(0); }, 400);\n`,
     );
@@ -284,7 +277,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
 
   it('permits two Worker uploads while rejecting a third upload, traffic mutation or other create', async () => {
     const slowChild = join(COORDINATOR_TMP, 'parallel-upload.cjs');
-    writeFileSync(
+    await writeFile(
       slowChild,
       `setTimeout(() => { console.log(JSON.stringify({ operationResult: 1 })); process.exit(0); }, 400);\n`,
     );
@@ -322,7 +315,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     ctx.skip(process.platform === 'win32', WINDOWS_NO_SIGNALS);
     const pidFiles = [join(COORDINATOR_TMP, 'upload-a.pid'), join(COORDINATOR_TMP, 'upload-b.pid')];
     const childScript = join(COORDINATOR_TMP, 'upload-slow-exit.cjs');
-    writeFileSync(
+    await writeFile(
       childScript,
       `require('fs').writeFileSync(process.argv[2], String(process.pid));\n` +
         `process.on('SIGTERM', () => setTimeout(() => process.exit(0), 500));\n` +
@@ -330,7 +323,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     );
     const parentScript = join(COORDINATOR_TMP, 'parallel-upload-parent.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       parentScript,
       `import { createDefaultRunWrangler } from ${JSON.stringify(provisionUrl)};\n` +
         pidFiles
@@ -378,7 +371,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     // Node's default action and kill the parent while the child is alive.
     const pidFile = join(COORDINATOR_TMP, 'a.pid');
     const childScript = join(COORDINATOR_TMP, 'slow-exit-child.cjs');
-    writeFileSync(
+    await writeFile(
       childScript,
       `require('fs').writeFileSync(process.argv[2], String(process.pid));\n` +
         `process.on('SIGTERM', () => setTimeout(() => process.exit(0), 600));\n` +
@@ -386,7 +379,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     );
     const parentScript = join(COORDINATOR_TMP, 'parent.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       parentScript,
       `import { createDefaultRunWrangler } from ${JSON.stringify(provisionUrl)};\n` +
         `const runA = createDefaultRunWrangler(process.cwd(), {\n` +
@@ -447,7 +440,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     ctx.skip(process.platform === 'win32', WINDOWS_NO_SIGNALS);
     const pidFile = join(COORDINATOR_TMP, 'c.pid');
     const childScript = join(COORDINATOR_TMP, 'slow-exit-child2.cjs');
-    writeFileSync(
+    await writeFile(
       childScript,
       `require('fs').writeFileSync(process.argv[2], String(process.pid));\n` +
         `process.on('SIGTERM', () => setTimeout(() => process.exit(0), 400));\n` +
@@ -456,7 +449,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     const outcomeFile = join(COORDINATOR_TMP, 'late-spawn-outcome.txt');
     const parentScript = join(COORDINATOR_TMP, 'parent-spawn-mid-teardown.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       parentScript,
       `import { writeFileSync } from 'node:fs';\n` +
         `import { createDefaultRunWrangler } from ${JSON.stringify(provisionUrl)};\n` +
@@ -489,7 +482,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
         parent.on('exit', (code, sig) => res([code, sig]));
       });
       expect(signal).toBe('SIGTERM');
-      const outcome = readFileSync(outcomeFile, 'utf8');
+      const outcome = await readFile(outcomeFile, 'utf8');
       expect(outcome).toContain('LATE-SPAWN-REJECTED:');
       expect(outcome).toMatch(
         /refusing to spawn a Cloudflare operation process.*fatal SIGTERM.*terminating/s,
@@ -516,7 +509,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     // deadline can quarantine it and re-raise.
     const pidFile = join(COORDINATOR_TMP, 'd.pid');
     const hangScript = join(COORDINATOR_TMP, 'hang-child.cjs');
-    writeFileSync(
+    await writeFile(
       hangScript,
       `require('fs').writeFileSync(process.argv[2], String(process.pid));\n` +
         `process.on('SIGTERM', () => {});\n` +
@@ -524,7 +517,7 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
     );
     const parentScript = join(COORDINATOR_TMP, 'parent-deadline.mjs');
     const provisionUrl = `file://${join(import.meta.dirname, '../../src/cli/provision.ts')}`;
-    writeFileSync(
+    await writeFile(
       parentScript,
       `import { createDefaultRunWrangler } from ${JSON.stringify(provisionUrl)};\n` +
         `const run = createDefaultRunWrangler(process.cwd(), {\n` +
@@ -576,12 +569,12 @@ describe('createDefaultRunWrangler — ONE signal coordinator: repeated signals 
   }, 20_000);
 });
 
-describe('createDefaultRunWrangler — post-spawn child `error` events confirm/quarantine', () => {
-  const POST_SPAWN_TMP = packageFixturePath(import.meta.dirname, '.tmp-post-spawn-error');
+describe('createDefaultRunWrangler — post-spawn child `error` events confirm/quarantine', async () => {
+  const POST_SPAWN_TMP = await packageFixturePath(import.meta.dirname, '.tmp-post-spawn-error');
   const spawnedChildren = new Set<import('node:child_process').ChildProcess>();
-  beforeEach(() => {
-    rmSync(POST_SPAWN_TMP, { recursive: true, force: true });
-    mkdirSync(POST_SPAWN_TMP, { recursive: true });
+  beforeEach(async () => {
+    await rm(POST_SPAWN_TMP, { recursive: true, force: true });
+    await mkdir(POST_SPAWN_TMP, { recursive: true });
   });
   afterEach(async () => {
     // A test deadline can interrupt the assertion before the runner's deadline.
@@ -593,7 +586,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
       child.kill('SIGKILL');
       await closed;
     }
-    rmSync(POST_SPAWN_TMP, { recursive: true, force: true });
+    await rm(POST_SPAWN_TMP, { recursive: true, force: true });
   });
 
   function createRunner(options: NonNullable<Parameters<typeof createDefaultRunWrangler>[1]>) {
@@ -607,9 +600,9 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     });
   }
 
-  function writeHangScript(path: string): void {
+  async function writeHangScript(path: string): Promise<void> {
     // Ignores SIGTERM; only the machine's SIGKILL can end it.
-    writeFileSync(
+    await writeFile(
       path,
       `require('fs').writeFileSync(process.argv[2], String(process.pid));\n` +
         `process.on('SIGTERM', () => {});\n` +
@@ -617,11 +610,11 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     );
   }
 
-  function reapPidFile(pidFile: string): number | undefined {
-    if (!existsSync(pidFile)) {
+  async function reapPidFile(pidFile: string): Promise<number | undefined> {
+    if (!(await pathExists(pidFile))) {
       return undefined;
     }
-    const pid = Number(readFileSync(pidFile, 'utf8'));
+    const pid = Number(await readFile(pidFile, 'utf8'));
     try {
       process.kill(-pid, 'SIGKILL');
     } catch {
@@ -643,7 +636,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     // Wait until the child has written its PID so this is truly a post-spawn error.
     void (async () => {
       const deadline = Date.now() + 5000;
-      while (!existsSync(pidFile) && Date.now() < deadline) {
+      while (!(await pathExists(pidFile)) && Date.now() < deadline) {
         await new Promise((resolve) => {
           setTimeout(resolve, 10);
         });
@@ -679,7 +672,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     );
     const script = join(POST_SPAWN_TMP, 'closed-stdin.cjs');
     const pidFile = join(POST_SPAWN_TMP, 'closed-stdin.pid');
-    writeFileSync(
+    await writeFile(
       script,
       `const fs = require('fs');\n` +
         `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
@@ -706,17 +699,17 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
       expect(result.stderr).toMatch(/EPIPE|broken pipe/i);
       expect(result.stdout).toContain('"operationResult":1');
       expect(result.data).toBeUndefined();
-      const pid = Number(readFileSync(pidFile, 'utf8'));
+      const pid = Number(await readFile(pidFile, 'utf8'));
       expect(() => process.kill(pid, 0)).toThrow();
     } finally {
-      reapPidFile(pidFile);
+      await reapPidFile(pidFile);
     }
   }, 15_000);
 
   it('a provider exiting after reporting success rejects unread stdin', async () => {
     const script = join(POST_SPAWN_TMP, 'exited-stdin.cjs');
     const pidFile = join(POST_SPAWN_TMP, 'exited-stdin.pid');
-    writeFileSync(
+    await writeFile(
       script,
       `const fs = require('fs');\n` +
         `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
@@ -772,13 +765,13 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     }
     expect(observedOutput).toContain('"operationResult":1');
     await childClosed;
-    const pid = Number(readFileSync(pidFile, 'utf8'));
+    const pid = Number(await readFile(pidFile, 'utf8'));
     expect(() => process.kill(pid, 0)).toThrow();
   }, 15_000);
 
   it('rejects success when stdin closes without finishing or emitting an error', async () => {
     const script = join(POST_SPAWN_TMP, 'unfinished-stdin.cjs');
-    writeFileSync(
+    await writeFile(
       script,
       `process.stdout.write(JSON.stringify({ operationResult: 1, data: { id: 'provider-id' } }));\n`,
     );
@@ -809,7 +802,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
 
   it('accepts success after the provider reads all stdin', async () => {
     const script = join(POST_SPAWN_TMP, 'finished-stdin.cjs');
-    writeFileSync(
+    await writeFile(
       script,
       `let length = 0;\n` +
         `process.stdin.on('data', chunk => { length += chunk.length; });\n` +
@@ -833,7 +826,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
   it('a stdin Writable error rejects buffered success only after the child is confirmed dead', async () => {
     const script = join(POST_SPAWN_TMP, 'stdin-error.cjs');
     const pidFile = join(POST_SPAWN_TMP, 'stdin-error.pid');
-    writeFileSync(
+    await writeFile(
       script,
       `const fs = require('fs');\n` +
         `fs.writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));\n` +
@@ -865,14 +858,14 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     expect(result.stderr).toContain('write EPIPE');
     expect(result.stdout).toContain('"operationResult":1');
     expect(result.data).toBeUndefined();
-    const pid = Number(readFileSync(pidFile, 'utf8'));
+    const pid = Number(await readFile(pidFile, 'utf8'));
     expect(() => process.kill(pid, 0)).toThrow();
   }, 15_000);
 
   it('an injected POST-spawn `error` routes through the termination machine: the group is DEAD before the promise settles', async () => {
     const pidFile = join(POST_SPAWN_TMP, 'child.pid');
     const hang = join(POST_SPAWN_TMP, 'hang.cjs');
-    writeHangScript(hang);
+    await writeHangScript(hang);
     const run = createRunner({
       launcher: [process.execPath, hang, pidFile],
       timeoutMs: 30_000,
@@ -885,21 +878,21 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
     expect(result.signal).toBe('SIGKILL');
     expect(result.stderr).toContain('injected kill-delivery failure');
     // The hung child was reaped before the promise settled.
-    const pid = Number(readFileSync(pidFile, 'utf8'));
+    const pid = Number(await readFile(pidFile, 'utf8'));
     let alive = true;
     try {
       process.kill(pid, 0);
     } catch {
       alive = false;
     }
-    reapPidFile(pidFile); // never leak on assertion failure
+    await reapPidFile(pidFile); // never leak on assertion failure
     expect(alive).toBe(false);
   }, 15_000);
 
   it('a POST-spawn `error` + a FAILED group kill QUARANTINES (rejects; the caller retains the lock)', async () => {
     const pidFile = join(POST_SPAWN_TMP, 'child2.pid');
     const hang = join(POST_SPAWN_TMP, 'hang2.cjs');
-    writeHangScript(hang);
+    await writeHangScript(hang);
     const run = createRunner({
       launcher: [process.execPath, hang, pidFile],
       timeoutMs: 30_000,
@@ -921,7 +914,7 @@ describe('createDefaultRunWrangler — post-spawn child `error` events confirm/q
       /post-spawn child error \(injected post-spawn failure\).*could not be signalled|post-spawn child error \(injected post-spawn failure\).*failed process-group kill/s,
     );
     // The child is still alive; reap it and confirm it is gone.
-    const pid = reapPidFile(pidFile);
+    const pid = await reapPidFile(pidFile);
     expect(pid).toBeDefined();
     expect(await waitForDead(pid!, 5000)).toBe(true);
   }, 15_000);

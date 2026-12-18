@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vite-plus/test';
+import { pathExists } from '../../../../test/path-exists.ts';
 import {
   ApiError,
   createApi,
@@ -1221,16 +1222,16 @@ describe('security smoke API client', () => {
 });
 
 describe('security smoke fixture', () => {
-  it('copies playground/spa with the planted route and without crons', () => {
-    const fixture = prepareSecuritySmokeFixture();
+  it('copies playground/spa with the planted route and without crons', async () => {
+    const fixture = await prepareSecuritySmokeFixture();
     try {
-      expect(readFileSync(join(fixture.root, PLANTED_FILE), 'utf8')).toContain(
+      expect(await readFile(join(fixture.root, PLANTED_FILE), 'utf8')).toContain(
         '"SELECT * FROM users WHERE email = \'" + email',
       );
-      expect(existsSync(join(fixture.root, 'routes/api/users/index.ts'))).toBe(true);
-      expect(existsSync(join(fixture.root, 'crons'))).toBe(false);
+      expect(await pathExists(join(fixture.root, 'routes/api/users/index.ts'))).toBe(true);
+      expect(await pathExists(join(fixture.root, 'crons'))).toBe(false);
     } finally {
-      fixture.cleanup();
+      await fixture.cleanup();
     }
   });
 });

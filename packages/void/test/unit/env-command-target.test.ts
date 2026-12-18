@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -32,15 +32,15 @@ import { runEnvCommand } from '../../src/cli/env.ts';
 
 const roots: Array<string> = [];
 
-function project(platform: 'cloudflare' | 'void' | 'none'): string {
-  const root = mkdtempSync(join(tmpdir(), 'void-env-target-'));
+async function project(platform: 'cloudflare' | 'void' | 'none'): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), 'void-env-target-'));
   roots.push(root);
-  mkdirSync(join(root, '.void'), { recursive: true });
-  writeFileSync(
+  await mkdir(join(root, '.void'), { recursive: true });
+  await writeFile(
     join(root, '.void/project.json'),
     JSON.stringify({ platform, projectId: 'project-1', slug: 'app' }),
   );
-  writeFileSync(join(root, 'env.ts'), 'export {};\n');
+  await writeFile(join(root, 'env.ts'), 'export {};\n');
   return root;
 }
 
@@ -52,15 +52,17 @@ beforeEach(() => {
   mocks.listCloudflareSecrets.mockResolvedValue(['API_TOKEN']);
 });
 
-afterEach(() => {
-  for (const root of roots.splice(0, roots.length)) {
-    rmSync(root, { recursive: true, force: true });
-  }
+afterEach(async () => {
+  await Promise.all(
+    roots.splice(0, roots.length).map(async (root) => {
+      await rm(root, { recursive: true, force: true });
+    }),
+  );
 });
 
 describe('env check --remote target dispatch', () => {
   it('lists direct Cloudflare secrets without hosted authentication', async () => {
-    const root = project('cloudflare');
+    const root = await project('cloudflare');
 
     await runEnvCommand(root, { subcommand: 'check', useRemoteSecrets: true });
 
@@ -72,7 +74,7 @@ describe('env check --remote target dispatch', () => {
   });
 
   it('retains hosted Void secret lookup for Void projects', async () => {
-    const root = project('void');
+    const root = await project('void');
 
     await runEnvCommand(root, { subcommand: 'check', useRemoteSecrets: true });
 
@@ -83,7 +85,7 @@ describe('env check --remote target dispatch', () => {
   });
 
   it('rejects remote checks when deployment is disabled', async () => {
-    const root = project('none');
+    const root = await project('none');
 
     await expect(
       runEnvCommand(root, { subcommand: 'check', useRemoteSecrets: true }),
