@@ -183,6 +183,12 @@ describe('runPurgeCacheCommand', () => {
     const capture = captureOutput();
     const runPurgeCacheCommand = await importRunPurgeCacheCommand();
     await expect(runPurgeCacheCommand(root)).rejects.toThrow('Cache purge failed (HTTP 403)');
+    // The API error itself reaches the reporter, so `--json` keeps its code and status.
+    await expect(runPurgeCacheCommand(root)).rejects.toMatchObject({
+      name: 'PlatformApiError',
+      status: 403,
+      code: 'forbidden',
+    });
     const out = capture.output();
     capture.restore();
 

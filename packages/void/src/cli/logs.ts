@@ -1,7 +1,7 @@
 import { outro, wrapTextWithPrefix } from '@voidzero-dev/vite-plus-prompts';
 import { getToken } from './auth.ts';
 import { PlatformClient } from './client.ts';
-import type { LogEntry, LogsResult } from './client.ts';
+import type { LogEntry } from './client.ts';
 import { dim, errorStackFrames, formatCount, pc, log } from './output.ts';
 import { MINIMAL_RUNTIME_LOGS_NOTE } from './platform-runtime-logs.ts';
 import { readDeploymentPlatform, readProjectConfig } from './project.ts';
@@ -55,18 +55,13 @@ export async function runLogsCommand(
 
   const client = new PlatformClient(token, { root });
 
-  let result: LogsResult;
-  try {
-    result = await client.getLogs(
-      linked.projectId,
-      range,
-      200,
-      deployment || undefined,
-      level || undefined,
-    );
-  } catch (err) {
-    throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
-  }
+  const result = await client.getLogs(
+    linked.projectId,
+    range,
+    200,
+    deployment || undefined,
+    level || undefined,
+  );
 
   const entries = filterLogEntries(result.entries, level, filter);
   if (result.runtimeLogs === 'minimal') {

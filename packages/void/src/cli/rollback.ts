@@ -99,7 +99,7 @@ export async function runRollbackCommand(
     s.stop('Rollback complete.');
   } catch (err) {
     s.stop('Rollback failed.');
-    throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
+    throw err;
   }
 
   if (!result.ok) {
@@ -208,7 +208,7 @@ async function runCloudflareRollback(
     spinner.stop('Rollback complete.');
   } catch (error) {
     spinner.stop('Rollback failed.');
-    throw new Error(error instanceof Error ? error.message : String(error), { cause: error });
+    throw error;
   }
   log.info('Traffic is now serving the selected Cloudflare Worker Version.');
   printSuccess(`Rolled back to ${target.id}.`);

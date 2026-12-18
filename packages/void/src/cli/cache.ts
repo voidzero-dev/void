@@ -42,6 +42,6 @@ export async function runPurgeCacheCommand(root: string, projectSlug?: string): 
     printSuccess(`Purged ${formatCount(result.purged, 'cached page')}.`);
   } catch (err) {
     s.stop('Cache purge failed.');
-    throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
+    throw err;
   }
 }

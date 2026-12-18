@@ -567,11 +567,7 @@ function runMigration(root: string, name: string): void {
   // before the bundle check so a leftover migrations.js without a journal
   // gets the partial-state recovery advice.
   const currentMigrations = collectMigrations(migrationsDir);
-  try {
-    assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
-  }
+  assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
 
   // Bundled mode needs a matching `m000N` import in migrations.js for every
   // journal entry, and only drizzle-kit can regenerate that file.

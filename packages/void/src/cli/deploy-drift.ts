@@ -44,15 +44,9 @@ const DRIFT_PROJECT_SKIPPED_ENTRIES = new Set([
 ]);
 
 export function assertDeploySchemaDriftFree(root: string, dialect: DatabaseDialect): void {
-  try {
-    if (!hasDeploySchemaDrift(root, dialect)) {
-      return;
-    }
-  } catch (error: unknown) {
-    throw new Error(getErrorMessage(error), { cause: error });
+  if (hasDeploySchemaDrift(root, dialect)) {
+    throw new Error(getDeploySchemaDriftMessage(root));
   }
-
-  throw new Error(getDeploySchemaDriftMessage(root));
 }
 
 export function hasDeploySchemaDrift(root: string, dialect: DatabaseDialect): boolean {

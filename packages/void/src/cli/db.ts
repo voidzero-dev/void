@@ -652,37 +652,33 @@ async function runGenerate(root: string, dialect: DatabaseDialect): Promise<void
     additionalSchemas,
   });
 
-  try {
-    if (dialect === 'sqlite') {
-      const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
-      const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
-      const report = await generateValidatedSqliteMigrations(
-        readProjectPaths(root).migrationsDir,
-        () => runDrizzleKit(root, ['generate', '--config', configPath]),
-        {
-          declared: () => readSchemaSqliteTriggers(root),
-          generateCustom: () =>
-            runDrizzleKit(root, [
-              'generate',
-              '--config',
-              configPath,
-              '--custom',
-              '--name',
-              'triggers',
-            ]),
-        },
+  if (dialect === 'sqlite') {
+    const { generateValidatedSqliteMigrations } = await import('../drizzle/generate.ts');
+    const { readSchemaSqliteTriggers } = await import('../drizzle/schema-triggers.ts');
+    const report = await generateValidatedSqliteMigrations(
+      readProjectPaths(root).migrationsDir,
+      () => runDrizzleKit(root, ['generate', '--config', configPath]),
+      {
+        declared: () => readSchemaSqliteTriggers(root),
+        generateCustom: () =>
+          runDrizzleKit(root, [
+            'generate',
+            '--config',
+            configPath,
+            '--custom',
+            '--name',
+            'triggers',
+          ]),
+      },
+    );
+    printSqliteGenerationReport(root, report);
+    if (report.triggers.some((change) => change.kind === 'removed')) {
+      log.warn(
+        'Removing a trigger is destructive. Review the migration, then add `-- void:allow-destructive` on its own line.',
       );
-      printSqliteGenerationReport(root, report);
-      if (report.triggers.some((change) => change.kind === 'removed')) {
-        log.warn(
-          'Removing a trigger is destructive. Review the migration, then add `-- void:allow-destructive` on its own line.',
-        );
-      }
-    } else {
-      runDrizzleKit(root, ['generate', '--config', configPath]);
     }
-  } catch (error) {
-    throw new Error(getErrorMessage(error), { cause: error });
+  } else {
+    runDrizzleKit(root, ['generate', '--config', configPath]);
   }
   printSuccess('Migration generation complete.');
 }
@@ -692,11 +688,7 @@ async function runStatus(root: string, dialect: DatabaseDialect): Promise<void> 
   const migrationsDir = paths.migrationsDir;
   const allMigrations = collectMigrations(migrationsDir);
 
-  try {
-    assertJournalCoherence(migrationsDir, allMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    throw new Error(getErrorMessage(err), { cause: err });
-  }
+  assertJournalCoherence(migrationsDir, allMigrations, paths.sourceRelative);
 
   if (allMigrations.length === 0) {
     log.info(`No migration files found in ${paths.sourceRelative('db/migrations')}/`);
@@ -957,11 +949,7 @@ async function resetDatabase(
   const paths = readProjectPaths(root);
   const migrationsDir = paths.migrationsDir;
   const migrations = collectMigrations(migrationsDir);
-  try {
-    assertJournalCoherence(migrationsDir, migrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    throw new Error(getErrorMessage(err), { cause: err });
-  }
+  assertJournalCoherence(migrationsDir, migrations, paths.sourceRelative);
   await confirmReset(root, dialect, yes);
 
   if (dialect === 'postgresql') {
@@ -1597,11 +1585,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   const migrationsDir = paths.migrationsDir;
   const rawMigrations = collectMigrations(migrationsDir);
 
-  try {
-    assertJournalCoherence(migrationsDir, rawMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    throw new Error(getErrorMessage(err), { cause: err });
-  }
+  assertJournalCoherence(migrationsDir, rawMigrations, paths.sourceRelative);
 
   if (remote) {
     const deploymentPlatform = readDeploymentPlatform(root);
@@ -1680,11 +1664,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
 
         return;
       }
-      try {
-        validateMigrations(pending, dialect);
-      } catch (error) {
-        throw new Error(getErrorMessage(error), { cause: error });
-      }
+      validateMigrations(pending, dialect);
       // Without `migrations_dir`, Cloudflare applies `./migrations`, which the check below
       // would not read.
       if (!context.migrationsDir) {
@@ -1763,11 +1743,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       return;
     }
 
-    try {
-      validateMigrations(pendingMigrations, dialect);
-    } catch (err: unknown) {
-      throw new Error(getErrorMessage(err), { cause: err });
-    }
+    validateMigrations(pendingMigrations, dialect);
 
     const result = await client.applyRemoteMigrations(config.projectId, pendingMigrations);
 
@@ -1800,11 +1776,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       await import('../migrations/runner-pg.ts');
     const applied = await withPgClient(root, async (client) => {
       const appliedNames = await readPgAppliedMigrations(client).catch(() => []);
-      try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
-      } catch (err: unknown) {
-        throw new Error(getErrorMessage(err), { cause: err });
-      }
+      validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
 
       return applyPgMigrations(client, rawMigrations);
     });
@@ -1826,11 +1798,7 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
       await import('../migrations/runner-mysql.ts');
     const applied = await withMySqlClient(root, async (client) => {
       const appliedNames = await readMySqlAppliedMigrations(client).catch(() => []);
-      try {
-        validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
-      } catch (err: unknown) {
-        throw new Error(getErrorMessage(err), { cause: err });
-      }
+      validatePendingMigrations(rawMigrations, new Set(appliedNames), dialect);
 
       return applyMySqlMigrations(client, rawMigrations);
     });
@@ -1850,12 +1818,8 @@ async function runMigrate(root: string, dialect: DatabaseDialect, remote?: boole
   const { getAppliedMigrations, runMigrations } = await import('../migrations/runner.ts');
   const { databasePath: dbPath } = getLocalD1Target(root);
 
-  try {
-    const existingRows = await getAppliedMigrations(dbPath);
-    validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)), dialect);
-  } catch (err: unknown) {
-    throw new Error(getErrorMessage(err), { cause: err });
-  }
+  const existingRows = await getAppliedMigrations(dbPath);
+  validatePendingMigrations(rawMigrations, new Set(existingRows.map((row) => row.name)), dialect);
 
   const applied = await runMigrations(migrationsDir, dbPath, paths.sourceRelative);
   if (applied.length === 0) {
@@ -2054,11 +2018,7 @@ async function runRenameMigrations(root: string, dialect: DatabaseDialect): Prom
 
   // Refuse drift or a partial drizzle-kit state before changing anything, local or remote.
   const currentMigrations = collectMigrations(migrationsDir);
-  try {
-    assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
-  } catch (err: unknown) {
-    throw new Error(getErrorMessage(err), { cause: err });
-  }
+  assertJournalCoherence(migrationsDir, currentMigrations, paths.sourceRelative);
 
   // The bundled `migrations.js` imports each `.sql` file by name, so renaming would break it.
   if (existsSync(join(migrationsDir, 'migrations.js'))) {

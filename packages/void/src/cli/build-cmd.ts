@@ -184,10 +184,10 @@ async function runBuildLogsCommand(
         if (err instanceof PlatformApiError && err.status === 404) {
           throw new Error(`build: Build '${buildId}' not found for this project.`, { cause: err });
         }
-        throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
+        throw err;
       }
       if (!args.follow) {
-        throw new Error(err instanceof Error ? err.message : String(err), { cause: err });
+        throw err;
       }
       onRetry(err);
       await sleep(POLL_MS);
