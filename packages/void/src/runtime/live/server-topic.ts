@@ -352,6 +352,10 @@ export class LiveTopic {
    * open lost it in a restart, so its subscribers may have missed events.
    */
   private async openRelay(source: RelaySource): Promise<void> {
+    // A subscribe is the one thing that tries a refused relay again.
+    if (this.relay?.refused) {
+      this.relay = null;
+    }
     if (this.relay) {
       return;
     }
@@ -417,8 +421,7 @@ export class LiveTopic {
 
   /**
    * On the prune alarm: asks the parts whether they still hold subscribers, so a relay whose last
-   * subscriber left from a part closes, and opens again a relay that a restart lost or the other
-   * app refused.
+   * subscriber left from a part closes, and opens again a relay that a restart lost.
    */
   private async checkRelay(): Promise<void> {
     const stored = await this.state.storage.list<RelaySource>({ prefix: RELAY_PREFIX });
@@ -435,11 +438,7 @@ export class LiveTopic {
     if (await this.closeRelayWhenUnused(source.streamId, source.topicKey)) {
       return;
     }
-    // A refused relay tries again here, once a minute, while its topic has subscribers.
-    if (this.relay?.refused) {
-      this.relay.close();
-      this.relay = null;
-    }
+    // A relay the other app refused stays stopped until the topic's next subscribe.
     this.relay ??= this.startRelay(source, true);
   }
 

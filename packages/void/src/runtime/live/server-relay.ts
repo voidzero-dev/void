@@ -18,12 +18,17 @@ export type LiveRelayHandlers = {
  * alone, so it never carries a person, and reconnects and resumes with the `void/live` client:
  * the other app closes it every 15 minutes, and checks every reconnect against `callers` and
  * `allowApps` again.
+ *
+ * A refusal stops it, whether the gate refused the call or the other app's stream refused the
+ * subscription. Only that app's deploy can change the answer, and each retry would be a request
+ * it pays for, so the relay waits for the topic's next subscribe instead of backing off forever.
+ * It backs off only while the other app is unavailable or the stream dropped.
  */
 export class LiveRelay {
   private readonly client: LiveClient;
   /** The relay replaces one that lost its place, so the first `live` reports missed. */
   private missedOnLive: boolean;
-  /** The other app refused the subscription, so the client gave it up. */
+  /** The other app refused the relay, so it stopped. */
   refused = false;
 
   constructor(
@@ -33,12 +38,19 @@ export class LiveRelay {
   ) {
     this.missedOnLive = recovering;
     const app = target.app;
-    const call = (url: string, init: RequestInit) => {
+    const call = async (url: string, init: RequestInit) => {
       const { pathname, search } = new URL(url);
       // The stream's own signal ends it, so `callApp()`'s 5-second default never applies to it.
       // Control requests get that default when the client sends no signal.
       const { credentials: _credentials, ...rest } = init;
-      return sendAppCall(app, `${pathname}${search}`, rest, 'app');
+      try {
+        return await sendAppCall(app, `${pathname}${search}`, rest, 'app');
+      } catch (error) {
+        if (error instanceof AppCallError && error.code === 'refused') {
+          this.refuse(target, error.message);
+        }
+        throw error;
+      }
     };
     this.client = connectLiveStream(new URL(target.path, 'https://app-call.invalid'), {
       eventSource: fetchEventSource(call),
@@ -67,15 +79,23 @@ export class LiveRelay {
     this.client.close();
   }
 
+  private refuse(target: LiveRelayTarget, reason: string): void {
+    if (this.refused) {
+      return;
+    }
+    this.refused = true;
+    this.client.close();
+    console.warn(
+      `live: app "${target.app}" refused the relay's subscription to "${target.topic}", so it stops until the topic's next subscribe: ${reason}`,
+    );
+  }
+
   private status(target: LiveRelayTarget, status: LiveSubscriptionStatus): void {
     if (status.state === 'live' && (status.missed || this.missedOnLive)) {
       this.missedOnLive = false;
       this.handlers.onMissed();
     } else if (status.state === 'refused') {
-      this.refused = true;
-      console.warn(
-        `live: app "${target.app}" refused the relay's subscription to "${target.topic}": ${status.error.message}`,
-      );
+      this.refuse(target, status.error.message);
     }
   }
 }
