@@ -748,7 +748,10 @@ export async function createVoidRouter<Component = unknown>(
     return () => {
       resource.dispose();
       engine.flush(resource.fetchUrl);
-      engine.flush(resource.destination.fetchUrl);
+      // A redirect also cached the page under its destination.
+      if (resource.destination.fetchUrl !== resource.fetchUrl) {
+        engine.flush(resource.destination.fetchUrl);
+      }
     };
   }
 
