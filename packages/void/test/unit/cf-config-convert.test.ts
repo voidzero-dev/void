@@ -29,7 +29,10 @@ async function reference(raw: Record<string, unknown>, mode = 'production') {
     const executablePath = join(dir, 'cloudflare.config.mjs');
     writeFileSync(
       executablePath,
-      generated.replace(/^throw new Error\("Migration incomplete\.[^\n]*\);\s*$/m, ''),
+      generated
+        .replace(/^throw new Error\("Migration incomplete\.[^\n]*\);\s*$/m, '')
+        // `cf/config` only re-exports `@cloudflare/config/public`, which Void installs itself.
+        .replaceAll(/(["'])cf\/config\1/g, "'@cloudflare/config/public'"),
     );
     const { default: input } = await import(pathToFileURL(executablePath).href);
     const parsed = await resolveAndParseConfig(input, { isPreview: false, mode });

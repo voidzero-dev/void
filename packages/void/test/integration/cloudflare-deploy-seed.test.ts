@@ -248,10 +248,10 @@ it('migrates an authored Wrangler config before deploying its Worker', async () 
     expect(output).toContain('Migrated project configuration to void.config.ts');
     expect(output).toContain('Could not verify existing Cloudflare Worker "legacy-worker"');
     // The pre-build access check, then the existing-Worker check; both read the deployments.
-    expect(requests).toEqual([
-      `GET /client/v4/accounts/${account}/workers/scripts/legacy-worker/deployments`,
-      `GET /client/v4/accounts/${account}/workers/scripts/legacy-worker/deployments`,
-    ]);
+    // The mock answers 503, and a read is tried four times on a server error.
+    expect(requests).toEqual(
+      Array(8).fill(`GET /client/v4/accounts/${account}/workers/scripts/legacy-worker/deployments`),
+    );
     expect(readFileSync(join(root, '.void/config-migration/wrangler.jsonc'), 'utf8')).toBe(
       original,
     );
