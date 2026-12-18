@@ -661,7 +661,8 @@ export async function createVoidRouter<Component = unknown>(
   let routeQuery = initialPageData.query ?? {};
   let activeNavigationId: number | null = null;
   // The page in the address bar, and the page on screen with its instance key. They differ
-  // while a visit has rendered but not committed, and after its commit fails.
+  // while a visit has rendered but not committed, and after its commit fails. A page is on
+  // screen once the adapter reports it shown, so a visit that never renders keys nothing.
   type RenderedPage = PageNavigationResult<Component> & { key: string };
   let pageKeyGeneration = 0;
   let committedPage: PageNavigationResult<Component> = {
@@ -669,7 +670,7 @@ export async function createVoidRouter<Component = unknown>(
     component: engine.initialComponent,
     layouts: engine.initialLayouts,
   };
-  let renderedPage: RenderedPage = { ...committedPage, key: String(pageKeyGeneration) };
+  let shownPage: RenderedPage = { ...committedPage, key: String(pageKeyGeneration) };
   // Set when the page on screen is one whose commit failed; the last visit to settle puts
   // the committed page back.
   let failedRender: { preserveState: boolean | undefined } | null = null;
@@ -694,12 +695,9 @@ export async function createVoidRouter<Component = unknown>(
     preserveState: boolean | undefined,
     discardPageData: () => void,
   ): Promise<boolean> {
-    const previous = renderedPage;
-    const key = keepsPageInstance(previous.pageData, page.pageData, preserveState)
-      ? previous.key
+    const key = keepsPageInstance(shownPage.pageData, page.pageData, preserveState)
+      ? shownPage.key
       : String(++pageKeyGeneration);
-    const rendered: RenderedPage = { ...page, key };
-    renderedPage = rendered;
     failedRender = null;
     let shown;
     try {
@@ -712,10 +710,11 @@ export async function createVoidRouter<Component = unknown>(
       discardPageData();
       throw error;
     }
-    if (shown === false && renderedPage === rendered) {
-      renderedPage = previous;
+    if (shown === false) {
+      return false;
     }
-    return shown !== false;
+    shownPage = { ...page, key };
+    return true;
   }
 
   function discardVisit(resource: PageNavigationResource<Component>): () => void {
@@ -768,11 +767,11 @@ export async function createVoidRouter<Component = unknown>(
         if (!(await renderPage(result, url, preserveState, discardVisit(resource)))) {
           return false;
         }
-        const rendered = renderedPage;
+        const rendered = shownPage;
         try {
           return await resource.commit();
         } catch (error) {
-          if (renderedPage === rendered) {
+          if (shownPage === rendered) {
             failedRender = { preserveState };
           }
           throw error;
@@ -823,7 +822,7 @@ export async function createVoidRouter<Component = unknown>(
       const ownsNavigation = activeNavigationId === resource.id;
       if (ownsNavigation || activeNavigationId === null) {
         let restored = false;
-        if (failedRender && renderedPage.pageData !== committedPage.pageData) {
+        if (failedRender && shownPage.pageData !== committedPage.pageData) {
           const { preserveState } = failedRender;
           failedRender = null;
           restored = true;
@@ -868,7 +867,7 @@ export async function createVoidRouter<Component = unknown>(
     // indicator, its view transition and its commit all belong to that visit.
     await resource.shell;
     if (resource.clientOnlyUrl) {
-      setRouteState(committedRouteUrl(renderedPage.pageData.url, resource.clientOnlyUrl));
+      setRouteState(committedRouteUrl(shownPage.pageData.url, resource.clientOnlyUrl));
     }
     return undefined;
   }
@@ -877,7 +876,7 @@ export async function createVoidRouter<Component = unknown>(
   const resolveHref = createHrefCache();
   const router: VoidRouter = {
     get prefetchSignal() {
-      return renderedPage.prefetchSignal;
+      return shownPage.prefetchSignal;
     },
     prefetchScope: engine.prefetchScope,
     _hoverDelay: engine._hoverDelay,
@@ -952,7 +951,7 @@ export async function createVoidRouter<Component = unknown>(
     initialPageData,
     initialComponent: engine.initialComponent,
     initialLayouts: engine.initialLayouts,
-    initialPageKey: renderedPage.key,
+    initialPageKey: shownPage.key,
     initialRouteUrl,
     start: engine.start,
     commitInitialRender() {

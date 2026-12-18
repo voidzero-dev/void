@@ -1574,6 +1574,27 @@ describe('createVoidRouter', () => {
       await router.visit('/posts/1');
       expect(lastKey()).not.toBe(kept);
     });
+
+    it('compares with the page on screen while an earlier visit has not rendered', async () => {
+      // As in React: a visit whose transition has not committed stays pending, and the next
+      // visit's render replaces it, so it never shows.
+      let replacePending: (() => void) | undefined;
+      const applyUpdate = vi.fn<ApplyUpdate>(() => {
+        replacePending?.();
+        return new Promise<boolean>((resolve) => {
+          replacePending = () => resolve(false);
+          if (applyUpdate.mock.calls.length > 1) {
+            resolve(true);
+          }
+        });
+      });
+      const { router, initialPageKey, lastKey } = await setupPostsRouter(applyUpdate);
+      const leaving = router.visit('/posts/2');
+      await vi.waitFor(() => expect(applyUpdate).toHaveBeenCalledTimes(1));
+      await router.visit('/posts/1?sort=new');
+      await leaving;
+      expect(lastKey()).toBe(initialPageKey);
+    });
   });
 
   describe('visit completion', () => {
