@@ -1,6 +1,8 @@
 import { readFile } from 'node:fs/promises';
 import { findPackageJSON } from 'node:module';
 import { describe, expect, it } from 'vite-plus/test';
+import { parseVersion, satisfiesRange } from '../../src/cli/runtime-support.ts';
+import { createVinextStarterTemplate } from '../../src/cli/template-vinext.ts';
 import { createPagesStarterTemplate, SCAFFOLD_FRAMEWORKS } from '../../src/cli/template.ts';
 
 describe.each(['react', 'vue', 'svelte', 'solid'] as const)('%s starter toolchain', (framework) => {
@@ -49,5 +51,37 @@ describe('React starter', () => {
     expect(SCAFFOLD_FRAMEWORKS.react.devDependencies?.['oxc-transform-react']).toBe(
       pluginReact.peerDependencies['oxc-transform-react'],
     );
+  });
+});
+
+describe('vinext starter', () => {
+  // The starter's ranges must allow the vinext release the playground tests and its peers.
+  it("meets the peer ranges of the playground's vinext", async () => {
+    const manifest = findPackageJSON(
+      'vinext',
+      new URL('../../../../playground/vinext-app/package.json', import.meta.url),
+    );
+    expect(manifest).toBeDefined();
+    const vinext = JSON.parse(await readFile(manifest!, 'utf8'));
+    const template = createVinextStarterTemplate({
+      starterMode: 'static',
+      voidPackageSpec: '^1.11.0',
+    });
+    const ranges: Record<string, string> = {
+      ...template.dependencies,
+      ...template.devDependencies,
+    };
+
+    expect(satisfiesRange(parseVersion(vinext.version)!, ranges.vinext)).toBe(true);
+    for (const name of [
+      'react',
+      'react-dom',
+      'react-server-dom-webpack',
+      '@vitejs/plugin-rsc',
+      '@vitejs/plugin-react',
+    ]) {
+      const floor = parseVersion(ranges[name].replace(/^\^/, ''));
+      expect(satisfiesRange(floor!, vinext.peerDependencies[name]), name).toBe(true);
+    }
   });
 });

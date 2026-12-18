@@ -161,7 +161,7 @@ void init [options]
 | `--no-install`       | Skip installing dependencies after setup                           |
 | `--git`              | Initialize a Git repository without prompting                      |
 | `--no-git`           | Skip Git repository initialization                                 |
-| `--framework <name>` | Scaffold with react, vue, svelte, or solid                         |
+| `--framework <name>` | Scaffold with react, vue, svelte, solid, or vinext                 |
 | `--starter <name>`   | Scaffold the sqlite, postgresql, mysql, or static starter          |
 | `--deploy <target>`  | Deploy to cloudflare, void, or none                                |
 | `--github`           | Create the GitHub Actions deploy workflow and set up coding agents |

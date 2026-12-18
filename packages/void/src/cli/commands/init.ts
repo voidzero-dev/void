@@ -11,8 +11,8 @@ export const initCommand: CliCommand = defineCommand({
     framework: {
       type: 'string',
       value: '<name>',
-      choices: ['react', 'vue', 'svelte', 'solid'],
-      description: 'Scaffold with react, vue, svelte, or solid',
+      choices: ['react', 'vue', 'svelte', 'solid', 'vinext'],
+      description: 'Scaffold with react, vue, svelte, solid, or vinext',
     },
     starter: {
       type: 'string',

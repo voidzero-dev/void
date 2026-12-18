@@ -1479,11 +1479,11 @@
 
 === void init --framework nope (exit 1)
 --- stderr
-■ init: --framework must be react, vue, svelte, or solid.
+■ init: --framework must be react, vue, svelte, solid, or vinext.
 
 === void init --framework nope --json (exit 1)
 --- stderr
-{"error":"invalid_command","message":"init: --framework must be react, vue, svelte, or solid."}
+{"error":"invalid_command","message":"init: --framework must be react, vue, svelte, solid, or vinext."}
 
 === void init --deploy nope (exit 1)
 --- stderr
