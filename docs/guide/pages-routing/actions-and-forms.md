@@ -165,9 +165,12 @@ Resetting a field clears its validation error only if the value changes. For exa
 
 A submission clears `errors` when it starts. Its validation errors then replace every error, including one set with `setError` while the request was in flight.
 
-Validation errors stay until you edit their field or a newer response with errors replaces them. A response without errors leaves them in place, whether it comes from a refresh, a navigation that keeps the page, or another form's successful submit:
+Validation errors stay until you edit their field, a newer response with errors replaces them, or you clear them as described above: with a new submission, `clearErrors`, or a `reset` that changes the field. A response without errors leaves them in place, whether it comes from a refresh, a navigation that keeps the page, or another form's successful submit:
 
 ```ts
+import { useRouter } from '@void/react'; // or "@void/vue", "@void/svelte", "@void/solid"
+
+const router = useRouter();
 // After a failed submit, form.errors is { title: 'Title is required' }.
 await router.refresh();
 // form.errors still holds the title error until the title is edited.
