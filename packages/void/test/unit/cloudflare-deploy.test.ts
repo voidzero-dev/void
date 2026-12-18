@@ -10176,7 +10176,9 @@ describe('runCloudflareDeploy — migrations dir / count / auth', () => {
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('_journal.json is malformed'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('_journal.json is malformed'), {
+        output: process.stderr,
+      });
     } finally {
       output.mockRestore();
     }
@@ -11794,7 +11796,9 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
       await expect(
         runCloudflareDeploy(root, { platform: 'cloudflare' }, silentCliLog, deps),
       ).rejects.toBeInstanceOf(ExitError);
-      expect(output).toHaveBeenCalledWith(expect.stringContaining('v2'));
+      expect(output).toHaveBeenCalledWith(expect.stringContaining('v2'), {
+        output: process.stderr,
+      });
     } finally {
       output.mockRestore();
     }
@@ -11875,6 +11879,7 @@ describe('runCloudflareDeploy — post-build ground-truth secret gate', () => {
       ).rejects.toBeInstanceOf(ExitError);
       expect(output).toHaveBeenCalledWith(
         expect.stringContaining('generated config must include API_TOKEN in `secrets.required`'),
+        { output: process.stderr },
       );
     } finally {
       output.mockRestore();
