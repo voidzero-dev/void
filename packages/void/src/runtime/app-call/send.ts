@@ -17,7 +17,7 @@ import { readRuntimeEnv } from '../env/current.ts';
 import { readAppCallScope } from './state.ts';
 import type { AppCallScope } from './state.ts';
 
-/** Without a signal of its own, a call aborts if the callee's headers take longer than this. */
+/** Without a `signal` in `init`, a call aborts if the callee's headers take longer than this. */
 const DEFAULT_TIMEOUT_MS = 5000;
 
 /**
@@ -29,8 +29,8 @@ const DEFAULT_TIMEOUT_MS = 5000;
  *   name it, or the call was too deep.
  * - `unavailable`: the platform is in maintenance, or the callee has no deployment, is suspended,
  *   threw or ran past its limits.
- * - `timeout`: the call's `signal` timed out, or without one, the callee's headers took over 5
- *   seconds.
+ * - `timeout`: the call's `signal` timed out, or without one in `init`, the callee's headers took
+ *   over 5 seconds.
  */
 export class AppCallError extends Error {
   override name = 'AppCallError';
@@ -109,11 +109,16 @@ export async function sendAppCall(
         : `callApp("${name}"): this app has no target for "${name}". Declare it in \`apps\` in void.config.ts with the project to call.`,
     );
   }
-  // The caller's own signal covers the whole call, body included, as `fetch`'s does. The default
-  // covers only the wait for the headers, so a long download or slow upload isn't cut off.
-  const own = init?.signal ?? (typeof input === 'string' ? null : input.signal);
+  // A signal in `init` covers the whole call, body included, as `fetch`'s does, and replaces the
+  // default. The default covers only the wait for the headers, so a body that streams for longer
+  // isn't cut off. A `Request` input's own signal still aborts the call alongside it.
+  const own = init?.signal ?? null;
   const headersTimeout = new AbortController();
-  const signal = own ?? headersTimeout.signal;
+  const signal =
+    own ??
+    (typeof input === 'string'
+      ? headersTimeout.signal
+      : AbortSignal.any([input.signal, headersTimeout.signal]));
   const source = new Request(
     typeof input === 'string' ? new URL(input, 'https://app-call.invalid') : input,
     { ...init, signal },

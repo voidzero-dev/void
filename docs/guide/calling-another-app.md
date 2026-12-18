@@ -297,11 +297,11 @@ The dashboard allows the inbox the whole type in its stream's `onSubscribe`, wit
 | `not_configured` | This app has no target for that name. Thrown without a network call.                                             |
 | `refused`        | The inbox doesn't list this app in `callers`, the route's `allowApps` doesn't name it, or calls nested too deep. |
 | `unavailable`    | The platform is in maintenance, or the inbox has no deployment, is suspended, threw or ran past its limits.      |
-| `timeout`        | The call ran past its signal, or without one, the inbox took over 5 seconds to send its headers.                 |
+| `timeout`        | The call ran past its `signal`, or without one, the inbox took over 5 seconds to send its headers.               |
 
 Any response the inbox's code returns, including a 404 or 500, comes back as a `Response`.
 
-Without a `signal`, a call aborts if the inbox takes over 5 seconds to send its headers. The body can take as long as it needs, so a large download or a slow upload isn't cut off. A `signal` you pass, or the one on a `Request` you pass as input, replaces that default and covers the whole call, body included. Pass a shorter one for calls on a page's critical path, so a slow inbox costs one part of the page instead of the whole request:
+Without a `signal`, a call aborts if the inbox takes over 5 seconds to send its headers. The response body can then stream for as long as it needs, so a large download isn't cut off. An upload is different: most routes read the whole request body before they answer, so sending it counts toward those 5 seconds. Pass a longer `signal` for a large upload. A `signal` you pass replaces the default and covers the whole call, body included. A `Request` you pass as input keeps its own signal too, alongside the default. Pass a shorter `signal` for calls on a page's critical path, so a slow inbox costs one part of the page instead of the whole request:
 
 ```ts
 import { AppCallError, callApp } from 'void/apps';
