@@ -1,5 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { deleteWorkerBundle } from './assets.ts';
+import { deleteDispatchScript } from './cf-api.ts';
+import { platformCloudflareApi } from './cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from './constants.ts';
 import {
   cancelDeployment,
@@ -130,17 +132,17 @@ export async function settleExpiredDeployment(
         progress('deleting candidate worker');
         const namespace = env.DISPATCH_NAMESPACE ?? DEFAULT_DISPATCH_NAMESPACE;
         const workerName = `user-${project.slug}-${deployment.id}`;
-        const response = await fetch(
-          `https://api.cloudflare.com/client/v4/accounts/${env.CF_ACCOUNT_ID}/workers/dispatch/namespaces/${namespace}/scripts/${workerName}`,
-          {
-            method: 'DELETE',
-            headers: { Authorization: `Bearer ${env.CF_API_TOKEN}` },
-            signal: AbortSignal.timeout(30_000),
-          },
-        );
-        if (!response.ok && response.status !== 404) {
-          throw new Error(`Interrupted deployment cleanup failed (HTTP ${response.status}).`);
-        }
+        await deleteDispatchScript(
+          platformCloudflareApi(env.CF_API_TOKEN),
+          env.CF_ACCOUNT_ID,
+          namespace,
+          workerName,
+        ).catch((error: unknown) => {
+          throw new Error(
+            `Interrupted deployment cleanup failed: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
+        });
       }
       // Remove the tenant service binding before deleting its controller.
       if (manifest?.sandbox) {

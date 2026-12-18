@@ -5,9 +5,11 @@
  * `renderEmailChecklist` shows it, and `applyEmailSetup` runs only the rows not ready.
  */
 import type { CloudflareOperation, CloudflareCommandResult } from '@void/deploy-cloudflare';
+import { CLOUDFLARE_API_BASE_URL, CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { isRecord } from '@void/deploy-core';
 import type { EmailHandlersScan } from '../router/email.ts';
 import { hasOwnKey } from '../shared/has-own-key.ts';
+import { cloudflareApiForToken } from './cloudflare-api-client.ts';
 import { findBindingNameOwner } from './wrangler.ts';
 
 /** The `send_email` binding name Void provisions and the runtime reads. */
@@ -15,8 +17,6 @@ export const SEND_EMAIL_BINDING = 'SEND_EMAIL';
 
 /** The root-config `vars` key carrying `void.config.ts` `email.from` into the worker. */
 export const EMAIL_FROM_VAR = '__VOID_EMAIL_FROM';
-
-const CLOUDFLARE_API_BASE_URL = 'https://api.cloudflare.com/client/v4';
 
 /** OAuth scopes the session needs (`whoami` `tokenPermissions`). */
 const SENDING_SCOPES = ['email_sending:write'];
@@ -112,7 +112,8 @@ export interface EmailCloudflareInputs {
   apiBaseUrl?: string;
   runWrangler: EmailWranglerRun;
   getSessionBearer: () => Promise<string | null>;
-  fetchImpl: EmailFetch;
+  /** Sends each request; defaults to the global `fetch`. A test double goes here. */
+  fetchImpl?: EmailFetch;
   dns: EmailDns;
 }
 
@@ -1085,7 +1086,7 @@ export type ZoneByNameRead =
  * zone without a string id, matching name, string type and string account id.
  */
 export async function readZoneByName(
-  fetchImpl: EmailFetch,
+  fetchImpl: EmailFetch | undefined,
   bearer: string,
   name: string,
   apiBaseUrl: string,
@@ -1329,47 +1330,42 @@ export interface SessionBearerResponse {
   errors: Array<{ code: number; message: string }>;
 }
 
-type SessionBearerHeaders = {
-  Authorization: string;
-  'Content-Type'?: string;
-};
-
-type SessionBearerPayload = {
-  success?: boolean;
-  result?: unknown;
-  errors?: Array<{ code?: number; message?: string }>;
-};
-
 /**
- * The ONLY function that receives the session bearer. It puts the token in the
+ * The ONLY function that receives the session bearer. The client puts the token in the
  * `Authorization` header and nowhere else: not in the URL, not in a log line, not in
- * the returned object, not in an error. A transport failure is returned as
- * `{ ok: false, status: 0 }` with the underlying message (which names the URL at
- * most) — never thrown, so a caller can never leak the token through a stack trace.
+ * the returned object, not in an error. A failed request is returned as `{ ok: false }`,
+ * with `status: 0` for a transport failure, never thrown, so a caller can never leak the
+ * token through a stack trace.
  */
 export async function fetchWithSessionBearer(
-  fetchImpl: EmailFetch,
+  fetchImpl: EmailFetch | undefined,
   bearer: string,
   method: 'GET' | 'POST' | 'PATCH',
   path: string,
   body?: unknown,
   apiBaseUrl: string = CLOUDFLARE_API_BASE_URL,
 ): Promise<SessionBearerResponse> {
-  const headers: SessionBearerHeaders = { Authorization: `Bearer ${bearer}` };
-  if (body !== undefined) {
-    headers['Content-Type'] = 'application/json';
-  }
+  // Built outside the try, so an invalid CLOUDFLARE_API_HEADERS stops the command with cf's message.
+  const api = cloudflareApiForToken(bearer, { apiBaseUrl, fetch: fetchImpl });
   // Nothing this function returns may carry the token: a transport error message or an
   // API error message that echoed the header is scrubbed before it leaves this closure.
   const scrub = (text: string): string => text.split(bearer).join('[redacted]');
-  let response: Response;
   try {
-    response = await fetchImpl(`${apiBaseUrl}${path}`, {
+    const envelope = await api.requestEnvelope<unknown>(
       method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-    });
+      path,
+      body === undefined ? {} : { json: body },
+    );
+    return { ok: true, status: 200, result: envelope.result ?? null, errors: [] };
   } catch (err) {
+    if (err instanceof CloudflareApiError) {
+      return {
+        ok: false,
+        status: err.status,
+        result: null,
+        errors: err.messages.map((e) => ({ code: e.code, message: scrub(e.message) })),
+      };
+    }
     return {
       ok: false,
       status: 0,
@@ -1377,22 +1373,6 @@ export async function fetchWithSessionBearer(
       errors: [{ code: 0, message: scrub(err instanceof Error ? err.message : String(err)) }],
     };
   }
-  let payload: SessionBearerPayload;
-  try {
-    payload = await response.json<typeof payload>();
-  } catch {
-    payload = {};
-  }
-  const errors = (payload.errors ?? []).map((e) => ({
-    code: typeof e?.code === 'number' ? e.code : 0,
-    message: typeof e?.message === 'string' ? scrub(e.message) : '',
-  }));
-  return {
-    ok: response.ok && payload.success !== false,
-    status: response.status,
-    result: payload.result ?? null,
-    errors,
-  };
 }
 
 // ── Apply ──────────────────────────────────────────────────────────────────────

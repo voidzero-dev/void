@@ -1,10 +1,17 @@
 import {
+  apiPath,
+  CloudflareApiError,
+  CloudflareApiTimeoutError,
+} from '@void/deploy-cloudflare/api';
+import type { CloudflareApi, CloudflareApiMethod } from '@void/deploy-cloudflare/api';
+import {
   isPlatformAccessIdentityRule,
   platformAccessDefaultDenyApplies,
   platformAccessHasHealthOverride,
   platformAccessHostnameMatches,
   platformAccessHasEveryonePolicy,
 } from '@void/platform';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import type { ApiEnv } from '../env.ts';
 import { cfFetch, CF_API_BASE } from '../provisioning/cloudflare-api.ts';
 import type { ManagedAccessApplication } from './configuration.ts';
@@ -16,11 +23,8 @@ const APPLICATIONS_PAGE_SIZE = 1000;
 /** Bound the inventory even if the provider never returns a short page. */
 const MAX_APPLICATIONS = 20_000;
 
-type CloudflareEnvelope<T> = Readonly<{
-  success?: boolean;
-  result?: T;
-  errors?: ReadonlyArray<{ code?: number; message?: string }>;
-}>;
+/** Zero Trust reads time out sooner than the platform's other Cloudflare calls. */
+const ZERO_TRUST_DEADLINE_MS = 30_000;
 
 export class ZeroTrustCloudflareError extends Error {
   constructor(
@@ -169,55 +173,58 @@ function applicationConfigurationDrift(
 }
 
 export class ZeroTrustCloudflareClient {
+  readonly #api: CloudflareApi;
   readonly #base: string;
 
   constructor(
     accountId: string,
-    private readonly token: string,
-    private readonly fetcher: typeof fetch = (input, options) => fetch(input, options),
-    apiBase = 'https://api.cloudflare.com/client/v4',
+    token: string,
+    fetcher: typeof fetch = (input, options) => fetch(input, options),
   ) {
-    this.#base = `${apiBase.replace(/\/+$/, '')}/accounts/${encodeURIComponent(accountId)}/access`;
+    // Never follow a redirect with the token: answer a 3xx as the failure it is.
+    this.#api = platformCloudflareApi(token, {
+      fetch: (input, options) => fetcher(input, { ...options, redirect: 'manual' }),
+      deadlineMs: ZERO_TRUST_DEADLINE_MS,
+    });
+    this.#base = apiPath`/accounts/${accountId}/access`;
   }
 
-  private async request<T>(path: string, init?: RequestInit): Promise<T> {
-    const headers = new Headers(init?.headers);
-    if (!headers.has('Accept')) {
-      headers.set('Accept', 'application/json');
-    }
-    if (!headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${this.token}`);
-    }
-    if (init?.body && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    const response = await this.fetcher(`${this.#base}/${path.replace(/^\/+/, '')}`, {
-      ...init,
-      headers,
-      redirect: 'manual',
-      signal: init?.signal ?? AbortSignal.timeout(30_000),
-    });
-    let body: CloudflareEnvelope<T>;
+  private async request<T>(
+    path: string,
+    init: Readonly<{ method?: CloudflareApiMethod; json?: unknown }> = {},
+  ): Promise<T> {
+    let result: T | undefined;
     try {
-      body = await response.json<CloudflareEnvelope<T>>();
-    } catch {
-      throw new ZeroTrustCloudflareError(
-        `Cloudflare returned a non-JSON response (HTTP ${response.status}).`,
-        response.status,
+      result = await this.#api.request<T | undefined>(
+        init.method ?? 'GET',
+        `${this.#base}/${path.replace(/^\/+/, '')}`,
+        {
+          headers: { Accept: 'application/json' },
+          ...(init.json === undefined ? {} : { json: init.json }),
+        },
       );
-    }
-    if (!response.ok || body.success !== true || body.result === undefined) {
+    } catch (error) {
+      if (error instanceof CloudflareApiTimeoutError) {
+        // Callers treat a timeout as an outage of the whole provider, as they do fetch's own.
+        throw new DOMException(error.message, 'TimeoutError');
+      }
+      if (!(error instanceof CloudflareApiError)) {
+        throw error;
+      }
       const detail =
-        body.errors
-          ?.map((error) => error.message)
-          .filter(Boolean)
-          .join(', ') || `HTTP ${response.status}`;
+        error.messages.map((entry) => entry.message).join(', ') || `HTTP ${error.status}`;
       throw new ZeroTrustCloudflareError(
-        `Cloudflare Zero Trust API error: ${detail} (HTTP ${response.status}).`,
-        response.status,
+        `Cloudflare Zero Trust API error: ${detail} (HTTP ${error.status}).`,
+        error.status,
       );
     }
-    return body.result;
+    if (result === undefined) {
+      throw new ZeroTrustCloudflareError(
+        'Cloudflare Zero Trust API error: the response has no result.',
+        200,
+      );
+    }
+    return result;
   }
 
   async getOrganization(): Promise<{ teamDomain: string }> {
@@ -524,7 +531,7 @@ export class ZeroTrustCloudflareClient {
       application = object(
         await this.request(`apps/${encodeURIComponent(id)}`, {
           method: 'PUT',
-          body: JSON.stringify(body),
+          json: body,
         }),
         'updated Access application',
       );
@@ -533,7 +540,7 @@ export class ZeroTrustCloudflareClient {
       }
     } else {
       application = object(
-        await this.request('apps', { method: 'POST', body: JSON.stringify(body) }),
+        await this.request('apps', { method: 'POST', json: body }),
         'created Access application',
       );
       const id = text(application.id, 'application id');

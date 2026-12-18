@@ -1,10 +1,7 @@
 import { existsSync } from 'node:fs';
 import { basename, join } from 'pathslash';
 import { chooseCloudflareAccount, cloudflareAccountListNote } from './cloudflare-account-picker.ts';
-import {
-  createBundledCloudflareAuthRunner,
-  ensureCloudflareAuthentication,
-} from './cloudflare-auth.ts';
+import { createCloudflareAuthRunner, ensureCloudflareAuthentication } from './cloudflare-auth.ts';
 import type { CloudflareAccount } from './cloudflare-auth.ts';
 import { log } from './interactive-prompts.ts';
 import {
@@ -50,7 +47,7 @@ export async function connectCloudflare(
   const session = await ensureCloudflareAuthentication({
     interactive,
     requireAccounts: true,
-    runWrangler: createBundledCloudflareAuthRunner(root),
+    runWrangler: createCloudflareAuthRunner(root),
     configPath: existingConfigPath,
   });
   if (pinnedAccount && !session.accounts.some((entry) => entry.id === pinnedAccount)) {

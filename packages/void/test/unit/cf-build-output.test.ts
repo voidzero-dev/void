@@ -33,7 +33,6 @@ import {
 import { toSlash } from 'pathslash';
 import { createBuilder } from 'vite';
 import { afterAll, afterEach, expect, it as serialIt, vi } from 'vite-plus/test';
-import { spawnAsync } from '../../../../test/child-process.ts';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { pathExists } from '../../../../test/path-exists.ts';
 import {
@@ -41,14 +40,16 @@ import {
   prepareCfStaticBuildOutput,
 } from '../../src/cli/cf-build-output.ts';
 import type { CfBuildOutput } from '../../src/cli/cf-build-output.ts';
-import { createCfVersionRunner } from '../../src/cli/cf-version-runner.ts';
 import { prepareNativeWorkerDeploy } from '../../src/cli/cf-worker-deploy-output.ts';
+import { runCloudflareWorkerOperation } from '../../src/cli/cloudflare-worker-operations.ts';
+import { readCloudflareBuildOutputWorker } from '../../src/cli/cloudflare-worker-upload.ts';
 import { resolveGeneratedDeployConfigPathDefault } from '../../src/cli/deploy-artifact-validation.ts';
 import { deployPointerPath } from '../../src/cli/deploy-binding-snapshot.ts';
 import { Buffer } from '../../src/cli/node-buffer.ts';
 import { writeWranglerPublishedTrafficSnapshot } from '../../src/cli/wrangler.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
 import { prepareCfBuildOutput } from '../../src/deploy.ts';
+import { fakeCloudflareApi } from '../helpers/cloudflare-api-fake.ts';
 
 const roots: Array<string> = [];
 // These tests start a real cf CLI process (and one also runs a Vite build).
@@ -66,9 +67,9 @@ afterAll(async () => {
   );
 });
 
-// Most tests here wait for a real cf child process with their own directory and local API
-// server, so they run concurrently. Tests that use `vi` run alone through serialIt: they patch
-// globals, and Vitest clears every mock's call history whenever another test starts.
+// Most tests here wait on a real build with their own directory, so they run concurrently.
+// Tests that use `vi` run alone through serialIt: they patch globals, and Vitest clears
+// every mock's call history whenever another test starts.
 const it = serialIt.concurrent;
 
 async function worker(config: Record<string, unknown>): Promise<string> {
@@ -101,16 +102,11 @@ async function withPrepared(
   return prepared;
 }
 
-async function expectCfDryRun(directory: string, command = ['workers', 'versions', 'create']) {
-  const cf = join(dirname(fileURLToPath(import.meta.resolve('cf/package.json'))), 'bin', 'cf');
-  const dryRun = await spawnAsync(process.execPath, [cf, ...command, '--prebuilt', '--dry-run'], {
-    cwd: directory,
-    encoding: 'utf8',
-    // As Void runs cf. Otherwise each call reports to Cloudflare and waits for the answer.
-    env: { ...process.env, CF_SEND_TELEMETRY: 'false' },
-  });
-  expect(dryRun.status, `${dryRun.stdout}\n${dryRun.stderr}`).toBe(0);
-  return dryRun;
+/** Read the staged Worker the way the upload does, so output it cannot send fails here. */
+async function expectUploadable(output: CfBuildOutput): Promise<void> {
+  const built = await readBuildOutput(output.directory);
+  const worker = await readCloudflareBuildOutputWorker(output, built.workers.default.config.name);
+  expect(worker.modules.length).toBeGreaterThan(0);
 }
 
 it('requires a rebuild of old native artifacts without changing their files', async () => {
@@ -228,7 +224,7 @@ it(
       expect(
         await readFile(join(getWorkerAssetsDir(staged.output.directory), 'index.html'), 'utf8'),
       ).toBe('<h1>native</h1>');
-      await expectCfDryRun(staged.output.directory);
+      await expectUploadable(staged.output);
       await writeFile(
         path,
         JSON.stringify({
@@ -289,24 +285,35 @@ it('rechecks the staged native settings on each upload attempt', async () => {
   await writeFile(configPath, JSON.stringify(nativeDeployConfig));
   const staged = await prepareNativeWorkerDeploy(root, configPath, 'account-id');
   let uploads = 0;
-  const runner = createCfVersionRunner({
-    output: staged.output,
-    workerName: nativeDeployConfig.name,
-    verifyResources: async () => ({ status: 0, stdout: '', stderr: '' }),
-    runCf: () => {
+  const { api } = fakeCloudflareApi(({ method, path }) => {
+    if (method === 'GET' && path.endsWith('/settings')) {
+      return { bindings: [{ type: 'secret_text', name: 'TOKEN' }] };
+    }
+    if (method === 'POST' && path.endsWith('/assets-upload-session')) {
+      return { jwt: 'asset-token', buckets: [] };
+    }
+    if (method === 'POST' && path.endsWith('/workers/workers')) {
+      return {};
+    }
+    if (method === 'POST' && path.endsWith('/versions')) {
       uploads++;
-      return { status: 0, stdout: '', stderr: '', data: { versionId: 'first' } };
-    },
+      return { id: '00000000-0000-4000-8000-000000000001', urls: [] };
+    }
+    return undefined;
   });
+  const runner = (operation: Parameters<typeof runCloudflareWorkerOperation>[1]) =>
+    runCloudflareWorkerOperation(
+      { api, accountId: 'account-id', root, buildOutput: staged.output },
+      operation,
+    );
   try {
     const target = { workerName: nativeDeployConfig.name };
-    const command = { capture: true };
-    expect((await runner({ type: 'versions.upload', ...target }, command)).status).toBe(0);
+    expect(await runner({ type: 'versions.upload', ...target })).toMatchObject({ status: 0 });
     const workerPath = getWorkerConfigPath(staged.output.directory);
     const config = JSON.parse(await readFile(workerPath, 'utf8'));
     await writeFile(workerPath, JSON.stringify({ ...config, compatibilityDate: '2026-01-01' }));
     for (const type of ['worker.deploy', 'versions.upload'] as const) {
-      expect(await runner({ type, ...target }, command)).toMatchObject({
+      expect(await runner({ type, ...target })).toMatchObject({
         status: 1,
         stderr: expect.stringContaining('staged Cloudflare deployment settings changed'),
       });
@@ -393,9 +400,7 @@ it.each(['native', 'legacy'])(
         expect(await pathExists(join(getWorkerBundleDir(prepared.directory), 'node_modules'))).toBe(
           false,
         );
-        const dryRun = await expectCfDryRun(prepared.directory);
-        expect(dryRun.stdout).toBe('');
-        expect(dryRun.stderr).toContain('--dry-run: exiting now.');
+        await expectUploadable(prepared);
       },
     );
     expect(await pathExists(prepared.directory)).toBe(false);
@@ -472,7 +477,7 @@ it(
       expect(
         await readFile(join(getWorkerAssetsDir(prepared.directory), 'index.html'), 'utf8'),
       ).toContain('native');
-      await expectCfDryRun(prepared.directory);
+      await expectUploadable(prepared);
     });
     expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(before);
   },
@@ -774,7 +779,7 @@ export default { fetch() {
         );
         expect(manifest.modules['.vite/manifest.json']).toBeUndefined();
         expect(Object.keys(manifest.modules).some((name) => name.endsWith('.css'))).toBe(false);
-        await expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -810,7 +815,7 @@ it(
         });
         expect(built.workers.default.config.manifest?.mainModule).toBe('index.js');
         expect(built.workers.default.assetsDir).toBeDefined();
-        await expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
     expect(await pathExists(disposed.directory)).toBe(false);
@@ -874,7 +879,7 @@ it(
         expect(await pathExists(join(assets, '.git'))).toBe(false);
         // cf reads the framework's own routing rules from the prebuilt assets.
         expect(await readFile(join(assets, '_headers'), 'utf8')).toContain('X-Frame-Options');
-        await expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -1035,7 +1040,7 @@ it(
             ['data', Buffer.from('same')],
           ]),
         );
-        await expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -1191,7 +1196,7 @@ it(
           mainModule: 'assets/index-hash.js',
           modules: { 'assets/message.js': { type: 'esm' } },
         });
-        await expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
   },
@@ -1296,7 +1301,10 @@ it(
           keep_bindings: ['plain_text', 'json', 'secret_text', 'secret_key'],
           keep_assets: true,
         });
-        await expectCfDryRun(prepared.directory);
+        // The version API has no keep_assets, so a Worker without an assets directory is refused.
+        await expect(expectUploadable(prepared)).rejects.toThrow(
+          'Cloudflare Worker setting keep_assets needs an assets directory',
+        );
       },
     );
   },
@@ -1374,7 +1382,7 @@ it('deploys Worker Workflow declarations through cf build output', async () => {
         schedules: '0 * * * *',
         limits: { steps: 100 },
       });
-      await expectCfDryRun(prepared.directory);
+      await expectUploadable(prepared);
     },
   );
 }, 15_000);
@@ -1426,7 +1434,7 @@ it('keeps Durable Objects, Queue triggers, and Containers in cf prebuilt output'
         expect.objectContaining({ type: 'queue', name: 'jobs' }),
       );
       expect(built.containers).toHaveLength(1);
-      await expectCfDryRun(prepared.directory);
+      await expectUploadable(prepared);
     },
   );
 }, 15_000);
@@ -1491,7 +1499,7 @@ it.each([
       expect(built.workers.default.assetsDir).toBeDefined();
       expect(prepared.assetsDirectory).toBe(toSlash(assets));
       expect(built.rootConfig.buildContext.isPreview).toBe(false);
-      await expectCfDryRun(prepared.directory, ['deploy']);
+      await expectUploadable(prepared);
     },
   );
   // `cf previews deploy` accepts only output marked as a Preview build. Stage the config the way a
@@ -1530,7 +1538,7 @@ it.each([
     async (prepared) => {
       const built = await readBuildOutput(prepared.directory);
       expect(built.rootConfig.buildContext.isPreview).toBe(true);
-      await expectCfDryRun(prepared.directory, ['previews', 'deploy', '--preview-name=pr-1']);
+      await expectUploadable(prepared);
     },
   );
 });
@@ -1679,7 +1687,7 @@ serialIt.skipIf(process.platform === 'win32')(
         expect(Object.keys(image)).toEqual(['localReference']);
         expect(image.localReference.startsWith('void-sandbox-build:')).toBe(true);
         tag = image.localReference;
-        await expectCfDryRun(prepared.directory);
+        await expectUploadable(prepared);
       },
     );
     const calls = (await readFile(log, 'utf8'))

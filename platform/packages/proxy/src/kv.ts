@@ -1,6 +1,13 @@
+import { apiPath } from '@void/deploy-cloudflare/api';
 import { Hono } from 'hono';
 import { asString, isQueryValue } from './body.ts';
-import { CLOUDFLARE_API, INVALID_REST_KEY, restObjectUrl } from './cloudflare-rest.ts';
+import {
+  INVALID_REST_KEY,
+  isRestNotFound,
+  proxyCloudflareApi,
+  restFallbackFailure,
+  restObjectPath,
+} from './cloudflare-rest.ts';
 import { dispatchToWorker } from './dispatch.ts';
 import { resolveResource } from './resolve.ts';
 import type { ProxyEnv } from './types.ts';
@@ -33,38 +40,41 @@ kv.post('/get', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
-  if (!url) {
+  const path = restObjectPath(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
+  if (!path) {
     return context.json({ error: INVALID_REST_KEY }, 400);
   }
 
-  const cfRes = await fetch(url, {
-    headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` },
-  });
-
-  if (cfRes.status === 404) {
-    return context.json(null);
-  }
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'KV get failed', status: cfRes.status }, 502);
-  }
-
   const type = asString(body.type) ?? 'text';
-  if (type === 'json') {
-    return context.json(await cfRes.json());
+  try {
+    // A streamed value is the tenant's to read; a buffered one is read within the deadline.
+    if (type === 'stream') {
+      const cfRes = await proxyCloudflareApi(context.env).requestResponse('GET', path);
+      return new Response(cfRes.body, {
+        headers: { 'content-type': 'application/octet-stream' },
+      });
+    }
+    const value = await proxyCloudflareApi(context.env).requestBytes('GET', path);
+    if (type === 'arrayBuffer') {
+      return new Response(value, {
+        headers: { 'content-type': 'application/octet-stream' },
+      });
+    }
+    const text = new TextDecoder().decode(value);
+    if (type !== 'json') {
+      return context.json(text);
+    }
+    try {
+      return context.json(JSON.parse(text) as unknown);
+    } catch {
+      return context.json({ error: 'KV value is not valid JSON' }, 502);
+    }
+  } catch (error) {
+    if (isRestNotFound(error)) {
+      return context.json(null);
+    }
+    return restFallbackFailure(context, 'KV get', error);
   }
-  if (type === 'arrayBuffer') {
-    return new Response(await cfRes.arrayBuffer(), {
-      headers: { 'content-type': 'application/octet-stream' },
-    });
-  }
-  if (type === 'stream') {
-    return new Response(cfRes.body, {
-      headers: { 'content-type': 'application/octet-stream' },
-    });
-  }
-  return context.json(await cfRes.text());
 });
 
 kv.post('/put', async (context) => {
@@ -91,16 +101,7 @@ kv.post('/put', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const params = new URLSearchParams();
-  if (isQueryValue(body.expiration)) {
-    params.set('expiration', String(body.expiration));
-  }
-  if (isQueryValue(body.expiration_ttl)) {
-    params.set('expiration_ttl', String(body.expiration_ttl));
-  }
-  const queryString = params.toString() ? `?${params.toString()}` : '';
-
-  let value: string | ArrayBuffer;
+  let value: string | Uint8Array<ArrayBuffer>;
   let contentType = 'text/plain';
   if (body.base64 === true && typeof body.value === 'string') {
     // Decode base64-encoded binary data from the client
@@ -109,28 +110,28 @@ kv.post('/put', async (context) => {
     for (let i = 0; i < binary.length; i++) {
       bytes[i] = binary.charCodeAt(i);
     }
-    value = bytes.buffer;
+    value = bytes;
     contentType = 'application/octet-stream';
   } else {
     value = typeof body.value === 'string' ? body.value : JSON.stringify(body.value);
   }
 
-  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
-  if (!url) {
+  const path = restObjectPath(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
+  if (!path) {
     return context.json({ error: INVALID_REST_KEY }, 400);
   }
 
-  const cfRes = await fetch(`${url}${queryString}`, {
-    method: 'PUT',
-    headers: {
-      Authorization: `Bearer ${context.env.CF_API_TOKEN}`,
-      'Content-Type': contentType,
-    },
-    body: value,
-  });
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'KV put failed', status: cfRes.status }, 502);
+  try {
+    const cfRes = await proxyCloudflareApi(context.env).requestResponse('PUT', path, {
+      query: {
+        expiration: isQueryValue(body.expiration) ? String(body.expiration) : undefined,
+        expiration_ttl: isQueryValue(body.expiration_ttl) ? String(body.expiration_ttl) : undefined,
+      },
+      rawBody: { body: value, contentType },
+    });
+    void cfRes.body?.cancel().catch(() => {});
+  } catch (error) {
+    return restFallbackFailure(context, 'KV put', error);
   }
 
   return context.json({ success: true });
@@ -160,19 +161,19 @@ kv.post('/delete', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const url = restObjectUrl(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
-  if (!url) {
+  const path = restObjectPath(context.env.CF_ACCOUNT_ID, 'kv', nsId, key);
+  if (!path) {
     return context.json({ error: INVALID_REST_KEY }, 400);
   }
 
-  const cfRes = await fetch(url, {
-    method: 'DELETE',
-    headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` },
-  });
-
-  // 404 is fine — delete is idempotent
-  if (!cfRes.ok && cfRes.status !== 404) {
-    return context.json({ error: 'KV delete failed', status: cfRes.status }, 502);
+  try {
+    const cfRes = await proxyCloudflareApi(context.env).requestResponse('DELETE', path);
+    void cfRes.body?.cancel().catch(() => {});
+  } catch (error) {
+    // 404 is fine — delete is idempotent
+    if (!isRestNotFound(error)) {
+      return restFallbackFailure(context, 'KV delete', error);
+    }
   }
 
   return context.json({ success: true });
@@ -203,37 +204,28 @@ kv.post('/list', async (context) => {
     return context.json({ error: `unknown binding "${binding}"` }, 404);
   }
 
-  const params = new URLSearchParams();
-  const prefix = asString(body.prefix);
-  if (prefix) {
-    params.set('prefix', prefix);
+  let page;
+  try {
+    page = await proxyCloudflareApi(context.env).requestEnvelope<ReadonlyArray<{
+      name: string;
+    }> | null>(
+      'GET',
+      apiPath`/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/keys`,
+      {
+        query: {
+          prefix: asString(body.prefix) || undefined,
+          limit: isQueryValue(body.limit) ? String(body.limit) : undefined,
+          cursor: asString(body.cursor) || undefined,
+        },
+      },
+    );
+  } catch (error) {
+    return restFallbackFailure(context, 'KV list', error);
   }
-  if (isQueryValue(body.limit)) {
-    params.set('limit', String(body.limit));
-  }
-  const cursor = asString(body.cursor);
-  if (cursor) {
-    params.set('cursor', cursor);
-  }
-  const queryString = params.toString() ? `?${params.toString()}` : '';
-
-  const cfRes = await fetch(
-    `${CLOUDFLARE_API}/accounts/${context.env.CF_ACCOUNT_ID}/storage/kv/namespaces/${nsId}/keys${queryString}`,
-    { headers: { Authorization: `Bearer ${context.env.CF_API_TOKEN}` } },
-  );
-
-  if (!cfRes.ok) {
-    return context.json({ error: 'KV list failed', status: cfRes.status }, 502);
-  }
-
-  const data = await cfRes.json<{
-    result?: ReadonlyArray<{ name: string }>;
-    result_info?: { cursor?: string };
-  }>();
   return context.json({
-    keys: data.result ?? [],
-    list_complete: !data.result_info?.cursor,
-    cursor: data.result_info?.cursor ?? null,
+    keys: page.result ?? [],
+    list_complete: !page.result_info?.cursor,
+    cursor: page.result_info?.cursor ?? null,
   });
 });
 

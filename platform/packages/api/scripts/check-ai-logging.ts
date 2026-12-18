@@ -1,4 +1,6 @@
+import { apiPath } from '@void/deploy-cloudflare/api';
 import pg from 'pg';
+import { platformCloudflareApi } from '../src/cloudflare-client.ts';
 
 const client = new pg.Client({
   connectionString: process.env.DATABASE_URL,
@@ -33,16 +35,13 @@ const accountId = process.env.CLOUDFLARE_ACCOUNT_ID;
 const token = process.env.CLOUDFLARE_API_TOKEN;
 if (accountId && token) {
   try {
-    const response = await fetch(
-      `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(accountId)}/ai-gateway/gateways/void`,
-      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) },
-    );
-    const payload: unknown = await response.json();
-    const gateway = payload as { result?: { collect_logs?: boolean } };
-    if (!response.ok || typeof gateway.result?.collect_logs !== 'boolean') {
-      throw new Error(`HTTP ${response.status}`);
+    const gateway = await platformCloudflareApi(token, { deadlineMs: 15_000 }).request<{
+      collect_logs?: unknown;
+    }>('GET', apiPath`/accounts/${accountId}/ai-gateway/gateways/void`);
+    if (typeof gateway.collect_logs !== 'boolean') {
+      throw new Error('The AI Gateway answer has no collect_logs.');
     }
-    console.log(`Hosted void AI Gateway collect_logs: ${gateway.result.collect_logs}`);
+    console.log(`Hosted void AI Gateway collect_logs: ${gateway.collect_logs}`);
   } catch {
     // Deployment tokens need not have AI Gateway Read permission.
     console.warn(

@@ -3,19 +3,15 @@ import { join } from 'node:path';
 import { parse as parseJsoncRaw } from 'jsonc-parser';
 import { toSlash } from 'pathslash';
 import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import { pathExists } from '../../../../test/path-exists.ts';
 import type { CloudflareOperation } from '../../../deploy-cloudflare/src/operations.ts';
-import { encodeCloudflareOperation } from '../../src/cli/cloudflare-process.ts';
 import {
   assertNoTransportRedirectInProjectDotenv,
   checkCloudflareProvisionDrift,
   setD1ReadReplicationViaApi,
-  normalizeRunWranglerResult,
   provisionCloudflareResources as provisionCloudflareResourcesImpl,
   provisionEnv,
   resolvePinnedApiBaseUrl,
   resolveWorkersDevComplianceRegion,
-  WranglerQuarantineError,
 } from '../../src/cli/provision.ts';
 import type { DesiredResourceSet, RunWrangler } from '../../src/cli/provision.ts';
 import { materializeCloudflareConfig } from '../../src/cloudflare-config.ts';
@@ -62,10 +58,9 @@ describe('D1 read-replication API', () => {
         `https://api.example.test/client/v4/accounts/account-one/d1/database/${uuid('db1')}`,
       );
       expect(requests[0].init.method).toBe('PUT');
-      expect(requests[0].init.headers).toEqual({
-        Authorization: 'Bearer token-one',
-        'Content-Type': 'application/json',
-      });
+      const headers = new Headers(requests[0].init.headers);
+      expect(headers.get('Authorization')).toBe('Bearer token-one');
+      expect(headers.get('Content-Type')).toBe('application/json');
       expect(requests[0].init.body).toBe(
         JSON.stringify({
           read_replication: { mode: readReplication ? 'auto' : 'disabled' },
@@ -124,10 +119,6 @@ describe('provisionCloudflareResources — typed operations', () => {
     ]);
     expect(inputs).toEqual([connection]);
     expect(JSON.stringify(operations)).not.toContain('synthetic-password');
-    const encoded = encodeCloudflareOperation(operations[0]);
-    expect(encoded).toHaveLength(1);
-    expect(encoded.join(' ')).not.toContain('synthetic-password');
-    expect(JSON.parse(encoded[0])).toEqual(operations[0]);
   });
 
   it('adopts structured Queue identity despite misleading human prose', async () => {
@@ -1907,9 +1898,9 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
     expect(urls[0]).toContain('/accounts/config-acct/hyperdrive/configs');
   });
 
-  it('the lister URL uses the pinned base with wrangler-EXACT concatenation (no trailing-slash trim)', async () => {
-    // Wrangler appends the resource path to the base verbatim, so a trailing slash gives
-    // `//accounts/`. The lister must request the same URL as the create.
+  it('the lister URL uses the pinned base as the create does, without its trailing slash', async () => {
+    // The lister and the create both go through the Cloudflare client, which drops a trailing
+    // slash from the base, so both request `/api/accounts/`.
     const pinnedBase = 'https://proxy.example/api/';
     vi.stubEnv('CLOUDFLARE_API_BASE_URL', pinnedBase);
     await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
@@ -1925,9 +1916,30 @@ describe('provisionCloudflareResources — pinned transport (one base for wrangl
       { runWrangler: run, apiToken: 'tok', log: silentLog },
     );
     expect(urls[0]).toBe(
-      `${pinnedBase}/accounts/config-acct/hyperdrive/configs?page=1&per_page=100`,
+      'https://proxy.example/api/accounts/config-acct/hyperdrive/configs?page=1&per_page=100',
     );
-    expect(urls[0]).toContain('/api//accounts/');
+  });
+
+  it('the lister sends CLOUDFLARE_API_HEADERS with its token', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway' }));
+    await setup(JSON.stringify({ account_id: 'config-acct', name: 'app' }));
+    const sent: Array<Headers> = [];
+    vi.stubGlobal('fetch', async (_url: string | URL, init?: RequestInit) => {
+      sent.push(new Headers(init?.headers));
+      return Response.json({ success: true, result: [], result_info: { total_count: 0 } });
+    });
+    const { run } = makeRunner([]);
+    await provisionCloudflareResources(
+      tmpDir,
+      wranglerPath,
+      {
+        ...emptyDesired,
+        hyperdrive: { binding: 'HYPERDRIVE', name: 'myapp-hd', connectionString: '' },
+      },
+      { runWrangler: run, apiToken: 'tok', log: silentLog },
+    );
+    expect(sent[0].get('X-Gateway')).toBe('gateway');
+    expect(sent[0].get('Authorization')).toBe('Bearer tok');
   });
 
   it('the injected lister receives the pinned apiBaseUrl + a deadline AbortSignal in its transport context', async () => {
@@ -2329,15 +2341,16 @@ describe('provisionCloudflareResources — resource-name validation', () => {
   });
 });
 
-describe('provisionCloudflareResources — signal-killed probe never authorizes create', () => {
-  it('queues: a SIGTERM-killed probe with buffered "does not exist" text fails closed (no create)', async () => {
+describe('provisionCloudflareResources — a cut-off probe never authorizes create', () => {
+  it('queues: a timed-out probe with a not-found code fails closed (no create)', async () => {
     await setup(JSON.stringify({ name: 'app' }));
-    const killed = normalizeRunWranglerResult({
+    const killed = {
       stdout: '',
-      stderr: 'X [ERROR] Queue "jobs" does not exist.',
-      status: null,
-      signal: 'SIGTERM',
-    });
+      stderr: 'Queue "jobs" does not exist.',
+      status: 1,
+      failure: 'not-found' as const,
+      error: 'Void stopped waiting for Cloudflare operation queues.info after 10 minutes.',
+    };
     const { run, calls } = makeRunner([{ match: /^queues info jobs/, reply: () => killed }]);
     await expect(
       provisionCloudflareResources(
@@ -2350,14 +2363,16 @@ describe('provisionCloudflareResources — signal-killed probe never authorizes 
     expect(calls.some((c) => isCall(c, 'queues', 'create'))).toBe(false);
   });
 
-  it('R2: a SIGTERM-killed probe with buffered 10006 text fails closed (no create)', async () => {
+  it('R2: a timed-out probe with code 10006 fails closed (no create)', async () => {
     await setup(JSON.stringify({ name: 'app' }));
-    const killed = normalizeRunWranglerResult({
+    const killed = {
       stdout: '',
-      stderr: 'X [ERROR] The bucket is not present [code: 10006]',
-      status: null,
-      signal: 'SIGTERM',
-    });
+      stderr: 'The bucket is not present [code: 10006]',
+      status: 1,
+      errorCode: 10_006,
+      failure: 'not-found' as const,
+      error: 'Void stopped waiting for Cloudflare operation r2.bucket.info after 10 minutes.',
+    };
     const { run, calls } = makeRunner([{ match: /^r2 bucket info /, reply: () => killed }]);
     await expect(
       provisionCloudflareResources(
@@ -3469,41 +3484,6 @@ describe('provisionCloudflareResources — Hyperdrive password never reaches wra
     expect((thrown as Error).message).not.toContain('sup3r-secret');
     expect((thrown as Error).message).not.toContain(conn);
     expect((thrown as Error).message).toContain('[REDACTED]');
-  });
-
-  it('a QUARANTINE rejection keeps its identity/metadata while its message is redacted', async () => {
-    await setup(JSON.stringify({ account_id: 'acct', name: 'app' }));
-    const lockMutex = `${wranglerPath}.void-provision.lock.lock`;
-    const sidecar = `${wranglerPath}.void-provision.lock.quarantine.json`;
-    const conn = 'postgres://dbuser:sup3r-secret@db.example.com:5432/app';
-    const quarantineError = new WranglerQuarantineError(
-      54_321,
-      `kill failed while running hyperdrive create --connection-string=${conn}`,
-    );
-    const run: RunWrangler = provisionOperationFixture(() => Promise.reject(quarantineError));
-    let thrown: unknown;
-    try {
-      await provisionCloudflareResources(
-        tmpDir,
-        wranglerPath,
-        {
-          ...emptyDesired,
-          hyperdrive: { binding: 'HYPERDRIVE', name: 'myapp-hd', connectionString: conn },
-        },
-        { runWrangler: run, log: silentLog, listHyperdriveConfigs: async () => [] },
-      );
-    } catch (error) {
-      thrown = error;
-    }
-    // The same object propagates, so the provision still recognizes it and retains the lock.
-    expect(thrown).toBe(quarantineError);
-    expect((thrown as WranglerQuarantineError).pid).toBe(54_321);
-    expect((thrown as Error).message).not.toContain('sup3r-secret');
-    expect((thrown as Error).message).toContain('[REDACTED]');
-    expect(await pathExists(lockMutex)).toBe(true);
-    // Cleanup the retained mutex + sidecar for later tests.
-    await rm(lockMutex, { recursive: true, force: true });
-    await rm(sidecar, { force: true });
   });
 
   it('a lister rejecting a plain STRING is redacted in the warning', async () => {

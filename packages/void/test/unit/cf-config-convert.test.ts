@@ -29,7 +29,10 @@ async function reference(raw: Record<string, unknown>, mode = 'production') {
     const executablePath = join(dir, 'cloudflare.config.mjs');
     await writeFile(
       executablePath,
-      generated.replace(/^throw new Error\("Migration incomplete\.[^\n]*\);\s*$/m, ''),
+      generated
+        .replace(/^throw new Error\("Migration incomplete\.[^\n]*\);\s*$/m, '')
+        // `cf/config` only re-exports `@cloudflare/config/public`, which Void installs itself.
+        .replaceAll(/(["'])cf\/config\1/g, "'@cloudflare/config/public'"),
     );
     const { default: input } = await import(pathToFileURL(executablePath).href);
     const parsed = await resolveAndParseConfig(input, { isPreview: false, mode });
@@ -67,7 +70,7 @@ describe.concurrent("Void matches Cloudflare's generated config", () => {
     const expected = await reference(raw, mode);
     if (expected.config === null) {
       expect(() => translateWranglerConfig(raw, mode)).toThrow(
-        'cf could not translate the built Cloudflare configuration.',
+        'Void could not translate the built Cloudflare configuration.',
       );
     } else {
       const translated = translateWranglerConfig(raw, mode);
@@ -81,7 +84,7 @@ describe.concurrent("Void matches Cloudflare's generated config", () => {
 it.for(rejected)('rejects settings that cf rejects: %j', async (raw) => {
   expect((await reference(raw)).config).toBeNull();
   expect(() => translateWranglerConfig(raw, 'production')).toThrow(
-    'cf could not translate the built Cloudflare configuration.',
+    'Void could not translate the built Cloudflare configuration.',
   );
 });
 

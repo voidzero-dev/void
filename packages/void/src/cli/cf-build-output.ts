@@ -39,6 +39,11 @@ import { WORKER_CONDITIONS } from './worker-conditions.ts';
 export interface CfBuildOutput {
   directory: string;
   assetsDirectory?: string;
+  /**
+   * Upload the assets' `_redirects` as an asset rule. Only for apps a framework builds: a plain
+   * Void app compiles its `_redirects` into the Worker, and applying the rules twice can change
+   * a `200` rewrite that targets a Worker route.
+   */
   forwardAssetRedirects?: boolean;
   codeUpdateStrategy?: ReturnType<typeof codeUpdateStrategy>;
   verifySettings?: () => Promise<void>;
@@ -247,7 +252,7 @@ export async function prepareCfBuildOutput(
   const strategy = codeUpdateStrategy(record(record(raw.env)?.production) ?? raw);
   const config = migrateBuiltWranglerConfig(raw);
   if (!config.worker) {
-    throw new Error('cf did not produce a Worker configuration.');
+    throw new Error('Void did not produce a Worker configuration.');
   }
   if (typeof raw.main !== 'string' || !raw.main) {
     throw new Error('The built Worker configuration is missing its main entry. Rebuild the app.');

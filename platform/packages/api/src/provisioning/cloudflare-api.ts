@@ -1,123 +1,25 @@
-import { isRecord } from '@void/deploy-core';
+import {
+  CLOUDFLARE_API_BASE_URL,
+  CloudflareApiError,
+  isCloudflareAlreadyExists,
+  isCloudflareNotFound,
+} from '@void/deploy-cloudflare/api';
+import type { CloudflareApiMethod, CloudflareEnvelope } from '@void/deploy-cloudflare/api';
 import type { R2LocationHint } from '@void/deploy-core';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 
-export const CF_API_BASE = 'https://api.cloudflare.com/client/v4/accounts';
-const CF_ZONE_API_BASE = 'https://api.cloudflare.com/client/v4/zones';
+export {
+  CloudflareApiError,
+  CloudflareApiTimeoutError,
+  isCloudflareAlreadyExists,
+  isCloudflareNotFound,
+  isDefinitiveCloudflareRefusal,
+  isDefinitiveRefusalStatus,
+} from '@void/deploy-cloudflare/api';
+
+export const CF_API_BASE = `${CLOUDFLARE_API_BASE_URL}/accounts`;
+const CF_ZONE_API_BASE = `${CLOUDFLARE_API_BASE_URL}/zones`;
 const EXACT_NAME_PAGE_CAP = 100;
-
-type CfApiResult<T> = Readonly<{
-  success: boolean;
-  errors: ReadonlyArray<{ code: number; message: string }>;
-  result: T;
-  result_info?: {
-    cursor?: string | null;
-    per_page?: number | null;
-    total_count?: number | null;
-    total_pages?: number | null;
-  };
-}>;
-
-/**
- * Error thrown by `cfFetch` when the Cloudflare API returns a non-success
- * envelope. Exposes the HTTP `status` so callers can branch on the wire-level
- * code (e.g. treat 409 as a concurrent-create race) rather than relying on
- * fragile message matching. The `.message` format is preserved verbatim
- * (`Cloudflare API error: <joined messages>`) so existing string-based
- * detection keeps working as a defense-in-depth fallback.
- */
-export class CloudflareApiError extends Error {
-  readonly status: number;
-  /** The envelope's numeric error codes (empty for hand-built errors). */
-  readonly codes: ReadonlyArray<number>;
-  /**
-   * The method and path, such as `POST /client/v4/zones/<id>/purge_cache`. Kept out of
-   * the message because some routes show it to tenants and the path holds platform IDs.
-   */
-  readonly request: string | undefined;
-  constructor(
-    message: string,
-    status: number,
-    codes: ReadonlyArray<number> = [],
-    request?: string,
-  ) {
-    super(message);
-    this.name = 'CloudflareApiError';
-    this.status = status;
-    this.codes = codes;
-    this.request = request;
-  }
-}
-
-/**
- * Whether an HTTP status refuses the request outright. A timeout (408) or rate limit
- * (429) leaves a write's outcome open, and a 5xx may have applied it.
- */
-export function isDefinitiveRefusalStatus(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408 && status !== 429;
-}
-
-/**
- * Whether Cloudflare itself refused the request. Only a parsed envelope with error codes
- * proves that: an HTML or plain-text 4xx may come from a proxy or the edge in front of
- * the API, so the write's outcome stays open.
- */
-export function isDefinitiveCloudflareRefusal(error: unknown): error is CloudflareApiError {
-  return (
-    error instanceof CloudflareApiError &&
-    error.codes.length > 0 &&
-    isDefinitiveRefusalStatus(error.status)
-  );
-}
-
-const BODY_SNIPPET_LENGTH = 200;
-
-/**
- * Reads a Cloudflare v4 envelope, the one place every client parses one. A body that
- * is not an envelope (an HTML page from Cloudflare's edge, a plain-text 429) or a
- * failure without error messages becomes a `CloudflareApiError` naming the status and
- * the start of the body, so the operator can see what failed. Every error carries the
- * request it answers.
- */
-export async function readCloudflareEnvelope<T>(
-  response: Response,
-  method: string,
-  url: string,
-): Promise<CfApiResult<T>> {
-  const text = await response.text();
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    // Not JSON; reported below with the start of the body.
-  }
-  const envelope = isRecord(body) && typeof body.success === 'boolean' ? body : null;
-  if (envelope?.success === true && response.ok) {
-    return envelope as CfApiResult<T>;
-  }
-  const errors = (Array.isArray(envelope?.errors) ? envelope.errors : []).filter(isRecord);
-  const codes = errors.flatMap((error) => (typeof error.code === 'number' ? [error.code] : []));
-  const messages = errors.flatMap((error) =>
-    typeof error.message === 'string' ? [error.message] : [],
-  );
-  const request = `${method} ${new URL(url).pathname}`;
-  if (messages.length > 0) {
-    throw new CloudflareApiError(
-      `Cloudflare API error: ${messages.join(', ')}`,
-      response.status,
-      codes,
-      request,
-    );
-  }
-  const snippet = text.replaceAll(/\s+/g, ' ').trim();
-  const shortened =
-    snippet.length > BODY_SNIPPET_LENGTH ? `${snippet.slice(0, BODY_SNIPPET_LENGTH)}…` : snippet;
-  throw new CloudflareApiError(
-    `Cloudflare API error: HTTP ${response.status}` + (shortened ? `: ${shortened}` : ''),
-    response.status,
-    codes,
-    request,
-  );
-}
 
 export class InvalidHyperdriveConnectionStringError extends Error {
   constructor(message: string) {
@@ -125,6 +27,14 @@ export class InvalidHyperdriveConnectionStringError extends Error {
     this.name = 'InvalidHyperdriveConnectionStringError';
   }
 }
+
+/** One `cfFetch` request: a method and an optional JSON body. */
+export type CfFetchInit = Readonly<{
+  method?: CloudflareApiMethod;
+  /** A JSON body, already serialized. */
+  body?: string;
+  signal?: AbortSignal;
+}>;
 
 export type CfFetchOptions = Readonly<{
   /**
@@ -136,62 +46,38 @@ export type CfFetchOptions = Readonly<{
   checkResponse?: (response: Response) => Promise<Response>;
 }>;
 
+/**
+ * One Cloudflare API call by full URL, on the platform's shared client: no retries, a
+ * 60 second deadline that covers the body read, and a `CloudflareApiError` for anything
+ * but a successful envelope.
+ */
 export async function cfFetch<T>(
   url: string,
   apiToken: string,
-  init?: RequestInit,
+  init?: CfFetchInit,
   options: CfFetchOptions = {},
 ): Promise<T> {
   const { result } = await cfFetchEnvelope<T>(url, apiToken, init, options);
   return result;
 }
 
-async function cfFetchEnvelope<T>(
+function cfFetchEnvelope<T>(
   url: string,
   apiToken: string,
-  init?: RequestInit,
+  init: CfFetchInit = {},
   options: CfFetchOptions = {},
-): Promise<CfApiResult<T>> {
-  const deadline = new AbortController();
-  const method = init?.method ?? 'GET';
-  const pathname = new URL(url).pathname;
-  const timer = setTimeout(() => {
-    deadline.abort(
-      new Error(
-        `Cloudflare API request timed out after 60 seconds: ${method} ${pathname}.` +
-          (method === 'GET' || method === 'HEAD'
-            ? ''
-            : ' The write may have succeeded; inspect its state before retrying.'),
-      ),
-    );
-  }, 60_000);
-  const signal = init?.signal ? AbortSignal.any([init.signal, deadline.signal]) : deadline.signal;
-  try {
-    signal.throwIfAborted();
-    const headers = new Headers(init?.headers);
-    if (!headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${apiToken}`);
-    }
-    if (!headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    const response = await fetch(url, {
-      ...init,
-      signal,
-      headers,
-    });
-    const checked = (await options.checkResponse?.(response)) ?? response;
-    // Keep the same deadline through the body read: receiving headers does
-    // not prove a stalled provider response has completed. Never replay writes.
-    return await readCloudflareEnvelope<T>(checked, method, url);
-  } catch (error) {
-    if (deadline.signal.aborted && !init?.signal?.aborted) {
-      throw deadline.signal.reason;
-    }
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+): Promise<CloudflareEnvelope<T>> {
+  return platformCloudflareApi(apiToken).requestEnvelope<T>(
+    init.method ?? 'GET',
+    url.slice(CLOUDFLARE_API_BASE_URL.length),
+    {
+      ...(init.body === undefined
+        ? {}
+        : { rawBody: { body: init.body, contentType: 'application/json' } }),
+      ...(init.signal ? { signal: init.signal } : {}),
+      ...(options.checkResponse ? { inspectResponse: options.checkResponse } : {}),
+    },
+  );
 }
 
 export type D1DatabaseInfo = Readonly<{
@@ -592,13 +478,17 @@ export async function addQueueConsumer(
       body: JSON.stringify(consumerBody),
     });
     return { status: 'created' };
-  } catch (err) {
+  } catch (error) {
+    // Queues reports a second consumer as "already has a consumer", which the shared
+    // already-exists check does not cover.
     if (
-      !(err instanceof Error) ||
-      (!err.message.toLowerCase().includes('already exists') &&
-        !err.message.toLowerCase().includes('already has a consumer'))
+      !isCloudflareAlreadyExists(error) &&
+      !(
+        error instanceof CloudflareApiError &&
+        error.messages.some((entry) => /already has a consumer/i.test(entry.message))
+      )
     ) {
-      throw err;
+      throw error;
     }
   }
 
@@ -1018,7 +908,7 @@ export async function ignoreMissingCloudflareObject(operation: () => Promise<voi
   try {
     await operation();
   } catch (error) {
-    if (error instanceof CloudflareApiError && error.status === 404) {
+    if (isCloudflareNotFound(error)) {
       return;
     }
     throw error;
@@ -1057,7 +947,7 @@ async function listArtifactsRepoPage(
   limit: number,
 ): Promise<Readonly<{ names: ReadonlyArray<string>; cursor: string }> | null> {
   const query = new URLSearchParams({ limit: String(limit), ...(cursor ? { cursor } : {}) });
-  let page: CfApiResult<ReadonlyArray<{ name: string }> | null>;
+  let page: CloudflareEnvelope<ReadonlyArray<{ name: string }> | null>;
   try {
     page = await cfFetchEnvelope<ReadonlyArray<{ name: string }> | null>(
       `${artifactsNamespaceUrl(accountId, namespace)}/repos?${query}`,
@@ -1065,7 +955,7 @@ async function listArtifactsRepoPage(
     );
   } catch (error) {
     // Artifacts creates a namespace with its first repository, so one never used is missing.
-    if (error instanceof CloudflareApiError && error.status === 404) {
+    if (isCloudflareNotFound(error)) {
       return null;
     }
     throw error;
@@ -1187,7 +1077,7 @@ export async function revokeArtifactsTokensStep(
           active = (await cfFetch<ReadonlyArray<{ id: string }> | null>(tokensUrl, apiToken)) ?? [];
         } catch (error) {
           // Deleted after the repository list was read.
-          if (error instanceof CloudflareApiError && error.status === 404) {
+          if (isCloudflareNotFound(error)) {
             break;
           }
           throw error;

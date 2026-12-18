@@ -33,8 +33,8 @@ import { BETTER_AUTH_SECRET_NAME } from './deploy-resources.ts';
 import { buildSchemaProbeEnv } from './deploy-transport.ts';
 import type {
   BindingIdentitySnapshot,
-  CloudflareDeployDeps,
   DeployVerification,
+  ResolvedCloudflareDeployDeps,
 } from './deploy-types.ts';
 import type {
   EnvSchemaProbeInput,
@@ -71,7 +71,7 @@ export async function resolveEnvSchemaFactsDefault(
 }
 
 /** Validate the emitted Worker vars in the same isolated subprocess; returns failing names only. */
-async function validateEmittedVarsDefault(
+export async function validateEmittedVarsDefault(
   input: EnvSchemaProbeInput,
   env: NodeJS.ProcessEnv,
 ): Promise<EnvSchemaValidateResult> {
@@ -606,10 +606,9 @@ export function verifyGeneratedDeployConfig(
 /** Check the built Worker against the pinned deployment target before upload. */
 export function verifyCloudflareDeployArtifact(
   root: string,
-  deps: CloudflareDeployDeps,
   options: Parameters<typeof verifyGeneratedDeployConfig>[1],
 ): boolean {
-  const verification = (deps.verifyDeployConfig ?? verifyGeneratedDeployConfig)(root, options);
+  const verification = verifyGeneratedDeployConfig(root, options);
   if (!verification.ok) {
     log.error(
       [
@@ -642,7 +641,7 @@ export async function validateCloudflarePostBuildEnv(options: {
   existingWorker: ExistingCloudflareWorker | null;
   approvedHandoffKv: Array<ApprovedCloudflareKvBinding>;
   flagshipAppId?: string;
-  deps: CloudflareDeployDeps;
+  deps: Pick<ResolvedCloudflareDeployDeps, 'runCloudflare' | 'validateEmittedVars'>;
   assertUploaderStillPinned: () => boolean;
 }): Promise<boolean> {
   const {
@@ -658,10 +657,7 @@ export async function validateCloudflarePostBuildEnv(options: {
     deps,
     assertUploaderStillPinned,
   } = options;
-  const emitted = (deps.readEmittedWorkerVars ?? readEmittedWorkerVars)(
-    root,
-    options.preparedConfigPath,
-  );
+  const emitted = readEmittedWorkerVars(root, options.preparedConfigPath);
   if (existingWorker) {
     const config = options.preparedConfigPath
       ? readGeneratedWranglerConfigFile(options.preparedConfigPath)
@@ -716,7 +712,7 @@ export async function validateCloudflarePostBuildEnv(options: {
   if (schemaFacts.hasSchema) {
     let validateResult: EnvSchemaValidateResult;
     try {
-      validateResult = await (deps.validateEmittedVars ?? validateEmittedVarsDefault)(
+      validateResult = await deps.validateEmittedVars(
         { root, emittedVars },
         buildSchemaProbeEnv(accountId, apiBaseUrl),
       );
@@ -746,12 +742,13 @@ export async function validateCloudflarePostBuildEnv(options: {
     return false;
   }
   try {
-    await (deps.dischargeSelfHostEnv ?? dischargeSelfHostEnvContext)(envContext, {
+    await dischargeSelfHostEnvContext(envContext, {
       root,
       configPath,
       accountId,
       // The probe could have rewritten the config's `name`; pin the expected Worker.
       workerName,
+      runWrangler: (operation) => deps.runCloudflare(operation, { accountId, capture: true }),
     });
   } catch (err) {
     if (

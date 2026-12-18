@@ -1,11 +1,7 @@
 import { assert, afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import type {
-  CloudflareAuthRunResult,
-  CloudflareAuthRunner,
-} from '../../src/cli/cloudflare-auth.ts';
+import type { PlatformCloudflareSession } from '../../src/cli/platform-auth.ts';
 import {
   assertPlatformOperatorCredentialCanApplyPlan,
-  readWranglerOAuthCredential,
   resolvePlatformCloudflareCredential,
   resolvePlatformCloudflareCredentialWithInput,
   platformOperatorNeedsManagementToken,
@@ -20,6 +16,21 @@ import {
 const expectedRejection = (): never => {
   throw new Error('expected a rejection');
 };
+
+/** A browser session whose reads return `tokens` in turn, recording what it was asked to do. */
+function fakeSession(...tokens: Array<string | null | Promise<string | null>>) {
+  const calls: Array<string> = [];
+  const session: PlatformCloudflareSession = {
+    readOAuthToken: vi.fn(async () => {
+      calls.push('read');
+      return await (tokens.shift() ?? null);
+    }),
+    login: vi.fn(async () => {
+      calls.push('login');
+    }),
+  };
+  return { session, calls };
+}
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
@@ -329,14 +340,14 @@ describe('platform Cloudflare authentication', () => {
   it.each([false, true])(
     'uses saved management authority before browser login (interactive: %s)',
     async (interactive) => {
-      const runWrangler = vi.fn();
+      const { session, calls } = fakeSession();
       const credential = await resolvePlatformCloudflareCredential({
         interactive,
-        runWrangler,
+        session,
         savedManagementToken: ' saved-manager ',
       });
       expect(credential).toEqual({ source: 'saved', token: 'saved-manager' });
-      expect(runWrangler).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
       expect(() =>
         assertPlatformOperatorCredentialCanApplyPlan(
           credential,
@@ -354,11 +365,11 @@ describe('platform Cloudflare authentication', () => {
     'keeps explicit %s ahead of the saved token',
     async (name) => {
       process.env[name] = 'explicit-manager';
-      const runWrangler = vi.fn();
+      const { session, calls } = fakeSession();
       await expect(
         resolvePlatformCloudflareCredential({
           interactive: false,
-          runWrangler,
+          session,
           savedManagementToken: 'saved-manager',
         }),
       ).resolves.toEqual({
@@ -366,145 +377,126 @@ describe('platform Cloudflare authentication', () => {
         environmentVariable: name,
         token: 'explicit-manager',
       });
-      expect(runWrangler).not.toHaveBeenCalled();
+      expect(calls).toEqual([]);
     },
   );
 
-  it('reads OAuth through the Cloudflare session command', async () => {
+  it('reads the OAuth session of the cf profile', async () => {
+    const { session, calls } = fakeSession(' oauth-token ');
     await expect(
-      readWranglerOAuthCredential(() => ({
-        status: 0,
-        stderr: '',
-        stdout: '',
-        data: { token: 'oauth-token', type: 'oauth' },
-      })),
+      resolvePlatformCloudflareCredential({ interactive: true, session }),
     ).resolves.toEqual({ source: 'oauth', token: 'oauth-token' });
+    expect(calls).toEqual(['read']);
   });
 
-  it('uses cf browser login when no session exists', async () => {
-    const calls: Array<string> = [];
-    let tokenAttempts = 0;
-    const credential = await resolvePlatformCloudflareCredential({
-      interactive: true,
-      runWrangler: (args) => {
-        calls.push(args.type);
-        if (args.type === 'auth.token') {
-          tokenAttempts++;
-          return tokenAttempts === 1
-            ? { status: 1, stderr: 'not logged in', stdout: '', data: '' }
-            : {
-                status: 0,
-                stderr: '',
-                stdout: '',
-                data: { token: 'browser-token', type: 'oauth' },
-              };
-        }
-        return { status: 0, stderr: '', stdout: '', data: '' };
-      },
-    });
-
+  it('signs in through the browser when no session exists', async () => {
+    const { session, calls } = fakeSession(null, 'browser-token');
+    const credential = await resolvePlatformCloudflareCredential({ interactive: true, session });
     expect(credential).toEqual({ source: 'oauth', token: 'browser-token' });
-    expect(calls).toEqual(['auth.token', 'auth.login', 'auth.token']);
+    expect(calls).toEqual(['read', 'login', 'read']);
+  });
+
+  it('reports a browser sign-in that did not complete', async () => {
+    const { session } = fakeSession(null);
+    vi.mocked(session.login).mockRejectedValue(new Error('Device code expired'));
+    await expect(
+      resolvePlatformCloudflareCredential({ interactive: true, session }),
+    ).rejects.toThrow('platform: Cloudflare browser login did not complete.');
   });
 
   it('requires an explicit environment token in non-interactive environments', async () => {
-    const runWrangler = vi.fn(() => ({ status: 1, stderr: 'not logged in', stdout: '', data: '' }));
+    const { session, calls } = fakeSession('oauth-token');
     await expect(
       resolvePlatformCloudflareCredential({
         interactive: false,
-        runWrangler,
+        session,
       }),
     ).rejects.toThrow('set CLOUDFLARE_API_TOKEN in CI');
-    expect(runWrangler).not.toHaveBeenCalled();
-  });
-
-  it('does not accept a Wrangler API token from an implicit plaintext profile', async () => {
-    await expect(
-      readWranglerOAuthCredential(() => ({
-        status: 0,
-        stderr: '',
-        stdout: '',
-        data: { token: 'implicit-token', type: 'api_token' },
-      })),
-    ).resolves.toBeNull();
+    expect(calls).toEqual([]);
   });
 });
 
 describe('platform authentication during input', () => {
-  const success: CloudflareAuthRunResult = { status: 0, stderr: '', stdout: '', data: '' };
-  const oauth = {
-    ...success,
-    stdout: '',
-    data: { token: 'browser-token', type: 'oauth' },
-  };
-
   it('shows input while the saved-login check is still pending', async () => {
-    const check = deferred<typeof success>();
-    const runWrangler = vi.fn().mockReturnValueOnce(check.promise).mockResolvedValue(oauth);
+    const check = deferred<string | null>();
+    const { session, calls } = fakeSession(check.promise);
     const readInput = vi.fn(async () => 'team');
     const result = resolvePlatformCloudflareCredentialWithInput(readInput, {
       interactive: true,
-      runWrangler,
+      session,
     });
     expect(readInput).toHaveBeenCalledOnce();
-    expect(runWrangler.mock.calls).toEqual([[{ type: 'auth.token' }, true]]);
-    check.resolve(oauth);
+    expect(calls).toEqual(['read']);
+    check.resolve('browser-token');
     await expect(result).resolves.toEqual({
       input: 'team',
       credential: { source: 'oauth', token: 'browser-token' },
     });
-    expect(runWrangler.mock.calls).toHaveLength(1);
+    expect(calls).toEqual(['read']);
   });
 
   it('waits for the name before opening browser login', async () => {
     const input = deferred<string>();
-    const runWrangler = vi
-      .fn<CloudflareAuthRunner>()
-      .mockResolvedValueOnce({ ...success, status: 1 })
-      .mockResolvedValueOnce(success)
-      .mockResolvedValueOnce(oauth);
+    const { session, calls } = fakeSession(null, 'browser-token');
     const result = resolvePlatformCloudflareCredentialWithInput(() => input.promise, {
       interactive: true,
-      runWrangler,
+      session,
     });
-    await vi.waitFor(() => expect(runWrangler).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(calls).toEqual(['read']));
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(calls).toEqual(['read']);
     input.resolve('team');
     await expect(result).resolves.toEqual({
       input: 'team',
       credential: { source: 'oauth', token: 'browser-token' },
     });
-    expect(runWrangler.mock.calls.map(([args]) => args.type)).toEqual([
-      'auth.token',
-      'auth.login',
-      'auth.token',
-    ]);
+    expect(calls).toEqual(['read', 'login', 'read']);
   });
 
-  it('does not start another auth command after input is cancelled', async () => {
-    const check = deferred<typeof success>();
-    const runWrangler = vi.fn().mockReturnValue(check.promise);
+  it('does not sign in after input is cancelled', async () => {
+    const check = deferred<string | null>();
+    const { session, calls } = fakeSession(check.promise);
     await expect(
       resolvePlatformCloudflareCredentialWithInput(
         async () => {
           throw new Error('platform: Cancelled.');
         },
-        { interactive: true, runWrangler },
+        { interactive: true, session },
       ),
     ).rejects.toThrow('Cancelled.');
-    check.resolve(success);
+    check.resolve(null);
     await new Promise<void>((resolve) => {
       setImmediate(resolve);
     });
-    expect(runWrangler).toHaveBeenCalledOnce();
+    expect(calls).toEqual(['read']);
+  });
+
+  it('reports cancellation while waiting for the browser', async () => {
+    const { session } = fakeSession(null);
+    vi.mocked(session.login).mockImplementation(
+      (signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+          process.emit('SIGINT');
+        }),
+    );
+    await expect(
+      resolvePlatformCloudflareCredentialWithInput(async () => 'team', {
+        interactive: true,
+        session,
+      }),
+    ).rejects.toThrow('platform: Cancelled.');
   });
 
   it('handles background auth failure without interrupting the name prompt', async () => {
     const input = deferred<string>();
-    const runWrangler = vi.fn().mockRejectedValue(new Error('secure storage unavailable'));
+    const { session, calls } = fakeSession(Promise.reject(new Error('secure storage unavailable')));
     let settled = false;
     const result = resolvePlatformCloudflareCredentialWithInput(() => input.promise, {
       interactive: true,
-      runWrangler,
+      session,
     }).finally(() => {
       settled = true;
     });
@@ -514,16 +506,16 @@ describe('platform authentication during input', () => {
     expect(settled).toBe(false);
     input.resolve('team');
     await expect(result).rejects.toThrow('secure storage unavailable');
-    expect(runWrangler).toHaveBeenCalledOnce();
+    expect(calls).toEqual(['read']);
   });
 
   it('still collects input when an environment credential skips authentication', async () => {
     process.env.CLOUDFLARE_API_TOKEN = 'ci-token';
-    const runWrangler = vi.fn();
+    const { session, calls } = fakeSession();
     await expect(
       resolvePlatformCloudflareCredentialWithInput(async () => 'team', {
         interactive: false,
-        runWrangler,
+        session,
       }),
     ).resolves.toEqual({
       input: 'team',
@@ -533,6 +525,6 @@ describe('platform authentication during input', () => {
         token: 'ci-token',
       },
     });
-    expect(runWrangler).not.toHaveBeenCalled();
+    expect(calls).toEqual([]);
   });
 });

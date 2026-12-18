@@ -92,7 +92,7 @@ function operationFixtureResult(result: CloudflareCommandResult): CloudflareComm
     if (versionId) {
       data = {
         versionId,
-        previewUrl: result.stdout.match(/Version Preview(?: Alias)? URL:\s*(https:\/\/\S+)/i)?.[1],
+        previewUrl: result.stdout.match(/Version Preview URL:\s*(https:\/\/\S+)/i)?.[1],
         workersDevUrl: result.stdout.match(
           /(https:\/\/[a-z0-9.-]+\.workers\.dev(?:\/[^\s]*)?)/i,
         )?.[1],
@@ -186,7 +186,6 @@ function operationFixtureArgs(operation: CloudflareOperation): Array<string> {
         ...(operation.message ? ['--message', operation.message] : []),
         ...(operation.secretsFilePath ? ['--secrets-file', operation.secretsFilePath] : []),
         ...(operation.assetsDirectory ? ['--assets', operation.assetsDirectory] : []),
-        ...(operation.previewAlias ? ['--preview-alias', operation.previewAlias] : []),
         ...(operation.type === 'versions.upload' || operation.message !== undefined
           ? ['--strict']
           : []),
@@ -294,6 +293,8 @@ function operationFixtureArgs(operation: CloudflareOperation): Array<string> {
       return ['d1', 'time-travel', 'info', operation.database, '--json', ...config, '--env='];
     case 'containers.list':
       return ['containers', 'list', '--json', ...config, '--env='];
+    case 'workers.list':
+      return ['workers', 'list', '--json', ...config, '--env='];
     case 'secret.list':
       return ['secret', 'list', '--format=json', ...target];
     case 'secret.put':
@@ -317,7 +318,8 @@ function operationFixtureArgs(operation: CloudflareOperation): Array<string> {
     case 'email.sending.enable':
       return ['email', 'sending', 'enable', operation.domain, ...config, '--env='];
     default:
-      throw new Error(`Fixture has no argument shape for ${operation.type}.`);
+      // Operations with no Wrangler command keep their type as the command.
+      return [...operation.type.split('.'), ...target];
   }
 }
 
@@ -367,6 +369,9 @@ export function operationFixtureRequest(args: Array<string>): CloudflareOperatio
   if (args[0] === 'queues' && args[1] === 'info') {
     return { type: 'queues.info', name: args[2], configPath: value('-c') };
   }
+  if (args[0] === 'workers' && args[1] === 'list') {
+    return { type: 'workers.list', configPath: value('-c') };
+  }
   if (args[0] === 'containers') {
     return { type: 'containers.list', configPath: value('-c') };
   }
@@ -387,7 +392,6 @@ export function operationFixtureRequest(args: Array<string>): CloudflareOperatio
         message: value('--message'),
         secretsFilePath: value('--secrets-file'),
         assetsDirectory: value('--assets'),
-        previewAlias: value('--preview-alias'),
       };
     }
     if (args[1] === 'deploy') {

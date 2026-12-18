@@ -63,10 +63,7 @@ export function useForm(
   const router = useContext(RouterContext);
   const pageErrors = useContext(ErrorsContext);
   const { controller, snapshot, data, readData, setData } = useFormController(defaults, pageErrors);
-  useLayoutEffect(
-    () => controller.syncPageErrors(pageErrors ?? NO_ERRORS),
-    [controller, pageErrors],
-  );
+  useLayoutEffect(() => controller.syncPageErrors(pageErrors), [controller, pageErrors]);
 
   // The submission's state commits with the page it renders, so it shows once pending ends.
   const [, dispatch, pending] = useActionState(

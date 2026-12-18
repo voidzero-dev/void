@@ -96,12 +96,11 @@ describe('KV proxy endpoints', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toBe('hello world');
 
-      expect(globalThis.fetch).toHaveBeenCalledWith(
+      const [url, init] = vi.mocked(globalThis.fetch).mock.calls[0];
+      expect(url).toBe(
         'https://api.cloudflare.com/client/v4/accounts/test-account/storage/kv/namespaces/kv-ns-123/values/greeting',
-        expect.objectContaining({
-          headers: { Authorization: 'Bearer test-token' },
-        }),
       );
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer test-token');
     });
 
     it('returns JSON value', async () => {
@@ -366,6 +365,26 @@ describe('KV proxy endpoints', () => {
         expect.stringMatching(/prefix=user%3A.*limit=10.*cursor=prev-cursor/),
         expect.any(Object),
       );
+    });
+
+    it('answers an HTML page from the edge with its JSON error instead of throwing', async () => {
+      globalThis.fetch = asFetchMock(
+        vi.fn(
+          async () =>
+            new Response('<html><title>Bad Gateway</title></html>', {
+              headers: { 'content-type': 'text/html' },
+            }),
+        ),
+      );
+
+      const env = createEnv({ 'proj_000000000001:kv:CACHE': 'kv-ns-123' });
+      const res = await worker.fetch(
+        post('/kv/list', { binding: 'CACHE', projectId: 'proj_000000000001', aiToken: token }),
+        env,
+      );
+
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ error: 'KV list failed', status: 200 });
     });
 
     it('returns 400 when binding is missing', async () => {

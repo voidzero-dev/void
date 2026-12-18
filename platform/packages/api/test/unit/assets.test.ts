@@ -1,5 +1,6 @@
 import { extname } from 'node:path';
-import { hash as blake3hash } from 'blake3-jit';
+import { cloudflareAssetHash } from '@void/deploy-cloudflare/api';
+import { createHasher, hash as blake3hash } from 'blake3-jit';
 import { afterEach, describe, it, expect, vi } from 'vite-plus/test';
 import {
   AssetDigestError,
@@ -38,6 +39,8 @@ const fromBase64 = (base64: string) => Uint8Array.from(atob(base64), (char) => c
 describe('asset hash compatibility', () => {
   it.each(CLOUDFLARE_ASSET_HASHES)('matches Cloudflare for %j at %s', (base64, path, hash) => {
     expect(computeAssetHash(fromBase64(base64).buffer, path)).toBe(hash);
+    // The shared uploader's hash, which native deploys use, agrees.
+    expect(cloudflareAssetHash(fromBase64(base64), extname(path), createHasher)).toBe(hash);
   });
   it.each([0, 1, 2, 3, 48 * 1024 - 1, 48 * 1024, 48 * 1024 + 1, 96 * 1024 + 2])(
     'preserves the provider base64 and extension hash for %i bytes',
@@ -186,32 +189,6 @@ function createMockR2() {
     createMultipartUpload: vi.fn(),
     resumeMultipartUpload: vi.fn(),
   } as unknown as R2Bucket & { store: Map<string, ArrayBuffer> };
-}
-
-async function readBodyText(body: unknown): Promise<string> {
-  if (body instanceof ReadableStream) {
-    const reader = body.getReader();
-    const chunks: Array<Uint8Array> = [];
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      chunks.push(value);
-    }
-    const size = chunks.reduce((total, chunk) => total + chunk.byteLength, 0);
-    const bytes = new Uint8Array(size);
-    let offset = 0;
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset);
-      offset += chunk.byteLength;
-    }
-    return new TextDecoder().decode(bytes);
-  }
-  if (typeof body === 'string') {
-    return body;
-  }
-  throw new Error('unsupported body type');
 }
 
 /** Create a JWT with the given expiration time (Unix seconds). */
@@ -510,15 +487,15 @@ describe('uploadAssetBuckets', () => {
     ]);
   });
 
-  it('streams base64 multipart asset bodies with correct headers and encoded content', async () => {
-    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
-      expect(init?.headers).toMatchObject({
-        Authorization: 'Bearer session-jwt',
-      });
-      expect(init?.headers).toMatchObject({
-        'Content-Type': expect.stringContaining('multipart/form-data; boundary='),
-      });
-      const body = await readBodyText(init?.body);
+  it('sends base64 multipart asset parts with the session JWT and each part type', async () => {
+    const fetchMock = vi.fn(async (url: URL, init: RequestInit) => {
+      expect(String(url)).toBe(
+        'https://api.cloudflare.com/client/v4/accounts/acct/workers/assets/upload?base64=true',
+      );
+      expect(new Headers(init.headers).get('Authorization')).toBe('Bearer session-jwt');
+      const request = new Request(url, init);
+      expect(request.headers.get('Content-Type')).toContain('multipart/form-data; boundary=');
+      const body = await request.text();
       expect(body).toContain(
         `Content-Disposition: form-data; name="${HASH1}"; filename="${HASH1}"`,
       );
@@ -655,10 +632,8 @@ describe('uploadAssetBuckets', () => {
     );
 
     // Both calls should use session JWT, not the response JWT from bucket 1
-    for (const call of fetchMock.mock.calls) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const options = (call as any)[1] as { headers: { Authorization: string } };
-      expect(options.headers.Authorization).toBe('Bearer session-jwt');
+    for (const call of fetchMock.mock.calls as unknown as Array<[URL, RequestInit]>) {
+      expect(new Headers(call[1].headers).get('Authorization')).toBe('Bearer session-jwt');
     }
   });
 
@@ -691,7 +666,7 @@ describe('uploadAssetBuckets', () => {
 
     await expect(
       uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
-    ).rejects.toThrow('no completion JWT received');
+    ).rejects.toThrow('without a completion token');
 
     // Valid response — no retries burned, just 1 call
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -703,7 +678,7 @@ describe('uploadAssetBuckets', () => {
 
     await expect(
       uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
-    ).rejects.toThrow('asset upload failed (401)');
+    ).rejects.toThrow('HTTP 401: Unauthorized');
 
     // 4xx errors are retried just like 5xx (matching Wrangler's behavior)
     expect(fetchMock).toHaveBeenCalledTimes(6);
@@ -744,7 +719,7 @@ describe('uploadAssetBuckets', () => {
     // Rethrows the original AssetUploadError (matching Wrangler's `throw e;`)
     await expect(
       uploadAssetBuckets('acct', 'session-jwt', [[HASH1]], singleAssetMap, opts),
-    ).rejects.toThrow('asset upload failed (524)');
+    ).rejects.toThrow('HTTP 524: A timeout occurred');
 
     // 4 free gateway errors (gwErr 1-4, attempts stays 0)
     // + 6 counted (gwErr 5-10, each increments attempts 1→2→3→4→5→check fails)
@@ -807,7 +782,7 @@ describe('uploadAssetBuckets', () => {
     // Original AssetUploadError is rethrown (matching Wrangler's `throw e;`)
     await expect(
       uploadAssetBuckets('acct', validJwt, [[HASH1]], singleAssetMap, opts),
-    ).rejects.toThrow('asset upload failed (500)');
+    ).rejects.toThrow('HTTP 500: Server Error');
   });
   it('sends parts whose bytes match their Cloudflare hash', async () => {
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
@@ -1055,7 +1030,7 @@ describe('createAssetUploadSession', () => {
 
     await expect(
       createAssetUploadSession('acct', 'token', 'ns', 'worker', manifest, { retryDelayMs: 0 }),
-    ).rejects.toThrow('did not finish within 60 seconds');
+    ).rejects.toThrow('did not open the asset upload session in time');
 
     expect(fetchMock).toHaveBeenCalledTimes(4);
   });
@@ -1066,7 +1041,7 @@ describe('createAssetUploadSession', () => {
 
     await expect(
       createAssetUploadSession('acct', 'token', 'ns', 'worker', manifest, { retryDelayMs: 0 }),
-    ).rejects.toThrow('asset upload session failed: Bad Gateway');
+    ).rejects.toThrow('HTTP 502: Bad Gateway');
 
     // 1 initial + 3 retries = 4 total
     expect(fetchMock).toHaveBeenCalledTimes(4);
@@ -1078,7 +1053,7 @@ describe('createAssetUploadSession', () => {
 
     await expect(
       createAssetUploadSession('acct', 'token', 'ns', 'worker', manifest, { retryDelayMs: 0 }),
-    ).rejects.toThrow('asset upload session failed: Denied');
+    ).rejects.toThrow(`HTTP ${status}: Denied`);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
@@ -1089,7 +1064,7 @@ describe('createAssetUploadSession', () => {
 
     await expect(
       createAssetUploadSession('acct', 'token', 'ns', 'worker', manifest, { retryDelayMs: 0 }),
-    ).rejects.toThrow(`asset upload session failed (HTTP ${status})`);
+    ).rejects.toThrow(`refused the asset upload session (HTTP ${status})`);
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });

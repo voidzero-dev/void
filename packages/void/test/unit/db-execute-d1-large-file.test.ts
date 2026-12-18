@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import { Buffer } from '../../src/cli/node-buffer.ts';
-import { cleanups, temporaryDirectory } from '../helpers/cloudflare-operation-process.ts';
+import { cleanups, temporaryDirectory } from '../helpers/local-fixtures.ts';
 
 // Record what the CLI hands to each child process, without changing what runs.
 const { spawned, mockConfirm, mockWarn } = vi.hoisted(() => ({
@@ -162,10 +162,6 @@ it('imports a 25 MB SQL file into direct Cloudflare D1 in CI without a prompt or
       authorization: 'Bearer synthetic-token',
     },
   ]);
-  // Nothing proportional to the file reaches a child's argv or environment.
-  expect(spawned.length).toBeGreaterThan(0);
-  for (const child of spawned) {
-    expect(child.argvBytes).toBeLessThan(16 * 1024);
-    expect(child.largestEnvValueBytes).toBeLessThan(16 * 1024);
-  }
+  // The import runs in-process, so the file never reaches a child's argv or environment.
+  expect(spawned).toEqual([]);
 }, 60_000);

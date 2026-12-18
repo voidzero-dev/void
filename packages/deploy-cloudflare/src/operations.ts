@@ -12,10 +12,22 @@ export type WorkflowScheduleCleanup = {
   default_retention?: unknown;
 };
 
+/** What a version upload, or a deploy of one, sends. */
+type CloudflareVersionUploadInput = {
+  message?: string;
+  secretsFilePath?: string;
+  assetsDirectory?: string;
+};
+
 export type CloudflareOperation =
   | ({ type: 'auth.whoami' | 'auth.login' | 'auth.logout' | 'auth.token' } & ConfigTarget)
   | ({
-      type: 'd1.list' | 'kv.namespace.list' | 'containers.list' | 'workers.subdomain.get';
+      type:
+        | 'd1.list'
+        | 'kv.namespace.list'
+        | 'containers.list'
+        | 'workers.list'
+        | 'workers.subdomain.get';
     } & ConfigTarget)
   | ({ type: 'd1.info'; name: string } & ConfigTarget)
   | ({ type: 'flagship.app.get'; appId: string } & ConfigTarget)
@@ -79,21 +91,16 @@ export type CloudflareOperation =
       message?: string;
       bypassDeploymentChecks?: boolean;
     } & WorkerTarget)
+  | ({ type: 'versions.upload' } & CloudflareVersionUploadInput & WorkerTarget)
   | ({
-      type: 'versions.upload' | 'worker.deploy';
-      message?: string;
-      secretsFilePath?: string;
-      assetsDirectory?: string;
-      previewAlias?: string;
-      /** Install these schedules after removed schedules have released their account slots. */
-      deferWorkflowSchedules?: ReadonlyArray<string>;
-      noBundle?: boolean;
+      type: 'worker.deploy';
       /**
-       * Attach the Cloudflare CLI to this terminal so that it can ask the
-       * operator. The result then has only the exit status.
+       * Create the Worker, and fail rather than touch a Worker that already exists. The result
+       * then has `failure: 'worker-exists'`.
        */
-      interactive?: boolean;
-    } & WorkerTarget)
+      createOnly?: true;
+    } & CloudflareVersionUploadInput &
+      WorkerTarget)
   | ({
       /**
        * Create or update a named Workers Preview from the prebuilt output. A Preview has its own

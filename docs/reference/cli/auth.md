@@ -88,7 +88,7 @@ project-scoped credential with `void project token create` instead.
 
 ## Cloudflare authentication {#cloudflare-authentication}
 
-Use Void's Cloudflare commands to sign in and manage credentials. No separate Cloudflare CLI is needed. Browser credentials are encrypted and protected by your system keychain.
+Use Void's Cloudflare commands to sign in and manage credentials. No separate Cloudflare CLI is needed. Browser credentials are encrypted and protected by your system keychain. Void keeps them in the same place as the `cf` CLI, so signing in with either one signs in both, and `cf` profiles work in Void. Set `CLOUDFLARE_AUTH_USE_KEYRING=false` to keep them in a plaintext file instead.
 
 - `void cloudflare login` — sign in through your browser or switch Cloudflare users.
 - `void cloudflare status` — show your identity, credential source, `cf` profile, accessible accounts, and deployment account.
@@ -101,3 +101,5 @@ Signing in changes the browser session, not `account_id` in the project configur
 When the project folder is bound to a `cf` profile, or `CLOUDFLARE_AUTH_PROFILE` is set, `void cloudflare login` and `logout` act on that profile instead of the default one, and deploys use the same profile. Logout revokes and removes the profile's saved sign-in but keeps the profile bound to the folder, so the next login signs in to it again. Run these commands from the project folder; `void cloudflare status` shows which profile is in use.
 
 A global API key pair or an API token in the environment takes precedence over browser credentials, and the key pair wins when both are set. Explicit browser login stops with the names of these overrides; remove them from that shell before signing in. `status` reports the active credential source, and `logout` warns if environment credentials remain active. Explicit browser login requires an interactive terminal; automatic deployment checks continue to reuse valid sessions.
+
+Void sends Cloudflare API requests the way the `cf` CLI does, with the same `User-Agent` and request headers. Behind a gateway or proxy that needs extra headers, set `CLOUDFLARE_API_HEADERS` to a JSON object of header names and string values, such as `{"CF-Access-Client-Id":"…","CF-Access-Client-Secret":"…"}`. Void adds them to every Cloudflare API request and stops with an error when the value isn't a valid JSON object, or when it sets a header the request owns, such as `Content-Type` or `Host`. A `void logs` tail stream doesn't receive them: its URL authorizes it. `HTTPS_PROXY` and `HTTP_PROXY` apply to sign-in, token refresh, status and deploys.

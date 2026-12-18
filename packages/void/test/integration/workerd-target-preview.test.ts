@@ -223,6 +223,9 @@ export default defineConfig({
 const HOST = 'preview-host.mjs';
 const HOST_SOURCE = `import { createServer } from 'node:http';
 import { preview } from 'vite';
+// The modules of Void bring a listener for SIGTERM of their own (\`signal-exit\`), for as long as
+// the process runs. Loaded here, ahead of the count below, it is none that the preview left.
+import 'void';
 
 const other = createServer((request, response) => response.end('answered by the program'));
 await new Promise((resolve) => other.listen(0, '127.0.0.1', resolve));

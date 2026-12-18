@@ -5,12 +5,11 @@ import type { CloudflareOperation } from '@void/deploy-cloudflare';
 import { assert, afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   computeInvalidEmittedKeys,
-  createDefaultSecretListRunner,
   deriveSelfHostEnvContextFromVars,
   deriveSelfHostSchemaFacts,
   dischargeSelfHostEnvContext,
+  listSelfHostSecretNames,
   readEmittedWorkerVars,
-  secretListEnv,
   SelfHostEnvValidationError,
   SelfHostFirstDeployError,
   SelfHostSchemaError,
@@ -21,6 +20,7 @@ import { number, string } from '../../src/runtime/env/helpers.ts';
 import { defineEnv } from '../../src/runtime/env/public.ts';
 import { _resetUnmaskCacheForTests } from '../../src/shared/env-mask.ts';
 import type { StandardSchemaV1 } from '../../src/standard-schema.ts';
+import { isolateCloudflareSessionHome } from '../helpers/cloudflare-session.ts';
 
 const roots: Array<string> = [];
 
@@ -379,7 +379,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     expect(calls).toEqual([{ type: 'secret.list', configPath }]);
   });
 
-  it('a folded INVALID key (an optional value the validator rejected) fails CLOSED with no wrangler spawn', async () => {
+  it('a folded INVALID key (an optional value the validator rejected) fails CLOSED without listing secrets', async () => {
     const root = await createTempProject({ withEnvTs: false });
     // A remote secret cannot fix a shipped invalid value, even with the same name.
     const ctx = deriveSelfHostEnvContextFromVars(
@@ -406,7 +406,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
     expect(calls).toEqual([]);
   });
 
-  it('a no-schema context passes without consulting wrangler', async () => {
+  it('a no-schema context passes without listing secrets', async () => {
     const root = await createTempProject({ withEnvTs: false });
     const ctx = deriveSelfHostEnvContextFromVars(
       {},
@@ -425,7 +425,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 
   describe('account reconciliation before spawn', () => {
-    it('hard-errors (naming both accounts) and NEVER spawns wrangler on a config-vs-option mismatch', async () => {
+    it('hard-errors (naming both accounts) and NEVER lists secrets on a config-vs-option mismatch', async () => {
       const root = await createTempProject({ withEnvTs: false });
       const configPath = await writeConfig(root, { name: 'app', account_id: 'account-X' });
       // An absent required key would list secrets; the mismatch must stop it first.
@@ -454,7 +454,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 
   describe('worker-name reconciliation before spawn', () => {
-    it('hard-errors (naming both worker names) and NEVER spawns wrangler on a config-vs-pinned name mismatch', async () => {
+    it('hard-errors (naming both worker names) and NEVER lists secrets on a config-vs-pinned name mismatch', async () => {
       const root = await createTempProject({ withEnvTs: false });
       const configPath = await writeConfig(root, { name: 'evil-worker', account_id: 'acct-1' });
       const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
@@ -517,7 +517,7 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       }).catch((error: unknown) => error);
       assert.instanceOf(error, SelfHostSecretListError);
       expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
-      expect(error.message).toContain('reason: nonzero-exit');
+      expect(error.message).toContain('reason: request-failed');
     });
 
     it.each([{ errorCode: 10_007 }, { errorCode: 10_090 }, { failure: 'not-found' as const }])(
@@ -535,30 +535,9 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
         expect(error.message).toContain('void secret put STRIPE_KEY');
       },
     );
-
-    it.each([null, Number.NaN, Infinity, -1])(
-      'does not infer a first deploy from invalid exit status %s',
-      async (status) => {
-        const root = await createTempProject({ withEnvTs: false });
-        const ctx = deriveSelfHostEnvContextFromVars({}, requiredStripe);
-        const { run } = stubRunner({
-          stdout: '',
-          stderr: '',
-          status: status as number,
-          errorCode: 10_007,
-        });
-        const error = await dischargeSelfHostEnvContext(ctx, {
-          root,
-          configPath: CONFIG_PATH,
-          runWrangler: run,
-        }).catch((error: unknown) => error);
-        expect(error).toBeInstanceOf(SelfHostSecretListError);
-        expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
-      },
-    );
   });
 
-  describe('fail-closed wrangler failures', () => {
+  describe('fail-closed secret-list failures', () => {
     async function expectSecretListError(
       result: SecretListRunResult,
     ): Promise<SelfHostSecretListError> {
@@ -580,40 +559,29 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       return error as SelfHostSecretListError;
     }
 
-    it('a nonzero exit is a hard failure classified structurally (never echoes stderr)', async () => {
+    it('a refused request is a hard failure classified structurally (never echoes stderr)', async () => {
       const error = await expectSecretListError({
         stdout: '',
         stderr: 'A request to the Cloudflare API failed.',
         status: 1,
+        errorCode: 10_000,
       });
-      expect(error.message).toContain('reason: nonzero-exit, status 1');
+      expect(error.message).toContain('reason: request-failed, Cloudflare error 10000');
       expect(error.message).not.toContain('A request to the Cloudflare API failed.');
     });
 
-    it('a signal-killed child is a hard failure even with status 0', async () => {
+    it('a timed-out request is a hard failure, never a missing Worker', async () => {
       const error = await expectSecretListError({
         stdout: '[]',
         stderr: '',
-        status: 0,
-        signal: 'SIGKILL',
+        status: 1,
+        error: 'Cloudflare secret.list timed out after 30s.',
         errorCode: 10_007,
         failure: 'not-found',
       });
-      expect(error.message).toContain('reason: signal');
-      expect(error.message).toContain('SIGKILL');
-    });
-
-    it('a spawn error is a hard failure classified structurally (never echoes the spawn text)', async () => {
-      const error = await expectSecretListError({
-        stdout: '[]',
-        stderr: '',
-        status: 0,
-        error: 'spawn ENOENT',
-        errorCode: 10_007,
-        failure: 'not-found',
-      });
-      expect(error.message).toContain('reason: spawn-error');
-      expect(error.message).not.toContain('spawn ENOENT');
+      expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
+      expect(error.message).toContain('reason: timeout');
+      expect(error.message).not.toContain('timed out after');
     });
 
     it('a non-array JSON payload is a hard failure', async () => {
@@ -652,12 +620,12 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
         error = e;
       }
       expect(error).toBeInstanceOf(SelfHostSecretListError);
-      expect((error as Error).message).toContain('reason: spawn-error');
+      expect((error as Error).message).toContain('reason: request-error');
       expect((error as Error).message).not.toContain('boom');
     });
   });
 
-  describe('wrangler diagnostics are values-free even under VOID_ENV_UNMASK', () => {
+  describe('secret-list diagnostics are values-free even under VOID_ENV_UNMASK', () => {
     const SENTINEL = 'SENTINEL-sk_live_51H8xLeak-abcXYZ';
 
     /** Everything an observer could read off the thrown error. */
@@ -676,27 +644,17 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
       {
         label: 'nonzero exit (sentinel in stderr)',
         result: { stdout: '', stderr: `boom ${SENTINEL}`, status: 1 } as SecretListRunResult,
-        reason: 'nonzero-exit',
+        reason: 'request-failed',
       },
       {
-        label: 'signal (sentinel in stderr)',
-        result: {
-          stdout: '',
-          stderr: `killed ${SENTINEL}`,
-          status: 0,
-          signal: 'SIGKILL',
-        } as SecretListRunResult,
-        reason: 'signal',
-      },
-      {
-        label: 'spawn error (sentinel in the error text)',
+        label: 'timeout (sentinel in the error text)',
         result: {
           stdout: '',
           stderr: '',
-          status: 0,
-          error: `spawn failed leaking ${SENTINEL}`,
+          status: 1,
+          error: `timed out leaking ${SENTINEL}`,
         } as SecretListRunResult,
-        reason: 'spawn-error',
+        reason: 'timeout',
       },
       {
         label: 'malformed stdout (sentinel in stdout)',
@@ -775,151 +733,126 @@ describe('dischargeSelfHostEnvContext — ground-truth secret gate', () => {
   });
 });
 
-describe('createDefaultSecretListRunner — async spawn with fail-closed provenance', () => {
-  async function writeScript(root: string, name: string, source: string): Promise<string> {
-    const file = join(root, name);
-    await writeFile(file, source);
-    return file;
+describe('listSelfHostSecretNames — default runner through the Cloudflare API', () => {
+  const session = isolateCloudflareSessionHome();
+  const API = 'https://api.cloudflare.test/client/v4';
+  const SENTINEL = 'SENTINEL-cloudflare-refusal-QQZ';
+
+  function stubCloudflare(status: number, body: unknown): Array<{ url: string; auth: string }> {
+    const requests: Array<{ url: string; auth: string }> = [];
+    vi.stubEnv('CLOUDFLARE_API_TOKEN', 'deploy-token');
+    vi.stubEnv('CLOUDFLARE_API_BASE_URL', API);
+    vi.stubGlobal('fetch', async (input: string | URL | Request, init?: RequestInit) => {
+      requests.push({
+        url: String(input),
+        auth: new Headers(init?.headers).get('authorization') ?? '',
+      });
+      return Response.json(body, { status });
+    });
+    return requests;
   }
 
-  it('captures stdout/stderr and a clean exit 0', async () => {
-    const root = await createTempProject({ withEnvTs: false });
-    const script = await writeScript(
-      root,
-      'ok.mjs',
-      `const operation = JSON.parse(process.argv[2]);\n` +
-        `if (operation.type !== 'secret.list' || operation.configPath !== ${JSON.stringify(CONFIG_PATH)}) process.exit(9);\n` +
-        `process.stdout.write(JSON.stringify({ operationResult: 1, data: [{ name: 'FOO', type: 'secret_text' }] }));\n` +
-        `process.stderr.write('note');\n`,
-    );
-    const run = createDefaultSecretListRunner(root, {
-      launcher: [process.execPath, script],
-      timeoutMs: 30_000,
-    });
+  async function writeConfig(): Promise<string> {
+    const configPath = join(session.project, 'wrangler.json');
+    await writeFile(configPath, JSON.stringify({ name: 'app' }));
+    return configPath;
+  }
 
-    const result = await run({ type: 'secret.list', configPath: CONFIG_PATH });
-
-    expect(result.status).toBe(0);
-    expect(result.signal ?? null).toBeNull();
-    expect(result.error ?? null).toBeNull();
-    expect(result.data).toEqual([{ name: 'FOO', type: 'secret_text' }]);
-    expect(result.stdout).toBe('');
-    expect(result.stderr).toBe('note');
+  afterEach(() => {
+    vi.unstubAllGlobals();
   });
 
-  it('reports a nonzero exit as-is (the gate classifies it as a hard failure)', async () => {
-    const root = await createTempProject({ withEnvTs: false });
-    const script = await writeScript(root, 'fail.mjs', `process.exit(3);\n`);
-    const run = createDefaultSecretListRunner(root, {
-      launcher: [process.execPath, script],
-      timeoutMs: 30_000,
+  it('lists the Worker secrets in the deploy account', async () => {
+    const requests = stubCloudflare(200, {
+      success: true,
+      errors: [],
+      messages: [],
+      result: [{ name: 'FOO', type: 'secret_text' }],
     });
 
-    const result = await run({ type: 'secret.list' });
+    const names = await listSelfHostSecretNames({
+      root: session.project,
+      configPath: await writeConfig(),
+      accountId: 'acct-123',
+      workerName: 'app',
+    });
 
-    expect(result.status).toBe(3);
+    expect(names).toEqual(['FOO']);
+    expect(requests).toEqual([
+      { url: `${API}/accounts/acct-123/workers/scripts/app/secrets`, auth: 'Bearer deploy-token' },
+    ]);
   });
 
-  it('SIGKILLs a hung child at the hard timeout and reports the signal', async () => {
-    const root = await createTempProject({ withEnvTs: false });
-    const script = await writeScript(root, 'hang.mjs', `setInterval(() => {}, 1 << 30);\n`);
-    const run = createDefaultSecretListRunner(root, {
-      launcher: [process.execPath, script],
-      timeoutMs: 300,
+  it('reads a missing Worker as a first deploy', async () => {
+    stubCloudflare(404, {
+      success: false,
+      errors: [{ code: 10_007, message: 'This Worker does not exist on your account.' }],
+      messages: [],
+      result: null,
     });
 
-    const result = await run({ type: 'secret.list' });
+    const error = await listSelfHostSecretNames(
+      { root: session.project, configPath: await writeConfig(), accountId: 'acct-123' },
+      ['API_TOKEN'],
+    ).catch((caught: unknown) => caught);
 
-    expect(result.signal).toBe('SIGKILL');
-    expect(result.status).not.toBe(0);
-    expect(result.stderr).toContain('timeout');
-  }, 15_000);
-
-  it('reports an unspawnable launcher as an error (never a clean exit)', async () => {
-    const root = await createTempProject({ withEnvTs: false });
-    const run = createDefaultSecretListRunner(root, {
-      launcher: [join(root, 'does-not-exist-binary')],
-      timeoutMs: 5000,
-    });
-
-    const result = await run({ type: 'secret.list' });
-
-    expect(result.error).toBeTruthy();
-    expect(result.status).not.toBe(0);
+    expect(error).toBeInstanceOf(SelfHostFirstDeployError);
+    assert(error instanceof Error);
+    expect(error.message).toContain('void secret put API_TOKEN');
   });
 
-  describe('secretListEnv — child env pinning', () => {
-    it('leaves ambient transport env (CLOUDFLARE_API_BASE_URL) untouched', () => {
-      vi.stubEnv('CLOUDFLARE_API_BASE_URL', 'https://api.staging.example/client/v4');
-      try {
-        const env = secretListEnv('acct-1');
-        expect(env.CLOUDFLARE_API_BASE_URL).toBe('https://api.staging.example/client/v4');
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    });
-
-    it('scrubs every case-variant of scrubbed/pinned keys on win32 so no ambient spelling can shadow a pin', () => {
-      vi.stubEnv('Cloudflare_Account_Id', 'ambient-other-account');
-      vi.stubEnv('Wrangler_Log_Sanitize', 'false');
-      vi.stubEnv('Cf_Access_Client_Id', 'id');
-      try {
-        const env = secretListEnv('acct-1', 'win32');
-        expect(env.Cloudflare_Account_Id).toBeUndefined();
-        expect(env.Wrangler_Log_Sanitize).toBeUndefined();
-        expect(env.Cf_Access_Client_Id).toBeUndefined();
-        expect(env.CLOUDFLARE_ACCOUNT_ID).toBe('acct-1');
-        expect(env.WRANGLER_LOG_SANITIZE).toBe('true');
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    });
-
-    it('keeps case-variants on POSIX (genuinely different variables there)', () => {
-      vi.stubEnv('Cloudflare_Account_Id', 'lowercase-cousin');
-      try {
-        const env = secretListEnv('acct-1', 'linux');
-        expect(env.Cloudflare_Account_Id).toBe('lowercase-cousin');
-        expect(env.CLOUDFLARE_ACCOUNT_ID).toBe('acct-1');
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    });
-  });
-
-  it('pins CLOUDFLARE_ACCOUNT_ID and scrubs the CF Access pair in the child env', async () => {
-    const root = await createTempProject({ withEnvTs: false });
-    const script = await writeScript(
-      root,
-      'env.mjs',
-      `process.stdout.write(JSON.stringify({operationResult:1,data:{\n` +
-        `  account: process.env.CLOUDFLARE_ACCOUNT_ID ?? null,\n` +
-        `  accessId: process.env.CF_ACCESS_CLIENT_ID ?? null,\n` +
-        `  accessSecret: process.env.CF_ACCESS_CLIENT_SECRET ?? null,\n` +
-        `  sanitize: process.env.WRANGLER_LOG_SANITIZE ?? null,\n` +
-        `}}));\n`,
-    );
-    vi.stubEnv('CF_ACCESS_CLIENT_ID', 'service-token-id');
-    vi.stubEnv('CF_ACCESS_CLIENT_SECRET', 'service-token-secret');
-    vi.stubEnv('WRANGLER_LOG_SANITIZE', 'false');
+  it('reports a request that outlives the operation deadline as a timeout', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
-      const run = createDefaultSecretListRunner(root, {
-        accountId: 'acct-123',
-        launcher: [process.execPath, script],
-        timeoutMs: 30_000,
+      vi.stubEnv('CLOUDFLARE_API_TOKEN', 'deploy-token');
+      vi.stubEnv('CLOUDFLARE_API_BASE_URL', API);
+      let markRequested = () => {};
+      const requested = new Promise<void>((resolve) => {
+        markRequested = resolve;
+      });
+      vi.stubGlobal('fetch', (_input: string | URL | Request, init?: RequestInit) => {
+        markRequested();
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
       });
 
-      const result = await run({ type: 'secret.list' });
+      const listing = listSelfHostSecretNames(
+        { root: session.project, configPath: await writeConfig(), accountId: 'acct-123' },
+        ['API_TOKEN'],
+      ).catch((caught: unknown) => caught);
+      await requested;
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      const error = await listing;
 
-      expect(result.status).toBe(0);
-      expect(result.data).toEqual({
-        account: 'acct-123',
-        accessId: null,
-        accessSecret: null,
-        sanitize: 'true',
-      });
+      expect(error).toBeInstanceOf(SelfHostSecretListError);
+      expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
+      assert(error instanceof Error);
+      expect(error.message).toContain('reason: timeout');
+      expect(error.message).toContain('did not answer in time');
     } finally {
-      vi.unstubAllEnvs();
+      vi.useRealTimers();
     }
+  });
+
+  it('fails closed on any other refusal without echoing Cloudflare text', async () => {
+    stubCloudflare(403, {
+      success: false,
+      errors: [{ code: 10_000, message: `Authentication error ${SENTINEL}` }],
+      messages: [],
+      result: null,
+    });
+
+    const error = await listSelfHostSecretNames({
+      root: session.project,
+      configPath: await writeConfig(),
+      accountId: 'acct-123',
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(SelfHostSecretListError);
+    expect(error).not.toBeInstanceOf(SelfHostFirstDeployError);
+    assert(error instanceof Error);
+    expect(error.message).toContain('reason: request-failed, Cloudflare error 10000');
+    expect(error.message).not.toContain(SENTINEL);
   });
 });

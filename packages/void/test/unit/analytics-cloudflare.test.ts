@@ -123,7 +123,8 @@ function cloudflare(graphql: (body: ZoneQuery) => unknown) {
       return Response.json({ success: true, result, errors: [] });
     }
     if (method === 'POST' && url === `${API}/graphql`) {
-      expect(init?.redirect).toBe('error');
+      // The client never follows a redirect, so the bearer cannot reach another origin.
+      expect(init?.redirect).toBe('manual');
       expect(init?.signal).toBeInstanceOf(AbortSignal);
       const body = JSON.parse(String(init?.body)) as ZoneQuery;
       requests.push({ method, url, body });
@@ -580,6 +581,22 @@ describe('folding', () => {
 });
 
 describe('readCloudflareAnalytics', () => {
+  it('sends CLOUDFLARE_API_HEADERS on the zone lookup and the GraphQL query', async () => {
+    vi.stubEnv('CLOUDFLARE_API_HEADERS', JSON.stringify({ 'X-Gateway': 'gateway' }));
+    try {
+      const api = cloudflare(() => zoneData({}));
+      await readCloudflareAnalytics(input({ fetchImpl: api.fetchImpl }));
+      const sent = vi
+        .mocked(api.fetchImpl)
+        .mock.calls.map(([, init]) => new Headers(init?.headers).get('X-Gateway'));
+      // Zone lookups by name, then the query.
+      expect(sent.length).toBeGreaterThan(1);
+      expect(new Set(sent)).toEqual(new Set(['gateway']));
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('sends one request per zone with only that zone’s hosts, and merges the replies', async () => {
     const api = cloudflare(({ variables }) =>
       variables.zone === 'zone_example'

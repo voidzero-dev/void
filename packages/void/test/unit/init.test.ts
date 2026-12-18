@@ -15,7 +15,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import astroCloudflare from '@astrojs/cloudflare/package.json' with { type: 'json' };
-import { isRecord } from '@void/deploy-core';
+import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { parse as parseYaml } from 'yaml';
@@ -61,6 +61,9 @@ interface SpawnResult {
   hang?: boolean;
 }
 
+/** Cloudflare sign-in runs in-process; this stands in for it, so no test reads a real session. */
+const mockCloudflareAuth =
+  vi.fn<(root: string, operation: CloudflareOperation) => Promise<CloudflareCommandResult>>();
 const mockSpawnSync =
   vi.fn<
     (command: string, args: Array<string>, options: SpawnSyncOptions) => SpawnResult | undefined
@@ -1373,6 +1376,12 @@ vi.mock('@voidzero-dev/vite-plus-prompts', () => ({
   cancel: vi.fn(),
 }));
 
+vi.mock('../../src/cli/cloudflare-session.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../src/cli/cloudflare-session.ts')>()),
+  runCloudflareAuthOperation: (root: string, operation: CloudflareOperation) =>
+    mockCloudflareAuth(root, operation),
+}));
+
 vi.mock('../../src/cli/auth', () => ({
   getApiUrl: (...args: Parameters<typeof mockGetApiUrl>) => mockGetApiUrl(...args),
   getToken: (...args: Parameters<typeof mockGetToken>) => mockGetToken(...args),
@@ -1708,33 +1717,25 @@ function selectCloudflareDuringInit(accountId?: string): void {
   });
 }
 
-function wranglerWhoamiResult(accounts: Array<{ id: string; name: string }>): {
-  status: number;
-  stdout: string;
-  stderr: string;
-} {
-  return {
+/** A signed-in Cloudflare session that can reach `accounts`. */
+function cloudflareSession(
+  accounts: Array<{ id: string; name: string }>,
+): Promise<CloudflareCommandResult> {
+  return Promise.resolve({
     status: 0,
-    stdout: JSON.stringify({ operationResult: 1, data: { loggedIn: true, accounts, scopes: [] } }),
+    stdout: '',
     stderr: '',
-  };
+    data: { loggedIn: true, accounts, profile: 'default' },
+  });
 }
 
-function cloudflareOperationType(args: unknown): string | undefined {
-  if (!Array.isArray(args)) {
-    return undefined;
-  }
-  const input: unknown = args.at(-1);
-  if (typeof input !== 'string') {
-    return undefined;
-  }
-  try {
-    const operation: unknown = JSON.parse(input);
-    return isRecord(operation) && typeof operation.type === 'string' ? operation.type : undefined;
-  } catch {
-    return undefined;
-  }
-}
+const CLOUDFLARE_SIGNED_OUT: CloudflareCommandResult = {
+  status: 1,
+  stdout: '',
+  stderr: 'Cloudflare authentication is required.',
+  data: { loggedIn: false },
+};
+const CLOUDFLARE_DONE: CloudflareCommandResult = { status: 0, stdout: '', stderr: '' };
 
 // Prompts are mocked, so give init a terminal to prompt in. CI stays set, as
 // in CI runs, so Git and AGENTS.md setup keep skipping their prompts.
@@ -1760,6 +1761,7 @@ afterEach(async () => {
   delete process.env.VOID_PLATFORM_REGISTRY_DIR;
   await rm(platformRegistryDirectory, { recursive: true, force: true });
   mockSpawnSync.mockReset();
+  mockCloudflareAuth.mockReset();
   mockSelect.mockReset();
   mockConfirm.mockReset();
   mockText.mockReset();
@@ -4682,10 +4684,8 @@ export default config;
     try {
       await writeExistingAstroProject(root);
       selectCloudflareDuringInit();
-      mockSpawnSync.mockImplementation((_command, args) =>
-        cloudflareOperationType(args) === 'auth.whoami'
-          ? { status: 1, stdout: '', stderr: 'Not authenticated' }
-          : { status: 0, stdout: '', stderr: '' },
+      mockCloudflareAuth.mockImplementation(async (_root, operation) =>
+        operation.type === 'auth.whoami' ? CLOUDFLARE_SIGNED_OUT : CLOUDFLARE_DONE,
       );
       mockConfirm.mockImplementation((options: { message?: string }) => {
         if (
@@ -4710,21 +4710,11 @@ export default config;
         compatibility_date: LATEST_KNOWN_COMPAT_DATE,
         compatibility_flags: ['nodejs_als'],
       });
-      expect(mockSpawnSync).toHaveBeenCalledWith(
-        process.execPath,
-        expect.arrayContaining([
-          JSON.stringify({
-            type: 'auth.whoami',
-            configPath: toSlash(join(root, '.void-wrangler.jsonc')),
-          }),
-        ]),
-        expect.objectContaining({ cwd: root, stdio: ['pipe', 'pipe', 'pipe'] }),
-      );
-      expect(mockSpawnSync).toHaveBeenCalledWith(
-        process.execPath,
-        expect.arrayContaining([JSON.stringify({ type: 'auth.login' })]),
-        expect.objectContaining({ cwd: root, stdio: ['inherit', 'inherit', 'inherit'] }),
-      );
+      expect(mockCloudflareAuth.mock.calls).toEqual([
+        [root, { type: 'auth.whoami', configPath: toSlash(join(root, '.void-wrangler.jsonc')) }],
+        [root, { type: 'auth.login' }],
+        [root, { type: 'auth.whoami', configPath: toSlash(join(root, '.void-wrangler.jsonc')) }],
+      ]);
       expect(mockNote).toHaveBeenCalledWith(
         expect.stringContaining('Run `void connect --platform cloudflare`'),
         'Cloudflare deployment',
@@ -4761,10 +4751,10 @@ export default config;
           ? true
           : undefined,
       );
+      mockCloudflareAuth.mockImplementation(async (_root, operation) =>
+        operation.type === 'auth.whoami' ? CLOUDFLARE_SIGNED_OUT : CLOUDFLARE_DONE,
+      );
       mockSpawnSync.mockImplementation((_command, args) => {
-        if (cloudflareOperationType(args) === 'auth.whoami') {
-          return { status: 1, stdout: '', stderr: 'Not authenticated' };
-        }
         if (Array.isArray(args) && args[0] === 'install') {
           // Init asked about the workflow and wrote it before this install.
           workflowAtInstall = readFileSync(workflowPath, 'utf8');
@@ -4805,10 +4795,10 @@ export default config;
           ? true
           : undefined,
       );
+      mockCloudflareAuth.mockImplementation(async (_root, operation) =>
+        operation.type === 'auth.whoami' ? CLOUDFLARE_SIGNED_OUT : CLOUDFLARE_DONE,
+      );
       mockSpawnSync.mockImplementation((_command, args) => {
-        if (cloudflareOperationType(args) === 'auth.whoami') {
-          return { status: 1, stdout: '', stderr: 'Not authenticated' };
-        }
         if (Array.isArray(args) && args[0] === 'install') {
           mkdirSync(join(root, 'node_modules'), { recursive: true });
           writeFileSync(
@@ -4837,10 +4827,10 @@ export default config;
         '{\n  // Keep this comment.\n  "name": "existing-worker",\n  "vars": { "EXAMPLE": "yes" }\n}\n',
       );
       selectCloudflareDuringInit();
-      mockSpawnSync.mockImplementation((_command, args) =>
-        cloudflareOperationType(args) === 'auth.whoami'
-          ? wranglerWhoamiResult([{ id: 'account-1', name: 'My account' }])
-          : { status: 0, stdout: '', stderr: '' },
+      mockCloudflareAuth.mockImplementation(async (_root, operation) =>
+        operation.type === 'auth.whoami'
+          ? cloudflareSession([{ id: 'account-1', name: 'My account' }])
+          : CLOUDFLARE_DONE,
       );
 
       await runInitCommand(root);
@@ -4853,11 +4843,7 @@ export default config;
       expect(wrangler).toContain('"EXAMPLE": "yes"');
       expect(wrangler).toContain('"compatibility_date":');
       expect(wrangler).toContain('"account_id": "account-1"');
-      expect(mockSpawnSync).not.toHaveBeenCalledWith(
-        process.execPath,
-        expect.arrayContaining([JSON.stringify({ type: 'auth.login' })]),
-        expect.anything(),
-      );
+      expect(mockCloudflareAuth).not.toHaveBeenCalledWith(root, { type: 'auth.login' });
       expect(mockSelect).not.toHaveBeenCalledWith(
         expect.objectContaining({ message: 'Choose a Cloudflare account:' }),
       );
@@ -4872,27 +4858,23 @@ export default config;
       await writeExistingAstroProject(root);
       selectCloudflareDuringInit('account-2');
       let whoamiCalls = 0;
-      mockSpawnSync.mockImplementation((_command, args) => {
-        if (cloudflareOperationType(args) === 'auth.whoami') {
+      mockCloudflareAuth.mockImplementation(async (_root, operation) => {
+        if (operation.type === 'auth.whoami') {
           whoamiCalls++;
           return whoamiCalls === 1
-            ? { status: 1, stdout: '', stderr: 'Not authenticated' }
-            : wranglerWhoamiResult([
+            ? CLOUDFLARE_SIGNED_OUT
+            : cloudflareSession([
                 { id: 'account-1', name: 'First account' },
                 { id: 'account-2', name: 'Second account' },
               ]);
         }
-        return { status: 0, stdout: '', stderr: '' };
+        return CLOUDFLARE_DONE;
       });
 
       await runInitCommand(root);
 
       expect(whoamiCalls).toBe(2);
-      expect(mockSpawnSync).toHaveBeenCalledWith(
-        process.execPath,
-        expect.arrayContaining([JSON.stringify({ type: 'auth.login' })]),
-        expect.objectContaining({ cwd: root, stdio: ['inherit', 'inherit', 'inherit'] }),
-      );
+      expect(mockCloudflareAuth).toHaveBeenCalledWith(root, { type: 'auth.login' });
       const accountPrompt = mockSelect.mock.calls.find(
         ([options]) => options.message === 'Choose a Cloudflare account:',
       )?.[0];
@@ -4922,13 +4904,13 @@ export default config;
         ) + '\n',
       );
       selectCloudflareDuringInit('account-1');
-      mockSpawnSync.mockImplementation((_command, args) =>
-        cloudflareOperationType(args) === 'auth.whoami'
-          ? wranglerWhoamiResult([
+      mockCloudflareAuth.mockImplementation(async (_root, operation) =>
+        operation.type === 'auth.whoami'
+          ? cloudflareSession([
               { id: 'account-1', name: 'First account' },
               { id: 'account-2', name: 'Second account' },
             ])
-          : { status: 0, stdout: '', stderr: '' },
+          : CLOUDFLARE_DONE,
       );
 
       await runInitCommand(root);
@@ -4952,12 +4934,12 @@ export default config;
     try {
       await writeExistingAstroProject(root);
       selectCloudflareDuringInit();
-      mockSpawnSync.mockImplementation((_command, args) =>
-        cloudflareOperationType(args) === 'auth.login'
+      mockCloudflareAuth.mockImplementation(async (_root, operation) =>
+        operation.type === 'auth.login'
           ? { status: 1, stdout: '', stderr: 'Login failed' }
-          : cloudflareOperationType(args) === 'auth.whoami'
-            ? { status: 1, stdout: '', stderr: 'Not authenticated' }
-            : { status: 0, stdout: '', stderr: '' },
+          : operation.type === 'auth.whoami'
+            ? CLOUDFLARE_SIGNED_OUT
+            : CLOUDFLARE_DONE,
       );
 
       await runInitCommand(root);
@@ -4967,9 +4949,7 @@ export default config;
         compatibility_flags: ['nodejs_als'],
       });
       expect(
-        mockSpawnSync.mock.calls.filter(
-          ([, args]) => cloudflareOperationType(args) === 'auth.whoami',
-        ),
+        mockCloudflareAuth.mock.calls.filter(([, operation]) => operation.type === 'auth.whoami'),
       ).toHaveLength(1);
       expect(mockLogWarn).toHaveBeenCalledWith(
         'Cloudflare browser sign-in did not complete. Run `void cloudflare login` to try again.',
@@ -5000,11 +4980,7 @@ export default config;
       expect(mockGetToken).not.toHaveBeenCalled();
       expect(mockListProjects).not.toHaveBeenCalled();
       expect(await pathExists(join(root, '.github', 'workflows', 'void-deploy.yml'))).toBe(false);
-      expect(
-        mockSpawnSync.mock.calls.some(([, args]) =>
-          ['auth.whoami', 'auth.login'].includes(cloudflareOperationType(args) ?? ''),
-        ),
-      ).toBe(false);
+      expect(mockCloudflareAuth).not.toHaveBeenCalled();
     } finally {
       await rm(root, { recursive: true, force: true });
     }

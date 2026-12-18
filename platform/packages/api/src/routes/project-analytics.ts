@@ -1,3 +1,4 @@
+import { CloudflareApiError } from '@void/deploy-cloudflare/api';
 import { deadline, mapPool, retry, within } from '@void/deploy-core/async';
 import { VISIT_RANGES, isVisitRangeId } from '@void/edge/visit-analytics';
 import type { VisitRangeId } from '@void/edge/visit-analytics';
@@ -125,32 +126,39 @@ async function runVisitQuery(
   sql: string,
   signal: AbortSignal,
 ): Promise<ReadonlyArray<Record<string, unknown>>> {
-  let response: Response;
+  let text: string;
   try {
-    response = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, signal);
+    text = await queryAnalyticsEngine(env.CF_ACCOUNT_ID, env.CF_API_TOKEN, sql, {
+      signal,
+      inspectResponse: async (response) => {
+        if (response.status !== 429) {
+          return response;
+        }
+        // A documented rejection of this one query fails the read like any other
+        // Analytics Engine error. Any other 429 may be the token's limit. Reading
+        // the body never throws, so a broken body cannot hide a confirmed 429.
+        const queryLimit = await analyticsEngineQueryLimit(response);
+        if (queryLimit !== undefined) {
+          throw new AnalyticsUnavailableError(`Analytics Engine rejected the query: ${queryLimit}`);
+        }
+        throw new AnalyticsRateLimitedError(
+          parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
+        );
+      },
+    });
   } catch (error) {
-    throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
-  }
-  if (response.status === 429) {
-    // A documented rejection of this one query fails the read like any other
-    // Analytics Engine error. Any other 429 may be the token's limit. Reading
-    // the body never throws, so a broken body cannot hide a confirmed 429.
-    const queryLimit = await analyticsEngineQueryLimit(response);
-    if (queryLimit !== undefined) {
-      throw new AnalyticsUnavailableError(`Analytics Engine rejected the query: ${queryLimit}`);
+    if (error instanceof AnalyticsUnavailableError || error instanceof AnalyticsRateLimitedError) {
+      throw error;
     }
-    throw new AnalyticsRateLimitedError(
-      parseRetryAfter(response.headers.get('Retry-After'), DEFAULT_RATE_LIMIT_SECONDS),
-    );
-  }
-  if (!response.ok) {
-    // Discard the body unread: it can carry the query and account details.
-    await response.body?.cancel();
-    throw new AnalyticsUnavailableError(`Analytics Engine returned HTTP ${response.status}`);
+    if (error instanceof CloudflareApiError) {
+      // Only the status: the body can carry the query and account details.
+      throw new AnalyticsUnavailableError(`Analytics Engine returned HTTP ${error.status}`);
+    }
+    throw new AnalyticsUnavailableError('Analytics Engine request failed', { cause: error });
   }
   let json: unknown;
   try {
-    json = await response.json();
+    json = JSON.parse(text);
   } catch (error) {
     throw new AnalyticsUnavailableError('Analytics Engine returned non-JSON', { cause: error });
   }

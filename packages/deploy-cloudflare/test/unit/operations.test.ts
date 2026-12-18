@@ -109,8 +109,10 @@ it('activates structured upload data independently of provider presentation', as
   expect(calls.find((operation) => operation.type === 'versions.upload')).toMatchObject({
     type: 'versions.upload',
     workerName: 'site',
-    previewAlias: expect.any(String),
   });
+  expect(calls.find((operation) => operation.type === 'versions.upload')).not.toHaveProperty(
+    'previewAlias',
+  );
   expect(calls.find((operation) => operation.type === 'versions.deploy')).toMatchObject({
     type: 'versions.deploy',
     versions: [{ versionId: next, percentage: 100 }],

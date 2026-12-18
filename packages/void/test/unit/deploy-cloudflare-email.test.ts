@@ -1,11 +1,10 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CloudflareOperation } from '@void/deploy-cloudflare';
+import type { CloudflareCommandResult, CloudflareOperation } from '@void/deploy-cloudflare';
 import { log } from '@voidzero-dev/vite-plus-prompts';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { runCloudflareEmailStep } from '../../src/cli/deploy-cloudflare-email.ts';
-import type { DeployWranglerRunResult } from '../../src/cli/deploy-types.ts';
 import { renderAddressMap } from '../../src/cli/email-cloudflare.ts';
 import type { EmailDns } from '../../src/cli/email-cloudflare.ts';
 
@@ -28,7 +27,7 @@ type FetchCall = { method: string; path: string; auth: string };
 function cpojerAccount() {
   const operations: Array<CloudflareOperation['type']> = [];
   const fetchCalls: Array<FetchCall> = [];
-  const runWrangler = (operation: CloudflareOperation): DeployWranglerRunResult => {
+  const runWrangler = (operation: CloudflareOperation): CloudflareCommandResult => {
     operations.push(operation.type);
     switch (operation.type) {
       case 'auth.whoami':
@@ -65,8 +64,7 @@ function cpojerAccount() {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
     const path = url.slice(url.indexOf('/zones'));
     const method = init?.method ?? 'GET';
-    const headers = (init?.headers ?? {}) as Record<string, string>;
-    fetchCalls.push({ method, path, auth: headers.Authorization ?? '' });
+    fetchCalls.push({ method, path, auth: new Headers(init?.headers).get('authorization') ?? '' });
     const prefix = '/zones?name=';
     if (method === 'GET' && path.startsWith(prefix)) {
       const name = decodeURIComponent(path.slice(prefix.length));

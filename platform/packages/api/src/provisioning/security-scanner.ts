@@ -22,6 +22,8 @@
  *                     ├─ ScannerControllerEngineA   ── app void-security-scanner-engine-a-<h>
  *                     └─ ScannerControllerEngineC   ── app void-security-scanner-engine-c-<h>
  */
+import { CLOUDFLARE_API_BASE_URL } from '@void/deploy-cloudflare/api';
+import { platformCloudflareApi } from '../cloudflare-client.ts';
 import { DEFAULT_DISPATCH_NAMESPACE } from '../constants.ts';
 import type { ApiEnv } from '../env.ts';
 import { getSecurityScannerControllerSource } from '../security-scanner-controller-source.ts';
@@ -320,14 +322,26 @@ function mergeImages(
   return images;
 }
 
+/** What a script upload is, for its error. */
+type SecurityScriptUpload = Readonly<{
+  kind: SecurityScannerError['kind'];
+  /** Names the script in the error, such as `Security scanner gate`. */
+  label: string;
+  /**
+   * Creates the script: Cloudflare refuses to replace an existing one, and a 409 or 412
+   * (another probe created it first) is accepted, since the caller reads it back.
+   */
+  create?: boolean;
+}>;
+
 /** Uploads one script (module `index.js`) with these bindings and extra metadata. */
 async function putScript(
   url: string,
   apiToken: string,
   source: string,
   metadata: Record<string, unknown>,
-  headers: Record<string, string> = {},
-): Promise<Response> {
+  upload: SecurityScriptUpload,
+): Promise<void> {
   const form = new FormData();
   form.append(
     'metadata',
@@ -341,11 +355,25 @@ async function putScript(
     new Blob([source], { type: 'application/javascript+module' }),
     'index.js',
   );
-  return fetch(url, {
-    method: 'PUT',
-    headers: { Authorization: `Bearer ${apiToken}`, ...headers },
-    body: form,
-  });
+  try {
+    const response = await platformCloudflareApi(apiToken).requestResponse(
+      'PUT',
+      url.slice(CLOUDFLARE_API_BASE_URL.length),
+      { form, ...(upload.create ? { headers: { 'If-None-Match': '*' } } : {}) },
+    );
+    await response.body?.cancel();
+  } catch (error) {
+    if (!(error instanceof CloudflareApiError)) {
+      throw error;
+    }
+    if (upload.create && (error.status === 409 || error.status === 412)) {
+      return;
+    }
+    throw new SecurityScannerError(
+      upload.kind,
+      `${upload.label} upload failed (HTTP ${error.status}): ${error.message.slice(0, 500)}`,
+    );
+  }
 }
 
 async function disableWorkersDev(target: SecurityScannerTarget, name: string): Promise<void> {
@@ -385,7 +413,7 @@ async function uploadController(
             steps: [{ new_sqlite_classes: engineClasses }],
           },
         };
-  const response = await putScript(
+  await putScript(
     workerUrl(target.accountId, names.worker),
     target.apiToken,
     source,
@@ -436,15 +464,8 @@ async function uploadController(
         }),
       ],
     },
-    existing ? {} : { 'If-None-Match': '*' },
+    { kind: 'upload', label: 'Security scanner controller', create: !existing },
   );
-  // 409/412 on create: another probe created it first; the re-read checks it.
-  if (!response.ok && !(!existing && (response.status === 409 || response.status === 412))) {
-    throw new SecurityScannerError(
-      'upload',
-      `Security scanner controller upload failed (HTTP ${response.status}): ${(await response.text()).slice(0, 500)}`,
-    );
-  }
 }
 
 async function ensureGate(
@@ -471,18 +492,18 @@ async function ensureGate(
       return;
     }
   }
-  const response = await putScript(gateUrl(target, names.gate), target.apiToken, GATE_SOURCE, {
-    bindings: [
-      { type: 'service', name: GATE_SERVICE_BINDING, service: names.worker },
-      ownerBinding(target),
-    ],
-  });
-  if (!response.ok) {
-    throw new SecurityScannerError(
-      'gate',
-      `Security scanner gate upload failed (HTTP ${response.status}).`,
-    );
-  }
+  await putScript(
+    gateUrl(target, names.gate),
+    target.apiToken,
+    GATE_SOURCE,
+    {
+      bindings: [
+        { type: 'service', name: GATE_SERVICE_BINDING, service: names.worker },
+        ownerBinding(target),
+      ],
+    },
+    { kind: 'gate', label: 'Security scanner gate' },
+  );
 }
 
 /**
@@ -520,20 +541,15 @@ async function ensureSecurityCopyInfrastructure(
       return;
     }
   }
-  const response = await putScript(
+  await putScript(
     workerUrl(target.accountId, names.copySandbox),
     target.apiToken,
     COPY_SANDBOX_SOURCE,
     {
       bindings: [ownerBinding(target), { type: 'plain_text', name: SOURCE_BINDING, text: digest }],
     },
+    { kind: 'upload', label: 'Security copy sandbox' },
   );
-  if (!response.ok) {
-    throw new SecurityScannerError(
-      'upload',
-      `Security copy sandbox upload failed (HTTP ${response.status}): ${(await response.text()).slice(0, 300)}`,
-    );
-  }
   await disableWorkersDev(target, names.copySandbox);
 }
 
