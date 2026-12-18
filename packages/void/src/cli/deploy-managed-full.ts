@@ -18,6 +18,7 @@ import {
   prerenderPages,
   prerenderPagesNode,
 } from '../prerender.ts';
+import { appCallRoutes, appCallTargets } from '../router/app-callers.ts';
 import { hasEmailHandlers } from '../router/email.ts';
 import { resolveRemoteMode } from '../shared/env.ts';
 import { workerOriginalSourcesPath } from '../shared/original-sources.ts';
@@ -213,6 +214,9 @@ export async function runFullDeploy(
   });
   if (isFrameworkMode && bindings.needsLive) {
     throw new Error('deploy: void/live is currently supported in Void apps only.');
+  }
+  if (isFrameworkMode && (voidConfig.apps !== undefined || voidConfig.callers !== undefined)) {
+    throw new Error('deploy: apps and callers are currently supported in Void apps only.');
   }
 
   // Merge user/framework `_headers` / `_redirects` in the built client dir with
@@ -461,6 +465,8 @@ export async function runFullDeploy(
       webSockets,
       durableObjects: analysis.durableObjects,
       workflows: managedWorkflowDefinitions(voidConfig.cloudflare, analysis.workflows),
+      apps: appCallTargets(voidConfig),
+      callers: appCallRoutes(voidConfig, routeScan.routes),
     },
     voidConfig.routing?.revalidate,
     voidConfig.routing?.isr !== false,

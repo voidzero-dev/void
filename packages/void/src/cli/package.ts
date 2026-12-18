@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync } from 'node:fs';
 import {
+  APP_CALLS_MANIFEST_VERSION,
   FLAGS_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
@@ -515,6 +516,10 @@ export function buildVoidManifest(opts: {
   durableObjects?: ReadonlyArray<{ bindingName: string; className: string }>;
   /** The platform-applied `cloudflare` keys, from `resolveManagedCloudflareSettings`. */
   cloudflareSettings?: ReadonlyArray<ResolvedManagedCloudflareSetting>;
+  /** The apps this Worker calls, from `appCallTargets`. */
+  apps?: DeployManifest['apps'];
+  /** The projects allowed to call this Worker and their routes, from `appCallRoutes`. */
+  callers?: DeployManifest['callers'];
 }): DeployManifest {
   const {
     bindings,
@@ -559,6 +564,14 @@ export function buildVoidManifest(opts: {
   }
   if (opts.hasEmailHandlers) {
     manifest.emailProtocolVersion = 1;
+  }
+  if (opts.apps && Object.keys(opts.apps).length > 0) {
+    requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
+    manifest.apps = opts.apps;
+  }
+  if (opts.callers && Object.keys(opts.callers).length > 0) {
+    requireManifestVersion(manifest, APP_CALLS_MANIFEST_VERSION);
+    manifest.callers = opts.callers;
   }
   if (bindings.needsAuth) {
     manifest.auth = true;
