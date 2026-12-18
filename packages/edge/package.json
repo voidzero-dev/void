@@ -32,6 +32,10 @@
     "./void-header-strip": {
       "types": "./dist/void-header-strip.d.mts",
       "import": "./dist/void-header-strip.mjs"
+    },
+    "./app-call": {
+      "types": "./dist/app-call.d.mts",
+      "import": "./dist/app-call.mjs"
     }
   },
   "publishConfig": {
