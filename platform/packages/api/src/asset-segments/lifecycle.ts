@@ -251,12 +251,13 @@ export async function admitDeploymentAssets(
  * segment a deploy can find, register or bind ever loses its object.
  *
  * The first transaction revokes the segments, removing their locations so no
- * preflight skips their assets and no admission binds them. The second takes
- * the lock again, keeps only the segments still revoked (a deploy may have
- * registered the same key in between), deletes their rows and then their
- * objects. Registration and admission wait on the lock, so nothing revives a
- * row mid-delete. A failed delete rolls back the second transaction only: the
- * rows stay revoked and the next run finishes.
+ * preflight skips their assets and no admission binds them. Then, one R2
+ * delete batch per transaction, it takes the lock again, keeps only the
+ * segments still revoked (a deploy may have registered the same key in
+ * between), deletes their rows and then their objects. Registration and
+ * admission wait on the lock, so nothing revives a row mid-delete. A failed
+ * delete rolls back its own batch only: those rows stay revoked and the next
+ * run finishes them.
  */
 export async function collectAssetSegments(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
@@ -287,8 +288,11 @@ export async function collectAssetSegments(
 
 /**
  * Delete the objects and rows of the given segments that are still revoked,
- * under the project lock, so no segment a deploy registered again in between
- * loses its object. Returns how many it deleted.
+ * so no segment a deploy registered again in between loses its object. Each
+ * R2 delete batch is its own short transaction under the project lock, so a
+ * deploy waits for one batch at most, and a failed delete keeps the batches
+ * already done: the rest stay revoked for the next run. Returns how many it
+ * deleted.
  */
 async function deleteRevokedSegments(
   env: Readonly<{ STATIC_ASSETS_R2: R2Bucket }>,
@@ -296,14 +300,18 @@ async function deleteRevokedSegments(
   projectId: string,
   ids: ReadonlyArray<string>,
 ): Promise<number> {
-  return await db.transaction(async (tx) => {
-    await lockProject(tx, projectId);
-    const keys = await takeRevokedSegments(tx, ids);
-    for (let index = 0; index < keys.length; index += R2_DELETE_BATCH) {
-      await env.STATIC_ASSETS_R2.delete(keys.slice(index, index + R2_DELETE_BATCH));
-    }
-    return keys.length;
-  });
+  let deleted = 0;
+  for (let index = 0; index < ids.length; index += R2_DELETE_BATCH) {
+    deleted += await db.transaction(async (tx) => {
+      await lockProject(tx, projectId);
+      const keys = await takeRevokedSegments(tx, ids.slice(index, index + R2_DELETE_BATCH));
+      if (keys.length > 0) {
+        await env.STATIC_ASSETS_R2.delete(keys);
+      }
+      return keys.length;
+    });
+  }
+  return deleted;
 }
 
 /**
