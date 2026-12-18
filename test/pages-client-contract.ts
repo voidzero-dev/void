@@ -454,13 +454,19 @@ export function registerSharedClientTests({
       try {
         await page.click('a[href="/~1"]');
         await page.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+        // The page can render while the prefetch context loads, before `prefetch` is called
+        // with the same signal.
+        await waitForPrefetches(page, 1);
         expect(
           await page.evaluate(() => {
             const test = window as TestWindow;
-            const own = test.__userPrefetchSignals?.['/~1'];
-            return own !== undefined && test.__userRenderSignal === own;
+            const rendered = test.__userRenderSignal;
+            return {
+              rendered: rendered !== undefined,
+              own: rendered === test.__userPrefetchSignals?.['/~1'],
+            };
           }),
-        ).toBe(true);
+        ).toEqual({ rendered: true, own: true });
       } finally {
         await page.context().close();
       }
