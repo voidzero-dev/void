@@ -75,11 +75,10 @@ app.use(
 app.get('/health', (context) =>
   context.json({
     ok: true,
-    // An existing hosted proxy derives its keys from JWT_SECRET until PLATFORM_PROXY_KEY is set.
-    rootKeyFallback: context.env.PLATFORM_PROXY_KEY === undefined,
     bindings: {
       ai: !!context.env.AI,
       kv: !!context.env.ROUTING,
+      // False on an existing hosted proxy that still derives its keys from JWT_SECRET.
       proxyKey: context.env.PLATFORM_PROXY_KEY !== undefined,
       api: !!context.env.API,
       sendEmail: !!context.env.SEND_EMAIL,

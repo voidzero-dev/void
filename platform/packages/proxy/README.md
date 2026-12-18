@@ -217,9 +217,9 @@ All handler actions are validated again at the platform boundary. MIME is capped
 ### Health
 
 `GET /health` returns binding presence for `ai`, `kv`, `proxyKey`, `api`, `sendEmail`,
-`browser`, `images`, and `emailDomain`. `rootKeyFallback` is `true` while the proxy
-derives its keys from `JWT_SECRET` because `PLATFORM_PROXY_KEY` is not set; such a
-proxy still needs [migrating](../../meta/operations.md#secrets).
+`browser`, `images`, and `emailDomain`. `proxyKey` is `false` while the proxy derives
+its keys from `JWT_SECRET` because `PLATFORM_PROXY_KEY` is not set; such a proxy still
+needs [migrating](../../meta/operations.md#secrets).
 
 ## Source Layout
 
