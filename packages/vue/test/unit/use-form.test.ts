@@ -180,6 +180,26 @@ describe('useForm setError', () => {
     await renderToString(app);
   });
 
+  it('lets a synchronous watcher consume the same error twice', () => {
+    const form = createSSRApp({}).runWithContext(() => useForm('/test', { email: '' }));
+    const messages: Array<string> = [];
+    const stop = watch(
+      () => form.errors.email,
+      (message) => {
+        if (message) {
+          messages.push(message);
+          form.clearErrors('email');
+        }
+      },
+      { flush: 'sync' },
+    );
+    form.setError('email', 'Invalid');
+    form.setError('email', 'Invalid');
+    stop();
+    expect(messages).toEqual(['Invalid', 'Invalid']);
+    expect(form.errors).toEqual({});
+  });
+
   it('sets a field error and clears it when data changes', async () => {
     const router = {
       visit: async () => ({}),
