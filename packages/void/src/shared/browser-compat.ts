@@ -8,3 +8,13 @@ export function assertBrowserCompatibility(date: string): void {
     );
   }
 }
+
+const AI_SEARCH_DATE = '2026-03-27';
+
+export function assertAiSearchCompatibility(date: string): void {
+  if (date < AI_SEARCH_DATE) {
+    throw new Error(
+      `Set worker.compatibility_date in void.config.ts to ${AI_SEARCH_DATE} or later to use cloudflare.ai_search_namespaces.`,
+    );
+  }
+}

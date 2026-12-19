@@ -37,6 +37,7 @@ function injectWorkersTypesReferencePlugin() {
           'runtime/email/testing.d.mts',
           'runtime/workflows/index.d.mts',
           'runtime/flags/index.d.mts',
+          'runtime/ai-search/index.d.mts',
         ]);
         if (!targets.has(output.fileName)) {
           continue;
@@ -124,6 +125,8 @@ export default defineConfig({
       'src/runtime/isr/index.ts',
       'src/runtime/log/index.ts',
       'src/runtime/ai/index.ts',
+      'src/runtime/ai-search/index.ts',
+      'src/runtime/ai-search/local-worker.ts',
       'src/runtime/limits/index.ts',
       'src/runtime/email/index.ts',
       'src/runtime/email/protocol.ts',
