@@ -51,6 +51,39 @@ describe('scanRoutes', () => {
     }
   });
 
+  it('reads a literal paths array from a global middleware file', async () => {
+    await createFile(
+      'middleware/02.scoped.ts',
+      `export const paths = (['/', '/account/**', '/users/[id]', '/teams/~[id]/**'] as const) satisfies MiddlewarePaths;
+export default (_c, next) => next();`,
+    );
+    await createFile('middleware/10.unscoped.ts', 'export default (_c, next) => next();');
+    expect((await scanRoutes(TMP)).middleware).toEqual([
+      {
+        order: 2,
+        filePath: '02.scoped.ts',
+        paths: ['/', '/account/**', '/users/[id]', '/teams/~[id]/**'],
+      },
+      { order: 10, filePath: '10.unscoped.ts' },
+    ]);
+  });
+
+  it.each([
+    "const account = ['/account']; export const paths = account;",
+    "export { paths } from './elsewhere';",
+    "export const paths = [...['/account']];",
+    "export const paths = ['!/account/**'];",
+    "export const paths = ['/account/**/settings'];",
+    "export const paths = ['/account/../admin'];",
+    "export const paths = ['/account?query'];",
+    "export const paths = ['/account/[...rest]'];",
+  ])('reports the invalid paths declaration %s', async (source) => {
+    await createFile('middleware/02.scoped.ts', source);
+    expect((await scanRoutes(TMP)).middlewareDiagnostic).toContain(
+      "middleware: 'middleware/02.scoped.ts' must declare paths",
+    );
+  });
+
   it('matches the exact directory middleware filename on every filesystem', async () => {
     await createFile('routes/tools/index.ts');
     await createFile('routes/tools/_Middleware.ts', 'export default () => 42;');

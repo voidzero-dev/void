@@ -14,6 +14,7 @@ import {
   validateDeployMigrations,
   toManifestSchedulesAndQueues,
   resolveStaticDeployPreset,
+  resolveManagedSandboxConfig,
 } from './cli/deploy-helpers.ts';
 import { mergeAndLintRoutingRules } from './cli/deploy-managed-events.ts';
 import { assembleVoidManifest } from './cli/deploy-managed-static.ts';
@@ -30,6 +31,7 @@ import { resolveManagedCloudflareSettings } from './cli/managed-cloudflare-suppo
 import { buildStaticManifest, collectAndHashAssets, collectWorkerFiles } from './cli/package.ts';
 import { detectPreset } from './cli/preset.ts';
 import { findStaticOutputProblem } from './cli/static-output.ts';
+import { resolveAppLiveBindingConfig } from './cli/wrangler.ts';
 import { readConfig, isNodeTarget } from './config.ts';
 import { collectRevalidate } from './isr-config.ts';
 import { appCallGate, appCallTargets, frameworkAppCallsRefusal } from './router/app-callers.ts';
@@ -167,10 +169,13 @@ export async function prepareDeployArtifact(
   if (analysis.framework && analysis.workflows.length) {
     throw new Error(FRAMEWORK_WORKFLOWS_ERROR);
   }
-  if (analysis.bindings.needsSandbox || analysis.bindings.needsLive) {
-    throw new Error(
-      'Artifact preparation does not yet support Sandbox or Live resources. Use void deploy for those apps.',
-    );
+  // A Sandbox ships as a reference to its pushed platform image; preparation never builds one.
+  const sandboxConfig = resolveManagedSandboxConfig(root, config, {
+    isFrameworkMode: analysis.framework !== null && analysis.framework !== undefined,
+    needsSandbox: analysis.bindings.needsSandbox,
+  });
+  if (analysis.framework && analysis.bindings.needsLive) {
+    throw new Error('void/live is currently supported in Void apps only.');
   }
   if (config.routing?.prerender?.length || config.remote) {
     throw new Error(
@@ -181,6 +186,9 @@ export async function prepareDeployArtifact(
   const workerDir = join(dist, resolveWorkerDirName(dist));
   const clientDir = join(dist, 'client');
   const { paths, dialect, bindings, authEnabled, scan, websockets } = analysis;
+  const liveConfig = bindings.needsLive
+    ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
+    : undefined;
   assertDeploySchemaDriftFree(root, dialect);
   const migrations = validateDeployMigrations(
     paths.migrationsDir,
@@ -191,7 +199,11 @@ export async function prepareDeployArtifact(
   const { schedules, queues } = toManifestSchedulesAndQueues(analysis.jobs, analysis.queues);
   const pages = existsSync(paths.pagesDir);
   const ssr = Boolean(validateSsrEntry(root, paths)) || pages;
-  const compat = resolveDeployWranglerCompat(root, config, workerDir, { authEnabled, dialect });
+  const compat = resolveDeployWranglerCompat(root, config, workerDir, {
+    authEnabled,
+    dialect,
+    needsSandbox: bindings.needsSandbox,
+  });
   const workerMain = resolveDeployWorkerMain(config, workerDir);
   const workerFiles = collectWorkerFiles(workerDir);
   if (!workerFiles.size) {
@@ -234,7 +246,7 @@ export async function prepareDeployArtifact(
         hasMiddleware: scan.middleware.length > 0,
         hasWebSockets: hasDocumentRoutes(websockets),
         authEnabled,
-        liveEnabled: false,
+        liveEnabled: liveConfig !== undefined,
         notFound: config.routing?.notFound,
       }),
       options: {
@@ -243,6 +255,8 @@ export async function prepareDeployArtifact(
         compatibilityFlags: compat?.compatibilityFlags,
         cpuMs: config.worker?.limits?.cpu_ms,
         workerMain,
+        ...(sandboxConfig && { sandbox: sandboxConfig }),
+        ...(liveConfig && { live: liveConfig }),
         revalidateQueryAllowlist: config.routing?.revalidateQueryAllowlist,
       },
       ...rules,

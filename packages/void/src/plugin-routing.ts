@@ -711,6 +711,8 @@ export function routingPlugin(
       return;
     }
     const { pages } = scan.pages;
+    const { middleware } = scan;
+    const hasMiddleware = middleware.length > 0;
     const routePatterns = [...scan.routes, ...(scan.websockets ?? [])].map(
       (route) => route.pattern,
     );
@@ -723,7 +725,7 @@ export function routingPlugin(
       runWorkerFirst: assets.run_worker_first,
       notFoundHandling: assets.not_found_handling,
       base: resolvedConfig.base,
-      hasMiddleware: scan.middleware.length > 0,
+      hasUnscopedMiddleware: middleware.some((file) => file.paths === undefined),
       authEnabled: compileOptions.auth !== null,
       liveEnabled: options.live !== undefined,
       alwaysUseHttps: options.routing?.alwaysUseHttps === true,
@@ -735,16 +737,20 @@ export function routingPlugin(
         (existsSync(join(publicDir, '_headers')) || existsSync(join(publicDir, '_redirects'))),
       patterns: [
         ...routePatterns,
+        ...middleware.flatMap((file) => file.paths ?? []),
         ...pages.map((page) => page.pattern),
         ...(options.prerenderPaths ?? []).filter((path) => typeof path === 'string'),
         ...(revalidate && typeof revalidate === 'object' ? Object.keys(revalidate) : []),
       ],
       assetsDir,
       clientAssets,
+      // With global middleware, the Worker handles copied public files and prerendered HTML.
       publicFiles:
-        typeof revalidate === 'number' && revalidate > 0 ? undefined : copiedPublicFiles(clientDir),
+        hasMiddleware || (typeof revalidate === 'number' && revalidate > 0)
+          ? undefined
+          : copiedPublicFiles(clientDir),
       serverPatterns:
-        output === 'static' && pages.length > 0 && !ssr
+        !hasMiddleware && output === 'static' && pages.length > 0 && !ssr
           ? [...routePatterns, ...pages.filter(needsWorker).map((page) => page.pattern)]
           : undefined,
     });
@@ -1052,8 +1058,10 @@ export function routingPlugin(
               this.addWatchFile(join(pagesDir, file));
             }
           }
-          if (directoryMiddleware?.diagnostic) {
-            throw new Error(directoryMiddleware.diagnostic);
+          const middlewareDiagnostic =
+            directoryMiddleware?.diagnostic ?? completedScan().middlewareDiagnostic;
+          if (middlewareDiagnostic) {
+            throw new Error(middlewareDiagnostic);
           }
           const diagnostic = pageMiddlewareMessage(misplacedMiddleware);
           if (diagnostic) {

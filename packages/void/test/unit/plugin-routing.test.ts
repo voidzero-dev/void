@@ -1226,7 +1226,7 @@ describe('routingPlugin', () => {
       resolveConfig(plugin, command);
 
       const code = await load('virtual:void-routes');
-      expect(code).toContain('app.post("/__void/scheduled"');
+      expect(code).toContain('"/__void/scheduled": __scheduledHandler');
       expect(code).toContain(`const __VOID_SERVE = ${serve};`);
     },
   );
@@ -1366,7 +1366,7 @@ describe('routingPlugin', () => {
       const load = getHookHandler(plugin.load) as (id: string) => Promise<string | undefined>;
       const routes = await load('virtual:void-routes');
       expect(routes?.includes('createBindingHandler')).toBe(emitted);
-      expect(routes?.includes('app.all("/__void/*"')).toBe(emitted);
+      expect(routes?.includes('return __voidHandleBindingCall(request);')).toBe(emitted);
     } finally {
       vi.unstubAllEnvs();
     }
@@ -1537,6 +1537,16 @@ describe('routingPlugin native asset Worker bypass', () => {
         await writeFile(
           join(root, 'middleware', '01.log.ts'),
           'export default async (_c, next) => next();\n',
+        );
+      },
+    ],
+    [
+      'middleware scoped to the assets folder',
+      async (root) => {
+        await mkdir(join(root, 'middleware'));
+        await writeFile(
+          join(root, 'middleware', '01.log.ts'),
+          "export const paths = ['/assets/**'];\nexport default async (_c, next) => next();\n",
         );
       },
     ],

@@ -1,6 +1,5 @@
 import { planWebSocketMigrations } from '@void/deploy-core';
 import type { DeployManifest, LiveMigrationMeta, WebSocketMigrationMeta } from '../types.ts';
-import type { PreviousDeployManifest } from './persisted-manifest.ts';
 import { sortUnique } from './serving-assets.ts';
 
 export function buildDurableObjectUploadMigrations(
@@ -206,64 +205,21 @@ export function enrichWebSocketManifest(
   };
 }
 
-export function enrichLiveManifest(
-  manifest: DeployManifest,
-  previousManifest: Pick<PreviousDeployManifest, 'live'> | null,
-  currentVersion: number,
-): EnrichedDurableManifest {
+/**
+ * Each deployment uploads a new script with its own Durable Object namespaces, so its live
+ * migration creates only the class this build exports, whatever earlier deployments used.
+ */
+export function enrichLiveManifest(manifest: DeployManifest): DeployManifest {
   if (!manifest.live) {
-    return { manifest, changed: false, nextVersion: currentVersion };
+    return manifest;
   }
-
-  const previousLive = previousManifest?.live;
-  const previousMigrations = previousLive?.migrations ?? [];
-  const nextClasses = sortUnique(manifest.live.classes);
-  const nextClass = manifest.live.className;
-
-  const existingClasses = new Set<string>();
-  if (previousLive?.className) {
-    existingClasses.add(previousLive.className);
-  }
-  for (const className of previousLive?.classes ?? []) {
-    existingClasses.add(className);
-  }
-  for (const migration of previousMigrations) {
-    for (const className of migration.newSqliteClasses ?? []) {
-      existingClasses.add(className);
-    }
-  }
-
-  if (existingClasses.has(nextClass)) {
-    return {
-      manifest: {
-        ...manifest,
-        live: {
-          ...manifest.live,
-          classes: nextClasses,
-          migrations: previousMigrations,
-        },
-      },
-      changed: false,
-      nextVersion: currentVersion,
-    };
-  }
-
-  const nextVersion = currentVersion + 1;
-  const migration: LiveMigrationMeta = {
-    tag: `live-v${nextVersion}`,
-    newSqliteClasses: [nextClass],
-  };
-
+  const { className } = manifest.live;
   return {
-    manifest: {
-      ...manifest,
-      live: {
-        ...manifest.live,
-        classes: nextClasses,
-        migrations: [...previousMigrations, migration],
-      },
+    ...manifest,
+    live: {
+      ...manifest.live,
+      classes: [className],
+      migrations: [{ tag: 'live-v1', newSqliteClasses: [className] }],
     },
-    changed: true,
-    nextVersion,
   };
 }

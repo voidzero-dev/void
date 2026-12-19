@@ -4,6 +4,7 @@ import {
   hasProtectedPageActionContentType,
   matchPattern,
   matchPatternCaptures,
+  matchSegmentPattern,
   mergeQueryIntoLocation,
   protectPageActionResultCache,
   substituteParams,
@@ -100,6 +101,24 @@ export async function serveNodeRequest(
 // second copy beside the one this runtime imports, loaded as one request for each Hono file.
 export { Hono } from 'hono';
 export { matchedRoutes } from 'hono/route';
+
+export function scopeMiddleware(
+  middleware: MiddlewareHandler,
+  patterns: Array<string>,
+): MiddlewareHandler {
+  const matchers = patterns.map((pattern) => {
+    if (pattern === '/**') {
+      return () => true;
+    }
+    if (pattern.endsWith('/**')) {
+      const prefix = pattern.slice(0, -3);
+      const depth = prefix.split('/').length;
+      return (path: string) => matchSegmentPattern(prefix, path.split('/', depth).join('/'));
+    }
+    return (path: string) => matchSegmentPattern(pattern, path);
+  });
+  return (c, next) => (matchers.some((match) => match(c.req.path)) ? middleware(c, next) : next());
+}
 
 export type RoutingRule = {
   source: string;

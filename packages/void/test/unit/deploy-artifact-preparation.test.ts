@@ -500,3 +500,80 @@ it.each([{ apps: { inbox: { project: 'inbox-prod' } } }, { callers: { inbox: 'in
     );
   },
 );
+
+const LIVE_ROUTE =
+  "import { defineLiveStream } from 'void/live'; export const feed = defineLiveStream({ id: 'feed' }); export const GET = () => feed;";
+const SANDBOX_ROUTE =
+  "import { getSandbox } from 'void/sandbox'; export const GET = (c) => getSandbox(c.env);";
+const PLATFORM_IMAGE = `registry.cloudflare.com/account/code-sandbox@sha256:${'a'.repeat(64)}`;
+
+it('packages void/live with the Durable Object names the build gave the Worker', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/feed.ts'), LIVE_ROUTE);
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.live).toEqual({
+    bindingName: 'VOID_LIVE',
+    className: 'VoidLiveStreamDurableObject',
+    storage: 'sqlite',
+    classes: ['VoidLiveStreamDurableObject'],
+    migrations: [{ tag: 'live-v1', newSqliteClasses: ['VoidLiveStreamDurableObject'] }],
+  });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('keeps a pinned void/live class and steers fresh names clear of app resources', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/feed.ts'), LIVE_ROUTE);
+  // The build reserves Durable Object names before Wrangler sync writes them.
+  await mkdir(join(root, 'durable-objects'));
+  await writeFile(
+    join(root, 'durable-objects/void-live-stream.ts'),
+    "import {defineDurableObject} from 'void/durable'; export default defineDurableObject({name:'void-live-stream',class: class Stream {}});",
+  );
+  const fresh = (await prepareDeployArtifact(root)).artifact.manifest;
+  expect(fresh.durableObjects?.bindings).toContainEqual(
+    expect.objectContaining({ className: 'VoidLiveStreamDurableObject' }),
+  );
+  expect(fresh.live?.className).toMatch(/^VoidLiveStreamDurableObject_[0-9a-f]{8}$/);
+
+  await writeFile(
+    join(root, 'wrangler.jsonc'),
+    JSON.stringify({
+      durable_objects: {
+        bindings: [
+          { name: 'VOID_LIVE_a1b2c3d4', class_name: 'VoidLiveStreamDurableObject_a1b2c3d4' },
+        ],
+      },
+    }),
+  );
+  const pinned = (await prepareDeployArtifact(root)).artifact.manifest;
+  expect(pinned.live).toMatchObject({
+    bindingName: 'VOID_LIVE_a1b2c3d4',
+    className: 'VoidLiveStreamDurableObject_a1b2c3d4',
+  });
+});
+
+it('packages a Sandbox that references a pushed platform image', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/run.ts'), SANDBOX_ROUTE);
+  await writeConfig({ sandbox: { image: './Dockerfile', platformImage: PLATFORM_IMAGE } });
+  const { manifest } = (await prepareDeployArtifact(root)).artifact;
+  expect(manifest.sandbox).toEqual({
+    controllerProtocol: 2,
+    bindingName: 'SANDBOX',
+    className: 'SandboxV1',
+    containerName: 'void-sandbox-v1',
+    image: PLATFORM_IMAGE,
+  });
+  expect(manifest.compatibilityFlags).toContain('nodejs_compat');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a Sandbox whose image only exists as a local Dockerfile', async () => {
+  await mkdir(join(root, 'routes'));
+  await writeFile(join(root, 'routes/run.ts'), SANDBOX_ROUTE);
+  await writeConfig({ sandbox: { image: './Dockerfile' } });
+  await expect(prepareDeployArtifact(root)).rejects.toThrow(
+    '`sandbox.image` points at a local Dockerfile. Add `sandbox.platformImage`',
+  );
+});

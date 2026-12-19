@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { validateManifestShape } from '@void/deploy-core';
+import { toSlash } from 'pathslash';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import { packageFixturePath } from '../../../../test/fixture-dir.ts';
 import { resolveManagedCloudflareSettings } from '../../src/cli/managed-cloudflare-support.ts';
@@ -504,7 +505,7 @@ describe('collectAndHashAssets', () => {
     expect(Object.keys(assetManifest).sort()).toEqual(['/assets/app.js', '/index.html']);
     expect(assetManifest['/index.html'].hash).toHaveLength(32);
     expect(assetManifest['/index.html'].size).toBe(Buffer.from('<html>hello</html>').length);
-    expect(assetPaths.get('/assets/app.js')).toBe(join(TMP, 'assets', 'app.js'));
+    expect(assetPaths.get('/assets/app.js')).toBe(toSlash(join(TMP, 'assets', 'app.js')));
     expect(assetPaths.size).toBe(2);
   });
 

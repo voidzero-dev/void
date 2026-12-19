@@ -31,6 +31,7 @@ import { approvedCloudflareIsrBinding, chooseCloudflareIsr } from './cloudflare-
 import { readCloudflareLink } from './cloudflare-link.ts';
 import type { CloudflareLink } from './cloudflare-link.ts';
 import { requireFlagshipAppId } from './cloudflare-operations.ts';
+import { confirmCloudflareRequiredSecrets } from './deploy-artifact-validation.ts';
 import type { verifyGeneratedDeployConfig } from './deploy-artifact-validation.ts';
 import {
   snapshotBindingIdentities,
@@ -438,6 +439,22 @@ export async function preflightCloudflareWorker(input: {
     authenticateEarly
       ? !assertUploaderStillPinned()
       : !(await confirmCloudflareDeployAuthentication(connection, configPath, workerName))
+  ) {
+    return exit(1);
+  }
+
+  // The required secrets are known now, so a deploy bound to fail on one stops before it
+  // provisions a resource or builds an image.
+  if (
+    !(await confirmCloudflareRequiredSecrets({
+      root,
+      configPath,
+      accountId,
+      workerName,
+      schemaFacts,
+      authEnabled,
+      deps,
+    }))
   ) {
     return exit(1);
   }
