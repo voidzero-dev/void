@@ -107,6 +107,7 @@ While the policy is on:
 - Projects cannot open TCP sockets with `connect()`, so database drivers that connect directly fail. [Hyperdrive](https://developers.cloudflare.com/hyperdrive/) bindings keep working.
 - Bindings such as KV, R2, D1, Queues and AI are not subrequests, and the policy does not apply to them.
 - `fetch()` calls made inside a project's own Durable Object classes are not checked.
+- `fetch()` calls from [Dynamic Workers](/guide/dynamic-workers) might not be checked. Leave Dynamic Workers off if you rely on the policy.
 - Sandboxes cannot use the internet. See [Sandboxes](#outbound-sandboxes).
 - `void platform rollback` refuses a runtime that does not support the policy. Run `void platform upgrade --outbound off` first.
 
