@@ -18,6 +18,7 @@ export {
   IMAGES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
   STORAGE_MANIFEST_VERSION,
+  WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   WORKFLOWS_MANIFEST_VERSION,
   SUPPORTED_MANIFEST_VERSIONS,
@@ -355,6 +356,8 @@ export type DeployManifest = {
     analyticsEngine?: Array<{ name: string; dataset: string }>;
     /** Media Transformations binding name. Requires manifest version 14 or later. */
     media?: string;
+    /** Worker Loader bindings. Requires manifest version 15 or later. */
+    workerLoaders?: Array<{ name: string }>;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

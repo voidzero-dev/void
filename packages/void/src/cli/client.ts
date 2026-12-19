@@ -465,6 +465,7 @@ export type PlatformCapability =
   | 'browserRun'
   | 'images'
   | 'media'
+  | 'dynamicWorkers'
   | 'rateLimits'
   | 'workersAi'
   | 'workerSettings';

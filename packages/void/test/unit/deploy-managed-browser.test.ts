@@ -472,7 +472,7 @@ describe.each(['void', 'framework'] as const)(
   },
 );
 
-// Both require manifest v14 and a platform that enables them.
+// Each requires a newer manifest version and a platform that enables it.
 describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) => {
   it.each([
     [
@@ -488,6 +488,7 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
         ],
       },
       'void platform upgrade --analytics-engine',
+      14,
     ],
     [
       'Media Transformations',
@@ -495,12 +496,21 @@ describe.each(['void', 'framework'] as const)('managed %s deployment', (kind) =>
       { media: { binding: 'MEDIA' } },
       { media: 'MEDIA' },
       'void platform upgrade --media',
+      14,
+    ],
+    [
+      'Dynamic Workers',
+      'dynamicWorkers',
+      { worker_loaders: [{ binding: 'LOADER' }, { binding: 'TOOLS' }] },
+      { workerLoaders: [{ name: 'LOADER' }, { name: 'TOOLS' }] },
+      'void platform upgrade --dynamic-workers',
+      15,
     ],
   ] as const)(
     'sends %s only to a platform that enables it',
-    async (_label, capability, cloudflare, bindings, upgrade) => {
+    async (_label, capability, cloudflare, bindings, upgrade, version) => {
       const manifest = await deployedManifest(kind, { cloudflare: structuredClone(cloudflare) });
-      expect(manifest).toMatchObject({ version: 14, bindings });
+      expect(manifest).toMatchObject({ version, bindings });
       expect(validateManifestShape(manifest)).toBeNull();
       expect(requireCapability).toHaveBeenCalledExactlyOnceWith(capability, expect.any(String));
 

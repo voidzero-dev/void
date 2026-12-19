@@ -622,6 +622,7 @@ export async function uploadDeploymentWorker(input: {
     ...(manifest.bindings.rateLimits ?? []).map((binding) => binding.name),
     ...(manifest.bindings.analyticsEngine ?? []).map((binding) => binding.name),
     ...(manifest.bindings.media ? [manifest.bindings.media] : []),
+    ...(manifest.bindings.workerLoaders ?? []).map((binding) => binding.name),
   ];
   const shadowedBindings = applicationBindings.filter((name) => secretNames.has(name));
   if (shadowedBindings.length > 0) {
@@ -734,6 +735,12 @@ export async function uploadDeploymentWorker(input: {
     })),
     // Takes only the video the app sends and stores nothing, so projects can share the binding.
     ...(manifest.bindings.media ? [{ type: 'media' as const, name: manifest.bindings.media }] : []),
+    // Cloudflare keeps loaded Workers apart by the script that loads them, so projects that use
+    // the same ID never share one.
+    ...(manifest.bindings.workerLoaders ?? []).map(({ name }) => ({
+      type: 'worker_loader' as const,
+      name,
+    })),
   ];
 
   if (!manifest.compatibilityDate) {

@@ -181,6 +181,7 @@ describe('platform args', () => {
     ['--analytics-engine', 'analyticsEngine'],
     ['--media', 'media'],
     ['--web-search', 'webSearch'],
+    ['--dynamic-workers', 'dynamicWorkers'],
   ])('turns on a feature with %s only in install, upgrade, and repair', (flag, feature) => {
     for (const command of ['install', 'upgrade', 'repair']) {
       expect(parsePlatformArgs([command, flag])).toMatchObject({ [feature]: true });

@@ -506,6 +506,7 @@ describe('managed `void deploy` with cloudflare settings it cannot honor', () =>
       'cloudflare.analytics_engine_datasets binding EVENTS',
     ],
     [{ media: { binding: 'MEDIA' } }, 'cloudflare.media binding MEDIA'],
+    [{ worker_loaders: [{ binding: 'LOADER' }] }, 'cloudflare.worker_loaders binding LOADER'],
     [{ browser: { binding: 'BROWSER' } }, 'cloudflare.browser binding BROWSER'],
     [{ ai: { binding: 'AI' } }, 'cloudflare.ai binding AI'],
     [{ version_metadata: { binding: 'VERSION' } }, 'cloudflare.version_metadata binding VERSION'],

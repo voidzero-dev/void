@@ -34,6 +34,8 @@ Choose the relevant page under that docs root.
   `cloudflare.ratelimits` and call `limit({ key })`. It works on Cloudflare and Void platforms.
 - To record events, read `guide/analytics-engine.md`. For video thumbnails and clips, read
   `guide/video.md`. To search the web, read `guide/ai.md#web-search`.
+- To run code a user or a model wrote, read `guide/dynamic-workers.md`. Always set
+  `globalOutbound: null`, and never pass the code your whole `c.env`.
 - For per-request state, read `guide/request-state.md`. Use `requestLocal()` from `void`, not
   `authContext` or a new `AsyncLocalStorage`.
 - For work a response shouldn't wait for, use `waitUntil()` from `void`, which works on every
