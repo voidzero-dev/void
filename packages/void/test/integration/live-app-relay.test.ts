@@ -53,9 +53,12 @@ import { __setLiveAppCallLimits, defineLiveStream } from 'void/live';
 
 export const stats = { connects: 0, subscribes: [], reads: [] };
 let held = null;
+/** What the middleware answers the inbox on '/live', as { status, method }. */
+export let denial = null;
 
 export function control(body) {
   if (body.limits) __setLiveAppCallLimits(body.limits);
+  if ('deny' in body) denial = body.deny;
   if (body.hold) {
     let release;
     const promise = new Promise((resolve) => (release = resolve));
@@ -108,6 +111,16 @@ function dashboardFiles(allowApps: boolean): Record<string, string> {
     };`,
     'src/live.ts': dashboardLive,
     'routes/live.ts': streamRoute('live', allowApps),
+    // The dashboard's own middleware turning the inbox away with a plain-text answer.
+    'middleware/01.deny.ts': `import { defineMiddleware, getCaller } from 'void';
+import { denial } from '../src/live';
+export default defineMiddleware(async (c, next) => {
+  if (denial && getCaller() && c.req.path === '/live' && c.req.method === denial.method) {
+    return c.text('turned away by middleware', denial.status);
+  }
+  await next();
+});
+`,
     'routes/private-live.ts': streamRoute('live', false),
     'routes/capped.ts': streamRoute('capped', true),
     'routes/api/stats.ts': `import { defineHandler } from 'void';
@@ -160,23 +173,55 @@ import { live } from '../src/live';
 export const GET = defineHandler((c) => live.connect(c));
 export const POST = defineHandler((c) => live.control(c));
 `,
-  // Runs a live object's prune alarm now, as the runtime would when it's due: only if one is
-  // scheduled, and clearing it first, so the test sees whether the alarm scheduled another. The
-  // class is the one the Worker exports, and an alarm handler can't be called over RPC.
-  'routes/api/alarm.ts': `import { defineHandler } from 'void';
+  // Reaches into a live object through the class the Worker exports, since an alarm handler
+  // can't be called over RPC. 'run-alarm' runs its prune alarm as the runtime would when it's
+  // due: only if one is scheduled, and clearing it first, so the test sees whether the alarm
+  // scheduled another. 'relay' reads its stored relay, and 'age-refusal' moves the relay's
+  // refusal back by 'ms', as if that much time had passed. The runtime reads an object's
+  // 'fetch' when it creates the object, so middleware changes it on the first request, before
+  // any live object exists.
+  'middleware/01.live-object.ts': `import { defineMiddleware } from 'void';
 import { VoidLiveStreamDurableObject } from 'virtual:void-routes';
-const prototype = VoidLiveStreamDurableObject.prototype;
-const fetch = prototype.fetch;
-prototype.fetch = async function (request) {
-  if (new URL(request.url).pathname !== '/__run-alarm') return fetch.call(this, request);
-  if ((await this.state.storage.getAlarm()) === null) return new Response('no alarm');
-  await this.state.storage.deleteAlarm();
-  await this.alarm();
-  return new Response('alarm ran');
-};
+let ready = false;
+function reachIntoLiveObjects() {
+  const prototype = VoidLiveStreamDurableObject.prototype;
+  const fetch = prototype.fetch;
+  prototype.fetch = async function (request) {
+    const url = new URL(request.url);
+    const storage = this.state.storage;
+    if (url.pathname === '/__run-alarm') {
+      if ((await storage.getAlarm()) === null) return new Response('no alarm');
+      await storage.deleteAlarm();
+      await this.alarm();
+      return new Response('alarm ran');
+    }
+    if (url.pathname === '/__relay') {
+      const [source] = (await storage.list({ prefix: 'relay:' })).values();
+      return Response.json(source ?? null);
+    }
+    if (url.pathname === '/__age-refusal') {
+      const ms = Number(url.searchParams.get('ms'));
+      for (const [key, source] of await storage.list({ prefix: 'relay:' })) {
+        if (source.refusedAt !== undefined) await storage.put(key, { ...source, refusedAt: source.refusedAt - ms });
+      }
+      return new Response('aged');
+    }
+    return fetch.call(this, request);
+  };
+}
+export default defineMiddleware(async (c, next) => {
+  if (!ready) {
+    ready = true;
+    reachIntoLiveObjects();
+  }
+  await next();
+});
+`,
+  'routes/api/live-object.ts': `import { defineHandler } from 'void';
 export const POST = defineHandler((c) => {
   const binding = c.env.VOID_LIVE;
-  return binding.get(binding.idFromName(c.req.query('name'))).fetch('https://void.live/__run-alarm');
+  const object = binding.get(binding.idFromName(c.req.query('name')));
+  return object.fetch('https://void.live/__' + c.req.query('action') + '?ms=' + (c.req.query('ms') ?? '0'));
 });
 `,
 };
@@ -443,11 +488,22 @@ describe('live subscriptions between two built apps', () => {
       body: JSON.stringify(data),
     }).then((r) => r.text());
   /** Runs the inbox live object `name`'s prune alarm, if it has one scheduled. */
-  const runAlarm = (name: string) =>
+  /** The inbox's live object for `topic`'s root. */
+  const topicObject = async (topic: string) =>
+    topicInstanceName('app', await topicDigest('app', topic));
+  const liveObject = (name: string, action: 'run-alarm' | 'relay' | 'age-refusal', ms = 0) =>
     server
       .getWorker(inboxName)
-      .fetch(`http://inbox.test/api/alarm?name=${encodeURIComponent(name)}`, { method: 'POST' })
+      .fetch(
+        `http://inbox.test/api/live-object?name=${encodeURIComponent(name)}&action=${action}&ms=${ms}`,
+        { method: 'POST' },
+      )
       .then((r) => r.text());
+  /** Runs the inbox live object `name`'s prune alarm, if it has one scheduled. */
+  const runAlarm = (name: string) => liveObject(name, 'run-alarm');
+  /** When the relay `name` holds was last refused, if it was. */
+  const refusedAt = async (name: string) =>
+    (JSON.parse(await liveObject(name, 'relay')) as { refusedAt?: number } | null)?.refusedAt;
   const route = (to: string) =>
     server
       .getWorker(ROUTER)
@@ -645,30 +701,140 @@ describe('live subscriptions between two built apps', () => {
     expect((await stats()).attempts).toBe(after);
   }, 90_000);
 
-  it('stays stopped after a refusal while tabs remain, and tries again on the next subscribe', async () => {
+  it('opens no relay for subscribes within 30 seconds of a refusal, and tries again after', async () => {
     expect(await route('rebuilt')).toBe('rebuilt');
     onTestFinished(() => route('current').then(() => {}));
+    const topic = 'dashboard:Person:refused';
+    const name = await topicObject(topic);
     const start = (await stats()).attempts;
     // Alice's record check is one call, and the refused relay at least one more.
-    const first = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:refused');
+    const first = await openTab(inboxUrl.href, ALICE).subscribe(topic);
     await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
     await delay(500);
     const refused = (await stats()).attempts;
-    await delay(6000);
-    expect((await stats()).attempts).toBe(refused);
-    // The dashboard allows the inbox again; the next tab's subscribe opens the relay, for the tab
-    // that stayed too, which hears that it may have missed events.
+    // The dashboard allows the inbox again, but a burst of page loads right after the refusal
+    // makes only their own record checks: none of them opens the relay.
     expect(await route('current')).toBe('current');
-    const second = await openTab(inboxUrl.href, ALICE).subscribe('dashboard:Person:refused');
-    await waitFor(stats, (s) => s.open >= 1, 'the relay to open again');
+    const burst = await Promise.all(
+      [1, 2, 3].map(() => openTab(inboxUrl.href, ALICE).subscribe(topic)),
+    );
+    await delay(1500);
+    expect((await stats()).attempts).toBe(refused + burst.length);
+    expect((await stats()).open).toBe(0);
+    // Once the refusal is 30 seconds old, the next subscribe opens the relay, for the tab that
+    // stayed too, which hears that it may have missed events.
+    await liveObject(name, 'age-refusal', 30_000);
+    const late = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
     expect(await publish('Person:refused', { name: 'back' })).toBe('published');
     await waitFor(
-      () => [first.events.length, second.events.length],
+      () => [first.events.length, late.events.length],
       (counts) => counts.every((n) => n === 1),
       'the event in both tabs',
     );
     expect(first.statuses).toContainEqual({ state: 'live', missed: true });
+    await Promise.all([first, late, ...burst].map((tab) => tab.unsubscribe()));
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
   }, 60_000);
+
+  it('tries a refused relay again from its prune alarm once the refusal is 15 minutes old', async () => {
+    expect(await route('rebuilt')).toBe('rebuilt');
+    onTestFinished(() => route('current').then(() => {}));
+    const topic = 'dashboard:Person:alarm-retry';
+    const name = await topicObject(topic);
+    const start = (await stats()).attempts;
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(stats, (s) => s.attempts > start + 1, 'the refused relay');
+    await delay(500);
+    const refused = (await stats()).attempts;
+    expect(await route('current')).toBe('current');
+    // A minute short of 15, the alarm leaves it stopped.
+    await liveObject(name, 'age-refusal', 14 * 60_000);
+    expect(await runAlarm(name)).toBe('alarm ran');
+    await delay(1500);
+    expect((await stats()).attempts).toBe(refused);
+    // At 15 minutes it tries again, and the tab, which never subscribed again, hears it may have
+    // missed events and gets the next one.
+    await liveObject(name, 'age-refusal', 60_000);
+    expect(await runAlarm(name)).toBe('alarm ran');
+    await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
+    await waitFor(
+      () => tab.statuses,
+      (statuses) => statuses.some((status) => status.state === 'live' && status.missed),
+      'the tab to report missed',
+    );
+    expect(await publish('Person:alarm-retry', { name: 'back' })).toBe('published');
+    await waitFor(
+      () => tab.events.length,
+      (n) => n === 1,
+      'the event',
+    );
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it('recovers a relay that lost its connection slot at the timed close', async () => {
+    await control({ limits: { lifetimeMs: 1000 } });
+    onTestFinished(async () => {
+      await control({ limits: { lifetimeMs: 15 * 60_000, maxConnectionsPerCaller: 1000 } });
+    });
+    const topic = 'dashboard:Person:slot';
+    const name = await topicObject(topic);
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    await waitFor(stats, (s) => s.open === 1, 'the relay');
+    // Its next reconnect finds the inbox holding all the connections the dashboard allows.
+    await control({ limits: { maxConnectionsPerCaller: 0 } });
+    await waitFor(
+      () => refusedAt(name),
+      (at) => at !== undefined,
+      'the refusal at the reconnect',
+    );
+    await control({ limits: { lifetimeMs: 15 * 60_000, maxConnectionsPerCaller: 1000 } });
+    await liveObject(name, 'age-refusal', 15 * 60_000);
+    expect(await runAlarm(name)).toBe('alarm ran');
+    await waitFor(stats, (s) => s.open === 1, 'the relay to open again');
+    expect(await publish('Person:slot', { name: 'back' })).toBe('published');
+    await waitFor(
+      () => tab.events.length,
+      (n) => n === 1,
+      'the event',
+    );
+    expect(tab.statuses).toContainEqual({ state: 'live', missed: true });
+    await tab.unsubscribe();
+    await waitFor(stats, (s) => s.open === 0, 'the upstream to close');
+  }, 60_000);
+
+  it.each([401, 403])(
+    "stops a relay at a %i from the dashboard's own middleware on the stream",
+    async (status) => {
+      await control({ deny: { status, method: 'GET' } });
+      onTestFinished(() => control({ deny: null }).then(() => {}));
+      const topic = `dashboard:Person:stream-${status}`;
+      const tab = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+      const name = await topicObject(topic);
+      await waitFor(
+        () => refusedAt(name),
+        (at) => at !== undefined,
+        'the refusal',
+      );
+      await tab.unsubscribe();
+    },
+    30_000,
+  );
+
+  it("stops a relay at a plain-text 403 from the dashboard's own middleware on a subscribe", async () => {
+    await control({ deny: { status: 403, method: 'POST' } });
+    onTestFinished(() => control({ deny: null }).then(() => {}));
+    const topic = 'dashboard:Person:control-403';
+    const tab = await openTab(inboxUrl.href, ALICE).subscribe(topic);
+    const name = await topicObject(topic);
+    await waitFor(
+      () => refusedAt(name),
+      (at) => at !== undefined,
+      'the refusal',
+    );
+    await tab.unsubscribe();
+  }, 30_000);
 
   it('keeps a refused relay stopped after its topic object restarts', async () => {
     expect(await route('rebuilt')).toBe('rebuilt');
@@ -982,7 +1148,7 @@ export const live = defineLiveStream({ id: 'app', allowAnonymousControl: true })
       .join('\n');
     // The relay, the SSE reader it opens the other app's stream with, and the live client.
     const markers = [
-      'stops until the topic',
+      'tries again on a subscribe after 30 seconds',
       'live: the stream ended.',
       'live: retryDelay must be a non-negative finite number.',
     ];

@@ -619,12 +619,17 @@ export const live = defineLiveStream({
   its last cursor, passing `missed: true` on when it can't tell what it missed: its tabs get a
   `missed` event, and the client reports `live` with `missed: true` again. Every reconnect is
   checked again. The dashboard closes app subscriptions after 15 minutes, so removing the inbox from
-  `callers` or `allowApps` takes effect within 15 minutes plus the routing cache. A refusal, from
-  the gate or from the dashboard's `onSubscribe` or limits, stops the relay until a tab subscribes
-  to the topic again: only the dashboard's deploy changes the answer, and each retry would be a
-  request it pays for. The topic stores the refusal with its relay, so its prune alarm doesn't
-  start the relay again after the object restarts. The relay backs off only while the dashboard is
-  unavailable or the stream dropped, and stops once its last tab leaves.
+  `callers` or `allowApps` takes effect within 15 minutes plus the routing cache. A refusal stops the
+  relay: the gate refusing the call, a 401 or 403 from the dashboard on the stream or a subscribe
+  (its route gate, middleware, `onConnect` or `onSubscribe`), or its limits. Each retry would be a
+  request the dashboard pays for, and while a refusal can lift without a deploy (a temporary 403, a
+  slot freed, a lifted suspension), it rarely does within seconds. So the topic stores when it was
+  refused with its relay, and tries again on a subscribe once the refusal is 30 seconds old, and from
+  its prune alarm once it's 15 minutes old, the timed close's period, so a refused relay costs the
+  dashboard no more than an open one and tabs that stayed come back within 15 minutes, told they may
+  have missed events. (Changed in review: a refusal first stopped the relay until any subscribe,
+  which left stayed tabs stale indefinitely and let every page load retry.) The relay backs off only
+  while the dashboard is unavailable or the stream dropped, and stops once its last tab leaves.
 - **Limits.** The dashboard's `void/live` limits apply. One stream takes at most 1,000 open app
   subscriptions and 1,000 open connections from one calling app; past either it refuses with
   `SUBSCRIPTION_LIMIT`, the connection at connect. A Durable Object per stream and calling app

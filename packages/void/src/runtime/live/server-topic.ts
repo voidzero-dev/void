@@ -52,14 +52,21 @@ type RelaySource = {
   topicKey: string;
   target: LiveRelayTarget;
   limits: PublishRequest['limits'];
-  /**
-   * The other app refused the relay. Stored, so a restarted root doesn't open it again from its
-   * prune alarm: only the topic's next subscribe does.
-   */
-  refused?: true;
+  /** When the other app last refused the relay. Stored, so a restarted root waits too. */
+  refusedAt?: number;
 };
 
 const TOPIC_PRUNE_ALARM_DELAY_MS = 60_000;
+/**
+ * How long a refused relay waits before a subscribe tries it again, so page loads against an app
+ * that refuses don't each open one.
+ */
+const SUBSCRIBE_RETRY_AFTER_REFUSAL_MS = 30_000;
+/**
+ * How long a refused relay waits before the prune alarm tries it again for tabs that stayed. It's
+ * the other app's timed close, so a refused relay costs that app no more than an open one.
+ */
+const ALARM_RETRY_AFTER_REFUSAL_MS = 15 * 60_000;
 /**
  * The most bytes a subscription id can add to an encoded event: 256 characters that JSON escapes
  * as `\u0000`. The root assumes this for a part it hasn't heard from, until it asks.
@@ -359,11 +366,7 @@ export class LiveTopic {
    * open lost it in a restart, so its subscribers may have missed events.
    */
   private async openRelay(source: RelaySource): Promise<void> {
-    // A subscribe is the one thing that tries a refused relay again.
-    if (this.relay?.refused) {
-      this.relay = null;
-    }
-    if (this.relay) {
+    if (this.relay && !this.relay.refused) {
       return;
     }
     const key = relayKey(source.streamId, source.topicKey);
@@ -372,17 +375,30 @@ export class LiveTopic {
       loadRelay(),
     ]);
     // Another register may have opened it meanwhile.
-    if (this.relay) {
+    if (this.relay && !this.relay.refused) {
       return;
     }
-    this.relay = this.startRelay(relayModule.LiveRelay, source, stored !== undefined);
-    if (!stored || stored.refused) {
+    if (refusedWithin(stored, SUBSCRIBE_RETRY_AFTER_REFUSAL_MS)) {
+      return;
+    }
+    this.relay = this.startRelay(relayModule.LiveRelay, source, stored);
+    if (!stored || stored.refusedAt !== undefined) {
       await this.state.storage.put(key, source);
     }
   }
 
-  private startRelay(Relay: typeof LiveRelay, source: RelaySource, recovering: boolean): LiveRelay {
+  /** Starts the relay. With `stored`, it replaces one that a restart lost or a refusal stopped. */
+  private startRelay(
+    Relay: typeof LiveRelay,
+    source: RelaySource,
+    stored: RelaySource | undefined,
+  ): LiveRelay {
     const { streamId, topic, topicKey, limits } = source;
+    if (stored?.refusedAt !== undefined) {
+      console.info(
+        `live: trying the relay of "${topic}" from app "${source.target.app}" again, ${Math.round((Date.now() - stored.refusedAt) / 1000)} seconds after it was refused.`,
+      );
+    }
     const relay: LiveRelay = new Relay(
       source.target,
       {
@@ -411,11 +427,14 @@ export class LiveTopic {
         onRefused: () => {
           // A relay closed since has no stored source left to mark.
           if (this.relay === relay) {
-            void this.state.storage.put(relayKey(streamId, topicKey), { ...source, refused: true });
+            void this.state.storage.put(relayKey(streamId, topicKey), {
+              ...source,
+              refusedAt: Date.now(),
+            } satisfies RelaySource);
           }
         },
       },
-      { recovering },
+      { recovering: stored !== undefined },
     );
     return relay;
   }
@@ -438,8 +457,8 @@ export class LiveTopic {
 
   /**
    * On the prune alarm: asks the parts whether they still hold subscribers, so a relay whose last
-   * subscriber left from a part closes, and opens again a relay that a restart lost. Returns
-   * whether the topic still relays.
+   * subscriber left from a part closes, and opens again a relay that a restart lost or that was
+   * refused 15 minutes ago. Returns whether the topic still relays.
    */
   private async checkRelay(): Promise<boolean> {
     const stored = await this.state.storage.list<RelaySource>({ prefix: RELAY_PREFIX });
@@ -458,10 +477,16 @@ export class LiveTopic {
     if (await this.closeRelayWhenUnused(source.streamId, source.topicKey)) {
       return false;
     }
-    // A relay the other app refused stays stopped until the topic's next subscribe, even across
-    // a restart.
-    if (!source.refused) {
-      this.relay ??= this.startRelay(relayModule.LiveRelay, source, true);
+    if (
+      (this.relay && !this.relay.refused) ||
+      refusedWithin(source, ALARM_RETRY_AFTER_REFUSAL_MS)
+    ) {
+      return true;
+    }
+    const { refusedAt, ...retried } = source;
+    this.relay = this.startRelay(relayModule.LiveRelay, retried, source);
+    if (refusedAt !== undefined) {
+      await this.state.storage.put(relayKey(source.streamId, source.topicKey), retried);
     }
     return true;
   }
@@ -723,6 +748,11 @@ function partCapacity(maxSubscriptionsPerTopic: number, part: number): number {
  */
 function loadRelay(): Promise<typeof import('./server-relay.ts')> {
   return import('./server-relay.ts');
+}
+
+/** Whether the other app refused the relay less than `ms` ago. */
+function refusedWithin(stored: RelaySource | undefined, ms: number): boolean {
+  return stored?.refusedAt !== undefined && Date.now() - stored.refusedAt < ms;
 }
 
 const RELAY_PREFIX = 'relay:';

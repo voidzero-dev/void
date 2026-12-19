@@ -21,10 +21,11 @@ export type LiveRelayHandlers = {
  * the other app closes it every 15 minutes, and checks every reconnect against `callers` and
  * `allowApps` again.
  *
- * A refusal stops it, whether the gate refused the call or the other app's stream refused the
- * connection or the subscription. Only that app's deploy can change the answer, and each retry would be a request
- * it pays for, so the relay waits for the topic's next subscribe instead of backing off forever.
- * It backs off only while the other app is unavailable or the stream dropped.
+ * A refusal stops it: the gate refusing the call, a 401 or 403 from the other app on the stream
+ * or a subscribe, or its limits for this app. Each retry would be a request that app pays for, and
+ * a refusal rarely lifts within seconds, so the topic tries again on a subscribe once the refusal
+ * is 30 seconds old, and on its own once it's 15 minutes old. The relay backs off only while the
+ * other app is unavailable or the stream dropped.
  */
 export class LiveRelay {
   private readonly client: LiveClient;
@@ -56,10 +57,10 @@ export class LiveRelay {
     };
     const openStream = async (url: string, init: RequestInit) => {
       const response = await call(url, init);
-      // The other app's own route gate or `onConnect` refuses with a 403, and its stream refuses
-      // past the connections it allows this app.
-      if (response.status === 403) {
-        this.refuse(target, 'it answered 403.');
+      // The other app's own route gate, middleware or `onConnect` refuses with a 401 or 403, and
+      // its stream refuses past the connections it allows this app.
+      if (response.status === 401 || response.status === 403) {
+        this.refuse(target, `it answered ${response.status}.`);
       } else if (response.status === 409) {
         const body = await response
           .clone()
@@ -106,7 +107,7 @@ export class LiveRelay {
     this.client.close();
     this.handlers.onRefused();
     console.warn(
-      `live: app "${target.app}" refused the relay's subscription to "${target.topic}", so it stops until the topic's next subscribe: ${reason}`,
+      `live: app "${target.app}" refused the relay's subscription to "${target.topic}": ${reason} The relay stops, and tries again on a subscribe after 30 seconds or on its own after 15 minutes. Check that app's \`callers\`, and its stream route's \`allowApps\`, middleware and \`onSubscribe\`.`,
     );
   }
 
