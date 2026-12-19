@@ -2364,6 +2364,9 @@ const dispatcher = {
           method: 'POST',
           headers: queueHeaders,
           body,
+          // A Worker built before Void answered this ahead of the app can redirect it to a sign-in
+          // page. Following that would take the page's 200 for a delivery.
+          redirect: 'manual',
         }),
       );
       // Legacy: fall back for workers deployed before the /__void/ migration.
@@ -2374,6 +2377,7 @@ const dispatcher = {
             method: 'POST',
             headers: queueHeaders,
             body,
+            redirect: 'manual',
           }),
         );
       }
@@ -2391,8 +2395,8 @@ const dispatcher = {
         console.error(
           `[queue-relay] relay failed queue="${queueName}" worker="${workerName}" status=${res.status} body=${JSON.stringify(snippet)}`,
         );
-        // Never relayed again with another token: the Worker's own middleware
-        // has already run for this request. A later delivery runs it again, as
+        // Never relayed again with another token: an older Worker has already
+        // run the app's middleware for this request. A later delivery runs it again, as
         // any queue retry does.
         if (res.status === 401 || res.status === 403) {
           batch.retryAll({ delaySeconds: QUEUE_TOKEN_REJECTED_RETRY_DELAY_SECONDS });
