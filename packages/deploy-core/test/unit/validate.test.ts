@@ -368,6 +368,29 @@ describe('Analytics Engine and Media bindings', () => {
   });
 });
 
+// Worker Loaders require manifest v15, so platforms that would drop them refuse the app.
+describe('Worker Loader bindings', () => {
+  it('requires manifest v15', () => {
+    const bindings = { workerLoaders: [{ name: 'LOADER' }] };
+    expect(validateManifestShape({ version: 14, bindings })).toContain('version 15');
+    expect(validateManifestShape({ version: 15, bindings })).toBeNull();
+  });
+  it.each([[[]], [['LOADER']], [[{ name: '__VOID_PROXY' }]], [[{ name: 'LOADER', id: 'x' }]]])(
+    'rejects %j',
+    (workerLoaders) => {
+      expect(validateManifestShape({ version: 15, bindings: { workerLoaders } })).toContain(
+        'bindings.workerLoaders must be',
+      );
+    },
+  );
+  it('keeps their names unique', () => {
+    const workerLoaders = [{ name: 'LOADER' }];
+    expect(
+      validateManifestShape({ version: 15, bindings: { r2: ['LOADER'], workerLoaders } }),
+    ).toContain('must be unique');
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {

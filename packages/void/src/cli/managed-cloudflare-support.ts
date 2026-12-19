@@ -5,6 +5,7 @@ import {
   BROWSER_MANIFEST_VERSION,
   IMAGES_MANIFEST_VERSION,
   RATE_LIMITS_MANIFEST_VERSION,
+  WORKER_LOADERS_MANIFEST_VERSION,
   WORKER_SETTINGS_MANIFEST_VERSION,
   isRecord,
 } from '@void/deploy-core';
@@ -418,7 +419,22 @@ const SUPPORT = {
   vpc_services: { status: 'refused' },
   wasm_modules: { status: 'refused' },
   websearch: { status: 'refused' },
-  worker_loaders: { status: 'refused' },
+  worker_loaders: {
+    status: 'supported',
+    note: 'When the platform enables Dynamic Workers. See [Dynamic Workers](../guide/dynamic-workers.md#void-platform).',
+    platform: {
+      capability: 'dynamicWorkers',
+      unavailable:
+        'deploy: This Void platform does not enable Dynamic Workers, which `cloudflare.worker_loaders` in void.config.ts binds. Ask its administrator to run `void platform upgrade --dynamic-workers`, or deploy with `void deploy --platform cloudflare`.',
+      manifestVersion: WORKER_LOADERS_MANIFEST_VERSION,
+      resolve(config) {
+        const workerLoaders = configuredBindings(config, 'worker_loaders').map((name) => ({
+          name,
+        }));
+        return workerLoaders.length ? { bindings: { workerLoaders } } : undefined;
+      },
+    },
+  },
   workers_dev: { status: 'native-only', note: 'The platform gives every project its own URL.' },
   workflows: {
     status: 'supported',

@@ -29,6 +29,7 @@ const base = {
     analyticsEngine: false,
     media: false,
     webSearch: false,
+    dynamicWorkers: false,
   },
 };
 const modern = {
