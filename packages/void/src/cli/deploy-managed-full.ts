@@ -32,7 +32,6 @@ import { assertDeploySchemaDriftFree } from './deploy-drift.ts';
 import {
   resolveFullDeployBuildCommand,
   log,
-  resolveDeployLiveBindingConfig,
   resolveManagedSandboxConfig,
   hasNonPageBackend,
   hasPrerenderSources,
@@ -68,6 +67,7 @@ import { formatProjectCommand } from './preset.ts';
 import type { FrameworkPreset } from './preset.ts';
 import type { ProjectConfig } from './project.ts';
 import type { AssetConfig, DeployManifest } from './types.ts';
+import { resolveAppLiveBindingConfig } from './wrangler.ts';
 import type { WrapperFeatures } from './wrapper.ts';
 import { needsWrapper } from './wrapper.ts';
 
@@ -243,12 +243,9 @@ export async function runFullDeploy(
   const rawQueues = analysis.queues;
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
   const webSockets = analysis.websockets;
-  const liveConfig = await resolveDeployLiveBindingConfig(root, client, config.projectId, {
-    isFrameworkMode,
-    analysis,
-    sandboxClassName: sandboxConfig?.className,
-    cliLog,
-  });
+  const liveConfig = bindings.needsLive
+    ? resolveAppLiveBindingConfig(root, analysis, sandboxConfig?.className)
+    : undefined;
   const hasPages = existsSync(paths.pagesDir);
   const hasRoutes = routeScan.routes.length > 0;
   const hasApiRoutes =
@@ -437,7 +434,7 @@ export async function runFullDeploy(
     pageScan,
     isFrameworkMode,
     {
-      bindings: liveConfig ? { ...bindings, needsLive: true } : bindings,
+      bindings,
       alwaysUseHttps: voidConfig.routing?.alwaysUseHttps,
       storage: voidConfig.storage,
       cloudflareSettings: resolveManagedCloudflareSettings(voidConfig, bindings),
