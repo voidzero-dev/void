@@ -14,7 +14,7 @@ import { asRecord, asString } from './body.ts';
 import { proxyKeyring } from './keyring.ts';
 import type { ProxyEnv } from './types.ts';
 
-const DEFAULT_GATEWAY_ID = 'void';
+export const DEFAULT_GATEWAY_ID = 'void';
 const PROVIDER_AUTH_DEFAULTS = new Map([
   ['google-ai-studio', { header: 'x-goog-api-key', prefix: '' }],
 ]);

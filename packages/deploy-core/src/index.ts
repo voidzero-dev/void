@@ -10,6 +10,7 @@ export {
 
 export {
   AI_SEARCH_MANIFEST_VERSION,
+  ANALYTICS_AND_MEDIA_MANIFEST_VERSION,
   ARTIFACTS_MANIFEST_VERSION,
   BROWSER_MANIFEST_VERSION,
   DURABLE_OBJECTS_MANIFEST_VERSION,
@@ -347,6 +348,13 @@ export type DeployManifest = {
      * 13 or later.
      */
     rateLimits?: Array<RateLimitManifestBinding>;
+    /**
+     * Analytics Engine bindings, each to a dataset the app names. The platform puts the project
+     * in front of that name. Requires manifest version 14 or later.
+     */
+    analyticsEngine?: Array<{ name: string; dataset: string }>;
+    /** Media Transformations binding name. Requires manifest version 14 or later. */
+    media?: string;
   };
   migrations?: {
     dialect: 'sqlite' | 'postgresql' | 'mysql';

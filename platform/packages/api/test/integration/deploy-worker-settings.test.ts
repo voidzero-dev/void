@@ -122,6 +122,65 @@ describe('cloudflare Worker settings in managed deployments', () => {
     }
   });
 
+  const enabled = (capabilities: Record<string, boolean>): TestEnv => ({
+    ...env,
+    PLATFORM_CAPABILITIES: JSON.stringify({
+      ai: true,
+      customDomains: true,
+      email: true,
+      githubActions: true,
+      githubOAuth: true,
+      googleOAuth: true,
+      managedBuilds: true,
+      sandbox: true,
+      ...capabilities,
+    }),
+  });
+
+  it('binds Media Transformations and Analytics Engine datasets of the project’s own', async () => {
+    const result = await deploy(
+      {
+        version: 14,
+        bindings: { media: 'MEDIA', analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }] },
+      },
+      enabled({ media: true, analyticsEngine: true }),
+    );
+
+    expect(result.status, result.body).toBe(200);
+    expect(result.uploads).not.toHaveLength(0);
+    for (const metadata of result.uploads) {
+      expect(metadata.bindings).toContainEqual({ type: 'media', name: 'MEDIA' });
+      expect(metadata.bindings).toContainEqual({
+        type: 'analytics_engine',
+        name: 'EVENTS',
+        dataset: `${result.project.id}_signups`,
+      });
+    }
+  });
+
+  it.each([
+    ['media', { media: 'MEDIA' }],
+    ['analyticsEngine', { analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }] }],
+  ])('refuses %s until the platform enables it', async (capability, bindings) => {
+    const result = await deploy({ version: 14, bindings }, enabled({}));
+    expect(result.status).toBe(501);
+    expect(JSON.parse(result.body)).toMatchObject({ capability });
+    expect(result.uploads).toEqual([]);
+  });
+
+  it.each([
+    ['MEDIA', { media: 'MEDIA' }],
+    ['EVENTS', { analyticsEngine: [{ name: 'EVENTS', dataset: 'signups' }] }],
+  ])('refuses a project secret that would shadow %s', async (secret, bindings) => {
+    const result = await deploy(
+      { version: 14, bindings },
+      enabled({ media: true, analyticsEngine: true }),
+      { secret },
+    );
+    expect(result.body).toContain(`project secrets use binding names: ${secret}`);
+    expect(result.uploads).toEqual([]);
+  });
+
   it('uploads none of them for an app that sets none', async () => {
     const result = await deploy({ version: 9, bindings: {} });
 

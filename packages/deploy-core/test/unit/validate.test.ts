@@ -330,6 +330,44 @@ describe('Rate limiter bindings', () => {
   });
 });
 
+// Both require manifest v14, so platforms that would drop them refuse the app.
+describe('Analytics Engine and Media bindings', () => {
+  const events = { name: 'EVENTS', dataset: 'events' };
+
+  it.each([
+    ['analyticsEngine', { analyticsEngine: [events] }],
+    ['media', { media: 'MEDIA' }],
+  ])('requires manifest v14 for %s', (_key, bindings) => {
+    expect(validateManifestShape({ version: 13, bindings })).toContain('version 14');
+    expect(validateManifestShape({ version: 14, bindings })).toBeNull();
+  });
+  it.each([
+    ['no datasets', []],
+    ['a reserved name', [{ ...events, name: '__VOID_PROXY' }]],
+    ['no dataset name', [{ name: 'EVENTS' }]],
+    ['a dataset name with other characters', [{ ...events, dataset: "a'; SELECT" }]],
+    ['an unknown option', [{ ...events, account: 'other' }]],
+  ])('rejects %s', (_case, analyticsEngine) => {
+    expect(validateManifestShape({ version: 14, bindings: { analyticsEngine } })).toContain(
+      'bindings.analyticsEngine must be',
+    );
+  });
+  it('keeps their names unique', () => {
+    expect(
+      validateManifestShape({
+        version: 14,
+        bindings: { media: 'EVENTS', analyticsEngine: [events] },
+      }),
+    ).toContain('must be unique');
+    expect(
+      validateManifestShape({
+        version: 14,
+        bindings: { kv: ['EVENTS'], analyticsEngine: [events] },
+      }),
+    ).toContain('must be unique');
+  });
+});
+
 // An AI Search binding requires manifest v12, so platforms that would drop it refuse the app.
 describe('AI Search binding', () => {
   it.each([3, 11])('requires manifest v12 instead of v%i', (version) => {

@@ -8,7 +8,7 @@
  * platform reject the deployment instead.
  */
 export const SUPPORTED_MANIFEST_VERSIONS: ReadonlyArray<number> = [
-  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13,
+  3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
 ];
 
 /** The first version that can declare custom Durable Objects. */
@@ -43,6 +43,9 @@ export const AI_SEARCH_MANIFEST_VERSION = 12;
 
 /** The first version that binds rate limiters. */
 export const RATE_LIMITS_MANIFEST_VERSION = 13;
+
+/** The first version that binds Analytics Engine datasets and Media Transformations. */
+export const ANALYTICS_AND_MEDIA_MANIFEST_VERSION = 14;
 
 export function isSupportedManifestVersion(version: unknown): version is number {
   return typeof version === 'number' && SUPPORTED_MANIFEST_VERSIONS.includes(version);

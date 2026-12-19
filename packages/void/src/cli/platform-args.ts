@@ -9,6 +9,8 @@ import type { CliInput } from './cli-command.ts';
 import { getErrorMessage } from './output.ts';
 import { toPlatformConfigArgs } from './platform-config-args.ts';
 import type { PlatformConfigArgs } from './platform-config-args.ts';
+import { platformFeatureArgs } from './platform-features.ts';
+import type { PlatformFeatureRequests } from './platform-features.ts';
 import { toPlatformPlansArgs } from './platform-plans-args.ts';
 import type { PlatformPlansArgs } from './platform-plans-args.ts';
 import { parsePlatformStorageLocation } from './platform-storage.ts';
@@ -30,7 +32,7 @@ export type PlatformArgs =
       plan: boolean;
       yes: boolean;
     }
-  | {
+  | (PlatformFeatureRequests & {
       subcommand: 'install';
       authConfig?: string;
       loginMethods?: Array<PlatformLoginKind>;
@@ -39,11 +41,6 @@ export type PlatformArgs =
       hyperdrive?: string;
       noControlPlaneDomain?: true;
       dedicatedZoneSpecified?: true;
-      customDomains?: true;
-      securityAudits?: true;
-      images?: true;
-      artifacts?: true;
-      aiSearch?: true;
       account: string;
       applicationDomain: string;
       controlPlaneDomain: string;
@@ -60,18 +57,13 @@ export type PlatformArgs =
       /** Omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
       storageLocation?: PlatformStorageLocation;
-    }
-  | {
+    })
+  | (PlatformFeatureRequests & {
       subcommand: 'upgrade' | 'repair' | 'disable' | 'enable';
       /** repair only: replaces the login settings while first administrator setup is pending. */
       authConfig?: string;
       controlPlaneDomain?: string;
       dashboardUrl?: string;
-      customDomains?: true;
-      securityAudits?: true;
-      images?: true;
-      artifacts?: true;
-      aiSearch?: true;
       /** upgrade only: omitted keeps the recorded value; `full` clears it. */
       runtimeLogs?: PlatformRuntimeLogsChoice;
       /** upgrade only: omitted keeps the recorded outbound network policy. */
@@ -83,7 +75,7 @@ export type PlatformArgs =
       plan: boolean;
       runtime: string;
       yes: boolean;
-    }
+    })
   | {
       subcommand: 'rollback';
       selector: string;
@@ -221,11 +213,7 @@ function toInstalledLifecycleArgs(
     ...(dashboardUrl !== undefined
       ? { dashboardUrl: normalizePlatformDashboardUrl(dashboardUrl) }
       : {}),
-    ...(flag('custom-domains') ? { customDomains: true as const } : {}),
-    ...(flag('security-audits') ? { securityAudits: true as const } : {}),
-    ...(flag('images') ? { images: true as const } : {}),
-    ...(flag('artifacts') ? { artifacts: true as const } : {}),
-    ...(flag('ai-search') ? { aiSearch: true as const } : {}),
+    ...platformFeatureArgs(input),
     ...(runtimeLogs !== undefined ? { runtimeLogs } : {}),
     ...(outbound !== undefined ? { outbound } : {}),
     ...(outboundDeny !== undefined ? { outboundDeny } : {}),
@@ -301,11 +289,7 @@ function toPlatformInstallArgs(input: CliInput): Extract<PlatformArgs, { subcomm
     subcommand: 'install',
     ...(noControlPlaneDomain ? { noControlPlaneDomain: true as const } : {}),
     ...(noDedicatedZone ? { dedicatedZoneSpecified: true as const } : {}),
-    ...(customDomains ? { customDomains: true as const } : {}),
-    ...(flag('security-audits') ? { securityAudits: true as const } : {}),
-    ...(flag('images') ? { images: true as const } : {}),
-    ...(flag('artifacts') ? { artifacts: true as const } : {}),
-    ...(flag('ai-search') ? { aiSearch: true as const } : {}),
+    ...platformFeatureArgs(input),
     ...(hyperdrive !== undefined ? { hyperdrive } : {}),
     ...(loginMethods
       ? { loginMethods: [...new Set(loginMethods)] as Array<PlatformLoginKind> }
