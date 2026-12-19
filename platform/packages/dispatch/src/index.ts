@@ -68,6 +68,7 @@ import {
   hasCurrentPagesJsonCachePolicy,
   hasCurrentSharedCachePolicy,
   hasSharedCacheOptOut,
+  isPageRedirect,
   isSharedCacheableResponse,
   markPagesJsonCachePolicy,
   usesCspNonce,
@@ -710,19 +711,23 @@ export function rebuildRequest(
   // the CF edge and read by user workers. A plain `new Request(url, init)`
   // does not propagate it; we have to thread it through init.cf explicitly.
   const cfProperties = request.cf;
+  // A new `Request` follows redirects by default, so `worker.fetch` would follow the app's own
+  // `Location` here and drop its `Set-Cookie`. An incoming request says `manual`.
+  const { redirect } = request;
   if (request.bodyUsed || request.body?.locked) {
     headers.delete('content-length');
     headers.delete('transfer-encoding');
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
+    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
   }
   if (request.method === 'GET' || request.method === 'HEAD') {
-    return new Request(url, { method: request.method, headers, cf: cfProperties });
+    return new Request(url, { method: request.method, headers, cf: cfProperties, redirect });
   }
   return new Request(url, {
     method: request.method,
     headers,
     body: request.body,
     cf: cfProperties,
+    redirect,
     // @ts-expect-error -- duplex required for streaming bodies in CF Workers
     duplex: 'half',
   });
@@ -2723,20 +2728,21 @@ async function revalidateInBackground(
       await populateJsonEdgeCache(cache, jsonCacheKey, response, ttl, 'HIT');
       return true;
     } else if (
-      response.status === 200 &&
       !isApiPath(effectiveBgPathname) &&
       !fallbackResult.applied &&
-      (ttl === 0 ||
-        hasSharedCacheOptOut(response) ||
-        // The page now sends a CSP nonce, so it renders live from here on.
-        usesCspNonce(response.headers) ||
-        (routing.type === 'framework' && !isHtmlResponse(response)))
+      (isPageRedirect(response) ||
+        (response.status === 200 &&
+          (ttl === 0 ||
+            hasSharedCacheOptOut(response) ||
+            // The page now sends a CSP nonce, so it renders live from here on.
+            usesCspNonce(response.headers) ||
+            (routing.type === 'framework' && !isHtmlResponse(response)))))
     ) {
       // Evict the stale shared entry ONLY on an AUTHORITATIVE opt-out render of the
       // ORIGIN page itself: a successful render (200, NOT an `/api/*` fallback, and
       // NOT ANY applied fallback) that has withdrawn its public representation —
-      // either a permanent `x-revalidate: 0` opt-out OR a `Cache-Control` opt-out
-      // (private/no-store/no-cache). A FALLBACK firing means the ORIGIN page 404'd
+      // a permanent `x-revalidate: 0` opt-out, a `Cache-Control` opt-out
+      // (private/no-store/no-cache) OR a redirect. A FALLBACK firing means the ORIGIN page 404'd
       // (often transiently — deploy race); the fallback TARGET's cache intent must
       // NOT delete the origin page's last-known-good entry, so `!fallbackResult.applied`
       // gates eviction to an authoritative render of the origin page. A transient

@@ -9,6 +9,7 @@ import { SHARED_CACHE_POLICY_VERSION } from '@void/isr/core';
 import { createDefaultPlanCatalog } from '@void/platform/plans';
 import { ProxyKeyring } from '@void/platform/platform-key';
 import { desc, eq, inArray, sql } from 'drizzle-orm';
+import { convertV4MiniflareOptions, Miniflare } from 'miniflare';
 import {
   describe,
   it,
@@ -6329,6 +6330,74 @@ describe('Deploy with prerendering', () => {
     const base = `${project.id}/isr/v3/${deployment.id}/${project.slug}.void.app`;
     expect(await store.has(`${base}/__index__`)).toBe(true);
     expect(await store.has(`${base}/slow`)).toBe(false);
+  });
+
+  it('does not store a page that redirects', async () => {
+    const user = await createTestUser(env.db);
+    const project = await createTestProject(env.db, user.id, 'prerender-redirect');
+    // Only workerd follows a redirect on a service binding as production does, so the app runs
+    // there and a relay Worker repeats each request the deploy makes.
+    const worker = { modules: true, compatibilityDate: '2026-02-12' };
+    const runtime = new Miniflare(
+      convertV4MiniflareOptions({
+        workers: [
+          {
+            ...worker,
+            name: 'relay',
+            serviceBindings: { APP: 'app' },
+            script: `export default {
+              fetch: (request, env) => env.APP.fetch(
+                new Request(request.url, { redirect: request.headers.get('x-redirect') }),
+              ),
+            };`,
+          },
+          {
+            ...worker,
+            name: 'app',
+            script: `export default {
+              fetch(request) {
+                const { pathname } = new URL(request.url);
+                return pathname === '/docs'
+                  ? new Response(null, { status: 302, headers: { Location: '/login' } })
+                  : new Response(pathname, { headers: { 'content-type': 'text/html' } });
+              },
+            };`,
+          },
+        ],
+      }),
+    );
+    try {
+      env.DISPATCH = answersReadiness({
+        get: vi.fn().mockReturnValue({
+          fetch: (request: Request) =>
+            runtime.dispatchFetch(request.url, {
+              headers: { 'x-redirect': request.redirect },
+              redirect: 'manual',
+            }),
+        }),
+      });
+      mockCfApi();
+
+      const res = await app.fetch(
+        await buildDeployRequest(env, project.id, user.jwt, {
+          manifest: { version: 3, bindings: {}, revalidate: 60, prerender: ['/about', '/docs'] },
+        }),
+        env,
+      );
+      const events = parseDeployStream(await res.text()) as Array<DeployEvent>;
+
+      expect(events.at(-1)?.event).toBe('done');
+      const [deployment] = await env.db
+        .select({ id: deployments.id })
+        .from(deployments)
+        .where(eq(deployments.project_id, project.id));
+      const store = createIsrStore(env.STATIC_ASSETS_R2);
+      const base = `${project.id}/isr/v3/${deployment.id}/${project.slug}.void.app`;
+      expect(await store.has(`${base}/about`)).toBe(true);
+      expect(await store.has(`${base}/docs`)).toBe(false);
+    } finally {
+      await runtime.dispose();
+    }
   });
 });
 
