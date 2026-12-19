@@ -651,10 +651,28 @@ describe('a call dispatch refuses before the callee runs', () => {
     expect(await granted.json()).toMatchObject({ route: 'catch-all', path: '/elsewhere' });
     const inbox = await platform.getWorker('inbox');
     await inbox.fetch('https://inbox.void.app/visits', { method: 'DELETE' });
-    // Dispatch's model takes /files for the catch-all; the inbox's own router runs files/[...].ts,
-    // so its route gate refuses, and callApp() throws as for dispatch's own refusal.
+    await control('/app-call-logs');
     await expectRefusedBeforeInbox(await callFromDashboard('inbox', '/files', ALICE), 'refused');
+    // Dispatch matches /files to files/[...].ts, as the inbox's router does.
+    expect(await (await control('/app-call-logs')).json()).toEqual([
+      expect.objectContaining({ result: 'refused', reason: 'route_not_listed' }),
+    ]);
   });
+
+  it.each(['/shared', '/shared/', '/shared/a/b'])(
+    'delivers %s to a granted trailing catch-all, which the router runs for it',
+    async (path) => {
+      const response = await callFromDashboard('inbox', path, ALICE, {
+        method: 'POST',
+        body: '{}',
+        headers: { 'content-type': 'application/json' },
+      });
+      expect(await response.json()).toMatchObject({
+        route: 'shared',
+        caller: { app: 'dashboard' },
+      });
+    },
+  );
 
   it("refuses a call only the callee's route gate catches, as dispatch refuses one", async () => {
     // A routing entry that grants a route the deployed Worker's own allowApps doesn't, as an
