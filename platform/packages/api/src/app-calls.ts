@@ -8,11 +8,12 @@
  */
 import { appCallBindingName } from '@void/deploy-core';
 import type { AppCallBindingProps, AppCallRoutes } from '@void/edge/app-call';
+import { sql } from 'drizzle-orm';
 import type { Db } from './db.ts';
-import { getDeployment } from './db/deployments.ts';
 import { getProjectBySlug } from './db/projects.ts';
 import { ensurePersonGrantKey } from './person-grant-key.ts';
 import type { WorkerBinding } from './provisioning/provision.ts';
+import { deployments } from './schema.ts';
 import type { DeployManifest, Project } from './types.ts';
 
 /** Dispatch's Worker on a platform that doesn't name it, the hosted default. */
@@ -61,10 +62,42 @@ function isProduction(project: Pick<Project, 'preview_client_id'>): boolean {
 }
 
 /**
+ * The project ID each of `slugs` was last deployed with: from the newest deployment that stored one,
+ * among the live deployment and the deployments newer than it that went live, which only a
+ * rollback leaves. Older deployments don't count, so removing an entry, deploying and adding it
+ * back accepts the project that has the name now.
+ */
+async function deployedProjectIds(
+  db: Db,
+  liveDeploymentId: string,
+  slugs: ReadonlyArray<string>,
+): Promise<Map<string, string>> {
+  const result = await db.execute<{ slug: string; project_id: string }>(sql`
+    SELECT DISTINCT ON (entry.value->>'project')
+      entry.value->>'project' AS slug, entry.value->>'projectId' AS project_id
+    FROM ${deployments} deployment
+    CROSS JOIN LATERAL (
+      SELECT value FROM jsonb_each(COALESCE(deployment.manifest::jsonb->'apps', '{}'::jsonb))
+      UNION ALL
+      SELECT value FROM jsonb_each(COALESCE(deployment.manifest::jsonb->'callers', '{}'::jsonb))
+    ) entry
+    JOIN ${deployments} live ON live.id = ${liveDeploymentId}
+    WHERE deployment.project_id = live.project_id
+      AND deployment.created_at >= live.created_at
+      AND deployment.deployed_at IS NOT NULL
+      AND entry.value->>'project' IN (${sql.join(
+        slugs.map((slug) => sql`${slug}`),
+        sql`, `,
+      )})
+    ORDER BY entry.value->>'project', deployment.created_at DESC`);
+  return new Map(result.rows.map(({ slug, project_id }) => [slug, project_id]));
+}
+
+/**
  * `manifest` with the ID of each project its `apps` and `callers` name, resolved from the slugs,
- * for a production deployment to store. A slug that resolves to a different project than the
- * project's live deployment stored for it fails the deploy, unless that project has the deploying
- * project's owner, who recreated it: another account may have taken the name after it was deleted.
+ * for a production deployment to store. A slug that resolves to a different project than it was
+ * last deployed with fails the deploy, unless that project has the deploying project's owner, who
+ * recreated it: another account may have taken the name after it was deleted.
  */
 export async function withAppCallProjects<
   Manifest extends Pick<DeployManifest, 'apps' | 'callers'>,
@@ -76,15 +109,14 @@ export async function withAppCallProjects<
   if (!isProduction(project) || (!manifest.apps && !manifest.callers)) {
     return manifest;
   }
-  const liveManifest = project.active_deployment_id
-    ? (await getDeployment(db, project.active_deployment_id))?.manifest
-    : null;
-  const live = liveManifest ? deployedAppCalls(JSON.parse(liveManifest) as DeployManifest) : {};
-  const liveIds = new Map(
-    [...Object.values(live.apps ?? {}), ...Object.values(live.callers ?? {})].map(
-      ({ project: slug, projectId }) => [slug, projectId],
-    ),
-  );
+  const slugs = [
+    ...Object.values(manifest.apps ?? {}),
+    ...Object.values(manifest.callers ?? {}),
+  ].map(({ project: slug }) => slug);
+  const deployedIds =
+    project.active_deployment_id && slugs.length > 0
+      ? await deployedProjectIds(db, project.active_deployment_id, slugs)
+      : new Map<string, string>();
   const resolve = async (
     field: string,
     entries: Readonly<Record<string, { project: string }>> | undefined,
@@ -101,8 +133,12 @@ export async function withAppCallProjects<
           `${field}.${name} names the project "${slug}", which this platform doesn't have. Create it first by running \`void project link\` in its app's directory and choosing "Create new project", then deploy this app again. Two apps that name each other can both deploy once both projects exist.`,
         );
       }
-      const liveId = liveIds.get(slug);
-      if (liveId !== undefined && liveId !== named.id && named.user_id !== project.user_id) {
+      const deployedId = deployedIds.get(slug);
+      if (
+        deployedId !== undefined &&
+        deployedId !== named.id &&
+        named.user_id !== project.user_id
+      ) {
         throw new AppCallProjectError(
           'app_call_project_changed',
           `${field}.${name} names the project "${slug}", which now belongs to a different project than the one this app was last deployed with. If that project is the one you mean, remove ${field}.${name}, deploy, then add it back and deploy again. Otherwise point ${field}.${name} at the right project.`,
