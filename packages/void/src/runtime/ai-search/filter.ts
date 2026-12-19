@@ -17,9 +17,15 @@ export const MAX_IN_VALUES = 40;
 const MAX_FILTER_BYTES = 2048;
 const FILTERABLE_BYTES = 64;
 const COMPARISONS = ['$eq', '$ne', '$in', '$nin', '$lt', '$lte', '$gt', '$gte'] as const;
-const BUILT_IN_FIELDS: ReadonlySet<string> = new Set(['filename', 'folder', 'timestamp']);
+const BUILT_IN_FIELDS: ReadonlyMap<string, string> = new Map([
+  ['filename', 'text'],
+  ['folder', 'text'],
+  ['timestamp', 'number'],
+]);
 
-type FilterScalar = string | number | boolean | null;
+export type SearchMetadataValue = string | number | boolean;
+
+type FilterScalar = SearchMetadataValue | null;
 type FilterComparison = (typeof COMPARISONS)[number];
 type FilterCondition = Readonly<{
   field: string;
@@ -50,7 +56,8 @@ function indexed(value: unknown): unknown {
  */
 export function parseMetadataFilter(
   filter: unknown,
-  declaredFields: ReadonlySet<string>,
+  /** The index's custom fields and their types. */
+  declaredFields: ReadonlyMap<string, string>,
 ): ReadonlyArray<FilterCondition> {
   if (filter === undefined) {
     return [];
@@ -65,8 +72,11 @@ export function parseMetadataFilter(
   const conditions: Array<FilterCondition> = [];
   for (const [name, condition] of Object.entries(filter)) {
     const field = name.toLowerCase();
-    if (!BUILT_IN_FIELDS.has(field) && !declaredFields.has(field)) {
-      invalid(`metadata_filter_unknown_field. "${name}" is not in this index's custom_metadata.`);
+    const type = BUILT_IN_FIELDS.get(field) ?? declaredFields.get(field);
+    if (type === undefined) {
+      return invalid(
+        `metadata_filter_unknown_field. "${name}" is not in this index's custom_metadata.`,
+      );
     }
     const comparisons =
       typeof condition === 'object' && condition !== null
@@ -89,14 +99,41 @@ export function parseMetadataFilter(
       conditions.push({
         field,
         comparison: comparison as FilterComparison,
-        values: values.map((entry) => indexed(entry) as FilterScalar),
+        values: values.map((entry) =>
+          // Cloudflare compares a date with ISO text or milliseconds, and a number with its text.
+          entry === null
+            ? null
+            : (indexed(typedMetadataValue(String(entry), type)) as FilterScalar),
+        ),
       });
     }
   }
   return conditions;
 }
 
+/** A metadata string as Cloudflare indexes it for the field's type, or null when it can't. */
+export function typedMetadataValue(value: string, type: string): SearchMetadataValue | null {
+  switch (type) {
+    case 'number': {
+      const number = Number.parseFloat(value);
+      return Number.isNaN(number) ? null : number;
+    }
+    case 'boolean':
+      return ['true', '1', 'yes'].includes(value.toLowerCase());
+    case 'datetime': {
+      const time = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
+      return Number.isNaN(time) ? null : time;
+    }
+    default:
+      return value;
+  }
+}
+
 function holds(stored: unknown, { comparison, values }: FilterCondition): boolean {
+  // An item without the field matches nothing, not even `$ne` or `$nin`.
+  if (stored === undefined) {
+    return false;
+  }
   const [value] = values;
   switch (comparison) {
     case '$eq':

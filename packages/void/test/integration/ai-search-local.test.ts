@@ -29,14 +29,15 @@ const files = {
       custom_metadata: [
         { field_name: 'project', data_type: 'text' },
         { field_name: 'seq', data_type: 'number' },
+        { field_name: 'at', data_type: 'datetime' },
       ],
     });`,
   'routes/messages.ts': `import { messageIndex } from '../src/message-index.ts';
     export const PUT = async (c) => {
-      const { thread, id, text, project, seq } = await c.req.json();
+      const { thread, id, text, project, seq, at } = await c.req.json();
       const index = await messageIndex(c.env.SEARCH);
       const item = await index.items.upload(thread + '/' + id + '.md', text, {
-        metadata: { project, seq: String(seq ?? 0) },
+        metadata: { project, seq: String(seq ?? 0), ...(at && { at }) },
       });
       return c.json(item);
     };`,
@@ -114,8 +115,8 @@ function client(send: (path: string, init: RequestInit) => Promise<Response>) {
     return JSON.parse(text) as unknown;
   };
   return {
-    add: (thread: string, id: string, project: string, text: string, seq = 0) =>
-      json('PUT', '/messages', { thread, id, project, text, seq }),
+    add: (thread: string, id: string, project: string, text: string, seq = 0, at?: string) =>
+      json('PUT', '/messages', { thread, id, project, text, seq, at }),
     search: (search: Search, path = '/search') =>
       json('POST', path, { retrieval_type: 'keyword', ...search }),
     deleteThread: (thread: string) => json('DELETE', `/threads?thread=${thread}`),
@@ -150,6 +151,17 @@ describe('the local AI Search index in void/testing', () => {
     expect(
       await chat.search({ query: 'launch', filters: { project: 'website', seq: { $gte: 3 } } }),
     ).toEqual(['relaunch/m1.md']);
+  });
+
+  // Checked against the deployed service.
+  it('compares dates and numbers by value, and skips items without the field', async () => {
+    await chat.add('dated', 'm1', 'website', 'A tapioca order.', 7, '2026-05-01T00:00:00Z');
+    await chat.add('dated', 'm2', 'website', 'Another tapioca order.', 8);
+    const search = (filters: unknown) => chat.search({ query: 'tapioca', filters });
+    expect(await search({ at: { $gte: '2026-04-30T00:00:00Z' } })).toEqual(['dated/m1.md']);
+    expect(await search({ at: { $lt: Date.parse('2026-05-02') } })).toEqual(['dated/m1.md']);
+    expect(await search({ at: { $ne: '2020-01-01T00:00:00Z' } })).toEqual(['dated/m1.md']);
+    expect(await search({ seq: '8' })).toEqual(['dated/m2.md']);
   });
 
   it('keeps two namespaces with the same index name apart', async () => {

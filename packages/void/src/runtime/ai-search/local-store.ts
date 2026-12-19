@@ -1,5 +1,11 @@
 import { DurableObject } from 'cloudflare:workers';
-import { matchesMetadataFilter, parseMetadataFilter, searchError } from './filter.ts';
+import {
+  matchesMetadataFilter,
+  parseMetadataFilter,
+  searchError,
+  typedMetadataValue,
+} from './filter.ts';
+import type { SearchMetadataValue } from './filter.ts';
 
 /** The settings that change what the local index does. The rest are kept and reported back. */
 export type LocalSearchConfig = Pick<
@@ -12,8 +18,6 @@ export type LocalSearchConfig = Pick<
   | 'cache'
   | 'max_num_results'
 >;
-
-type SearchMetadataValue = string | number | boolean;
 
 export type StoredSearchItem = Readonly<{
   id: string;
@@ -82,24 +86,6 @@ function customFields(config: LocalSearchConfig): Map<string, string> {
       type,
     ]),
   );
-}
-
-/** A metadata string as Cloudflare indexes it for the field's type, or null when it can't. */
-function typedValue(value: string, type: string): SearchMetadataValue | null {
-  switch (type) {
-    case 'number': {
-      const number = Number.parseFloat(value);
-      return Number.isNaN(number) ? null : number;
-    }
-    case 'boolean':
-      return ['true', '1', 'yes'].includes(value.toLowerCase());
-    case 'datetime': {
-      const time = /^\d+$/.test(value) ? Number(value) : Date.parse(value);
-      return Number.isNaN(time) ? null : time;
-    }
-    default:
-      return value;
-  }
 }
 
 /** One AI Search namespace on this machine: its indexes, their items and a keyword index. */
@@ -206,16 +192,15 @@ export class LocalAiSearchStore extends DurableObject<unknown> {
         warnings.push({ code: 'custom_metadata_field_not_filterable', field: name });
         continue;
       }
-      const typed = typedValue(value, type);
+      const typed = typedMetadataValue(value, type);
       if (typed === null) {
         warnings.push({
           code: 'custom_metadata_value_not_indexed',
           field: name,
           expected_type: type,
         });
-        continue;
       }
-      custom.set(name.toLowerCase(), typed);
+      custom.set(name.toLowerCase(), typed ?? value);
     }
     const stored = {
       ...Object.fromEntries(custom),
@@ -312,10 +297,7 @@ export class LocalAiSearchStore extends DurableObject<unknown> {
   }
 
   #conditions(instance: string, filter: unknown) {
-    return parseMetadataFilter(
-      filter,
-      new Set(customFields(this.instance(instance).config).keys()),
-    );
+    return parseMetadataFilter(filter, customFields(this.instance(instance).config));
   }
 
   #find(id: string): { config: LocalSearchConfig; createdAt: number } | undefined {
