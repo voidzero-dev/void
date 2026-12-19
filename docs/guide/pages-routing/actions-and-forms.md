@@ -370,7 +370,7 @@ export default function NewProposal() {
 
 :::
 
-Type a title and press Back. The dialog opens over the form. **Keep editing** leaves the text, scroll position, and address as they were. **Leave** goes to the page you asked for, and Forward still works.
+Open the form from a link in your app, type a title, and press Back. The dialog opens over the form. **Keep editing** leaves the text, scroll position, and address as they were. **Leave** goes to the page you asked for, and Forward still works.
 
 You can pass any condition, such as an upload in progress. React takes the value. Vue, Svelte, and Solid take a function, so they can read the latest one.
 
@@ -379,7 +379,7 @@ You can pass any condition, such as an upload in progress. React takes the value
 Void asks before anything replaces the page: a `Link`, `router.visit()`, Back, Forward, or a `router.refresh()` that redirects to sign-in. It doesn't ask when:
 
 - **The page stays.** Hash links, query changes, and refreshes keep the text on screen. A visit with `preserveState: false` starts the page over, so it asks.
-- **You submit with `useForm` or `action()`.** That includes the redirect after saving. A `Link` or `router.visit()` with another method, such as a sign-out, asks before it sends the request.
+- **You submit with `useForm` or `action()`.** That includes the redirect after saving. A `Link` or `router.visit()` that sends another method to a different page, such as a sign-out, asks before it sends the request.
 
 If your app saves another way and then navigates, skip the question for that visit:
 
@@ -397,13 +397,14 @@ Call `useConfirmLeave()` in the page. A layout stays mounted between pages, but 
 ### What Void can't stop
 
 - **Closing or reloading the tab, or following a plain `<a>`:** the browser asks in its own words, and only if the visitor has clicked or typed on the page.
+- **Back past the page your app loaded with:** if someone opens the form's URL directly, Back leaves for another document, so the browser asks instead of your app.
 - **Safari on a Mac:** a plain `<a>` to another site can leave without asking. Use `Link`, which shows your question.
-- **iPhone and iPad:** the browser never asks. Your question still appears for links, Back, and Forward inside your app.
+- **iPhone and iPad:** the browser never asks in these cases. Your question still appears for links, Back, and Forward inside your app.
 - **Phones:** swiping the browser away closes the page without asking.
 - **[Island pages](./islands.md):** every navigation loads a new document, so only the browser's prompt appears.
 - **Text typed while a save redirects:** it isn't protected. Disable the fields while `form.pending` is true.
 
-When someone presses Back, the address bar can briefly show the previous page before your question appears. In Safari before 26.2 and Firefox before 147, Void can't stop Back to a history entry your app added with its own `history.pushState()`.
+When someone presses Back, the address bar can briefly show the previous page before your question appears. In Safari before 26.2 and Firefox before 147, Void can't stop Back to a history entry your app wrote with its own `history.pushState()` or `replaceState()`.
 
 If losing the text would hurt, save drafts as people type.
 
