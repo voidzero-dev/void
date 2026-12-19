@@ -56,8 +56,11 @@ export class LiveRelay {
     };
     const openStream = async (url: string, init: RequestInit) => {
       const response = await call(url, init);
-      // Past the connections it allows this app, the other app refuses the stream itself.
-      if (response.status === 409) {
+      // The other app's own route gate or `onConnect` refuses with a 403, and its stream refuses
+      // past the connections it allows this app.
+      if (response.status === 403) {
+        this.refuse(target, 'it answered 403.');
+      } else if (response.status === 409) {
         const body = await response
           .clone()
           .json<LiveControlResponse>()
