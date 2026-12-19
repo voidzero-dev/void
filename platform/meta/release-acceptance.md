@@ -108,6 +108,10 @@ Before advertising AI Search on a release that changes it, verify on a disposabl
 - Delete a project. Confirm its indexes and namespace are gone.
 - Confirm an app without AI Search gets no binding, that a runtime token without AI Search Write fails the upgrade preflight with the permission named, and that the upgrade refuses an account with a service token.
 
+## Dynamic Workers
+
+With the outbound network policy on, deploy a project that loads a Dynamic Worker without `globalOutbound`. Confirm its `fetch()` to a denied host gets a `403`. Cloudflare doesn't document that an outbound Worker covers loaded code, so check it again on each release that changes either.
+
 ## AI Gateway logging
 
 On a disposable gateway with logging enabled, send identifiable test requests through a linked project after its logging policy has propagated.
