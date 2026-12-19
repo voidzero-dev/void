@@ -19,7 +19,7 @@ import type {
   ResourceSummary,
   RunDeployOptions,
 } from './deploy-types.ts';
-import { fetchRemoteSecretNames, formatEnvReport, validateProdEnv } from './env-validation.ts';
+import { fetchRemoteSecretNames, formatEnvReport } from './env-validation.ts';
 import { isCancel, log as clackLog, text } from './interactive-prompts.ts';
 import type { CliLogger } from './log-file.ts';
 import { pc } from './output.ts';
@@ -546,12 +546,14 @@ export async function assertEnvSchemaValid(
   }
 
   const remoteSecrets = await fetchRemoteSecretNames(client, projectId);
-  const { hasSchema, report } = await validateProdEnv(root, {
-    productionOnly: true,
-    remoteSecrets,
-    workerVars,
-  });
-  if (!hasSchema || report.valid) {
+  // The deploy checks before and after the build. A child process each time keeps this one from
+  // caching what env.ts imports, which the build can rewrite.
+  const { validateManagedEnvViaSubprocess } = await import('./env-schema-probe.ts');
+  const report = await validateManagedEnvViaSubprocess(
+    { root, remoteSecrets, workerVars },
+    buildEnv(),
+  );
+  if (report.missing.length === 0 && report.invalid.length === 0) {
     return;
   }
 

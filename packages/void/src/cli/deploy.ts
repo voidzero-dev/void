@@ -15,6 +15,7 @@ import { withRecordedReadinessEnv } from './cloudflare-readiness.ts';
 import { runCloudflareDeploy } from './deploy-cloudflare.ts';
 import {
   log,
+  assertEnvSchemaValid,
   assertProjectDeployAccess,
   createProjectFromSlug,
   promptDeployProjectConfig,
@@ -387,6 +388,14 @@ async function runManagedDeploy(
         if (note) {
           log.info(note);
         }
+      }
+
+      // A Worker deploy that would stop on a missing secret stops before it builds the app or
+      // sets up Hyperdrive. The deploy checks again after the build, before the upload. Static
+      // sites have no Worker to read secrets, and a static-output Void app learns whether it ships
+      // one only after prerendering, so only the final check covers it.
+      if (!preset && !(voidConfig.output === 'static' && !detected)) {
+        await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
       }
 
       // Detect git commit before build (only when not skipping build). Same scrub as

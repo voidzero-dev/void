@@ -198,9 +198,9 @@ Before changing dashboard-managed triggers or visibility later, add the current 
 
 ### What happens during deploy
 
-Void creates missing resources, builds the app, checks secrets and migrations, uploads the Worker, verifies readiness, and updates traffic and triggers. Resource IDs are saved in `void.lock.json`.
+Void checks that every required secret is set, creates missing resources, builds the app, checks migrations and secrets again, applies migrations, uploads the Worker, verifies readiness, and updates traffic and triggers. Resource IDs are saved in `void.lock.json`.
 
-A failed build or validation can leave provisioned resources in your account. Run the first deploy from one machine at a time, then commit the lock file before deploying from other machines or CI.
+A missing secret stops the deploy before it provisions resources or builds the app. The second check catches a secret deleted during the build, before migrations or the upload. Set it with `void secret put <NAME>` and deploy again. A failed build or later check can leave provisioned resources in your account. Run the first deploy from one machine at a time, then commit the lock file before deploying from other machines or CI.
 
 Apps using email need `email.from` in `void.config.ts`. Void reviews the domain's setup before building and asks before changing it. See [Email](../guide/email/domains.md#your-own-cloudflare-account).
 

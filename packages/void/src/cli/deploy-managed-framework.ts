@@ -12,8 +12,8 @@ import {
   log,
   generateDeployWrapperIfNeeded,
   resolveDeployWranglerCompat,
-  assertEnvSchemaValid,
   validateDeployMigrations,
+  assertEnvSchemaValid,
   ensureManagedHyperdrive,
   toManifestSchedulesAndQueues,
 } from './deploy-helpers.ts';
@@ -144,6 +144,10 @@ export async function runFrameworkDeploy(
     paths.sourceRelative,
   );
 
+  // The build can write env.ts or make a key required, so check the final schema before Hyperdrive
+  // and the upload.
+  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
+
   // Pre-deploy: ensure Hyperdrive is provisioned for external SQL projects.
   if (dialect !== 'sqlite' && analysis.needsDatabase) {
     await ensureManagedHyperdrive(client, config.projectId, dialect);
@@ -194,8 +198,6 @@ export async function runFrameworkDeploy(
   const prerender = voidConfig.routing?.isr === false ? undefined : voidConfig.routing?.prerender;
 
   const { schedules, queues } = toManifestSchedulesAndQueues(rawJobs, rawQueues);
-
-  await assertEnvSchemaValid(root, client, config.projectId, voidConfig.worker?.vars);
 
   const s = withDeployEstimate(createSpinner(), progress);
   const onProgress = (msg: string) => s.message(msg);
