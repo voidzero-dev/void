@@ -271,7 +271,7 @@ function liveBinding(tenant: Tenant) {
   return live ? { [live.bindingName]: { className: live.className, useSQLite: true } } : {};
 }
 
-/** The production routing entry the API writes at cutover (`resolveAppCallRouting`). */
+/** The production routing entry the API writes at cutover (`publishAppCallRouting`). */
 function routingEntry(tenant: Tenant): Record<string, unknown> {
   const { apps, callers, appCallRoutes }: AppCallManifest = tenant.artifact.manifest;
   const appCallers = Object.fromEntries(
